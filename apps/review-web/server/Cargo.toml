@@ -8,6 +8,7 @@ description = "review-web 服务端：axum 路由、目录遍历、内存索引�
 
 [dependencies]
 review-core.workspace = true
+review-catalog.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 tokio.workspace = true

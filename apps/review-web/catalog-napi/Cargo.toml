@@ -1,0 +1,18 @@
+[package]
+name = "review-catalog-napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "review-catalog 的 Node 原生模块包装，编译成 .node 给 pi-web 用"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+review-catalog = { workspace = true }
+napi = { version = "2", default-features = false, features = ["napi4"] }
+napi-derive = "2"
+
+[build-dependencies]
+napi-build = "2"

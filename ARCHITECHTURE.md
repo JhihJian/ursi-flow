@@ -29,6 +29,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 - **查看待办。** SUMM-Todo 看板由自己的 Rust 服务托管 React 页面并提供同源 API，读写 `~/.ursi/todo/todo.db`。项目路径是[位置契约](packages/location/SPEC.md)的 URI，可以指向远程设备。看板自己不访问文件系统：选目录器的数据来自 fs-web 的 `browse`，设备清单来自 fs-web 的 `listDevices`，「在此打开终端」来自 tmux-web，都由组合根注入，它的服务端没有浏览路由也没有 ssh 调用。
 - **连上主机。** tmux 终端由自己的 Rust 服务托管页面并提供同源 API 与 WS 桥，服务端不留连接表，设备清单与 ssh 参数经 fs-web 的 HTTP 路由取得（未配 `FS_WEB_API` 时涉及设备的操作报 503）。它也以 `@ursi/tmux-web/module` 接入 [工作区外壳](packages/workspace-shell/SPEC.md) 成为独立一栏。
 - **回看一天的会话。** review-web 由自己的 Rust 服务托管页面并提供同源只读 API，读本机 pi 会话目录，不持有任何存储。按日筛选用区间重叠而不是文件名日期，因为文件名时间是 UTC 创建时刻而会话可以跨日。它不接入工作区外壳，是独立页面。
+- **扫会话目录。** pi-web 侧栏的会话清单与 review-web 的按日筛选扫的是同一个目录，由 `apps/review-web/catalog` 这一个 Rust crate 提供：review-web 的服务直接调，pi-web 经 Node 原生模块调。pi-web 不依赖 review-web 这个服务，只多一个 `.node` 文件。清单只产磁盘事实，「正在进行中」靠 pi 运行时与心跳，留在 pi-web。设计见 [会话清单扫描](docs/design/review-web/SESSION-CATALOG.md)。
 - **管文件。** [fs-web 文件管理器](apps/fs-web/SPEC.md) 由零依赖 Node 服务托管页面并提供同源 API，持有设备注册表，目录清单存本机状态文件。本机目录直接读写；远程目录只认位置 URI 里的设备名，查自己的设备表取连接参数后以 `ssh` 在远端执行，自己不保存任何凭据。它以 `@ursi/fs-web/module` 接入工作区外壳，组合根把 tmux-web 的「在此打开终端」注入给它，并把它的 `listDevices` 注入给 todo-web。
 - **看清出站路由。** dae 路由观察台由零依赖 Node 服务托管页面，按 dae native API 读取本机代理状态，不持有自己的数据；连接与流记录留在 dae 进程内存，重启即丢。配置采用 dae 的 managed layout，写入由 dae 自己完成，本服务只注入 token、编排校验与等待热加载。
 - **推进一次 Flow。** [Flow Runtime](apps/ursi-flow/runtime/SPEC.md) 的引擎读 FLOW.md，把每一步渲染好的提示词交给执行器，校验回执后交给 Flow Core 选边，并把过程写成日志实体与可恢复快照。
@@ -48,7 +49,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
-| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) |
+| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) |
 | dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |
 | Pi Web 架构 | [领域模型、状态机与实体契约](docs/design/pi-web/OVERVIEW.md) |
 | Flow Core | [Flow Core SDK 设计](docs/design/flow-runtime/FLOW-CORE.md) |
