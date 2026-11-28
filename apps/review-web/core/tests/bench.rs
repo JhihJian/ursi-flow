@@ -61,6 +61,10 @@ fn synthesize(turns: usize, user_bytes: usize, tool_bytes: usize) -> Vec<u8> {
 
 #[test]
 fn gradient_b_toolresult_growth_barely_moves_extract() {
+    if cfg!(debug_assertions) {
+        eprintln!("基准需要 release 构建，跳过");
+        return;
+    }
     let small = synthesize(100, 1000, 10 * 1024);
     let large = synthesize(100, 1000, 1024 * 1024);
     let small_total = measure(|| { extract(&small); }, 7);
@@ -78,11 +82,6 @@ fn gradient_b_toolresult_growth_barely_moves_extract() {
         large.len() as f64 / 1048576.0, large_total, large_split, large_parse,
     );
     // 解析成本：toolResult 膨胀 88 倍，解析部分最多涨 4 倍（行数没变，涨的只是行首分类的常数）。
-    // 断言只在 release 下做：debug 的优化器差异让比值失真。
-    if cfg!(debug_assertions) {
-        eprintln!("[bench B] debug 构建，只打印不断言");
-        return;
-    }
     if small_parse > 0 {
         let parse_growth = large_parse as f64 / small_parse as f64;
         assert!(parse_growth < 4.0, "toolResult 膨胀 {size_growth:.0} 倍时解析成本涨了 {parse_growth:.1} 倍");
@@ -92,6 +91,10 @@ fn gradient_b_toolresult_growth_barely_moves_extract() {
 
 #[test]
 fn gradient_a_more_turns_is_linear() {
+    if cfg!(debug_assertions) {
+        eprintln!("基准需要 release 构建，跳过");
+        return;
+    }
     let few = synthesize(2000, 1000, 1000);
     let many = synthesize(20000, 1000, 1000);
     let few_ms = measure(|| { extract(&few); }, 5);
@@ -107,15 +110,15 @@ fn gradient_a_more_turns_is_linear() {
         size_growth,
         growth
     );
-    if cfg!(debug_assertions) {
-        eprintln!("[bench A] debug 构建，只打印不断言");
-        return;
-    }
     assert!(growth < 15.0, "行数涨 {size_growth:.1} 倍时提取耗时涨了 {growth:.1} 倍");
 }
 
 #[test]
 fn layers_read_split_extract_on_real_corpus() {
+    if cfg!(debug_assertions) {
+        eprintln!("基准需要 release 构建，跳过");
+        return;
+    }
     let Ok(root) = std::env::var("REVIEW_CORPUS") else {
         eprintln!("REVIEW_CORPUS 未设置，跳过");
         return;
