@@ -49,7 +49,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
-| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) |
+| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) |
 | dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |
 | Pi Web 架构 | [领域模型、状态机与实体契约](docs/design/pi-web/OVERVIEW.md) |
 | Flow Core | [Flow Core SDK 设计](docs/design/flow-runtime/FLOW-CORE.md) |
