@@ -313,7 +313,14 @@ export function ChatProvider({
       setConnectionLost(false)
       switch (frame.type) {
         case 'transcript':
+          // 全量帧无条件重置本地文本：连接首帧与压缩等非追加变化都走它，
+          // 重连后靠它纠正，不会把重放的整段追加到旧文本上。
           setTranscript(typeof frame.jsonl === 'string' ? frame.jsonl : '')
+          bumpFacts()
+          break
+        case 'transcript_append':
+          // 追加型变化只带新增的行；漏帧由下一条全量帧兜住。
+          setTranscript((current) => current + (typeof frame.jsonl === 'string' ? frame.jsonl : ''))
           bumpFacts()
           break
         case 'state':

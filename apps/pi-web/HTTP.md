@@ -52,7 +52,7 @@
 | `POST /api/sessions` | none | 只新建对话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。带 `sessionId` 或 `kind: 'task'` 返回 400，续接与任务各有地址 |
 | `POST /api/sessions/:id/runtime` | none | 续接：给已有会话装配本地运行时，返回 `{ session, forked }`。可带 `model`、`thinkingLevel`、`subagent`、`cwd`（原目录没了时重选）、`home`（外部根的会话用哪个 home 的 profile）。幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不是 409。别的进程正开着它（`capabilities.occupied`）就不续写同一个文件，`forkFrom` 成新会话再装配，`forked: true`，新会话落在源文件所在目录、cwd 同原会话。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`；派生实体 409 `session_not_continuable`；未落盘 409 `session_not_persisted`；文件已删 404 `session_not_found` |
 | `POST /api/session-tasks` | none | 一次性任务：`home`、`instruct` 必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。返回 `{ session, task }` |
-| `GET /api/sessions/:id/events` | none | SSE：`transcript`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放 |
+| `GET /api/sessions/:id/events` | none | SSE：`transcript`、`transcript_append`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放。连接首帧是全量 `transcript`（客户端无条件重置本地文本，重连不翻倍）；之后追加型变化只发 `transcript_append`（`jsonl` 是新增的行），压缩等非追加变化回全量 `transcript` |
 | `POST /api/sessions/:id/turn` | none | 发一条消息，202 返回 `disposition`；`loading` 中 409 `session_loading` |
 | `POST /api/sessions/:id/abort` | none | 先取消运行中的一次性任务，再中止对话并回传排队输入；两者都没有 409 `session_not_local` |
 | `POST /api/sessions/:id/interaction` | none | 扩展 UI 回执（`interactionId` 必填） |
