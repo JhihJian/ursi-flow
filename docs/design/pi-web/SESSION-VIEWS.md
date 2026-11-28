@@ -18,7 +18,7 @@ references:
 - **事件流补上集合层。** 现状是侧栏 15 秒轮询清单、对话页每条会话各开一条 SSE，运行中会话的进展要等下一次轮询才出现在侧栏。改为一条 SSE 持续推送会话集合的进展，挂在模块上，单会话的流只承载正文。
 - **runtime 域成为续接、对话、进展同步的唯一负责人。** 装配入口（新建、续接、一次性任务）从 `sessions` 域挪到 `runtime` 域，`sessions` 域只剩磁盘事实与一个只读的轨迹文本来源。
 - **点侧栏会话行恒定进轨迹页。** 绿点只表示「活着」，不决定点击行为。对话页的入口只有两个：轨迹页的「续接」与「新对话」。同一条会话的点击结果随服务端状态变化，用户无法预测。
-- **本期不向终端里正在跑的会话投递消息。** 这类会话对 pi-web 只读，原因是两个运行时追同一个文件会双写。下一期用心跳扩展加本机 socket 投递，见第 8 节。
+- **终端里正在跑的会话也能接着聊，靠 fork。** 别的 pi 进程正开着同一个文件时不能续写它，两个进程往同一个 JSONL 追加会互相覆盖。这时「续接」变成「分叉续接」：用 SDK 的 `SessionManager.forkFrom` 把历史复制成一个新会话，新会话完全归本进程，原会话不动。
 
 ## 1 三种用法与页面
 
@@ -46,7 +46,7 @@ type PiPage =
 - 一条会话此刻在本进程有运行时，轨迹页照样可看。此时 `trajectory` 接口返回运行时的权威文本（现状已如此），页面不感知来源。
 - 轨迹页只读，重读与删除是它自己的动作。
 - 「续接」进入对话页。有运行时时续接接口幂等返回，不重装，所以文案恒为「续接」，不按运行时有无分叉。
-- 终端里正在跑的会话（`runtimes` 里有 `process` 事实且没有 `local`）：「续接」禁用，提示「这条会话在终端里运行，pi-web 只读」。原因是两个运行时追同一个文件会双写。
+- 别的进程正开着这条会话（`runtimes` 里有 `process` 事实且没有 `local`）：按钮文案是「分叉续接」，提示「原会话正在别处运行，将复制它的历史开一条新会话」。
 - 文件被外部删除：显示原因，「续接」禁用。文件超过 64MB：显示原因，仍可续接，因为对话页走的是流。
 
 ### 1.2 对话页
@@ -60,6 +60,7 @@ type PiPage =
 - 装配失败（原因码见第 5 节）才退回轨迹页，并把原因显示在那里。
 - 「释放运行时」留在对话页：释放后页面回到这条会话的轨迹页，文件不动。侧栏右键的「释放运行时」保留。
 - 直接打开一条会话的对话页（刷新、手输地址）：与点「续接」同一条路径，幂等。
+- 分叉出来的会话就是一条普通会话，有自己的 `sessionId`，页面落位到它。页头显示「分叉自 <原会话标题>」，点标题回原会话的轨迹页。
 
 ## 2 事件流补集合层
 
@@ -110,22 +111,28 @@ type PiPage =
 | `GET /api/sessions`、`/api/sessions/:id`、`/trajectory`、`DELETE` | 不变 | `sessions` 域 |
 
 - `sessions` 域不再有写入口，也没有运行时装配。注入点 `setSessionRuntime({ createChat, startSessionTask, chatTranscript })` 收窄为 `setTranscriptSource({ localTranscriptOf })`，只读，轨迹接口用它取本地运行时的权威文本。`SPEC.md` 模块结构一节同步改。
-- 守卫只留一份。续聊校验（`assertFreeToAttach`、`canContinue`、`filePath` 非空、`transition('loading')`）整段搬到新路由，`createChat` 内部那份重复守卫删掉。
+- 守卫只留一份。续接校验（`canContinue`、`filePath` 非空、`transition('loading')`）整段搬到新路由，`createChat` 内部那份重复守卫删掉。现有的 `assertFreeToAttach` 在别的进程开着时抛 409，改成在这个节点走分叉。
 
 ### 3.1 续接接口
 
-`POST /api/sessions/:id/runtime`，body 可带 `model`、`thinkingLevel`、`cwd`，返回 `project(entity)`。
+`POST /api/sessions/:id/runtime`，body 可带 `model`、`thinkingLevel`、`cwd`，返回 `project(entity)`。服务端按会话此刻的占用情况决定是续写还是分叉，调用方不用选：
+
+| 会话此刻 | 动作 | 返回的实体 |
+| --- | --- | --- |
+| 没有别的进程开着 | `SessionManager.open` 续写同一文件 | 原会话 |
+| 别的进程开着（含本机终端） | `SessionManager.forkFrom(原文件, cwd, 原目录)` 复制历史成新会话，再装配新会话 | 新会话，头里带 `parentSession` |
 
 - **幂等**：这条会话在本进程已有运行时，直接查表返回，不进 `createChat`，不白装配一次再释放。
 - **并发是单飞，不是 409。** 两个请求同时续接，后到的拿到同一个运行时。现状就是这样，用户双击发送不会报错。
 - **`cwd` 覆盖**：会话头记录的目录已被删或挪走时，装配会因为 `cwd_not_found` 失败。续接接口先检查原 cwd，不存在返回 409 `cwd_missing` 并带上原路径，前端让用户选一个目录后带 `cwd` 重试。SDK 的 `SessionManager.open` 第三个参数就是干这个的，不改 SDK。
-- **续接是续写同一个文件。** 新条目追加到原 JSONL，与 pi TUI 的恢复行为一致。续接后跑歪了，原文件已经多了新条目。fork 成新会话推后，SDK 的 `forkFrom` 能做，等有「带着历史换目录」的真实需求再加。
+- **没有别的进程时续写同一个文件。** 新条目追加到原 JSONL，与 pi TUI 的恢复行为一致。续接后跑歪了，原文件已经多了新条目。
+- **别的进程开着时分叉，不续写。** pi 的 SDK 没有文件锁，两个进程各自持有一份内存里的条目列表往同一个文件尾追加，文件里会出现两段互不认识的上下文，谁先做压缩谁把对方写的那段覆盖掉。`forkFrom` 把源文件除头以外的条目原样写进新文件，新头的 `parentSession` 指向源文件，原文件一个字节不动。新文件落在源文件同目录，`forkFrom` 的第三个参数就是干这个的。代价是复制一份历史，文件体积翻倍。
+- 分叉出来的新会话 `cwd` 与原会话相同。原 cwd 已不存在时同上面的 `cwd_missing` 处理。
 
 不能续接的原因码：
 
 | 码 | 条件 | 对话页的反应 |
 | --- | --- | --- |
-| `runtime_elsewhere` | 别的进程（含本机终端）正在跑它 | 退回轨迹页，提示只读 |
 | `session_not_continuable` | 派生实体，或原 cwd 不存在且没传 `cwd` | 退回轨迹页，显示原因 |
 | `session_not_persisted` | 实体没有文件 | 退回轨迹页，显示原因 |
 | `session_not_found` | 文件已被外部删除 | 退回轨迹页，「续接」禁用 |
@@ -189,7 +196,7 @@ partial 文本、思考文本、逐条工具参数只属于会话流，不进实
 | 3 | 扫描明细补齐后直接 `upsertDisk` | 补齐后实体 `messageCount` 更新且 revision 递增 |
 | 4 | 15 秒定时重扫（单飞）；`GET /api/sessions` 只读 registry | 无变化时两次 revision 相等；`touch` 一个文件 15 秒内递增 |
 | 5 | `GET /api/sessions/events`：先登记再发 `snapshot`，按作用域过滤 | `curl -N` 看首帧；改文件、删会话各看一帧 |
-| 6 | `POST /api/sessions/:id/runtime`、`POST /api/session-tasks`，`POST /api/sessions` 只新建，注入点收窄 | 已装配会话幂等返回；派生实体 409；`trajectory` 仍有 `source: 'runtime'` |
+| 6 | `POST /api/sessions/:id/runtime`（含分叉）、`POST /api/session-tasks`，`POST /api/sessions` 只新建，注入点收窄 | 已装配会话幂等返回；派生实体 409；别的进程开着时返回新会话且原文件 mtime 不变；`trajectory` 仍有 `source: 'runtime'` |
 | 7 | 同步 `HTTP.md`、`SPEC.md`、`OVERVIEW.md` 第 3、4 节 | 人工审阅 |
 | 8 | 前端集合流客户端：流优先、轮询兜底、整份替换；`onEvict` | 三帧合并用例 |
 | 9 | `PiPage` 三种；侧栏与状态栏改从实体取；Workspace 按页面渲染 | `module.test.tsx` 改两条页面路由用例 |
@@ -209,8 +216,8 @@ partial 文本、思考文本、逐条工具参数只属于会话流，不进实
 
 ## 8 本期不做
 
-- **向终端里正在跑的会话投递消息。** 用户点开一条本机 TUI 正在跑的会话，现在只能看。不改 SDK 能做到：心跳扩展多开一个本机 unix socket，pi-web 把消息投给它，扩展调 `pi.sendUserMessage`，消息进的是 TUI 那个进程自己的 AgentSession，落盘与队列语义都由 SDK 保证，不会双写。边界也要认清：只投递，不回传流式文本；TUI 里的确认框与工具审批仍然只在终端上出现；进程退出要清 socket 文件。下一期做。
-- **fork 续接**：带着历史换一个目录开新会话。
+- **把消息投递给终端里那个进程。** 做法是心跳扩展开本机 socket，扩展调 `pi.sendUserMessage`。它能做到「进的是 TUI 自己的会话」，但 TUI 里的确认框与工具审批仍然只在终端上出现，用户得来回切换。fork 没有这个问题，新会话的确认框走 pi-web 已有的扩展 UI 桥接，所以选 fork。
+- **从历史中间某条消息分叉**：SDK 的 `createBranchedSession(leafId)` 能做，等有需求再加。现在的分叉总是带上全部历史。
 - **侧栏显示非当前会话的输出预览**：要给 `RuntimeFact` 加 `preview` 并节流，等集合流上线后看侧栏够不够用。
 - **token 用量与上下文占用进实体**：来源是 `getSessionStats()` 与 `getContextUsage()`，不是事件。
 - **会话流首帧的体积保护**：只读路径对超过 64MB 的会话返回 413，流路径的首帧没有上限。现状就有，大会话在对话页会卡，单列一个修复。
