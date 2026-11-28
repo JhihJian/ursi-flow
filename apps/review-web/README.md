@@ -8,6 +8,7 @@ Rust 实现，严格性能优先。会话文件是事实，本应用只读不写
 
 - `core/`：`review-core`，纯函数 crate。指纹、切行、按行首分派、分支选择、typed 反序列化。不打开文件、不建索引、不知道 HTTP。
 - `catalog/`：`review-catalog`，扫描会话目录的纯函数 crate。`scan_root(root)` 对每个 pi 格式文件 mmap 一次，读头 256KB 与尾 64KB，返回 id、路径、cwd、项目键、首条消息、首尾时间与指纹。不知道 HTTP。
+- `core/src/trajectory.rs`：轨迹索引。`index(mmap) -> {lines, turns, len}`：哪些行在当前分支上、每个 turn 的起止字节；`tail_slice(idx, before, budget)` 从尾向前按预算切片，优先在 turn 边界停，单 turn 超预算时按行切。只产索引不产行，pi-web 的轨迹页靠它做尾端优先分页。
 - `catalog-napi/`：`review-catalog-napi`，把 `scan_root` 包成 Node 原生模块给 pi-web 用。`scripts/build-napi.sh` 编译并复制到 `apps/pi-web/server/native/`。
 - `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、三个只读接口、静态托管。
 - `web/`：React 页面。三栏：日期、会话列表、详情。
@@ -157,7 +158,7 @@ GATE_SINCE=HEAD 变更 1 个文件：
 
 ### 用例与基线
 
-数字是 2026-11-28 本机实测（16 核，NVMe，Linux 7.0，tmpfs），上限由基线乘系数自动推导：热态 1.5 倍，`cold_*` 10 倍。改基线只改 `server/tests/gate/main.rs` 里每个用例的 `Limits::new(实测毫秒, 实测kB)`。
+数字是 2026-11-28 本机实测（16 核，NVMe，Linux 7.0，tmpfs），上限由基线乘系数自动推导：热态 1.5 倍，`cold_*` 10 倍。`trajectory_*_30mb` 的 30MB 内存是 mmap 页，与 `extract_1g` 同理。改基线只改 `server/tests/gate/main.rs` 里每个用例的 `Limits::new(实测毫秒, 实测kB)`。
 
 | 用例 | 功能 | 覆盖的文件 | 耗时 | 峰值内存 |
 | --- | --- | --- | --- | --- |
@@ -170,6 +171,9 @@ GATE_SINCE=HEAD 变更 1 个文件：
 | `extract_64mb_line` | 提取，单行 64MB | `extract.rs` `branch.rs` `lines.rs` | 8ms | 66MB |
 | `extract_1g` | 提取，1GB | `extract.rs` `branch.rs` `lines.rs` | 110ms | 1GB |
 | `time_range_1g` | 首尾读，1GB | `extract.rs` `lines.rs` | **0.05ms** | **0.3MB** |
+| `trajectory_index_30mb` | 轨迹索引，30MB 100 turn | `trajectory.rs` `branch.rs` `lines.rs` | 29ms（索引 2ms，其余 mmap 缺页） | 30MB |
+| `trajectory_index_fork` | 轨迹索引含 fork | `trajectory.rs` `branch.rs` | 0.02ms | 0.3MB |
+| `trajectory_slice_tail` | 尾切片，30MB 切完 | `trajectory.rs` | 3ms | 30MB |
 | `skills_10k` | skills 清单解析，1 万条 | `extract.rs` | 4.6ms | 7MB |
 | `fingerprint_1k` | 文件指纹，1000 个文件 | `fingerprint.rs` | 19ms | 0.3MB |
 | `catalog_scan_1k` | 清单扫描：1000 个文件各读头尾 | `catalog/lib.rs` `lines.rs` `extract.rs` | 17ms | 0.9MB |
@@ -186,14 +190,15 @@ GATE_SINCE=HEAD 变更 1 个文件：
 
 | 改了 | 跑 | 用例数 | 耗时 |
 | --- | --- | --- | --- |
-| `core/src/lines.rs` | 所有依赖它的 | 15 | 2.1s |
-| `core/src/branch.rs` | `branch` `extract_*` `api_sessions` | 5 | 1.5s |
+| `core/src/lines.rs` | 所有依赖它的 | 16 | 2.1s |
+| `core/src/branch.rs` | `branch` `extract_*` `api_sessions` `trajectory_index_*` | 7 | 1.5s |
 | `core/src/extract.rs` | `extract_*` `typed` `time_range` `skills` `catalog_scan` `day_filter` `api_*` `cold_*` | 11 | 1.6s |
 | `core/src/fingerprint.rs` | `fingerprint` `index_refresh` `day_filter` `api_*` | 5 | 113ms |
 | `catalog/src/lib.rs` | `catalog_scan` `index_refresh` `day_filter` `api_*` | 5 | 90ms |
 | `server/src/catalog.rs` | `index_refresh` `day_filter` `api_*` | 4 | 90ms |
 | `server/src/main.rs` | `api_days` `api_sessions` | 2 | 58ms |
-| 任一 `lib.rs` | 全部 | 18 | 2.1s |
+| `core/src/trajectory.rs` | `trajectory_*` | 3 | 35ms |
+| 任一 `lib.rs` | 全部 | 21 | 2.1s |
 
 两个梯度互补：`*_100k` 是行数多单行小，`*_1g` 与 `*_64mb_line` 是行数少单行大。一次退化只改慢了大行的处理时，`*_100k` 可能看不出来，`*_1g` 会抓到。反过来也一样。
 

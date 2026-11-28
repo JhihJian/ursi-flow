@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import type { parsePiJsonl } from 'pi-agent-trajectory-viewer'
 import type { SessionRow } from '../sessions/api'
 import { formatBytes, formatWhen } from '../sessions/lib/format'
 import type { useChatController } from '../chat/chat-context'
-import type { Parsed } from './parse'
 
 /**
  * 本地修订号：轨迹内容变一次加一。只在已就绪的内容上比较，加载中与出错都不算，
  * 否则加载本身会推动修订号，修订号又驱动加载，转成每秒十几次的重拉循环。
  */
-export function useRevision(parsed: Parsed | null): number {
+/** `stats` 的最小形状：流模式与文件模式（索引分页）都满足。 */
+export type AnyParsed = { ok: true; value: { stats: { turns: number; messages: number; tools: number } } } | { ok: false; message: string }
+
+export function useRevision<T extends AnyParsed>(parsed: T | null): number {
   const [revision, setRevision] = useState(0)
   const last = useRef('')
   const fingerprint = parsed?.ok ? JSON.stringify(parsed.value.stats) : ''
@@ -42,7 +43,7 @@ export function EmptyHint({
   children,
 }: {
   row: SessionRow | null
-  stats: ReturnType<typeof parsePiJsonl>['stats'] | null
+  stats: { turns: number; messages: number; tools: number } | null
   children?: ReactNode
 }) {
   return (

@@ -26,7 +26,7 @@
     "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",
-    "pi-agent-trajectory-viewer": "git+https://github.com/JhihJian/pi-agent-trajectory-viewer.git#v0.1.0",
+    "pi-agent-trajectory-viewer": "git+https://github.com/JhihJian/pi-agent-trajectory-viewer.git#v0.1.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

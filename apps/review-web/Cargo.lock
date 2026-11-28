@@ -696,10 +696,12 @@ dependencies = [
 name = "review-catalog-napi"
 version = "0.1.0"
 dependencies = [
+ "memmap2",
  "napi",
  "napi-build",
  "napi-derive",
  "review-catalog",
+ "review-core",
 ]
 
 [[package]]

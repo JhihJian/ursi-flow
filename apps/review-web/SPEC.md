@@ -26,6 +26,16 @@ references:
 - 只认首行是 `{"type":"session"` 的 pi 格式文件。同目录下的 Claude Code 风格文件不在范围。跳过 `subagents/` 子目录。
 - 首行带 `parentSession` 的 fork 会话原样输出并带上该字段，不去重。
 
+### 轨迹索引
+
+#### 验收
+
+- `index(bytes)` 对 pi 会话文件的 mmap 产出 `lines[]`（每行的字节范围、种类、是否在当前分支、所属 turn、时间戳）与 `turns[]`（每个 turn 的起止行与字节、user 行 id）。只认首行 `{"type":"session"}` 的 pi 格式。
+- turn 边界与 viewer 的 `buildRows` 一致：`message.role === "user"` 开新 turn，其它行挂到当前 turn。不在分支上的行不开 turn。
+- `tail_slice(index, before, budget)` 从尾向前切，返回 `[start, end)` 与它覆盖的 turn 范围。优先在 turn 边界停；单个 turn 超预算时在 turn 内按行切，`offset_in_turn` 记从 turn 的第几行开始；单行超预算也整行带上，不劈行。到头时 `start` 归 0 把 session 头带上。
+- 30MB 真实文件（3 个 turn）索引 2ms，切片首片 30KB。合成 30MB（100 个 turn）索引 2ms + mmap 缺页 27ms。
+- 只产索引不产行：行字节由 pi-web 的 Node 原样 pipe 文件，浏览器增量 parse。Rust 建对象再经 NAPI、stringify、parse 三次序列化会把省下的时间赔回去。
+
 ### 提取
 
 #### 验收

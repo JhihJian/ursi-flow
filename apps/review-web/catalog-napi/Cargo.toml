@@ -11,6 +11,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 review-catalog = { workspace = true }
+review-core = { workspace = true }
+memmap2.workspace = true
 napi = { version = "2", default-features = false, features = ["napi4"] }
 napi-derive = "2"
 

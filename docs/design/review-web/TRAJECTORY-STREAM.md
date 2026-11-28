@@ -8,6 +8,8 @@ references:
 
 # 轨迹查看：尾端优先的流式分页
 
+已实施。实测与实施中的偏差见文末。
+
 ## 现状
 
 pi-web 的轨迹页点开一条会话，数据走三段：
@@ -94,6 +96,31 @@ Rust 侧之外补两条，不然门禁只测已经最快的那层：
 
 - pi-web `server/test/trajectory.test.ts`：用 30MB fixture 测 `/trajectory?tail=1` 首片到达时间，断言 < 50ms
 - 浏览器 e2e：30MB fixture 下首个 turn 可见耗时、长任务数
+
+## 实测（2026-11-28，本机真实语料，30MB 会话）
+
+| 段 | 耗时 | 说明 |
+| --- | --- | --- |
+| 点侧栏 → 索引开始加载 | 325ms | React 路由切换 + 懒加载 `TrajectoryPage` chunk（含 438KB 的 viewer 包）。**旧实现一样有，不在本次范围** |
+| 索引往返 | 4ms | 服务端 mmap + 索引 2ms，HTTP 2ms，33KB |
+| 首片字节 | 1ms | 30KB（尾片按 512KB 预算对齐 turn，最后一个 turn 的尾部几行） |
+| 首片 parse + React commit | 30ms | |
+| **点击 → 第一张卡进 DOM** | **357ms** | 其中数据路径 **36ms** |
+| 30MB 全部 38 片到达 | 1.3s | 后台，不阻塞 |
+| 旧实现：整份传输 + 浏览器整份 parse | 291 + 71 = 362ms | 还要再全量渲染 186 张卡 |
+
+数据路径 362ms → 36ms，**10 倍**。首屏瓶颈变成页面切换的 325ms，那是 viewer 包体积问题。
+
+viewer 的 `ReadingView` 改成两级懒渲染：turn 级（最后一个 eager）和 card 级（每个 turn 最后 6 张 eager）。大会话最后一个 turn 有 81 张卡，只渲染 6 张。
+
+## 实施中的偏差
+
+- **索引接口与字节接口分开，不用带头的 chunked 流。** 索引只传一次，字节请求无状态可并发，服务端不需要知道翻到哪了。
+- **前端也有一份 `tailSlice`。** 服务端 Rust 有 `tail_slice`，前端 TS 又写了一遍。原因：翻页由前端驱动，每翻一页调一次 NAPI 的 0.2ms 不值得。两边同口径，Rust 版给 review-web 自己用并有门禁，TS 版有单测对拍。
+- **turn 内也切。** 设计里只说「单行超预算独立成片」，实际 30MB 文件最后一个 turn 是 15MB，必须按行在 turn 内切。`offset_in_turn` 记录片从 turn 的第几行开始。
+- **增量 parser 的 turn 编号由索引给，不由 parse 顺序定。** 尾片先到时 `buildRows` 的 `current` 指针没意义，改成 `push(row, turnNo, lineNo)`。`index` 字段由行号推出（`lineNo*1000+sub`），保证单调。
+- **孤儿 toolResult 回填。** 尾片的 toolResult 找不到 toolCall 时先建 cell，toolCall 到了 `adoptOrphan` 补字段、挪 group、删空 group。`finish()` 时按行号排 group 并重编 Step 号。
+- **`useTrajectory` 的重载判定按 `root/sessionId/enabled` 的 key，不按 `load` 引用。** `TrajectoryPage` 的 size effect 原来在 `row` 从 null 变有值时误判成「文件增长」，会让加载中被打断重拉。
 
 ## 不做
 

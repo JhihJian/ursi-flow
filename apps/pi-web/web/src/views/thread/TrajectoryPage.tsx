@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { TrajectoryViewer } from 'pi-agent-trajectory-viewer'
 import { usePiNav } from '../../pi-nav'
-import { errorText, useSessionsController } from '../sessions/sessions-context'
+import { useSessionsController } from '../sessions/sessions-context'
 import { sessionTitle } from '../sessions/lib/format'
 import { RefreshIcon } from '../sessions/components/Icons'
 import type { SessionRow } from '../sessions/api'
@@ -9,14 +9,17 @@ import type { SessionsListing } from '../sessions/hooks/useSessions'
 import { FactsPanel } from '../chat/facts-panel'
 import { useChatController } from '../chat/chat-context'
 import { parseTranscript } from './parse'
-import { EmptyHint, ThreadHeader, useRevision } from './shared'
+import { EmptyHint, ThreadHeader, useRevision, type AnyParsed } from './shared'
 import { useThreadScroll } from './useThreadScroll'
 import { useTranscriptStream } from './transcript-stream'
+import { trajectoryStats, useTrajectory } from './useTrajectory'
 
+/** viewer 要的四样东西。文件模式的 rows/diagnostics 为空：索引已经定了分支，不需要 diagnostic 视图。 */
+type ViewerData = { ok: true; value: { turns: unknown[]; rows: unknown[]; diagnostics: unknown[]; header: Record<string, unknown>; stats: { turns: number; tools: number; messages: number } } }
 type Loaded =
-  | { status: 'idle' }
+  | { status: 'idle' | 'indexing' }
   | { status: 'loading' }
-  | { status: 'ready'; parsed: ReturnType<typeof parseTranscript>; forId: string }
+  | { status: 'ready'; parsed: ViewerData; forId: string }
   | { status: 'error'; message: string }
 
 /**
@@ -51,9 +54,12 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
   const streamUrl = streamMode ? chatClient.chatStreamUrl(sessionId) : null
   const { text: streamText, frameTick } = useTranscriptStream(streamUrl)
 
-  const [loaded, setLoaded] = useState<Loaded>({ status: 'idle' })
-  // 加载序号：只有最新一次加载可以写结果，effect 重跑与手动重读的竞态都靠它收敛。
-  const loadSeq = useRef(0)
+  // 文件模式：索引先行，尾端优先分页，增量 parse。流模式不走它。
+  const { state: file, retry: load } = useTrajectory(api, root, sessionId, !streamMode)
+  const loaded: Loaded =
+    file.status === 'loading' || file.status === 'done' ? { status: 'ready', parsed: { ok: true, value: { turns: file.turns, rows: [], diagnostics: [], header: {}, stats: trajectoryStats(file.turns) } }, forId: sessionId }
+    : file.status === 'error' ? { status: 'error', message: file.message }
+    : { status: 'idle' }
 
   /**
    * 展示的文本：流模式用事件流的（首帧全量，追加 500ms 一批），否则读文件。
@@ -64,24 +70,6 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
     [streamText],
   )
 
-  const load = useCallback(() => {
-    if (!root) {
-      setLoaded({ status: 'idle' })
-      return
-    }
-    const seq = ++loadSeq.current
-    setLoaded({ status: 'loading' })
-    void api
-      .fetchSessionText(root, sessionId)
-      .then((text) => {
-        if (seq !== loadSeq.current) return
-        setLoaded({ status: 'ready', parsed: parseTranscript(text), forId: sessionId })
-      })
-      .catch((failure: unknown) => {
-        if (seq === loadSeq.current) setLoaded({ status: 'error', message: errorText(failure) })
-      })
-  }, [root, api, sessionId])
-
   // 只依赖会话 id：列表轮询会换 row 对象引用，跟着重拉没有意义。
   // 流模式不拉文件；从流模式回切（运行时被释放）时 root 依赖不变，靠下面的模式判断补拉。
   useEffect(() => {
@@ -90,6 +78,7 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
 
   // 文件在别的进程里增长（CLI 正在跑）：size 变了就重读，跟得上进度。流模式
   // 不读文件，由事件流自己跟；刚从流模式回切时的 size 变化才触发重拉。
+  // 初次拿到 row（size 从 undefined 变成有值）不算增长：useTrajectory 自己会加载。
   const size = row?.size
   const sizeRef = useRef(size)
   const streamModeRef = useRef(streamMode)
@@ -97,20 +86,20 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
     const wasStreaming = streamModeRef.current
     streamModeRef.current = streamMode
     if (streamMode) return
-    // 刚回切到文件模式：内容可能已经落后，无论 size 变没变都补一次。
-    if (wasStreaming || sizeRef.current !== size) {
-      sizeRef.current = size
-      if (loaded.status !== 'loading') load()
-    }
-  }, [size, streamMode, loaded.status, load])
+    const grew = sizeRef.current !== undefined && sizeRef.current !== size
+    sizeRef.current = size
+    if (wasStreaming || grew) load()
+  }, [size, streamMode, load])
 
-  const parsed = streamMode && streamParsed ? streamParsed : loaded.status === 'ready' ? loaded.parsed : null
+  const parsed = (streamMode && streamParsed ? streamParsed : loaded.status === 'ready' ? loaded.parsed : null) as AnyParsed | null && streamParsed ? streamParsed : loaded.status === 'ready' ? loaded.parsed : null
   const revision = useRevision(parsed)
   const ready = parsed?.ok === true
   const { bodyRef } = useThreadScroll(revision, parsed, ready)
 
   const cwd = row?.cwd ?? ''
   const stats = parsed?.ok ? parsed.value.stats : null
+  // e2e 读这个判断数据层是否 done。
+  if (typeof window !== 'undefined') (window as unknown as { __traj?: unknown }).__traj = { file: file.status }
 
   return (
     <div className="pichat pichat-workspace">
@@ -130,7 +119,7 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
       />
       <FactsPanel sessionId={sessionId} tick={streamMode ? chatFactsTick + frameTick : chatFactsTick} />
       <div className="pichat-thread" ref={bodyRef}>
-        {parsed?.ok ? (
+        {parsed?.ok && (parsed.value.turns.length > 0 || file.status === 'loading') ? (
           <TrajectoryViewer
             turns={parsed.value.turns}
             rows={parsed.value.rows}
@@ -145,9 +134,9 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
           <div className="pichat-center">
             <p>连接会话流…</p>
           </div>
-        ) : loaded.status === 'loading' ? (
+        ) : file.status === 'indexing' ? (
           <div className="pichat-center">
-            <p>读取会话…</p>
+            <p>读取会话索引…</p>
           </div>
         ) : loaded.status === 'error' ? (
           <div className="pichat-center">

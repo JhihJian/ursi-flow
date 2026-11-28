@@ -5,6 +5,7 @@ import type http from 'node:http'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { homes } from '../config/registry.ts'
+import { trajectoryIndexOf, readRange } from './trajectory.ts'
 import {
   capabilitiesOf,
   collectionCursor,
@@ -270,6 +271,47 @@ function requireEntity(id: string) {
 }
 
 route('GET', '/api/sessions/:id', 'none', async ({ params }) => project(requireEntity(params.id)))
+
+/**
+ * 轨迹索引：哪些行在当前分支上、每个 turn 在哪。前端拿它决定请求哪段字节。
+ * 只对文件形态的会话有意义；运行时开着时前端走事件流，不调它。
+ */
+route('GET', '/api/sessions/:id/trajectory/index', 'none', async ({ params }) => {
+  const entity = requireEntity(params.id)
+  if (!entity.filePath) throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
+  const { index, stat } = await trajectoryIndexOf(entity.filePath)
+  return { sessionId: entity.id, revision: `${stat.mtimeMs}.${stat.size}`, ...index }
+})
+
+/**
+ * 轨迹原始字节 `[start, end)`。不做任何转换：pi v3 的行 viewer 直接认。
+ * `end` 超过文件长度时截断；`start` 超过时 416。
+ */
+route('GET', '/api/sessions/:id/trajectory/range', 'none', async ({ params, url, res }) => {
+  const entity = requireEntity(params.id)
+  if (!entity.filePath) throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
+  const start = Number(url.searchParams.get('start') ?? '')
+  const end = Number(url.searchParams.get('end') ?? '')
+  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start) {
+    throw new HomeError('start 与 end 要是非负整数且 end > start', 400, 'invalid_range')
+  }
+  const { index } = await trajectoryIndexOf(entity.filePath)
+  if (start >= index.len) {
+    res.writeHead(416, { 'Content-Range': `bytes */${index.len}` })
+    res.end()
+    return HANDLED
+  }
+  const to = Math.min(end, index.len)
+  const body = await readRange(entity.filePath, start, to)
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Cache-Control': 'no-store',
+    'Content-Length': String(body.length),
+    'X-Content-Range': `bytes ${start}-${to - 1}/${index.len}`,
+  })
+  res.end(body)
+  return HANDLED
+})
 
 /** 轨迹：有本地运行时用它的权威行文本，否则读文件；两者同一份返回形状。 */
 route('GET', '/api/sessions/:id/trajectory', 'none', async ({ params, req, res }) => {

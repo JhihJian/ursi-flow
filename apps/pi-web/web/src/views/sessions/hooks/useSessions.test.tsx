@@ -70,6 +70,8 @@ beforeEach(() => {
   ;(globalThis as { EventSource?: unknown }).EventSource = EventSourceStub
   api = {
     baseUrl: '',
+    fetchTrajectoryIndex: () => Promise.reject(new Error('unused')),
+    fetchTrajectoryRange: () => Promise.reject(new Error('unused')),
     collectionStreamUrl: (root) => `/api/sessions/events?root=${encodeURIComponent(root)}`,
     fetchSessions: (_root, since) => {
       calls.push({ since })

@@ -228,6 +228,11 @@ beforeEach(() => {
         heartbeatDetected: false,
       })
     }
+    if (/\/api\/sessions\/[^/]+\/trajectory\/index$/.test(path)) {
+      // 测试桩没有文件：回一个空索引，轨迹页走空态提示
+      return respond({ sessionId: '', revision: '0.0', len: 0, lines: [], turns: [] })
+    }
+    if (/\/api\/sessions\/[^/]+\/trajectory\/range$/.test(path)) return new Response('', { status: 200 })
     if (path === '/api/sessions/prefs') return respond({ pinnedProjects: [] })
     if (path === '/api/config/general') {
       return respond({
@@ -439,8 +444,10 @@ describe('Pi Web 模块', () => {
     // 看历史不该装配运行时：没有发过续接请求，事件流也只开了会话集合那一条。
     expect(posts).toHaveLength(0)
     expect(esOpened).toHaveLength(1)
-    // 测试桩的文件接口回空串，轨迹页照实报出来；「续接」在顶栏右侧。
-    expect(visible('.pichat-thread')?.textContent).toContain('解析会话内容失败')
+    // 测试桩没有文件：索引为空，轨迹页显示空态提示而不是报错；「续接」在顶栏右侧。
+    await waitFor(() => visible('.pichat-thread')?.querySelector('.pichat-center') !== null)
+    expect(visible('.pichat-thread')?.textContent).not.toContain('失败')
+    expect(visible('.pichat-thread')?.textContent).not.toContain('读取会话')
     expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('续接')
 
     await act(async () =>
