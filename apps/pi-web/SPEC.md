@@ -53,7 +53,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - 集合流 `GET /api/sessions/events`：连接即推 `snapshot`（订阅时刻的完整集合，带 `epoch` 与 `revision`），之后推 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat` 保活；按 `home=` 或 `root=` 只收该作用域。重连不做增量补发，每次连接必推快照。
 - 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。能否续接由 `capabilities.canContinue` 给出，不能返回 409 `session_not_continuable`；未落盘 409 `session_not_persisted`，文件已删 404 `session_not_found`。
 - 续接的 cwd 以会话头为准，调用方可带 `cwd` 覆盖。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`，前端让用户重选后重试。
-- 被别的进程占用时（`capabilities.occupied`：同机另一个 pi 进程的心跳挂在这条会话上）不续写同一个文件：SDK 没有文件锁，两个进程各自追加会互相覆盖。续接接口用 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，新会话头带 `parentSession`、落在源文件所在目录、cwd 同原会话，原文件一个字节不动。跨机心跳不算占用。`abort` 先取消运行中的一次性任务再走对话中止，两者都没有时返回 409 `session_not_local`。
+- 被别的进程占用时（`capabilities.occupied`：同机另一个 pi 进程的心跳挂在这条会话上）不续写同一个文件：SDK 没有文件锁，两个进程各自追加会互相覆盖。续接接口用 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，新会话头带 `parentSession`、落在源文件所在目录、cwd 同原会话，原文件一个字节不动。占用只认「同机且 pid 不是本进程」的心跳：跨机心跳不算（那边写的是它自己机器上的副本），本进程自己的心跳也不算（pi-web 装配的会话同样加载了心跳扩展，实体上同时挂着 local 与 process 两条事实是常态，释放运行时后的心跳残留窗口内续接不误分叉）。`abort` 先取消运行中的一次性任务再走对话中止，两者都没有时返回 409 `session_not_local`。
 
 ### 轨迹
 
