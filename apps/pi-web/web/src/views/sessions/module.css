@@ -509,14 +509,16 @@
   color: var(--black);
 }
 /*
- * 分叉链：子级容器缩进与参考线，口径与 @ursi/sidebar 的 .sb-group-children 一致
- * （每级 12px，参考线 left: 13px 对齐 chevron 中心）。链行的语义是点行开轨迹页，
- * 与 SidebarGroup「点父行翻转+选中」不同，所以缩进自持而不进共享包。
- * 容器包住整棵子树（含孙子链），深度随父节点写入 --chain-depth。
+ * 分叉链：子级容器缩进与参考线。每个容器固定缩进一级 18px（chevron 14px + 行 gap 4px，
+ * 即链行 leading 占的位），容器逐层嵌套自然累加，子行文字恰好比父行文字右移一步；
+ * 参考线 left: 13px 随容器逐层落在父行 chevron 中心正下（父行文字起点 42 = 组缩进 24 + leading 18，
+ * chevron 中心 = 24 + 7 = 31 = 18 + 13）。
+ * 若容器不缩进，子行的 padding 24 + spacer 18 会与父行文字完全平齐，链不可见。
+ * 链行的语义是点行开轨迹页，与 SidebarGroup「点父行翻转+选中」不同，所以缩进自持而不进共享包。
  */
 .pisess .session-children {
   position: relative;
-  margin-left: calc(var(--chain-depth, 0) * 12px);
+  margin-left: 18px;
 }
 .pisess .session-children::before {
   content: '';

@@ -1,4 +1,4 @@
-import { Fragment, type CSSProperties, type MouseEvent as ReactMouseEvent } from 'react'
+import { Fragment, type MouseEvent as ReactMouseEvent } from 'react'
 import { SidebarGroup, SidebarRow } from '@ursi/sidebar'
 import type { SessionRow, SessionRuntime } from '../api'
 import { buildSessionForest, type SessionForestNode } from '../lib/format'
@@ -121,9 +121,7 @@ function SessionForest({ rows, activeId, liveForRow, fold, onSelect, onSessionMe
           onMenu={onSessionMenu}
         />
         {open && node.children.length > 0 ? (
-          <div className="session-children" style={{ '--chain-depth': node.depth } as CSSProperties}>
-            {node.children.map(renderNode)}
-          </div>
+          <div className="session-children">{node.children.map(renderNode)}</div>
         ) : null}
       </Fragment>
     )
