@@ -5,7 +5,6 @@ use anyhow::{anyhow, Context, Result};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 
-use crate::models::Connection as ConnectionConfig;
 use crate::session::{batch_ssh_args, CONNECT_TIMEOUT};
 
 /// pong 等待上限：超时说明链路已不可用，本次采样把延迟记为 null。
@@ -78,15 +77,16 @@ printf 'end\n'
 read -r _ && printf 'pong\n'
 "#;
 
-/// 采样一台连接中的设备。服务端不缓存、不定时：每个请求就是一轮独立的批量 ssh。
-pub async fn sample(connection: &ConnectionConfig) -> Result<HostMetrics> {
-    tokio::time::timeout(CONNECT_TIMEOUT, sample_inner(connection))
+/// 采样一台设备。服务端不缓存、不定时：每个请求就是一轮独立的批量 ssh。
+/// `base` 是 fs-web 给出的设备 ssh 参数。
+pub async fn sample(base: &[String]) -> Result<HostMetrics> {
+    tokio::time::timeout(CONNECT_TIMEOUT, sample_inner(base))
         .await
         .map_err(|_| anyhow!("采样超时（{}s）", CONNECT_TIMEOUT.as_secs()))?
 }
 
-async fn sample_inner(connection: &ConnectionConfig) -> Result<HostMetrics> {
-    let args = batch_ssh_args(&connection.command, REMOTE_SCRIPT);
+async fn sample_inner(base: &[String]) -> Result<HostMetrics> {
+    let args = batch_ssh_args(base, REMOTE_SCRIPT);
     let mut child = Command::new("ssh")
         .args(&args)
         .stdin(Stdio::piped())

@@ -11,6 +11,17 @@ import {
   ProviderError,
   type WorkspaceProvider,
 } from './local-provider.ts'
+import {
+  createDeviceStore,
+  commandSshArgs,
+  DEVICE_NAME_RULE,
+  discoverSshHosts,
+  isValidDevice,
+  probeConnection,
+  validateSshCommand,
+  type Device,
+  type DevicePatch,
+} from './devices.ts'
 import { createSshProvider } from './ssh-provider.ts'
 import type { ApiError, DirListingDto, WorkspaceConfig, WorkspaceInfo } from './types.ts'
 
@@ -25,8 +36,14 @@ interface WorkspaceRecord extends WorkspaceConfig {
 export interface ServerOptions {
   /** 运行时状态文件路径；不传则不持久化（测试默认）。 */
   stateFile?: string
-  /** ssh-web 的 API 基址（如 `http://127.0.0.1:8091/api`）；不传则 ssh 目录不可用。 */
-  sshWebApi?: string
+  /** 设备注册库路径；不传则用 `:memory:`（测试默认）。 */
+  devicesDb?: string
+}
+
+/** 设备库默认位置：与状态文件同目录（XDG_STATE_HOME 优先，回退 ~/.local/state）。 */
+function defaultDevicesDb(): string {
+  const base = process.env.XDG_STATE_HOME || path.join(os.homedir(), '.local', 'state')
+  return path.join(base, 'fs-web', 'devices.db')
 }
 
 /** 状态文件默认位置：XDG_STATE_HOME 优先，回退 ~/.local/state。 */
@@ -83,11 +100,18 @@ export async function createServer(
 ): Promise<http.Server> {
   let seeds = seedConfigs.map((config) => parseWorkspaceSeed(config, 'createServer(seedConfigs)'))
   const stateFile = options.stateFile
+  const store = createDeviceStore(options.devicesDb ?? ':memory:')
   const workspaces = new Map<string, WorkspaceRecord>()
-  // 按 scheme 选 provider；ssh 需要注入 ssh-web 地址，否则 ssh 目录一律不可用。
+  // 按 scheme 选 provider；ssh 参数来自本服务的设备注册表。
   const providers: Record<Scheme, WorkspaceProvider> = {
     file: createLocalProvider(),
-    ssh: options.sshWebApi ? createSshProvider({ api: options.sshWebApi }) : unavailableProvider('ssh', '未配置 SSH_WEB_API'),
+    ssh: createSshProvider({
+      fetchArgs: async (device) => {
+        const record = store.get(device)
+        if (!record) throw new ProviderError('device_not_found', 404, `没有名为 ${device} 的设备`)
+        return commandSshArgs(record.command)
+      },
+    }),
   }
 
   function providerOf(workspace: WorkspaceRecord): WorkspaceProvider {
@@ -271,6 +295,99 @@ export async function createServer(
     return { ok: true }
   }
 
+  /**
+   * 设备注册表：`ssh://<设备名>` 里的设备名到此换取 ssh 参数。
+   * 设备清单是 fs-web 自己管理的事实，不向其它模块查询。
+   */
+  function deviceList(): { name: string; command: string; createdAt: string; updatedAt: string }[] {
+    return store.list().map(({ name, command, createdAt, updatedAt }) => ({ name, command, createdAt, updatedAt }))
+  }
+
+  function requireString(value: unknown, field: string): string {
+    if (typeof value !== 'string') throw new ProviderError('bad_request', 400, `${field} 缺失`)
+    return value
+  }
+
+  function assertDeviceName(raw: unknown): string {
+    const name = requireString(raw, 'name').trim()
+    if (!isValidDevice(name)) throw new ProviderError('bad_request', 400, DEVICE_NAME_RULE)
+    return name
+  }
+
+  function getDevice(name: string): Device {
+    const device = store.get(name)
+    if (!device) throw new ProviderError('device_not_found', 404, `没有名为 ${name} 的设备`)
+    return device
+  }
+
+  /** 新增一台设备；名称或命令非法不落库，重名 409。 */
+  function addDevice(body: Record<string, unknown>): Device {
+    const name = assertDeviceName(body.name)
+    const command = validateSshCommand(requireString(body.command, 'command'))
+    if (store.get(name)) throw new ProviderError('exists', 409, `设备已存在：${name}`)
+    return store.insert(name, command)
+  }
+
+  /** 连接自检：只跑一次 `hostname`，不写库；失败原因原样返回给前端展示。 */
+  async function testDeviceCommand(
+    body: Record<string, unknown>,
+  ): Promise<{ ok: boolean; detail: string | null }> {
+    const command = validateSshCommand(requireString(body.command, 'command'))
+    try {
+      const host = await probeConnection(command)
+      return { ok: true, detail: host || null }
+    } catch (error) {
+      return { ok: false, detail: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  /** 批量导入：每条独立校验与插入，单条失败只记原因，其余照常导入。 */
+  function importDevices(
+    body: Record<string, unknown>,
+  ): { imported: { name: string }[]; failed: { name: string; reason: string }[] } {
+    const entries = body.devices
+    if (!Array.isArray(entries)) throw new ProviderError('bad_request', 400, 'devices 必须是数组')
+    const imported: { name: string }[] = []
+    const failed: { name: string; reason: string }[] = []
+    for (const entry of entries as unknown[]) {
+      if (typeof entry !== 'object' || entry === null) {
+        failed.push({ name: '（空名称）', reason: '条目不是对象' })
+        continue
+      }
+      const item = entry as Record<string, unknown>
+      const name = typeof item.name === 'string' ? item.name.trim() : ''
+      const display = name || '（空名称）'
+      try {
+        if (!isValidDevice(name)) throw new ProviderError('bad_request', 400, DEVICE_NAME_RULE)
+        const command = validateSshCommand(requireString(item.command, 'command'))
+        if (store.get(name)) throw new ProviderError('exists', 409, '同名设备已存在')
+        store.insert(name, command)
+        imported.push({ name })
+      } catch (error) {
+        failed.push({ name: display, reason: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return { imported, failed }
+  }
+
+  /** 改名与改命令都是可选字段，至少给一项；名称非法或重名不落库。 */
+  function updateDevice(body: Record<string, unknown>): void {
+    const name = requireString(body.name, 'name').trim()
+    if (!store.get(name)) throw new ProviderError('not_found', 404, `设备不存在：${name}`)
+    const patch: DevicePatch = {}
+    if (body.newName !== undefined) patch.name = assertDeviceName(body.newName)
+    if (body.command !== undefined) patch.command = validateSshCommand(requireString(body.command, 'command'))
+    if (patch.name === undefined && patch.command === undefined) {
+      throw new ProviderError('bad_request', 400, 'newName 与 command 至少提供一项')
+    }
+    store.update(name, patch)
+  }
+
+  function removeDevice(body: Record<string, unknown>): void {
+    const name = requireString(body.name, 'name').trim()
+    if (!store.remove(name)) throw new ProviderError('not_found', 404, `设备不存在：${name}`)
+  }
+
   const MAX_BODY_BYTES = 5 * 1024 * 1024 // 保存请求体上限：2MB 文本 + JSON 余量
 
   function readBody(req: http.IncomingMessage): Promise<string> {
@@ -368,8 +485,50 @@ export async function createServer(
       return
     }
 
+    if (req.method === 'GET' && route === 'devices') {
+      send(res, 200, { devices: deviceList() })
+      return
+    }
+
+    if (req.method === 'GET' && route === 'ssh-config/hosts') {
+      send(res, 200, { hosts: await discoverSshHosts() })
+      return
+    }
+
+    // 设备名进路径：先按设备名规则校验，非法名不查库。
+    const sshArgsRoute = /^devices\/([^/]+)\/ssh-args$/.exec(route)
+    if (req.method === 'GET' && sshArgsRoute) {
+      const name = decodeURIComponent(sshArgsRoute[1]!)
+      if (!isValidDevice(name)) throw new ProviderError('bad_request', 400, DEVICE_NAME_RULE)
+      send(res, 200, { name, args: commandSshArgs(getDevice(name).command) })
+      return
+    }
+
     if (req.method !== 'POST') {
-      send(res, 405, { code: 'bad_request', message: '本服务除 GET workspaces、GET browse 外一律 POST + JSON' } satisfies ApiError)
+      send(res, 405, {
+        code: 'bad_request',
+        message:
+          '本服务除 GET workspaces、GET browse、GET devices、GET devices/{name}/ssh-args、GET ssh-config/hosts 外一律 POST + JSON',
+      } satisfies ApiError)
+      return
+    }
+
+    // 设备注册表路由：自己解析设备名，与 workspace 校验无关。
+    if (route === 'devices' || route === 'devices-test' || route === 'devices-import' || route === 'devices-update' || route === 'devices-remove') {
+      const body = await readJsonBody(req)
+      if (route === 'devices') {
+        send(res, 201, { name: addDevice(body).name })
+      } else if (route === 'devices-test') {
+        send(res, 200, await testDeviceCommand(body))
+      } else if (route === 'devices-import') {
+        send(res, 200, importDevices(body))
+      } else if (route === 'devices-update') {
+        updateDevice(body)
+        send(res, 200, { success: true })
+      } else {
+        removeDevice(body)
+        send(res, 200, { success: true })
+      }
       return
     }
 
@@ -463,7 +622,7 @@ export async function createServer(
     }
   }
 
-  return http.createServer((req, res) => {
+  const server = http.createServer((req, res) => {
     const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
     handle(req, res, pathname).catch((error) => {
       if (res.writableEnded) return
@@ -477,6 +636,9 @@ export async function createServer(
       } satisfies ApiError)
     })
   })
+  // 库句柄随服务关闭释放（测试每个用例一个内存库）。
+  server.on('close', () => store.close())
+  return server
 }
 
 interface StartOptions {
@@ -487,14 +649,12 @@ interface StartOptions {
 export async function start(options: StartOptions = {}): Promise<http.Server> {
   const configs = loadWorkspaceConfig(process.env)
   const stateFile = process.env.FS_WEB_STATE || defaultStateFile()
-  const sshWebApi = process.env.SSH_WEB_API
+  const devicesDb = process.env.FS_WEB_DEVICES_DB || defaultDevicesDb()
   const host = options.host ?? process.env.FS_WEB_HOST ?? '0.0.0.0'
   const port = options.port ?? Number(process.env.FS_WEB_PORT ?? 8199)
-  const server = await createServer(configs, { stateFile, sshWebApi })
+  const server = await createServer(configs, { stateFile, devicesDb })
   await new Promise<void>((resolve) => server.listen(port, host, resolve))
-  console.log(
-    `fs-web listening on http://${host}:${port}（状态文件：${stateFile}；ssh：${sshWebApi ? sshWebApi : '未配置 SSH_WEB_API，远程目录不可用'}）`,
-  )
+  console.log(`fs-web listening on http://${host}:${port}（状态文件：${stateFile}；设备库：${devicesDb}）`)
   return server
 }
 
@@ -507,22 +667,4 @@ if (isMain) {
     return index >= 0 ? args[index + 1] : undefined
   }
   void start({ host: flag('--host'), port: flag('--port') ? Number(flag('--port')) : undefined })
-}
-
-/** 占位 provider：能力未配置时每个操作都给出明确原因，而不是悄悄退化。 */
-function unavailableProvider(scheme: Scheme, reason: string): WorkspaceProvider {
-  const fail = (): never => {
-    throw new ProviderError(`${scheme}_unavailable` as ApiError['code'], 503, `${scheme} 目录不可用：${reason}`)
-  }
-  return {
-    list: fail,
-    read: fail,
-    write: fail,
-    stat: fail,
-    mkdir: fail,
-    rename: fail,
-    delete: fail,
-    realize: fail,
-    browse: fail,
-  }
 }

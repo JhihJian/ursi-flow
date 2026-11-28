@@ -7,13 +7,12 @@ import { parse } from '@ursi/location'
 /**
  * 远程 provider 的端到端验证：需要一台能免密 ssh 到达的设备，用 FS_WEB_TEST_SSH_DEVICE 指定
  * （如 `nm105`）。不设置则整组跳过，CI 与离线开发不受影响。
- * 通过 fetchArgs 直接给 ssh 参数，不依赖 ssh-web 在线；ssh-args 端点由 ssh-web 自己的测试覆盖。
+ * 通过 fetchArgs 直接给 ssh 参数，不依赖设备注册库；设备路由由 devices.test.ts 覆盖。
  */
 const device = process.env.FS_WEB_TEST_SSH_DEVICE
 const SKIP = device ? false : '未设置 FS_WEB_TEST_SSH_DEVICE'
 
 const provider = createSshProvider({
-  api: 'http://unused.invalid',
   fetchArgs: async (name) => {
     if (name !== device) throw new ProviderError('device_not_found', 404, `没有连接：${name}`)
     return [name]
