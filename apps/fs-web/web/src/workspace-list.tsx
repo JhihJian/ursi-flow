@@ -1,4 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { region } from '@demand/react'
 import { ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
 import { ContextMenu, Dialog, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
@@ -133,16 +134,19 @@ function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog open title="添加目录" onClose={onClose} width={620}>
-      <DirCompleter
-        listDir={api.listDir}
-        devices={devices}
-        deviceCommandOf={deviceCommandOf}
-        onPick={pick}
-        onCancel={onClose}
-        submitLabel="添加此目录"
-        error={error}
-        pending={pending}
-      />
+      {/* 分区标记只是属性，不加 DOM 之外的布局；Dialog 内只能有一个子元素，所以包一层。 */}
+      <div {...region('add-directory')}>
+        <DirCompleter
+          listDir={api.listDir}
+          devices={devices}
+          deviceCommandOf={deviceCommandOf}
+          onPick={pick}
+          onCancel={onClose}
+          submitLabel="添加此目录"
+          error={error}
+          pending={pending}
+        />
+      </div>
     </Dialog>
   )
 }
@@ -322,6 +326,7 @@ export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListPr
 
   return (
     <aside
+      {...region('workspace-list')}
       className="wsx-wslist"
       onContextMenu={(event) => {
         // 条目自己处理右键；空白处打开添加目录对话框。

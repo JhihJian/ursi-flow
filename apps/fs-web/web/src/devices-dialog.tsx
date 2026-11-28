@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { region } from '@demand/react'
 import { parse } from '@ursi/location'
 import { isValidDevice } from '@ursi/location/listing'
 import { ContextMenu, Dialog, type MenuItem, type MenuState } from '@ursi/sidebar'
@@ -218,6 +219,7 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
 
   return (
     <Dialog open={open} title="设备" onClose={onClose} width={560}>
+      <div {...region('devices')}>
       {/* 菜单容器：右键菜单同款的浮层要挂在一个不滚动的相对定位盒子里。 */}
       <div className="wsx-dialog-anchor" ref={setAnchor}>
         <div className="wsx-dialog-tabs" role="tablist">
@@ -258,6 +260,7 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
           <ImportPanel onChanged={(text) => afterChange({ text })} />
         ) : null}
         <ContextMenu state={menu} onClose={() => setMenu(null)} container={anchor} />
+      </div>
       </div>
     </Dialog>
   )
