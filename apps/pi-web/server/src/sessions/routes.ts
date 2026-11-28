@@ -1,21 +1,25 @@
 import { existsSync } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
+import type http from 'node:http'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { homes } from '../config/registry.ts'
 import {
   capabilitiesOf,
   collectionCursor,
+  onChange,
   originOfRoot,
   getEntity,
   heartbeatPluginFound,
   homeOrigin,
   listEntities,
   project,
+  scopeKeyOf,
   touchExternalRoot,
   transition,
   type PiSession,
+  type RegistryChange,
   type SessionOrigin,
   type SessionState,
 } from './registry.ts'
@@ -113,7 +117,134 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
   return null
 }
 
-/** 只读注册表：扫描由组合根按节拍做，读请求不再触发。 */
+// ---------------------------------------------------------------------------
+// 集合流：会话集合的进展持续推给浏览器，侧栏不再轮询
+// ---------------------------------------------------------------------------
+
+/**
+ * 帧的形状。`snapshot` 整份替换，`upserted` 与 `removed` 按 id 合并。
+ * 重连不做增量补发：注册表只存当前值，断线期间的帧补不回来，所以每次连接必推快照。
+ */
+export type CollectionFrame =
+  | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; pendingDetails: number; truncated: boolean; sessions: Array<PiSession & { capabilities: ReturnType<typeof capabilitiesOf> }> }
+  | { type: 'upserted'; revision: number; sessions: Array<PiSession & { capabilities: ReturnType<typeof capabilitiesOf> }> }
+  | { type: 'removed'; revision: number; ids: string[] }
+  | { type: 'meta'; revision: number; heartbeatDetected: boolean }
+  /** 保活：EventSource 看不到 SSE 注释，半开连接要靠它检测。 */
+  | { type: 'heartbeat'; revision: number }
+
+interface Subscriber {
+  res: http.ServerResponse
+  /** 订阅作用域：只收这个作用域里实体的 `upserted`。`null` 收全部。 */
+  scope: string | null
+}
+
+const subscribers = new Set<Subscriber>()
+
+/** 实体被摘掉前它属于哪个作用域：`removed` 帧到来时实体已经查不到了。 */
+const scopes = new Map<string, string | null>()
+
+/** 写一帧；连接已断就摘掉，不抛。 */
+function writeFrame(sub: Subscriber, frame: CollectionFrame): boolean {
+  if (sub.res.writableEnded || sub.res.destroyed) {
+    subscribers.delete(sub)
+    return false
+  }
+  try {
+    sub.res.write(`data: ${JSON.stringify(frame)}\n\n`)
+    return true
+  } catch {
+    subscribers.delete(sub)
+    return false
+  }
+}
+
+let streamBound = false
+
+/** 订阅注册表的变化并分发给所有连接；模块加载后只绑一次。 */
+function bindStream(): void {
+  if (streamBound) return
+  streamBound = true
+  onChange((change: RegistryChange) => {
+    if (subscribers.size === 0) return
+    // 同一轮既有删除又有更新：先腾位置再填。
+    // 被删的实体已经取不到归属，按连接自己看到的 id 过滤：它没收过就不会收到。
+    if (change.removed.length > 0) {
+      const removals = change.removed.map((id) => ({ id, scope: scopes.get(id) ?? null }))
+      scopes.clear()
+      for (const sub of [...subscribers]) {
+        const ids = removals.filter((item) => sub.scope === null || item.scope === null || item.scope === sub.scope).map((item) => item.id)
+        if (ids.length > 0) writeFrame(sub, { type: 'removed', revision: change.revision, ids })
+      }
+    }
+    if (change.upserted.length > 0) {
+      const entities = new Map<string, PiSession>()
+      for (const id of change.upserted) {
+        const entity = getEntity(id)
+        if (entity) entities.set(id, entity)
+      }
+      for (const id of entities.keys()) scopes.set(id, scopeKeyOf(entities.get(id)!.origin))
+      for (const sub of [...subscribers]) {
+        const inScope = change.upserted.filter((id) => {
+          const entity = entities.get(id)
+          return entity && (sub.scope === null || scopeKeyOf(entity.origin) === sub.scope)
+        })
+        if (inScope.length === 0) continue
+        writeFrame(sub, { type: 'upserted', revision: change.revision, sessions: inScope.map((id) => project(entities.get(id)!)) })
+      }
+    }
+    if (change.meta) {
+      for (const sub of [...subscribers]) {
+        writeFrame(sub, { type: 'meta', revision: change.revision, heartbeatDetected: heartbeatPluginFound() })
+      }
+    }
+  })
+}
+
+/**
+ * 集合流。顺序固定：先把连接登记进表，再取当前 revision 与实体发 `snapshot`。
+ * 监听器是同步调用的，登记到发出快照之间没有 await，所以不存在漏帧的窗口。
+ */
+route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
+  const origin = await originFromQuery(url)
+  bindStream()
+  res.writeHead(200, {
+    'Content-Type': 'text/event-stream; charset=utf-8',
+    'Cache-Control': 'no-store',
+    Connection: 'keep-alive',
+    'X-Accel-Buffering': 'no',
+  })
+  const sub: Subscriber = { res, scope: origin ? scopeKeyOf(origin) : null }
+  const cursor = collectionCursor()
+  const { pendingDetails, truncated } = requireService().scanStatus()
+  const frame: CollectionFrame = {
+    type: 'snapshot',
+    epoch: cursor.epoch,
+    revision: cursor.revision,
+    reason: 'connected',
+    heartbeatDetected: heartbeatPluginFound(),
+    pendingDetails,
+    truncated,
+    sessions: listEntities({ ...(origin ? { origin } : {}) }).map(project),
+  }
+  subscribers.add(sub)
+  writeFrame(sub, frame)
+  // 首帧要立刻上线：chunked 小帧不显式刷会被攒着，浏览器半天等不到快照。
+  res.flushHeaders()
+
+  // 用数据帧而不是 SSE 注释做心跳：EventSource 看不到注释，半开连接就检测不到。
+  const ping = setInterval(() => writeFrame(sub, { type: 'heartbeat', revision: collectionCursor().revision }), 15_000)
+  ping.unref?.()
+  const cleanup = () => {
+    clearInterval(ping)
+    subscribers.delete(sub)
+  }
+  req.on('close', cleanup)
+  res.on('close', cleanup)
+  return HANDLED
+})
+
+/** 只读注册表：扫描由组合根按节拍做，读请求不再触发。流断开时它是兜底。 */
 route('GET', '/api/sessions', 'none', async ({ url }) => {
   const origin = await originFromQuery(url)
   const { pendingDetails, truncated } = requireService().scanStatus()
