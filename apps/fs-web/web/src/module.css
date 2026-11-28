@@ -982,6 +982,45 @@ button.wsx-git-sync-status {
   font-size: 12px;
 }
 
+/* 设备条：一行平铺的小标签，当前设备的底色与候选行高亮同色。 */
+.wsx-completer-devices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.wsx-completer-chip,
+.wsx-completer-chip-more {
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  padding: 4px 7px;
+  border-radius: 9px;
+  border: 1px solid var(--wsx-dim, #bbbbbb);
+  background: transparent;
+  color: inherit;
+  white-space: nowrap;
+}
+
+.wsx-completer-chip {
+  cursor: pointer;
+}
+
+.wsx-completer-chip:hover {
+  border-color: var(--wsx-dim, var(--ws-muted, #999999));
+}
+
+.wsx-completer-chip.is-active {
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-color: var(--wsx-dim, var(--ws-muted, #999999));
+  font-weight: 500;
+}
+
+.wsx-completer-chip-more {
+  border-style: dashed;
+  opacity: 0.8;
+}
+
 .wsx-completer-input {
   width: 100%;
   min-width: 0;
