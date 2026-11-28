@@ -26,6 +26,7 @@ import type {
   ChatOptions,
   ChatModelOption,
   ChatCreateInput,
+  ChatResumeResult,
 } from './types'
 
 /**
@@ -63,10 +64,13 @@ export function apiUrlOf(path: string): string {
 export class ApiError extends Error {
   readonly code: string
   readonly status: number
-  constructor(status: number, code: string, message: string) {
+  /** 服务端随错误附带的结构化细节，比如 `cwd_missing` 的原路径。 */
+  readonly details: Record<string, unknown>
+  constructor(status: number, code: string, message: string, details: Record<string, unknown> = {}) {
     super(message)
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 
@@ -86,8 +90,8 @@ async function request<T>(base: string | (() => string), method: string, path: s
     /* 非 JSON 响应按错误处理 */
   }
   if (!res.ok) {
-    const err = (json as { error?: { code?: string; message?: string } } | null)?.error
-    throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `HTTP ${res.status}`)
+    const err = (json as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null)?.error
+    throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `HTTP ${res.status}`, err?.details ?? {})
   }
   return json as T
 }
@@ -107,8 +111,8 @@ async function requestNoHome<T >(base: string | (() => string), method: string, 
     /* 非 JSON 响应按错误处理 */
   }
   if (!res.ok) {
-    const err = (json as { error?: { code?: string; message?: string } } | null)?.error
-    throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `HTTP ${res.status}`)
+    const err = (json as { error?: { code?: string; message?: string; details?: Record<string, unknown> } } | null)?.error
+    throw new ApiError(res.status, err?.code ?? 'http_error', err?.message ?? `HTTP ${res.status}`, err?.details ?? {})
   }
   return json as T
 }
@@ -401,6 +405,20 @@ export function createApiClient(base: string | (() => string) = '') {
     if (created.chat) return created.chat
     if (!created.session) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
     return toChatInfo(created.session)
+  },
+  /**
+   * 续接：幂等，并发调用只装配一次。原 cwd 不存在时抛 409 `cwd_missing`（`details.cwd` 带原路径），
+   * 用户重选目录后带 `cwd` 重试。
+   */
+  resumeChat: async (sessionId: string, cwd?: string): Promise<ChatResumeResult> => {
+    const result = await requestNoHome<{ session: SessionEntity | null; forked: boolean }>(
+      base,
+      'POST',
+      `/api/sessions/${encodeURIComponent(sessionId)}/runtime`,
+      cwd ? { cwd } : {},
+    )
+    if (!result.session) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
+    return { chat: toChatInfo(result.session), forked: result.forked }
   },
   getChat: async (sessionId: string) => toChatInfo(await getSessionEntity(base, sessionId)),
   promptChat: async (sessionId: string, text: string, mode?: 'steer' | 'followUp') => {

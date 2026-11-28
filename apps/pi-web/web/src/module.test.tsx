@@ -110,6 +110,8 @@ let assembled: string[] = []
 let diskSessions: typeof SESSION[] = []
 
 let posts: Array<{ path: string; body: Record<string, unknown> }> = []
+/** 续接接口怎么回：默认装配成功；用例可换成 409 cwd_missing 或 forked。 */
+let runtimeReply: 'ok' | 'forked' | 'cwd_missing' = 'ok'
 
 function respond(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -126,6 +128,7 @@ beforeEach(() => {
   esOpened = []
   esFrames = []
   assembled = []
+  runtimeReply = 'ok'
   diskSessions = [SESSION]
   localStorage.clear()
   ;(globalThis as { EventSource?: unknown }).EventSource = EventSourceStub
@@ -138,12 +141,22 @@ beforeEach(() => {
     if (method === 'POST' && path === '/api/sessions') {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       posts.push({ path, body })
-      if (body.sessionId) {
-        assembled.push(String(body.sessionId))
-        return respond({ session: { ...SESSION, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] }, chat: chatOf(SESSION, 'ready') })
-      }
       const created = { ...SESSION, id: 'sess-new', filePath: null, title: null, persistence: 'memory', cwd: String(body.cwd) }
       return respond({ session: created, chat: chatOf(created, 'idle') })
+    }
+    if (method === 'POST' && /\/api\/sessions\/[^/]+\/runtime$/.test(path)) {
+      posts.push({ path, body: JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown> })
+      if (runtimeReply === 'cwd_missing') {
+        return new Response(
+          JSON.stringify({ error: { code: 'cwd_missing', message: '目录没了', details: { cwd: '/tmp/proj' } } }),
+          { status: 409, headers: { 'content-type': 'application/json' } },
+        )
+      }
+      assembled.push(SESSION.id)
+      return respond({
+        session: { ...SESSION, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] },
+        forked: runtimeReply === 'forked',
+      })
     }
     if (method === 'POST' && /\/api\/sessions\/[^/]+\/turn$/.test(path)) {
       posts.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
@@ -271,6 +284,11 @@ async function settle(ms = 0): Promise<void> {
 async function waitFor(predicate: () => boolean, tries = 40): Promise<void> {
   for (let i = 0; i < tries && !predicate(); i++) await settle(5)
   expect(predicate()).toBe(true)
+}
+
+/** 项目组的组头行：点它把它设为当前目录。 */
+function groupHead(): HTMLElement {
+  return container.querySelector('.sb-row.session-group') as HTMLElement
 }
 
 /** 项目组默认折叠：点箭头展开后取第一条会话行。 */
@@ -433,8 +451,51 @@ describe('Pi Web 模块', () => {
     })
     await settle(80)
     await settle()
-    expect(posts[0]?.body).toEqual({ sessionId: SESSION.id })
+    expect(posts[0]?.path).toBe(`/api/sessions/${SESSION.id}/runtime`)
+    expect(posts[0]?.body).toEqual({})
     expect(posts[1]?.path).toBe(`/api/sessions/${SESSION.id}/turn`)
+  })
+
+  test('续接：原目录没了报红条带原路径，重选目录再发就带上 cwd；被别的进程开着时分叉并提示', async () => {
+    runtimeReply = 'cwd_missing'
+    await act(async () => root.render(<Harness />))
+    await settle()
+    await settle()
+    const item = await expandAndPick()
+    await act(async () => item.click())
+    await settle()
+    await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    await act(async () => visible('button.pichat-button')?.click())
+    await waitFor(() => visible('.pichat-textarea') !== null)
+    posts = []
+    let again = visible('.pichat-textarea') as HTMLTextAreaElement
+    await act(async () => {
+      nativeSetValue(again, '继续')
+      again.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await settle(80)
+    await settle()
+    // 第一次不带 cwd；红条说清原目录并指路。
+    expect(posts.map((p) => p.path)).toEqual(['/api/sessions/sess-1/runtime'])
+    expect(visible('.pichat-banner.is-error')?.textContent).toContain('/tmp/proj')
+    expect(visible('.pichat-banner.is-error')?.textContent).toContain('左侧点一个目录')
+
+    // 用户在侧栏点一个目录后重发：请求带上新目录，这次服务端装配成功。
+    runtimeReply = 'forked'
+    posts = []
+    await act(async () => groupHead().click())
+    await settle()
+    again = visible('.pichat-textarea') as HTMLTextAreaElement
+    await act(async () => {
+      nativeSetValue(again, '继续')
+      again.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await settle(80)
+    await settle()
+    expect(posts[0]?.body).toEqual({ cwd: '/tmp/proj' })
+    expect(visible('.pichat-banner.is-error')).toBeNull()
+    expect(visible('.pichat-banner')?.textContent).toContain('分叉')
+    expect(posts[1]?.path).toBe('/api/sessions/sess-1/turn')
   })
 
   test('折叠态只留一条可点击窄条，带 home 名', async () => {
