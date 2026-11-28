@@ -34,3 +34,45 @@ test('还没收到过消息就不命名：空会话没有父节点可挂', () =>
   nameIfUnnamed(chat)
   assert.deepEqual(calls, [])
 })
+
+// ---------------------------------------------------------------------------
+// 进展：正在跑的工具、重试、压缩
+// ---------------------------------------------------------------------------
+
+import { activityView, applyActivity, type ChatActivity } from '../src/runtime/chat.ts'
+
+const fresh = (): ChatActivity => ({ tools: new Set(), retry: null, compacting: false })
+
+test('进展：工具可并行，开始记名、结束清名；视图只报第一个', () => {
+  const activity = fresh()
+  applyActivity(activity, { type: 'tool_execution_start', toolName: 'bash' })
+  applyActivity(activity, { type: 'tool_execution_start', toolName: 'read' })
+  assert.deepEqual([...activity.tools], ['bash', 'read'])
+  applyActivity(activity, { type: 'tool_execution_end', toolName: 'bash' })
+  assert.deepEqual([...activity.tools], ['read'])
+  assert.deepEqual(activityView(activity), { tool: 'read', compacting: false })
+  applyActivity(activity, { type: 'tool_execution_end', toolName: 'read' })
+  assert.deepEqual(activityView(activity), { compacting: false })
+})
+
+test('进展：重试与压缩各自同一时刻最多一个，结束即清', () => {
+  const activity = fresh()
+  applyActivity(activity, { type: 'auto_retry_start', attempt: 2, maxAttempts: 4 })
+  applyActivity(activity, { type: 'compaction_start' })
+  assert.deepEqual(activityView(activity), {
+    retry: { attempt: 2, maxAttempts: 4 },
+    compacting: true,
+  })
+  applyActivity(activity, { type: 'auto_retry_end', success: true, attempt: 2 })
+  applyActivity(activity, { type: 'compaction_end' })
+  assert.deepEqual(activityView(activity), { compacting: false })
+})
+
+test('进展：字段缺失或类型不对时不当成工具，不往集合里塞 undefined', () => {
+  const activity = fresh()
+  applyActivity(activity, { type: 'tool_execution_start' })
+  applyActivity(activity, { type: 'tool_execution_start', toolName: 42 })
+  assert.equal(activity.tools.size, 0)
+  applyActivity(activity, { type: 'auto_retry_start', attempt: 'x', maxAttempts: null })
+  assert.deepEqual(activity.retry, { attempt: 0, maxAttempts: 0 })
+})
