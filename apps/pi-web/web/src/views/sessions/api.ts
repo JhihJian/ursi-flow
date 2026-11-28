@@ -6,6 +6,8 @@
  * 因此这里导出工厂而不是写死路径的函数。
  */
 
+import type { CollectionFrame } from './collection'
+
 export type SessionFormat = 'pi' | 'legacy' | 'unknown'
 
 /**
@@ -18,6 +20,29 @@ export interface SessionRuntime {
   host: string
   pid: number
   updatedAt: number
+  /** 本进程运行时此刻在做什么；心跳进程没有这个字段。 */
+  activity?: { tools: string[]; retry: string | null; compacting: boolean }
+}
+
+export type SessionState = 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted'
+
+/** 能力由服务端按状态派生，前端只看不算。 */
+export interface SessionCapabilities {
+  canLoad: boolean
+  canTurn: boolean
+  canEvict: boolean
+  canDelete: boolean
+  canContinue: boolean
+  /** 同机别的 pi 进程正开着它：续接会分叉成新会话。 */
+  occupied: boolean
+  reason?: string
+}
+
+/** 本进程运行时此刻在做什么；心跳进程给不出，恒为空。 */
+export interface SessionActivity {
+  tools: string[]
+  retry: string | null
+  compacting: boolean
 }
 
 export interface SessionRow {
@@ -40,6 +65,11 @@ export interface SessionRow {
   runtimes: SessionRuntime[]
   /** 最近一次运行用的模型（会话级事实），侧栏存活会话旁显示。 */
   model: string | null
+  /** 实体状态机：续接前看它，`loading` 中不发请求。 */
+  state: SessionState
+  capabilities: SessionCapabilities
+  /** 本进程运行时的进展；没有本地运行时为 null。 */
+  activity: SessionActivity | null
 }
 
 /** 还没有清单时的空列表：稳定的引用，下游 useMemo 不会因为空数组每次新建而重算。 */
@@ -61,14 +91,17 @@ export interface SessionDetail extends SessionRow {
 }
 
 /** 服务端会话实体（与 server/src/sessions/registry.ts 的 PiSession 同构）。 */
-interface SessionEntity {
+export interface SessionEntity {
   id: string
-  state: string
+  state: SessionState
   kind: string
   filePath: string | null
   cwd: string
   title: string | null
   persistence: 'memory' | 'file'
+  /** 装配或回合阶段的失败信息；`failed` 状态时才有。 */
+  error: { message: string; phase: string } | null
+  capabilities: SessionCapabilities
   model: { provider: string; modelId: string; thinkingLevel: string } | null
   /** 实体被注册表记录的时刻；还没落盘的新会话只有这个时间。 */
   seenAt: number
@@ -89,7 +122,7 @@ interface SessionEntity {
 }
 
 /** 实体投影成侧栏要的行：界面不需要知道实体内部结构。 */
-function toRow(entity: SessionEntity): SessionRow {
+export function toRow(entity: SessionEntity): SessionRow {
   return {
     id: entity.id,
     path: entity.filePath ?? '',
@@ -109,6 +142,58 @@ function toRow(entity: SessionEntity): SessionRow {
     detailsPending: false,
     runtimes: entity.runtimes,
     model: entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null,
+    state: entity.state,
+    capabilities: entity.capabilities,
+    activity: runtimeActivity(entity),
+  }
+}
+
+/** 本进程运行时的进展：只看 `origin: 'local'` 的那条，心跳进程给不出。 */
+function runtimeActivity(entity: SessionEntity): SessionActivity | null {
+  const local = entity.runtimes.find((item) => item.origin === 'local')
+  if (!local?.activity) return null
+  return {
+    tools: [...local.activity.tools],
+    retry: local.activity.retry,
+    compacting: local.activity.compacting,
+  }
+}
+
+/**
+ * 集合流的一帧。实体在交给 `applyFrame` 之前先过 `toRow`。
+ * 解析放在这里而不是 hook 里：hook 不该知道实体的内部结构。
+ */
+export function parseCollectionFrame(raw: string): CollectionFrame | null {
+  let payload: Record<string, unknown>
+  try {
+    payload = JSON.parse(raw) as Record<string, unknown>
+  } catch {
+    return null
+  }
+  const sessions = (list: unknown) =>
+    Array.isArray(list) ? list.map((item) => toRow(item as SessionEntity)) : []
+  const revision = Number(payload.revision ?? 0)
+  switch (payload.type) {
+    case 'snapshot':
+      return {
+        type: 'snapshot',
+        epoch: String(payload.epoch ?? ''),
+        revision,
+        sessions: sessions(payload.sessions),
+        heartbeatDetected: payload.heartbeatDetected === true,
+        pendingDetails: Number(payload.pendingDetails ?? 0),
+        truncated: payload.truncated === true,
+      }
+    case 'upserted':
+      return { type: 'upserted', revision, sessions: sessions(payload.sessions) }
+    case 'removed':
+      return { type: 'removed', revision, ids: Array.isArray(payload.ids) ? payload.ids.map(String) : [] }
+    case 'meta':
+      return { type: 'meta', revision, heartbeatDetected: payload.heartbeatDetected === true }
+    case 'heartbeat':
+      return { type: 'heartbeat', revision }
+    default:
+      return null
   }
 }
 
@@ -141,6 +226,8 @@ export interface SessionsApi {
   baseUrl: string
   /** `since` 等于服务端当前版本时返回 null，表示列表没变、沿用上一份。 */
   fetchSessions: (root: string, since?: number) => Promise<Listing | null>
+  /** 集合流地址：带 `root` 只收该作用域。 */
+  collectionStreamUrl: (root: string) => string
   fetchDetail: (root: string, id: string) => Promise<SessionDetail>
   sessionTextUrl: (root: string, id: string) => string
   fetchPrefs: () => Promise<Prefs>
@@ -202,6 +289,7 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
       return { ...toRow(entity), tooLarge: (entity.disk?.size ?? 0) > 64 * 1024 * 1024 }
     },
     sessionTextUrl,
+    collectionStreamUrl: (root) => withRoot('/api/sessions/events', root),
     fetchPrefs: () => readJson<Prefs>('/api/sessions/prefs'),
     updatePrefs: (change) =>
       send<Prefs>('/api/sessions/prefs', {
