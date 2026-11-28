@@ -11,6 +11,8 @@ interface MenuActions {
   evictSession: (sessionId: string) => void
   /** 本进程装配过的会话 id：只有这些行才能释放运行时。 */
   localSessionIds: ReadonlySet<string>
+  /** 续接：打开对话页，装配运行时。只有能续的行才给这一项。 */
+  resumeSession: (row: SessionRow) => void
 }
 
 /**
@@ -23,6 +25,7 @@ export function useSidebarMenu({
   togglePin,
   evictSession,
   localSessionIds,
+  resumeSession,
   menuContainer,
 }: MenuActions & { menuContainer: HTMLElement | null }) {
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -72,13 +75,19 @@ export function useSidebarMenu({
     [deleteSession],
   )
 
-  /** 会话行右键：复制标识与路径、释放运行时（仅本进程装配过的）、删除。打开就是单击行，不重复给。 */
+  /** 会话行右键：续接、复制标识与路径、释放运行时（仅本进程装配过的）、删除。打开就是单击行，不重复给。 */
   const sessionMenu = useCallback(
     (event: ReactMouseEvent, row: SessionRow) => {
       const assembled = localSessionIds.has(row.id)
       openMenu(
         event,
         [
+          {
+            label: '续接',
+            onSelect: () => resumeSession(row),
+            disabled: !row.capabilities.canContinue,
+            reason: '这条会话没有可续的文件',
+          },
           { label: '复制会话 ID', onSelect: () => void navigator.clipboard?.writeText(row.id) },
           { label: '复制文件路径', onSelect: () => void navigator.clipboard?.writeText(row.path) },
           {
@@ -92,7 +101,7 @@ export function useSidebarMenu({
         sessionTitle(row),
       )
     },
-    [openMenu, confirmDelete, evictSession, localSessionIds],
+    [openMenu, confirmDelete, evictSession, localSessionIds, resumeSession],
   )
 
   const close = useCallback(() => setMenu(null), [])

@@ -28,6 +28,8 @@ export interface SessionsPanelProps {
   onPickDir: (cwd: string) => void
   /** 点会话行：目录成为当前目录并打开这条会话。 */
   onOpen: (row: SessionRow) => void
+  /** 右键「续接」：目录成为当前目录并打开这条会话的对话页。 */
+  onResume: (row: SessionRow) => void
   /** 右键「释放运行时」：由宿主注入，本模块不碰运行时。 */
   onEvict: (sessionId: string) => void
   /** 本进程装配过的会话 id：只有这些行才能释放运行时。 */
@@ -48,6 +50,7 @@ export function SessionsPanel({
   cwd,
   onPickDir,
   onOpen,
+  onResume,
   onEvict,
   assembledIds,
   menuContainer,
@@ -90,6 +93,7 @@ export function SessionsPanel({
     togglePin,
     evictSession: onEvict,
     localSessionIds: assembledIds,
+    resumeSession: onResume,
     menuContainer,
   })
 

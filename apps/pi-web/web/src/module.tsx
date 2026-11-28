@@ -1,8 +1,8 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { PiProvider, usePi } from './pi-context'
 import { PiNavProvider, usePiNav } from './pi-nav'
-import { configureApiBase } from './views/config/api/client'
+import { configureApiBase, createApiClient } from './views/config/api/client'
 import { PiSidebar } from './pi-sidebar'
 import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
@@ -11,7 +11,7 @@ import { SessionsProvider } from './views/sessions/sessions-context'
 import { ChatProvider } from './views/chat/chat-context'
 
 /**
- * Pi Web：一个模块、一个侧栏、两种页面（会话、配置）。
+ * Pi Web：一个模块、一个侧栏、三种页面（轨迹、对话、配置）。
  *
  * home 在 PiProvider，页面与目录在 PiNav；chat 与 sessions 的控制器读它们，不各存一份。
  * 实体、状态机与接口契约见 docs/design/pi-web/OVERVIEW.md。
@@ -45,16 +45,17 @@ function FollowHome() {
 /** ChatProvider 要读 home 与当前会话，它们在 PiProvider 与 PiNav 里。 */
 function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: string }) {
   const { homePath } = usePi()
-  const { page, cwd, toSession } = usePiNav()
+  const { page, cwd, toChat } = usePiNav()
   return (
     <ChatProvider
       options={{
         managerApiBaseUrl: apiBaseUrl,
         home: homePath,
-        sessionId: page.kind === 'session' ? page.id : null,
+        // 只有对话页才有当前会话：轨迹页只读，不装配运行时。
+        sessionId: page.kind === 'chat' ? page.id : null,
         cwd,
         // createChat 的响应就带 sessionId，页面原地填上它，不换页。
-        onChatCreated: (chat) => toSession(chat.sessionId),
+        onChatCreated: (chat) => toChat(chat.sessionId),
       }}
     >
       {children}
@@ -63,8 +64,9 @@ function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: 
 }
 
 /**
- * 会话列表的 Provider。删除会话后页面正指着它就回空会话页，
+ * 会话列表的 Provider。删除会话后页面正指着它就回空对话页，
  * 所以这层要读 PiNav 与 PiContext：放在 PiNavProvider 之内。
+ * 释放运行时是 runtime 域的动作，由这里把 chat 的接口接给 sessions 域。
  */
 function SessionsLayer({
   apiBaseUrl,
@@ -77,6 +79,7 @@ function SessionsLayer({
 }) {
   const { sessionsRoot } = usePi()
   const { page, toDraft } = usePiNav()
+  const chatApi = useMemo(() => createApiClient(apiBaseUrl), [apiBaseUrl])
   return (
     <SessionsProvider
       options={{
@@ -85,8 +88,9 @@ function SessionsLayer({
         // 根目录锁死为当前 home 的 sessions/：home 一变这里就跟着变。
         initialRoot: sessionsRoot,
         onDeleted: (sessionId) => {
-          if (page.kind === 'session' && page.id === sessionId) toDraft()
+          if (page.kind !== 'config' && page.id === sessionId) toDraft()
         },
+        onEvict: (sessionId) => chatApi.closeChat(sessionId).then(() => undefined),
       }}
     >
       {children}

@@ -21,7 +21,7 @@ export interface SessionRuntime {
   pid: number
   updatedAt: number
   /** 本进程运行时此刻在做什么；心跳进程没有这个字段。 */
-  activity?: { tools: string[]; retry: string | null; compacting: boolean }
+  activity?: { tool?: string; retry?: { attempt: number; maxAttempts: number }; compacting: boolean }
 }
 
 export type SessionState = 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted'
@@ -39,9 +39,10 @@ export interface SessionCapabilities {
 }
 
 /** 本进程运行时此刻在做什么；心跳进程给不出，恒为空。 */
+/** 本进程运行时此刻在做什么：工具、重试、压缩。字段含义见 HTTP.md 的 activity。 */
 export interface SessionActivity {
-  tools: string[]
-  retry: string | null
+  tool: string | null
+  retry: { attempt: number; maxAttempts: number } | null
   compacting: boolean
 }
 
@@ -153,8 +154,8 @@ function runtimeActivity(entity: SessionEntity): SessionActivity | null {
   const local = entity.runtimes.find((item) => item.origin === 'local')
   if (!local?.activity) return null
   return {
-    tools: [...local.activity.tools],
-    retry: local.activity.retry,
+    tool: local.activity.tool ?? null,
+    retry: local.activity.retry ?? null,
     compacting: local.activity.compacting,
   }
 }
