@@ -1,5 +1,5 @@
 /*
- * ssh-web 独立入口样式：只负责满屏挂载，其余样式与工作区嵌入共用 module.css。
+ * tmux-web 独立入口样式：只负责满屏挂载，其余样式与工作区嵌入共用 module.css。
  * 仅由独立入口的 main.tsx 引入，模块入口不加载本文件。
  */
 
@@ -12,7 +12,7 @@ body,
 body {
   margin: 0;
   height: 100dvh;
-  /* 字体由 .ssh-embed 自己声明：--ssh-font-mono 只挂在容器上，写在这里拿不到值。 */
+  /* 字体由 .tmux-embed 自己声明：--ssh-font-mono 只挂在容器上，写在这里拿不到值。 */
   font-size: 13px;
   line-height: 1.5;
   color: #1a1a1a;

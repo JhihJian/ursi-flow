@@ -1,6 +1,6 @@
 import { useEffect } from 'react'
-import { useSshStore } from '../ssh-context'
-import type { TerminalTab } from '../store/ssh-store'
+import { useTmuxStore } from '../tmux-context'
+import type { TerminalTab } from '../store/tmux-store'
 
 /** 轮询间隔：远端在终端里开/关 window 也能较快反映到条上。 */
 const WINDOWS_POLL_MS = 10_000
@@ -12,11 +12,11 @@ const WINDOWS_POLL_MS = 10_000
  * 仅远端有 tmux 的激活标签渲染；回退普通 shell 或已结束的标签不渲染。
  */
 export function WindowBar({ tab }: { tab: TerminalTab }) {
-  const windowsState = useSshStore((state) => state.windowsByTab[tab.key])
-  const refreshTmuxWindows = useSshStore((state) => state.refreshTmuxWindows)
-  const selectTmuxWindow = useSshStore((state) => state.selectTmuxWindow)
-  const createTmuxWindow = useSshStore((state) => state.createTmuxWindow)
-  const killTmuxWindow = useSshStore((state) => state.killTmuxWindow)
+  const windowsState = useTmuxStore((state) => state.windowsByTab[tab.key])
+  const refreshTmuxWindows = useTmuxStore((state) => state.refreshTmuxWindows)
+  const selectTmuxWindow = useTmuxStore((state) => state.selectTmuxWindow)
+  const createTmuxWindow = useTmuxStore((state) => state.createTmuxWindow)
+  const killTmuxWindow = useTmuxStore((state) => state.killTmuxWindow)
 
   const device = tab.device
   // 默认入口 main 对应远端会话 ssh-main；其余标签 key 即会话名。

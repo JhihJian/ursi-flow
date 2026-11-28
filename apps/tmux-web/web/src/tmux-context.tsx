@@ -1,31 +1,31 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import { useStore, type StoreApi, type UseBoundStore } from 'zustand'
-import { SshApi } from './api/client'
+import { TmuxApi } from './api/client'
 import type { TerminalEvent } from './terminal/bridge'
-import { createSshStore, type SshStoreState, type TerminalState } from './store/ssh-store'
+import { createTmuxStore, type TmuxStoreState, type TerminalState } from './store/tmux-store'
 
-/** ssh-web 的一条运行实例：API 通道 + store。工厂创建，一页一个实例。 */
+/** tmux-web 的一条运行实例：API 通道 + store。工厂创建，一页一个实例。 */
 export interface SshController {
-  api: SshApi
-  store: UseBoundStore<StoreApi<SshStoreState>>
+  api: TmuxApi
+  store: UseBoundStore<StoreApi<TmuxStoreState>>
 }
 
-export interface SshControllerOptions {
-  /** API 前缀。缺省 `/api`（独立入口）；嵌入工作区由宿主注入 `/api/ssh-web`。与 todo/fs 模块的字段名一致。 */
+export interface TmuxControllerOptions {
+  /** API 前缀。缺省 `/api`（独立入口）；嵌入工作区由宿主注入 `/api/tmux-web`。与 todo/fs 模块的字段名一致。 */
   apiBaseUrl?: string
-  /** 亮暗主题 localStorage 键。缺省 `ssh.terminal-light`。 */
+  /** 亮暗主题 localStorage 键。缺省 `tmux.terminal-light`。 */
   storageKey?: string
 }
 
-export function createSshController(options: SshControllerOptions = {}): SshController {
-  const api = new SshApi({ baseUrl: options.apiBaseUrl })
-  const store = createSshStore({ api, storageKey: options.storageKey })
+export function createTmuxController(options: TmuxControllerOptions = {}): SshController {
+  const api = new TmuxApi({ baseUrl: options.apiBaseUrl })
+  const store = createTmuxStore({ api, storageKey: options.storageKey })
   return { api, store }
 }
 
 const ControllerContext = createContext<SshController | null>(null)
 
-export function SshControllerProvider({
+export function TmuxControllerProvider({
   controller,
   children,
 }: {
@@ -35,15 +35,15 @@ export function SshControllerProvider({
   return <ControllerContext.Provider value={controller}>{children}</ControllerContext.Provider>
 }
 
-export function useSshController(): SshController {
+export function useTmuxController(): SshController {
   const controller = useContext(ControllerContext)
-  if (!controller) throw new Error('ssh-web: 缺少 SshControllerProvider')
+  if (!controller) throw new Error('tmux-web: 缺少 TmuxControllerProvider')
   return controller
 }
 
-/** 组件侧的 store 钩子：与模块级单例时代的 `useSshStore(selector)` 用法一致。 */
-export function useSshStore<T>(selector: (state: SshStoreState) => T): T {
-  const { store } = useSshController()
+/** 组件侧的 store 钩子：与模块级单例时代的 `useTmuxStore(selector)` 用法一致。 */
+export function useTmuxStore<T>(selector: (state: TmuxStoreState) => T): T {
+  const { store } = useTmuxController()
   return useStore(store, selector)
 }
 
@@ -51,7 +51,7 @@ export function useSshStore<T>(selector: (state: SshStoreState) => T): T {
  * 模块 Provider：一个 controller + 一次设备清单加载，侧边栏与工作区共用。
  * 必须是纯上下文组件，不能渲染布局 DOM。
  */
-export function SshModuleProvider({
+export function TmuxModuleProvider({
   controller,
   children,
 }: {
@@ -59,14 +59,14 @@ export function SshModuleProvider({
   children?: ReactNode
 }) {
   return (
-    <SshControllerProvider controller={controller}>
-      <SshBootstrap>{children}</SshBootstrap>
-    </SshControllerProvider>
+    <TmuxControllerProvider controller={controller}>
+      <TmuxBootstrap>{children}</TmuxBootstrap>
+    </TmuxControllerProvider>
   )
 }
 
-function SshBootstrap({ children }: { children?: ReactNode }) {
-  const { store } = useSshController()
+function TmuxBootstrap({ children }: { children?: ReactNode }) {
+  const { store } = useTmuxController()
   const loadDevices = store((state) => state.loadDevices)
   // loadDevices 自己把失败写成 notice：清单拉不到时树留空，页面照常可用。
   useEffect(() => {
@@ -88,9 +88,9 @@ const METRICS_POLL_MS = 15_000
  * 没有连接中设备时一次请求都不发（折叠模块后终端卸载，集合自然清空）。
  */
 function SshMetricsPolling() {
-  const { store } = useSshController()
+  const { store } = useTmuxController()
   // 设备名是大小写敏感的标识，按码位序排，不折叠大小写；用换行拼键（设备名不含换行）。
-  const liveKey = useSshStore((state) =>
+  const liveKey = useTmuxStore((state) =>
     Array.from(
       new Set(state.terminals.filter((tab) => tab.state === 'live').map((tab) => tab.device)),
     )
@@ -98,7 +98,7 @@ function SshMetricsPolling() {
       .join('\n'),
   )
   // 打开面板时立即补一轮，不用等下一个周期。
-  const resourcesOpen = useSshStore((state) => state.resourcesOpen)
+  const resourcesOpen = useTmuxStore((state) => state.resourcesOpen)
 
   useEffect(() => {
     const devices = liveKey ? liveKey.split('\n') : []
@@ -120,12 +120,12 @@ function SshMetricsPolling() {
   return null
 }
 
-/** 模块根容器（.ssh-embed）：右键菜单的 portal 目标与绝对定位坐标系。 */
+/** 模块根容器（.tmux-embed）：右键菜单的 portal 目标与绝对定位坐标系。 */
 const ContainerContext = createContext<HTMLElement | null>(null)
 
 export const SshContainerProvider = ContainerContext.Provider
 
-export function useSshContainer(): HTMLElement | null {
+export function useTmuxContainer(): HTMLElement | null {
   return useContext(ContainerContext)
 }
 

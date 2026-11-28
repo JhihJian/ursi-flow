@@ -1,7 +1,7 @@
 import type { Device, HostMetrics, TmuxSessionsResponse, TmuxWindowsResponse } from './types'
 
-export interface SshApiOptions {
-  /** API 前缀。缺省 `/api`（独立入口的同源代理）；嵌入工作区时由宿主注入 `/api/ssh-web`。 */
+export interface TmuxApiOptions {
+  /** API 前缀。缺省 `/api`（独立入口的同源代理）；嵌入工作区时由宿主注入 `/api/tmux-web`。 */
   baseUrl?: string
 }
 
@@ -22,10 +22,10 @@ export class ApiError extends Error {
  * 一条 API/WS 通道：HTTP 走 baseUrl 前缀，终端 WS 地址由同一前缀推导。
  * 所有按设备寻址的路径都把设备名做 percent-encoding：设备名是路径参数，不是裸文本。
  */
-export class SshApi {
+export class TmuxApi {
   readonly baseUrl: string
 
-  constructor(options: SshApiOptions = {}) {
+  constructor(options: TmuxApiOptions = {}) {
     this.baseUrl = options.baseUrl ?? '/api'
   }
 

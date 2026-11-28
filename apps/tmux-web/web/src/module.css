@@ -1,9 +1,9 @@
 /*
- * ssh-web 模块样式：全部作用域在 .ssh-embed 容器内（工作区嵌入与独立入口共用）。
+ * tmux-web 模块样式：全部作用域在 .tmux-embed 容器内（工作区嵌入与独立入口共用）。
  * 不写全局选择器，不碰宿主样式；变量只挂在容器上，不污染宿主。
  */
 
-.ssh-embed {
+.tmux-embed {
   --ssh-black: #000000;
   --ssh-gray-900: #1a1a1a;
   --ssh-gray-600: #666666;
@@ -46,18 +46,18 @@
 }
 
 /* :where() 保持零特异性：按钮类自己的颜色（主操作白字、危险砖红）不被这条继承规则盖掉。 */
-.ssh-embed :where(button) {
+.tmux-embed :where(button) {
   font-family: inherit;
   font-size: inherit;
   color: inherit;
 }
 
-.ssh-embed * {
+.tmux-embed * {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
 
-.ssh-embed *::-webkit-scrollbar {
+.tmux-embed *::-webkit-scrollbar {
   display: none;
 }
 
@@ -545,27 +545,27 @@
 }
 
 /* 覆盖 xterm.css 的黑色视口底色：亮色主题下会漏出 1px 黑边。 */
-.ssh-embed .xterm .xterm-viewport {
+.tmux-embed .xterm .xterm-viewport {
   background-color: transparent;
 }
 
 /* 始终保留滚动条槽位，避免 Linux 上滑条忽隐忽现引起列宽抖动。 */
-.ssh-embed .xterm .xterm-viewport {
+.tmux-embed .xterm .xterm-viewport {
   overflow-y: scroll;
 }
 
 /* xterm 默认的方形滑块没有配置项，只能从 CSS 收圆角。 */
-.ssh-embed .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
+.tmux-embed .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
   border-radius: 4px;
 }
 
 /* 显式 left:0：xterm 的 left:auto 会让浏览器把输入法候选框错位到光标之外。 */
-.ssh-embed .xterm .xterm-helpers {
+.tmux-embed .xterm .xterm-helpers {
   left: 0;
 }
 
 /* Chromium 会在 xterm 隐藏的输入框上画出原生光标，重绘时看起来像旧光标残留。 */
-.ssh-embed .xterm .xterm-helper-textarea {
+.tmux-embed .xterm .xterm-helper-textarea {
   caret-color: transparent;
 }
 
@@ -754,7 +754,7 @@
 
 /* ── 模块外框：侧边栏与工作区各一份根容器 ─────────────── */
 
-.ssh-embed-col {
+.tmux-embed-col {
   flex-direction: column;
 }
 
@@ -1045,7 +1045,7 @@
 }
 
 /* ── 状态栏缩略指标：外壳状态栏与独立入口底部栏共用 ─────────
-   外壳状态栏在 .ssh-embed 之外，这里不能引用容器上的 --ssh-* 变量，
+   外壳状态栏在 .tmux-embed 之外，这里不能引用容器上的 --ssh-* 变量，
    配色一律继承宿主/页面的 currentColor。 */
 
 .ssh-status {

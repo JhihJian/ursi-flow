@@ -1,5 +1,5 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
-import { ApiError, SshApi } from '../api/client'
+import { ApiError, TmuxApi } from '../api/client'
 import { memoryPercent } from '../resource-metrics'
 import type { Device, HostMetrics, TmuxSession, TmuxWindow } from '../api/types'
 
@@ -69,13 +69,13 @@ export interface DeviceMetrics {
 /** 走势线保留的采样点数（15s 一轮，约 7.5 分钟）。 */
 export const METRICS_HISTORY_LIMIT = 30
 
-export interface SshStoreDeps {
-  api: SshApi
+export interface TmuxStoreDeps {
+  api: TmuxApi
   /** 亮暗主题的 localStorage 键；嵌入工作区时带模块前缀注入。 */
   storageKey?: string
 }
 
-export interface SshStoreState {
+export interface TmuxStoreState {
   /** 设备清单，来自 fs-web（本模块不持有连接数据）。按名称码位序排。 */
   devices: Device[]
   /** 树中选中的设备名；决定侧栏展开哪台设备的 tmux 会话子级。 */
@@ -188,14 +188,14 @@ function nextActiveKey(terminals: TerminalTab[], closedKeys: Set<string>, active
 }
 
 /**
- * 创建一条 ssh-web store。store 不是模块级单例：api 前缀与 storage 键都由工厂注入，
+ * 创建一条 tmux-web store。store 不是模块级单例：api 前缀与 storage 键都由工厂注入，
  * 一页一个实例（工作区 registry 单实例成立），第二个实例会共享 localStorage 但各自持内存状态。
  */
-export function createSshStore(
-  deps: SshStoreDeps,
-): UseBoundStore<StoreApi<SshStoreState>> {
+export function createTmuxStore(
+  deps: TmuxStoreDeps,
+): UseBoundStore<StoreApi<TmuxStoreState>> {
   const { api } = deps
-  const storageKey = deps.storageKey ?? 'ssh.terminal-light'
+  const storageKey = deps.storageKey ?? 'tmux.terminal-light'
   /** 在途采样：上一轮没回来时不叠加新请求（ssh 最慢可能到 15s 超时）。 */
   const metricsInFlight = new Set<string>()
 
@@ -208,7 +208,7 @@ export function createSshStore(
     }
   }
 
-  return create<SshStoreState>((set, get) => ({
+  return create<TmuxStoreState>((set, get) => ({
     devices: [],
     activeDevice: null,
     terminals: [],
