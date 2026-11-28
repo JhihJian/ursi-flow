@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { region } from '@demand/react'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { DeviceTree } from './components/DeviceTree'
 import { TmuxContainerProvider, useTmuxStore } from './tmux-context'
@@ -27,7 +28,9 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
           expand={expand}
           items={items}
         >
-          <DeviceTree />
+          <div {...region('device-tree')}>
+            <DeviceTree />
+          </div>
         </SidebarFrame>
       </TmuxContainerProvider>
     </div>

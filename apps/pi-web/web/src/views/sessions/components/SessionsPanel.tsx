@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { region } from '@demand/react'
 import { NO_ROWS, type Listing, type SessionRow } from '../api'
 import { primaryRuntime } from '../live'
 import {
@@ -136,7 +137,7 @@ export function SessionsPanel({
   }
 
   return (
-    <div className="pisess pisess-sidebar-host">
+    <div className="pisess pisess-sidebar-host" {...region('session-list')}>
         <div className="pisess-body">
           {notice ? (
             <button type="button" className="sidebar-notice" onClick={clearNotice} title="点击关闭">
