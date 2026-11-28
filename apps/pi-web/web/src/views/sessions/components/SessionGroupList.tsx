@@ -111,7 +111,6 @@ function SessionForest({ rows, activeId, liveForRow, fold, onSelect, onSessionMe
       <Fragment key={node.row.id}>
         <SessionRowItem
           row={node.row}
-          depth={node.depth}
           active={node.row.id === activeId}
           live={liveForRow(node.row)}
           childCount={node.children.length}
@@ -144,8 +143,6 @@ function subtreeHasLive(node: SessionForestNode): boolean {
 
 interface SessionRowItemProps {
   row: SessionRow
-  /** 链上的层级：根为 0，缩进由链容器管，这里只给首行补 padding。 */
-  depth: number
   active: boolean
   live: SessionRuntime | null
   /** 可见子会话数；大于 0 时行首出折叠 chevron。 */
@@ -161,8 +158,11 @@ interface SessionRowItemProps {
  * 存活状态只在心跳插件开启时才会传进来，未开启时不渲染状态点。
  * 行是 button，chevron 在 leading 里用 span（HTML 不允许 button 嵌套），
  * 点 chevron 翻转链折叠，点行仍是打开轨迹页。
+ *
+ * leading 一律给链列（14px）：有子行放折叠按钮，其余行放等宽占位。
+ * 不留列的话父行文字会被箭头顶右一步，与普通会话错位，看起来像首行缩进。
  */
-function SessionRowItem({ row, depth, active, live, childCount, chainOpen, onToggleChain, onSelect, onMenu }: SessionRowItemProps) {
+function SessionRowItem({ row, active, live, childCount, chainOpen, onToggleChain, onSelect, onMenu }: SessionRowItemProps) {
   const running = live?.status === 'running'
   return (
     <SidebarRow
@@ -185,9 +185,9 @@ function SessionRowItem({ row, depth, active, live, childCount, chainOpen, onTog
           >
             ▸
           </button>
-        ) : depth > 0 ? (
+        ) : (
           <span className="session-chain-spacer" />
-        ) : null
+        )
       }
       label={
         <>
