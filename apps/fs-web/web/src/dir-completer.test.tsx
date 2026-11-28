@@ -50,7 +50,7 @@ const TREE: Record<string, string[]> = {
 const DEVICES = [{ device: 'nm105' }, { device: 'nuc' }]
 
 function inputOf(container: HTMLElement): HTMLInputElement {
-  const input = container.querySelector('input')
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="目录路径"]')
   if (!(input instanceof HTMLInputElement)) throw new Error('没有输入框')
   return input
 }
@@ -231,6 +231,64 @@ test('ssh:// 阶段按前缀联想设备，选中补成 ssh://设备/', async ()
   expect(input.value).toBe('ssh://nm105/')
   await waitFor(() => expect(rowNames(container)).toEqual(['srv']))
 })
+
+/** 左栏设备名（按显示顺序）。 */
+function deviceNames(container: HTMLElement): Array<string | undefined> {
+  return Array.from(container.querySelectorAll('.wsx-completer-device .wsx-completer-name')).map(
+    (node) => node.textContent ?? undefined,
+  )
+}
+
+function searchOf(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="检索设备"]')
+  if (!(input instanceof HTMLInputElement)) throw new Error('没有检索框')
+  return input
+}
+
+test('左栏列出本机与全部设备，点一下切到那台设备的根', async () => {
+  const { listDir, calls } = fakeListDir(TREE)
+  const { container } = render(<DirCompleter listDir={listDir} devices={DEVICES} onPick={() => {}} />)
+
+  // 本机固定第一项，之后是全部设备；不截断，不靠输入框过滤。
+  expect(deviceNames(container)).toEqual(['本机', 'nm105', 'nuc'])
+  await waitFor(() => expect(calls).toEqual(['~']))
+
+  fireEvent.click(rowOfDevice(container, 'nm105'))
+  expect(inputOf(container).value).toBe('ssh://nm105/')
+  await waitFor(() => expect(calls).toEqual(['~', 'ssh://nm105/']))
+  expect(container.querySelector('.wsx-completer-device.is-active .wsx-completer-name')?.textContent).toBe('nm105')
+
+  fireEvent.click(rowOfDevice(container, '本机'))
+  expect(inputOf(container).value).toBe('~/')
+})
+
+test('左栏检索按名称或命令过滤，Enter 选中高亮项，Esc 清空检索', async () => {
+  const { listDir } = fakeListDir(TREE)
+  const commands: Record<string, string> = { nm105: 'ssh -p 10000 nm105', nuc: 'ssh nuc' }
+  const { container } = render(
+    <DirCompleter listDir={listDir} devices={DEVICES} deviceCommandOf={(device) => commands[device]} onPick={() => {}} />,
+  )
+
+  // 按命令里的片段也能搜到：端口 10000 只在 nm105 上。
+  fireEvent.change(searchOf(container), { target: { value: '10000' } })
+  expect(deviceNames(container)).toEqual(['nm105'])
+
+  fireEvent.change(searchOf(container), { target: { value: 'nu' } })
+  expect(deviceNames(container)).toEqual(['nuc'])
+  fireEvent.keyDown(searchOf(container), { key: 'Enter' })
+  expect(inputOf(container).value).toBe('ssh://nuc/')
+  // 选中后检索框清空，列表恢复完整。
+  expect(searchOf(container).value).toBe('')
+  expect(deviceNames(container)).toEqual(['本机', 'nm105', 'nuc'])
+})
+
+function rowOfDevice(container: HTMLElement, name: string): HTMLElement {
+  const row = Array.from(container.querySelectorAll<HTMLElement>('.wsx-completer-device')).find(
+    (candidate) => candidate.querySelector('.wsx-completer-name')?.textContent === name,
+  )
+  if (!row) throw new Error(`左栏没有名为 ${name} 的设备`)
+  return row
+}
 
 test('底部按钮对当前输入提交，空输入与提交中禁用，error 就地显示', async () => {
   const { listDir } = fakeListDir(TREE)

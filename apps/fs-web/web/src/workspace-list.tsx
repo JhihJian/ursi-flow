@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
 import { ContextMenu, Dialog, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
@@ -82,15 +82,18 @@ function useFlash(): [string, (message: string) => void] {
  * 设备清单：fs-web 自己的事实，对话框打开时读一次。
  * 选目录器的设备联想只需要名字，命令细节归设备对话框。
  */
-function useDevices(): CompletionDevice[] {
+/** 设备清单与其 ssh 命令：命令给添加目录的检索框一并匹配。 */
+function useDevices(): { devices: CompletionDevice[]; deviceCommandOf: (device: string) => string | undefined } {
   const api = useTreeStore((state) => state.api)
   const [devices, setDevices] = useState<CompletionDevice[]>([])
+  const [commands, setCommands] = useState<Record<string, string>>({})
   useEffect(() => {
     let cancelled = false
     api
       .devices()
       .then((list) => {
         if (cancelled) return
+        setCommands(Object.fromEntries(list.map((item) => [item.name, item.command])))
         setDevices(list.map((item) => ({ device: item.name, label: item.name })))
       })
       .catch(() => {
@@ -101,14 +104,15 @@ function useDevices(): CompletionDevice[] {
       cancelled = true
     }
   }, [api])
-  return devices
+  const deviceCommandOf = useCallback((device: string) => commands[device], [commands])
+  return useMemo(() => ({ devices, deviceCommandOf }), [devices, deviceCommandOf])
 }
 
 /** 添加目录对话框：一个路径输入 + 子目录候选，提交成功即关闭，失败就地显示。 */
 function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
   const api = useTreeStore((state) => state.api)
   const addWorkspace = useTreeStore((state) => state.addWorkspace)
-  const devices = useDevices()
+  const { devices, deviceCommandOf } = useDevices()
   const [error, setError] = useState<string | null>(null)
   const [pending, setPending] = useState(false)
 
@@ -128,10 +132,11 @@ function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Dialog open title="添加目录" onClose={onClose} width={420}>
+    <Dialog open title="添加目录" onClose={onClose} width={620}>
       <DirCompleter
         listDir={api.listDir}
         devices={devices}
+        deviceCommandOf={deviceCommandOf}
         onPick={pick}
         onCancel={onClose}
         submitLabel="添加此目录"
