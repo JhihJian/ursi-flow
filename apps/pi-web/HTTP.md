@@ -35,7 +35,7 @@
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions` | none | 会话集合（瘦投影，只带侧栏读的字段，见下），只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
+| `GET /api/sessions` | none | 会话集合（瘦投影，只带侧栏读的字段，见下），只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动；本进程条目的 `activity` 带正在跑的工具名、参数摘要与开始时刻，供侧栏显示「正在执行 X」与计时）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
 | `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（瘦投影）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。重连不做增量补发：每次连接必推快照，客户端整份替换。同 tick 既有删除又有更新时先推 `removed` 再推 `upserted` |
 | `GET/PUT /api/sessions/prefs` | none | 项目特别关注 |
 | `GET /api/sessions/roots?home=` | none | 该 home 的会话根 |
@@ -52,7 +52,7 @@
 | `POST /api/sessions` | none | 只新建对话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。带 `sessionId` 或 `kind: 'task'` 返回 400，续接与任务各有地址 |
 | `POST /api/sessions/:id/runtime` | none | 续接：给已有会话装配本地运行时，返回 `{ session, forked }`。可带 `model`、`thinkingLevel`、`subagent`、`cwd`（原目录没了时重选）、`home`（外部根的会话用哪个 home 的 profile）。幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不是 409。别的进程正开着它（`capabilities.occupied`）就不续写同一个文件，`forkFrom` 成新会话再装配，`forked: true`，新会话落在源文件所在目录、cwd 同原会话。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`；派生实体 409 `session_not_continuable`；未落盘 409 `session_not_persisted`；文件已删 404 `session_not_found` |
 | `POST /api/session-tasks` | none | 一次性任务：`home`、`instruct` 必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。返回 `{ session, task }` |
-| `GET /api/sessions/:id/events` | none | SSE：`transcript`、`transcript_append`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放。连接首帧是全量 `transcript`（客户端无条件重置本地文本，重连不翻倍）；之后追加型变化只发 `transcript_append`（`jsonl` 是新增的行），压缩等非追加变化回全量 `transcript` |
+| `GET /api/sessions/:id/events` | none | SSE：`transcript`、`transcript_append`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放。连接首帧是全量 `transcript`（客户端无条件重置本地文本，重连不翻倍）；之后追加型变化只发 `transcript_append`（`jsonl` 是新增的行），压缩等非追加变化回全量 `transcript`。`tool_execution_*` 与平铺 SDK 事件原样转发；`state` 帧额外带 `tools`（服务端快照：`[{ id, name, detail, startedAt }]`，`startedAt` 是服务端收到开始事件的 epoch 毫秒，客户端计时以此为准） |
 | `POST /api/sessions/:id/turn` | none | 发一条消息，202 返回 `disposition`；`loading` 中 409 `session_loading` |
 | `POST /api/sessions/:id/abort` | none | 先取消运行中的一次性任务，再中止对话并回传排队输入；两者都没有 409 `session_not_local` |
 | `POST /api/sessions/:id/interaction` | none | 扩展 UI 回执（`interactionId` 必填） |
@@ -113,7 +113,7 @@
   disk: { size, mtime, format: 'pi', firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,
   state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted',
   stateSince, error: { message, phase } | null,
-  runtimes: [{ instanceId, origin: 'local' | 'process', host, pid, status, updatedAt }],
+  runtimes: [{ instanceId, origin: 'local' | 'process', host, pid, status, updatedAt, activity?: { tool?, toolDetail?, toolStartedAt?, retry?, compacting } }],
   model, queue, interactions, profileRevision,
   execution: { timeoutMs, outcome, outputLength, lastText } | null,
   capabilities: { canLoad, canTurn, canEvict, canDelete, canContinue, reason? },

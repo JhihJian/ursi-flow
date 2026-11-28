@@ -41,6 +41,8 @@ import {
 export type ChatState = 'idle' | 'running' | 'error'
 
 export interface ChatInfo {
+  /** 正在执行的工具调用（服务端快照）：前端计时与渲染的权威，多工具并行时按开始时刻排。 */
+  tools: Array<ToolRun & { id: string }>
   sessionId: string
   home: string
   cwd: string
@@ -90,7 +92,22 @@ export interface ChatRecord extends ChatInfo {
   stopController: AbortController
   lastActivity: number
   /** 此刻在做什么：正在跑的工具、重试、压缩。工具可以并行，所以是一组。 */
-  activity: { tools: Set<string>; retry: { attempt: number; maxAttempts: number } | null; compacting: boolean }
+  activity: ChatActivity
+}
+
+/** 一次正在执行的工具调用：参数摘要与开始时刻随事件走，前端计时以它为准。 */
+export interface ToolRun {
+  name: string
+  /** 参数摘要（首个类路径/命令参数，折叠空白截 120 字）；提不出来为 null。 */
+  detail: string | null
+  /** 服务端收到 tool_execution_start 的时刻（epoch 毫秒）。 */
+  startedAt: number
+}
+
+export interface ChatActivity {
+  tools: Map<string, ToolRun>
+  retry: { attempt: number; maxAttempts: number } | null
+  compacting: boolean
 }
 
 const MAX_CHATS = MAX_CHATS_VALUE
@@ -203,6 +220,7 @@ export function runtimeFor(sessionId: string): ChatInfo | null {
 
 function publicInfo(chat: ChatRecord): ChatInfo {
   return {
+    tools: toolsView(chat.activity),
     sessionId: chat.sessionId,
     home: chat.home,
     cwd: chat.cwd,
@@ -582,6 +600,8 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     error: null,
     startedAt: Date.now(),
     updatedAt: Date.now(),
+    /** 占位：ChatInfo 契约要求此字段；真源是 activity，publicInfo 每次重新投影。 */
+    tools: [],
     session: assembled.session,
     unsubscribe: () => undefined,
     transcript: transcriptOf(assembled.session),
@@ -592,7 +612,7 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     flushTimer: null,
     stopController: new AbortController(),
     lastActivity: Date.now(),
-    activity: { tools: new Set(), retry: null, compacting: false },
+    activity: { tools: new Map(), retry: null, compacting: false },
   }
   chat.unsubscribe = assembled.session.subscribe((event) => handleEvent(chat, event))
   chats.set(chat.sessionId, chat)
@@ -739,10 +759,28 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
   }
 }
 
-export type ChatActivity = ChatRecord['activity']
+/**
+ * 参数摘要：取第一个类路径或命令样子的字符串参数（path/file_path/command/pattern/…），
+ * 折叠空白后截到 120 字。只是给用户指个方向，不追求完整还原参数。
+ * 与 web/src/views/chat/tool-summary.ts 同构镜像：server 与 web 不互相 import，两份同步改。
+ */
+const TOOL_DETAIL_MAX = 120
+const PATH_LIKE_KEY = /^(path|file_?path|dir_?path|command|cmd|pattern|query|url|skill|prompt)$/i
+export function summarizeToolArgs(args: unknown): string | null {
+  if (typeof args !== 'object' || args === null) return null
+  let fallback: string | null = null
+  for (const [key, value] of Object.entries(args)) {
+    if (typeof value !== 'string' || !value.trim()) continue
+    const text = value.replace(/\s+/g, ' ').trim()
+    const clamped = text.length > TOOL_DETAIL_MAX ? `${text.slice(0, TOOL_DETAIL_MAX)}…` : text
+    if (PATH_LIKE_KEY.test(key)) return clamped
+    fallback ??= clamped
+  }
+  return fallback
+}
 
 /**
- * 进展只在这一个函数里改：工具可以并行，所以用一组名字；重试与压缩同一时刻最多一个。
+ * 进展只在这一个函数里改：工具可以并行，所以是一组；重试与压缩同一时刻最多一个。
  * 被中止的工具不会再发 `tool_execution_end`，回合结束（`agent_settled`）时统一清零。
  */
 export function applyActivity(
@@ -750,12 +788,33 @@ export function applyActivity(
   event: { type: string } & Record<string, unknown>,
 ): void {
   switch (event.type) {
-    case 'tool_execution_start':
-      if (typeof event.toolName === 'string') activity.tools.add(event.toolName)
+    case 'tool_execution_start': {
+      if (typeof event.toolName !== 'string') break
+      const id = typeof event.toolCallId === 'string' && event.toolCallId ? event.toolCallId : event.toolName
+      activity.tools.set(id, {
+        name: event.toolName,
+        detail: summarizeToolArgs(event.args),
+        startedAt: Date.now(),
+      })
       break
-    case 'tool_execution_end':
-      activity.tools.delete(event.toolName as string)
+    }
+    case 'tool_execution_end': {
+      const id = typeof event.toolCallId === 'string' && event.toolCallId ? event.toolCallId : null
+      if (id && activity.tools.has(id)) {
+        activity.tools.delete(id)
+        break
+      }
+      // 没有 id 兜底按名字删（事件缺 id 或老形状）；同名并行时删最早开始的那个。
+      if (typeof event.toolName === 'string') {
+        for (const [key, run] of activity.tools) {
+          if (run.name === event.toolName) {
+            activity.tools.delete(key)
+            break
+          }
+        }
+      }
       break
+    }
     case 'compaction_start':
       activity.compacting = true
       break
@@ -776,12 +835,17 @@ export function applyActivity(
 
 /** 进展投影到实体上的形状；没有进展时只剩 `compacting: false`。 */
 export function activityView(activity: ChatActivity): RuntimeActivity {
-  const [tool] = activity.tools
+  const [tool] = activity.tools.values()
   return {
-    ...(tool ? { tool } : {}),
+    ...(tool ? { tool: tool.name, toolDetail: tool.detail, toolStartedAt: tool.startedAt } : {}),
     ...(activity.retry ? { retry: activity.retry } : {}),
     compacting: activity.compacting,
   }
+}
+
+/** 全部在跑的工具：state 帧与对话信息接口用它，前端据此渲染与计时。 */
+export function toolsView(activity: ChatActivity): Array<ToolRun & { id: string }> {
+  return [...activity.tools].map(([id, run]) => ({ id, ...run }))
 }
 
 /**

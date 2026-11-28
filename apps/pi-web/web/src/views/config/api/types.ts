@@ -382,7 +382,19 @@ export interface SessionDisk {
 }
 
 /** 运行中的对话（服务端进程内状态）。 */
+/** 一次正在执行的工具调用：详情与开始时刻由服务端给出，前端只渲染与计秒。 */
+export interface RunningToolInfo {
+  id: string
+  name: string
+  /** 参数摘要（首个类路径/命令参数）；提不出来为 null。 */
+  detail: string | null
+  /** 服务端收到工具开始事件的时刻（epoch 毫秒）。 */
+  startedAt: number
+}
+
 export interface ChatInfo {
+  /** 正在执行的工具调用；state 帧带给当前流，实体回退带零或一个。 */
+  tools: RunningToolInfo[]
   sessionId: string
   home: string
   cwd: string

@@ -676,6 +676,28 @@ button.pichat-facts-head:hover {
   font-weight: 500;
 }
 
+/* 参数摘要：路径或命令的样子，等宽字体，过长省略，悬浮看全文。 */
+.pichat-tool-detail {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gray-600);
+}
+
+/* 已运行时长：等宽跳动，最后一个元素顶到行尾。 */
+.pichat-tool-time {
+  flex: none;
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gray-600);
+  font-variant-numeric: tabular-nums;
+}
+
 .pichat-pending {
   flex: none;
   margin-top: var(--space-xs);

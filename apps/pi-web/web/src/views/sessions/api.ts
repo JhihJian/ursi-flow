@@ -22,7 +22,7 @@ export interface SessionRuntime {
   pid: number
   updatedAt: number
   /** 本进程运行时此刻在做什么；心跳进程没有这个字段。 */
-  activity?: { tool?: string; retry?: { attempt: number; maxAttempts: number }; compacting: boolean }
+  activity?: { tool?: string; toolDetail?: string | null; toolStartedAt?: number; retry?: { attempt: number; maxAttempts: number }; compacting: boolean }
 }
 
 export type SessionState = 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted'

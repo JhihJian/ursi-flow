@@ -15,6 +15,7 @@ import {
   type ChatModelOption,
   type ChatOptions,
 } from '../config/api/client'
+import { summarizeToolArgs } from './tool-summary'
 
 /**
  * 对话运行时的共享状态：哪条会话正在被装配、它的流式片段、模型与草稿。
@@ -51,6 +52,9 @@ export interface ChatDraft {
 export interface RunningTool {
   id: string
   name: string
+  /** 参数摘要（首个类路径/命令参数），来自服务端事件。 */
+  detail: string | null
+  /** 服务端收到工具开始事件的时刻（epoch 毫秒）：计时、重连、排序都以它为准。 */
   startedAt: number
 }
 
@@ -155,6 +159,20 @@ const NO_THINKING = 'off'
 
 /** 运行事实的重取窗口：流式期间帧很密，事实不需要跟着每一帧刷新。 */
 const FACTS_THROTTLE_MS = 300
+/** state 帧的工具清单并入本地 runningTools 的窗口：比它新的本地开始时刻不覆盖。 */
+const TOOL_MERGE_CLOCK_SKEW_MS = 3_000
+
+/** 服务端工具快照帧转本地形状；字段缺失按缺省处理，不让脏帧把页面顶崩。 */
+function toRunningTool(raw: unknown): RunningTool {
+  const frame = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
+  return {
+    id: String(frame.id ?? frame.name ?? 'tool'),
+    name: String(frame.name ?? 'tool'),
+    detail: typeof frame.detail === 'string' ? frame.detail : null,
+    startedAt: typeof frame.startedAt === 'number' && frame.startedAt > 0 ? frame.startedAt : Date.now(),
+  }
+}
+
 
 const ChatContext = createContext<ChatController | null>(null)
 
@@ -337,7 +355,7 @@ export function ChatProvider({
           setTranscript((current) => current + (typeof frame.jsonl === 'string' ? frame.jsonl : ''))
           bumpFacts()
           break
-        case 'state':
+        case 'state': {
           bumpFacts()
           setStreaming(frame.isStreaming === true)
           setPartial(typeof frame.partial === 'string' ? frame.partial : '')
@@ -352,7 +370,33 @@ export function ChatProvider({
             name: typeof frame.name === 'string' ? frame.name : null,
             error: typeof frame.error === 'string' ? frame.error : null,
           })
+          // state 帧也带正在跑的工具（含开始时刻）：断线重连、刷新页面后由它还原计时。
+          const snapshot = Array.isArray(frame.tools) ? (frame.tools as unknown[]).map(toRunningTool) : null
+          if (snapshot) {
+            setRunningTools((current) => {
+              const known = new Set(snapshot.map((tool) => tool.id))
+              const merged = current.filter(
+                (tool) => known.has(tool.id) || Date.now() - tool.startedAt < TOOL_MERGE_CLOCK_SKEW_MS,
+              )
+              for (const incoming of snapshot) {
+                const local = merged.find((tool) => tool.id === incoming.id)
+                if (!local) {
+                  merged.push(incoming)
+                  continue
+                }
+                // 本地直接事件更准（开始时刻就刚发生）；快照只有明显更新（重连后）才接受。
+                if (incoming.startedAt > local.startedAt + TOOL_MERGE_CLOCK_SKEW_MS) {
+                  merged.splice(merged.indexOf(local), 1, incoming)
+                }
+              }
+              return merged
+            })
+          } else if (!frame.isStreaming) {
+            // 没带工具清单的 state 帧（实体回退等）在不在流式时清空：工具结束的 end 帧丢了就靠它纠偏。
+            setRunningTools([])
+          }
           break
+        }
         case 'delta':
           setPartial((current) => current + (typeof frame.text === 'string' ? frame.text : ''))
           break
@@ -395,16 +439,26 @@ export function ChatProvider({
         case 'tool_execution_start': {
           const id = String(frame.toolCallId ?? '')
           const name = String(frame.toolName ?? 'tool')
-          setRunningTools((current) =>
-            current.some((tool) => tool.id === id)
-              ? current
-              : [...current, { id, name, startedAt: Date.now() }],
-          )
+          const detail = summarizeToolArgs(frame.args)
+          const startedAt = typeof frame.at === 'number' && frame.at > 0 ? frame.at : Date.now()
+          setRunningTools((current) => {
+            const next = current.filter((tool) => tool.id !== id)
+            return [...next, { id, name, detail, startedAt }]
+          })
           break
         }
         case 'tool_execution_end': {
           const id = String(frame.toolCallId ?? '')
-          setRunningTools((current) => current.filter((tool) => tool.id !== id))
+          const name = String(frame.toolName ?? '')
+          setRunningTools((current) => {
+            // 事件可能缺 toolCallId：先按 id 删，删不到再按名字删（同名并行删最早开始的）。
+            const byId = current.filter((tool) => tool.id !== id)
+            if (byId.length !== current.length) return byId
+            const victim = current
+              .filter((tool) => tool.name === name)
+              .sort((a, b) => a.startedAt - b.startedAt)[0]
+            return victim ? current.filter((tool) => tool !== victim) : current
+          })
           break
         }
         case 'extension_ui_request': {
