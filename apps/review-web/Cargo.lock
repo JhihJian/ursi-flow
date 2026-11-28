@@ -562,7 +562,6 @@ dependencies = [
  "blake3",
  "chrono",
  "memchr",
- "memmap2",
  "serde",
  "serde_json",
 ]
