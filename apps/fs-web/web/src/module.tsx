@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { parse } from '@ursi/location'
-import type { DirListing } from '@ursi/directory-picker'
+import type { DirListing } from '@ursi/location/listing'
 import { useWorkspace } from '@ursi/workspace-shell'
 import type { ModuleSidebarProps, WorkspaceModule } from '@ursi/workspace-shell'
 import { WorkspaceApi, keyName, keySegments } from './api.ts'
@@ -12,7 +12,7 @@ import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
 
 export interface FsWebModuleOptions {
   apiBaseUrl?: string
-  /** 宿主注入的跨模块能力：设备清单与「在此打开终端」。不传则 fs-web 只有本机目录。 */
+  /** 宿主注入的跨模块能力：「在某位置的目录打开终端」。不传则 fs-web 不提供终端入口。 */
   host?: FsHostBindings
 }
 
@@ -30,6 +30,11 @@ export interface FsCommands {
    * 浏览是 fs 的能力：todo、flow 等模块的选目录器经组合根接这一条，自己不加浏览路由。
    */
   browse: (target: string) => Promise<DirListing>
+  /**
+   * 已登记的设备清单，给需要「本机 / 远程设备」切换的选目录器用。
+   * 设备清单是 fs-web 自己管的事实（sqlite 里的 devices 表），不再向其它模块借。
+   */
+  listDevices: () => Promise<Array<{ device: string; label: string }>>
 }
 
 const KIND = 'workspace.file'
@@ -65,6 +70,8 @@ export function createFsModule(
    */
   const commands: FsCommands = {
     browse: (target) => api.listDir(target),
+    // 设备名就是位置契约里的设备名，展示名暂时同名；将来有独立备注再在这里分叉。
+    listDevices: async () => (await api.devices()).map(({ name }) => ({ device: name, label: name })),
     findRoot: async (root) => {
       const target = normalize(root)
       const list = await api.workspaces()

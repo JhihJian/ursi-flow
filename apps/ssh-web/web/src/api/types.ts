@@ -1,22 +1,10 @@
-/** 一条 SSH 连接配置：名称 + ssh 命令。 */
-export interface Connection {
-  id: number
+/**
+ * 一台设备：名称 + 一条 ssh 命令。
+ * 设备清单的事实源在 fs-web 的连接表，本模块只消费（`GET /api/devices` 转发）。
+ */
+export interface Device {
   name: string
   command: string
-  created_at: string
-  updated_at: string
-}
-
-/** 连接表单提交值。 */
-export interface ConnectionInput {
-  name: string
-  command: string
-}
-
-/** 连接自检结果：ok 为 true 时 detail 是远端主机名，否则是失败原因。 */
-export interface TestConnectionResponse {
-  ok: boolean
-  detail: string | null
 }
 
 /** 远端一条 tmux 会话。 */
@@ -42,25 +30,6 @@ export interface TmuxWindow {
 /** tmux windows 响应：windows 为 null 表示远端没有 tmux。 */
 export interface TmuxWindowsResponse {
   windows: TmuxWindow[] | null
-}
-
-/** 本机 ssh config 里发现的一台可免密登录主机。 */
-export interface DiscoveredHost {
-  host: string
-  user: string | null
-  /** 非默认端口才返回；缺省走 ssh 默认 22。 */
-  port: number | null
-}
-
-/** 批量导入中被跳过的一条：原样返回提交名与原因。 */
-export interface ImportFailure {
-  name: string
-  reason: string
-}
-
-export interface ImportConnectionsResponse {
-  imported: { id: number }[]
-  failed: ImportFailure[]
 }
 
 /** WS 控制帧（前端 → 服务端）。 */

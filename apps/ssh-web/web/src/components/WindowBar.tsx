@@ -18,7 +18,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
   const createTmuxWindow = useSshStore((state) => state.createTmuxWindow)
   const killTmuxWindow = useSshStore((state) => state.killTmuxWindow)
 
-  const connectionId = tab.connectionId
+  const device = tab.device
   // 默认入口 main 对应远端会话 ssh-main；其余标签 key 即会话名。
   const session = tab.tmuxSession ?? 'ssh-main'
   const live = tab.state === 'live'
@@ -27,7 +27,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
     if (!live) return
     let cancelled = false
     const tick = (): void => {
-      if (!cancelled) void refreshTmuxWindows(tab.key, connectionId, session)
+      if (!cancelled) void refreshTmuxWindows(tab.key, device, session)
     }
     tick()
     const timer = setInterval(tick, WINDOWS_POLL_MS)
@@ -35,7 +35,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
       cancelled = true
       clearInterval(timer)
     }
-  }, [live, tab.key, connectionId, session, refreshTmuxWindows])
+  }, [live, tab.key, device, session, refreshTmuxWindows])
 
   const windows = windowsState?.windows ?? []
   // 列表为空的三种可能：还没拉到、远端无 tmux（windows null 落成 []）、会话没了。
@@ -49,7 +49,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
           key={window.index}
           className={window.active ? 'ssh-window-item active' : 'ssh-window-item'}
           title={`${window.name}（${window.panes} 窗格）`}
-          onClick={() => void selectTmuxWindow(tab.key, connectionId, session, window.index)}
+          onClick={() => void selectTmuxWindow(tab.key, device, session, window.index)}
         >
           <span className="ssh-window-index">{window.index}</span>
           <span className="ssh-window-name">{window.name}</span>
@@ -60,7 +60,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
             title="关闭 window（其中进程一并结束）"
             onClick={(event) => {
               event.stopPropagation()
-              void killTmuxWindow(tab.key, connectionId, session, window.index)
+              void killTmuxWindow(tab.key, device, session, window.index)
             }}
           >
             ×
@@ -72,7 +72,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
         className="ssh-window-new"
         aria-label="新建 window"
         title="新建 window"
-        onClick={() => void createTmuxWindow(tab.key, connectionId, session)}
+        onClick={() => void createTmuxWindow(tab.key, device, session)}
       >
         +
       </button>

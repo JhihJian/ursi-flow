@@ -148,7 +148,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
 
   socket = new WebSocket(
     options.api.terminalWsUrl(
-      target.connectionId,
+      target.device,
       target.tmuxSession ?? undefined,
       initialSize.cols,
       initialSize.rows,

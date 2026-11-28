@@ -5,8 +5,6 @@ import type { EntryDto, WorkspaceInfo } from './api.ts'
 
 /** 宿主注入的能力：组合根决定接哪些模块，fs-web 自己不 import 任何兄弟模块。 */
 export interface FsHostBindings {
-  /** 可切换的设备清单（位置契约里的设备名 = ssh-web 连接名）；不传则选目录器只有本机。 */
-  devices?: () => Promise<Array<{ device: string; label: string }>>
   /** 在某位置的目录打开终端；只对 ssh 位置有意义，本机位置不显示此项。 */
   openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
 }

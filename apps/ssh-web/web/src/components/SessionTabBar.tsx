@@ -4,7 +4,7 @@ import { useSshStore } from '../ssh-context'
 export function SessionTabBar() {
   const terminals = useSshStore((state) => state.terminals)
   const activeTerminalKey = useSshStore((state) => state.activeTerminalKey)
-  const activeId = useSshStore((state) => state.activeId)
+  const activeDevice = useSshStore((state) => state.activeDevice)
   const activateTerminal = useSshStore((state) => state.activateTerminal)
   const closeTerminal = useSshStore((state) => state.closeTerminal)
   const openSessionForm = useSshStore((state) => state.openSessionForm)
@@ -51,7 +51,7 @@ export function SessionTabBar() {
         className="ssh-tabbar-add"
         title="新建 tmux 会话"
         aria-label="新建 tmux 会话"
-        disabled={activeId === null}
+        disabled={activeDevice === null}
         onClick={openSessionForm}
       >
         +

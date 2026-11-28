@@ -8,8 +8,8 @@ import { SshModuleProvider, type SshController } from './ssh-context'
 const COLLAPSED_SIZE = 32
 
 /**
- * 独立入口：左栏连接树，右栏终端，二者与嵌入外壳用的是同一批组件。
- * controller 由 main.tsx 创建；连接列表加载由 SshModuleProvider 统一负责。
+ * 独立入口：左栏设备树，右栏终端，二者与嵌入外壳用的是同一批组件。
+ * controller 由 main.tsx 创建；设备清单加载由 SshModuleProvider 统一负责。
  */
 export default function App({ controller }: { controller: SshController }) {
   return (

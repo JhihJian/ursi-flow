@@ -4,17 +4,16 @@ import { useSshStore } from '../ssh-context'
 /** tmux 会话名：字母数字下划线连字符，1-64 字符，与服务端白名单一致。 */
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 
-/** 新建 tmux 会话表单：由标签栏 "+" 或右键菜单唤起，提交即在当前连接打开新标签。 */
+/** 新建 tmux 会话表单：由标签栏 "+" 或右键菜单唤起，提交即在当前设备打开新标签。 */
 export function NewSessionForm() {
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const activeId = useSshStore((state) => state.activeId)
-  const connections = useSshStore((state) => state.connections)
+  const activeDevice = useSshStore((state) => state.activeDevice)
   const openTerminal = useSshStore((state) => state.openTerminal)
   const closeSessionForm = useSshStore((state) => state.closeSessionForm)
 
   const submitNew = () => {
-    if (activeId === null) {
+    if (activeDevice === null) {
       closeSessionForm()
       return
     }
@@ -24,17 +23,15 @@ export function NewSessionForm() {
       return
     }
     closeSessionForm()
-    openTerminal(activeId, trimmed)
+    openTerminal(activeDevice, trimmed)
   }
-
-  const connection = connections.find((item) => item.id === activeId)
 
   return (
     <div className="ssh-new-session">
       <input
         className="ssh-input"
         autoFocus
-        placeholder={connection ? `在 ${connection.name} 新建会话` : '先选择一个连接'}
+        placeholder={activeDevice ? `在 ${activeDevice} 新建会话` : '先选择一台设备'}
         value={name}
         onChange={(event) => {
           setName(event.target.value)
