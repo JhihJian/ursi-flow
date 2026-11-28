@@ -12,9 +12,3 @@ serde_json.workspace = true
 memchr.workspace = true
 chrono.workspace = true
 blake3.workspace = true
-memmap2.workspace = true
-
-# 性能门禁：harness = false，自己当 runner，每个用例在独立子进程里跑以隔离峰值内存。
-[[test]]
-name = "gate"
-harness = false

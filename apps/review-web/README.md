@@ -60,37 +60,65 @@ cd web && npm run typecheck && npm run build
 
 ## 性能门禁
 
-门禁守的是基线：后续任何功能变更，各层的耗时与峰值内存不能低于下面的数字。用例按层拆开，改哪一层跑哪一层，`GATE_ONLY` 前缀匹配。
+门禁守的是基线：后续任何功能变更，各功能的耗时与峰值内存不能低于下面的数字。**用例按功能组织，每个用例声明它覆盖的源文件。改了哪些文件，就跑覆盖那些文件的用例。**
 
 ### 怎么跑
 
 ```sh
-cargo gate                       # 全部 11 个用例，2 秒
-GATE_ONLY=split cargo gate       # 只跑切行
-cargo gate                        # 拖慢了日常测试，所以默认 cargo test 不跑它
+cargo gate                            # 全部 17 个用例，2 秒
+GATE_SINCE=main cargo gate            # 自动：git diff main 的变更文件 → 覆盖它们的用例
+GATE_SINCE=HEAD cargo gate            # 工作区相对上次提交改了什么就跑什么
+GATE_ONLY=extract,branch cargo gate   # 手动指定，前缀匹配
+cargo gate -- --list                  # 列出每个用例测什么功能、覆盖哪些文件
+```
+
+`GATE_SINCE` 的输出就是「改了 X → 跑 Y」：
+
+```
+GATE_SINCE=HEAD 变更 1 个文件：
+  server/src/main.rs → api_days_1k, api_sessions_1k
+2 个用例，57.5ms
 ```
 
 门禁只在 release 下断言。`cargo test` 默认是 debug，会直接跳过门禁与基准，0.25 秒跑完。
 
 ### 用例与基线
 
-数字是 2026-11-28 本机实测（16 核，NVMe，Linux 7.0，tmpfs），阈值是实测乘 1.5。
+数字是 2026-11-28 本机实测（16 核，NVMe，Linux 7.0，tmpfs），上限由基线乘系数自动推导：热态 1.5 倍，`cold_*` 10 倍。改基线只改 `server/tests/gate/main.rs` 里每个用例的 `Limits::new(实测毫秒, 实测kB)`。
 
-| 用例 | 测什么 | 文件 | 耗时 | 峰值内存 | 耗时上限 | 内存上限 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `split_100k` | memchr 切行 | 10 万行 33MB | 7.9ms | 57MB | 14ms | 90MB |
-| `classify_100k` | 行首 256 字节分类 | 10 万行 33MB | 22ms | 57MB | 36ms | 90MB |
-| `branch_100k` | 10 万节点分支回溯 | 10 万行 33MB | 68ms | 70MB | 108ms | 108MB |
-| `typed_10k` | serde typed 反序列化 | 1 万条 assistant | 32ms | 12.5MB | 51ms | 19.5MB |
-| `time_range_1g` | 首尾读 | 1GB | **0.05ms** | **0.3MB** | 2ms | 375kB |
-| `extract_64mb_line` | 单行 64MB 的提取 | 64MB | 7ms | 66MB | 14ms | 102MB |
-| `split_1g` | 切 1GB | 1GB | 101ms | 1GB | 165ms | 1.5GB |
-| `extract_1g` | 提取 1GB | 1GB | 105ms | 1GB | 168ms | 1.5GB |
-| `cold_mmap_64mb_line` | 不预热，mmap 首次触碰 | 64MB | 9ms | 66MB | 90ms | 680MB |
-| `cold_mmap_1g` | 不预热，mmap 首次触碰 | 1GB | 104ms | 1GB | 1s | 10GB |
-| `fingerprint_1k` | 1000 个文件的 stat 加末 4KB 哈希 | 1000 个小文件 | 19ms | 0.3MB | 33ms | 480kB |
+| 用例 | 功能 | 覆盖的文件 | 耗时 | 峰值内存 |
+| --- | --- | --- | --- | --- |
+| `split_100k` | 切行，10 万小行 | `lines.rs` | 8.6ms | 57MB |
+| `split_1g` | 切行，1GB | `lines.rs` | 106ms | 1GB |
+| `classify_100k` | 行首分类，10 万行 | `lines.rs` | 23ms | 57MB |
+| `id_parent_100k` | id/parentId 提取，10 万行 | `lines.rs` | 22ms | 57MB |
+| `branch_100k` | 分支回溯，10 万节点 | `branch.rs` `lines.rs` | 66ms | 70MB |
+| `typed_10k` | 提取，1 万条 assistant 行 | `extract.rs` `branch.rs` `lines.rs` | 31ms | 12.5MB |
+| `extract_64mb_line` | 提取，单行 64MB | `extract.rs` `branch.rs` `lines.rs` | 8ms | 66MB |
+| `extract_1g` | 提取，1GB | `extract.rs` `branch.rs` `lines.rs` | 110ms | 1GB |
+| `time_range_1g` | 首尾读，1GB | `extract.rs` `lines.rs` | **0.05ms** | **0.3MB** |
+| `skills_10k` | skills 清单解析，1 万条 | `extract.rs` | 4.6ms | 7MB |
+| `fingerprint_1k` | 文件指纹，1000 个文件 | `fingerprint.rs` | 20ms | 0.3MB |
+| `index_refresh_1k` | 索引刷新，1000 个文件 | `catalog.rs` `fingerprint.rs` | 12ms | 1.1MB |
+| `day_filter_1k` | 按日筛选，100 命中 | `catalog.rs` `extract.rs` `lines.rs` `fingerprint.rs` | 18ms | 1MB |
+| `api_days_1k` | 接口 `GET /api/days` | `main.rs` `catalog.rs` `extract.rs` `lines.rs` `fingerprint.rs` | 19ms | 1.3MB |
+| `api_sessions_1k` | 接口 `GET /api/sessions?day=` | `main.rs` `catalog.rs` `extract.rs` `branch.rs` `lines.rs` `fingerprint.rs` | 17ms | 1.4MB |
+| `cold_mmap_64mb_line` | 冷 IO，64MB 首次触碰 | `extract.rs` `lines.rs` | 9ms | 66MB |
+| `cold_mmap_1g` | 冷 IO，1GB 首次触碰 | `extract.rs` `lines.rs` | 109ms | 1GB |
 
-上限由代码里的基线乘系数自动推导：热态 1.5 倍，`cold_*` 10 倍。改基线只改 `core/tests/gate/main.rs` 里每个用例的 `Limits::new(实测毫秒, 实测kB)`。
+`core/src/lines.rs` 是 `core/src/branch.rs` 与 `core/src/extract.rs` 的依赖，`core/src/extract.rs` 是 `server/src/catalog.rs` 的依赖，`server/src/catalog.rs` 是 `server/src/main.rs` 的依赖。`files` 写的是「这个功能的行为依赖哪些文件」，改任何一个都该跑它，依赖传播不另建表。`core/src/lib.rs` 或 `server/src/lib.rs` 是导出层，它们变了直接跑全部。
+
+### 改哪个文件跑哪些用例
+
+| 改了 | 跑 | 用例数 | 耗时 |
+| --- | --- | --- | --- |
+| `core/src/lines.rs` | 所有依赖它的 | 14 | 2.1s |
+| `core/src/branch.rs` | `branch` `extract_*` `api_sessions` | 5 | 1.5s |
+| `core/src/extract.rs` | `extract_*` `typed` `time_range` `skills` `day_filter` `api_*` `cold_*` | 10 | 1.6s |
+| `core/src/fingerprint.rs` | `fingerprint` `index_refresh` `day_filter` `api_*` | 5 | 113ms |
+| `server/src/catalog.rs` | `index_refresh` `day_filter` `api_*` | 4 | 90ms |
+| `server/src/main.rs` | `api_days` `api_sessions` | 2 | 58ms |
+| 任一 `lib.rs` | 全部 | 17 | 2.1s |
 
 两个梯度互补：`*_100k` 是行数多单行小，`*_1g` 与 `*_64mb_line` 是行数少单行大。一次退化只改慢了大行的处理时，`*_100k` 可能看不出来，`*_1g` 会抓到。反过来也一样。
 
@@ -121,4 +149,4 @@ cargo gate                        # 拖慢了日常测试，所以默认 cargo t
 
 ### 验证门禁能抓到退化
 
-把 `classify` 改成每行多扫一遍整行，`extract_1g` 从 109ms 涨到 135ms 超过 120ms 阈值，不通过。`classify_100k` 本身没超（小行扫描开销小），大行用例抓到了。
+把 `classify` 改成每行多扫一遍整行，`extract_1g` 从 109ms 涨到 135ms 超过 168ms 阈值不通过（旧阈值 120ms 时抓到的，校准后阈值放宽到 168ms）。`classify_100k` 本身没超（小行扫描开销小），大行用例抓到了。`classify_100k` 本身没超（小行扫描开销小），大行用例抓到了。

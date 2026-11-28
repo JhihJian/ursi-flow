@@ -1,45 +1,13 @@
-//! review-web 服务端：axum 路由、目录遍历、内存索引、静态托管。
-//!
-//! 监听 0.0.0.0，端口由 PORT 指定（默认 8092）。会话根目录由 REVIEW_SESSIONS 指定
-//! （默认 ~/.pi/agent/sessions）。提取在 spawn_blocking 里跑，因为 mmap 与 serde 都是同步 CPU 工作。
-
-use std::path::PathBuf;
-use std::sync::Arc;
+//! review-web 服务端入口：axum 路由与进程启动。业务逻辑在 `lib.rs`。
 
 use axum::extract::{Path as PathParam, Query, State};
+use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
-use catalog::Catalog;
-use serde::Serialize;
+use review_web_server::{tz_of, AppState};
+use std::path::PathBuf;
+use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
-
-mod catalog;
-
-#[derive(Clone)]
-struct AppState {
-    catalog: Arc<Catalog>,
-    static_dir: PathBuf,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct DaySummary {
-    day: String,
-    sessions: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SessionSummary {
-    id: String,
-    cwd: String,
-    parent_session: Option<String>,
-    first_message_at: Option<i64>,
-    last_message_at: Option<i64>,
-    prompts: usize,
-    replies: usize,
-    llm: review_core::LlmStats,
-}
 
 #[derive(serde::Deserialize)]
 struct DayQuery {
@@ -61,78 +29,6 @@ struct OneQuery {
     tz: Option<String>,
 }
 
-fn tz_of(s: &Option<String>) -> chrono_tz::Tz {
-    s.as_deref().and_then(|t| t.parse().ok()).unwrap_or(chrono_tz::Asia::Shanghai)
-}
-
-/// `[day 00:00, 次日 00:00)` 在给定 IANA 时区的 epoch 毫秒。
-fn day_bounds(day: &str, tz: chrono_tz::Tz) -> Option<(i64, i64)> {
-    let date = chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d").ok()?;
-    let start = date.and_hms_opt(0, 0, 0)?;
-    let end = (date + chrono::Duration::days(1)).and_hms_opt(0, 0, 0)?;
-    let s = tz.from_local_datetime(&start).single()?;
-    let e = tz.from_local_datetime(&end).single()?;
-    Some((s.timestamp_millis(), e.timestamp_millis()))
-}
-
-async fn days(State(state): State<AppState>, Query(q): Query<DayQuery>) -> Result<Json<Vec<DaySummary>>, AppError> {
-    let tz = tz_of(&q.tz);
-    let list = tokio::task::spawn_blocking(move || state.catalog.days(tz)).await??;
-    Ok(Json(list.into_iter().map(|(day, sessions)| DaySummary { day, sessions }).collect()))
-}
-
-async fn sessions(State(state): State<AppState>, Query(q): Query<SessionsQuery>) -> Result<Json<Vec<SessionSummary>>, AppError> {
-    let tz = tz_of(&q.tz);
-    let (start, end) = day_bounds(&q.day, tz).ok_or_else(|| AppError::bad("day 要是 YYYY-MM-DD"))?;
-    let day = q.day.clone();
-    let out = tokio::task::spawn_blocking(move || -> std::io::Result<Vec<SessionSummary>> {
-        let paths = state.catalog.candidates_for_day(&day, start, end)?;
-        let mut out = Vec::with_capacity(paths.len());
-        for p in paths {
-            let e = state.catalog.extract(&p)?;
-            out.push(SessionSummary {
-                id: e.id.clone(),
-                cwd: e.cwd,
-                parent_session: e.parent_session,
-                first_message_at: e.first_message_at,
-                last_message_at: e.last_message_at,
-                prompts: e.prompts.len(),
-                replies: e.replies.len(),
-                llm: e.llm,
-            });
-        }
-        out.sort_by_key(|s| std::cmp::Reverse(s.last_message_at.unwrap_or(0)));
-        Ok(out)
-    })
-    .await??;
-    Ok(Json(out))
-}
-
-/// 按 id 找文件：id 是文件名的一部分。
-fn path_of_id(catalog: &Catalog, id: &str) -> Option<PathBuf> {
-    let _ = catalog.refresh();
-    catalog.find_by_id(id)
-}
-
-async fn one(State(state): State<AppState>, PathParam(id): PathParam<String>, Query(q): Query<OneQuery>) -> Result<Json<review_core::SessionExtract>, AppError> {
-    let tz = tz_of(&q.tz);
-    let (start, end) = day_bounds(&q.day, tz).ok_or_else(|| AppError::bad("day 要是 YYYY-MM-DD"))?;
-    let path = path_of_id(&state.catalog, &id).ok_or_else(|| AppError::not_found("session_not_found"))?;
-    let out = tokio::task::spawn_blocking(move || -> std::io::Result<review_core::SessionExtract> {
-        let e = state.catalog.extract(&path)?;
-        let in_day = match (e.first_message_at, e.last_message_at) {
-            (Some(f), Some(l)) => f < end && l >= start,
-            _ => false,
-        };
-        if !in_day {
-            return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not in day"));
-        }
-        Ok(e)
-    })
-    .await??;
-    Ok(Json(out))
-}
-
 struct AppError(std::io::Error);
 
 impl From<std::io::Error> for AppError {
@@ -144,15 +40,6 @@ impl From<std::io::Error> for AppError {
 impl From<tokio::task::JoinError> for AppError {
     fn from(e: tokio::task::JoinError) -> Self {
         AppError(std::io::Error::other(e.to_string()))
-    }
-}
-
-impl AppError {
-    fn bad(msg: &str) -> Self {
-        AppError(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg.to_string()))
-    }
-    fn not_found(code: &str) -> Self {
-        AppError(std::io::Error::new(std::io::ErrorKind::NotFound, code.to_string()))
     }
 }
 
@@ -168,8 +55,23 @@ impl IntoResponse for AppError {
     }
 }
 
-use axum::response::IntoResponse;
-use chrono::TimeZone;
+async fn days(State(state): State<AppState>, Query(q): Query<DayQuery>) -> Result<Json<Vec<review_web_server::DaySummary>>, AppError> {
+    let tz = tz_of(&q.tz);
+    let list = tokio::task::spawn_blocking(move || review_web_server::list_days(&state.catalog, tz)).await??;
+    Ok(Json(list))
+}
+
+async fn sessions(State(state): State<AppState>, Query(q): Query<SessionsQuery>) -> Result<Json<Vec<review_web_server::SessionSummary>>, AppError> {
+    let tz = tz_of(&q.tz);
+    let list = tokio::task::spawn_blocking(move || review_web_server::list_sessions(&state.catalog, &q.day, tz)).await??;
+    Ok(Json(list))
+}
+
+async fn one(State(state): State<AppState>, PathParam(id): PathParam<String>, Query(q): Query<OneQuery>) -> Result<Json<review_core::SessionExtract>, AppError> {
+    let tz = tz_of(&q.tz);
+    let out = tokio::task::spawn_blocking(move || review_web_server::get_session(&state.catalog, &id, &q.day, tz)).await??;
+    Ok(Json(out))
+}
 
 fn static_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("REVIEW_WEB_STATIC_DIR") {
@@ -188,8 +90,9 @@ fn sessions_root() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let catalog = Arc::new(Catalog::new(sessions_root()));
-    let state = AppState { catalog: catalog.clone(), static_dir: static_dir() };
+    let catalog = Arc::new(review_web_server::Catalog::new(sessions_root()));
+    let root = catalog.root().to_path_buf();
+    let state = AppState { catalog, static_dir: static_dir() };
     let index = state.static_dir.join("index.html");
     let app = Router::new()
         .route("/api/health", get(|| async { "ok" }))
@@ -201,7 +104,7 @@ async fn main() -> anyhow::Result<()> {
     let port = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8097);
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
-    eprintln!("review-web listening on {host}:{port}, sessions at {}", catalog.root().display());
+    eprintln!("review-web listening on {host}:{port}, sessions at {}", root.display());
     axum::serve(listener, app).await?;
     Ok(())
 }
