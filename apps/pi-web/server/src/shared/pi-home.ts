@@ -22,10 +22,13 @@ export function defaultPiHome(): string {
 export class HomeError extends Error {
   readonly status: number
   readonly code: string
-  constructor(message: string, status: number, code: string) {
+  /** 给前端用的结构化附言：比如 `cwd_missing` 带上原路径，让它帮用户重选。 */
+  readonly details: Record<string, unknown>
+  constructor(message: string, status: number, code: string, details: Record<string, unknown> = {}) {
     super(message)
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 

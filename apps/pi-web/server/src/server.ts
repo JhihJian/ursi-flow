@@ -7,11 +7,10 @@ import { sendJson } from './http/respond.ts'
 import { defaultHomeIfValid } from './shared/pi-home.ts'
 import { homes } from './config/registry.ts'
 import { createSessionService } from './sessions/service.ts'
-import { setSessionRuntime, setSessionService } from './sessions/routes.ts'
+import { setChatTranscript, setSessionService } from './sessions/routes.ts'
 import { sweepExternalRoots } from './sessions/registry.ts'
-import { chatTranscript, createChat, disposeAllChats } from './runtime/chat.ts'
+import { chatTranscript, disposeAllChats } from './runtime/chat.ts'
 import { startHeartbeatSync } from './runtime/live-sessions.ts'
-import { startSessionTask } from './runtime/session-task.ts'
 import './config/routes.ts'
 import './sessions/routes.ts'
 import './runtime/routes.ts'
@@ -30,7 +29,8 @@ import './runtime/routes.ts'
 ensureStateDir()
 const service = await createSessionService()
 setSessionService(service)
-setSessionRuntime({ createChat, startSessionTask, chatTranscript })
+// 轨迹接口在有本地运行时时以运行时的行文本为准：两域不互相 import，由这里接上。
+setChatTranscript(chatTranscript)
 
 const api = createApiHandler()
 const serveStatic = createStaticHandler(STATIC_DIR)

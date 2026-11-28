@@ -10,8 +10,14 @@ export function sendJson(res: http.ServerResponse, status: number, body: unknown
   res.end(payload)
 }
 
-export function sendError(res: http.ServerResponse, status: number, code: string, message: string): void {
-  sendJson(res, status, { error: { code, message } })
+export function sendError(
+  res: http.ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  details: Record<string, unknown> = {},
+): void {
+  sendJson(res, status, { error: { code, message, ...(Object.keys(details).length ? { details } : {}) } })
 }
 
 export async function readBody(req: http.IncomingMessage, limit: number): Promise<string> {

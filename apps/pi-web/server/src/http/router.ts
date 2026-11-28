@@ -124,7 +124,7 @@ export function createApiHandler(): (
         return true
       }
       if (error instanceof HomeError) {
-        sendError(res, error.status, error.code, error.message)
+        sendError(res, error.status, error.code, error.message, error.details)
       } else if (error instanceof ConflictError) {
         sendError(res, 409, 'conflict', error.message)
       } else if (error instanceof SyntaxError) {
