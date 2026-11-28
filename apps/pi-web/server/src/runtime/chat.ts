@@ -774,16 +774,36 @@ export function activityView(activity: ChatActivity): RuntimeActivity {
 }
 
 /**
+ * 比较新旧行文本：严格追加返回增量，其它（压缩、外部重写、变短）回全量。
+ * 追加是每轮对话的常态，全量是例外；判错的方向只有一个，把非追加当追加会丢内容，
+ * 把追加当全量只是多传一遍。先比长度是快路径：没变长就不可能是追加。
+ */
+export function transcriptDelta(
+  previous: string,
+  next: string,
+): { kind: 'append' | 'full'; jsonl: string } | null {
+  if (next === previous) return null
+  if (next.length > previous.length && next.startsWith(previous)) {
+    return { kind: 'append', jsonl: next.slice(previous.length) }
+  }
+  return { kind: 'full', jsonl: next }
+}
+
+/**
  * 用会话管理器里的条目重建整段行文本并推给浏览器。
  *
  * 不依赖 `entry_appended`（实测不触发）：消息落盘后一次性把整段文本发过去，
  * 浏览器仍然用同一个 `parsePiJsonl` 解析，与大文件回放走同一条路径。
+ * 追加型变化只发增量帧（transcript_append），压缩等重写回全量帧；
+ * 事件流首帧始终是全量，客户端拿它无条件重置本地文本，重连不会翻倍。
  */
 function refreshTranscript(chat: ChatRecord): void {
   const next = transcriptOf(chat.session)
-  if (next === chat.transcript) return
+  const delta = transcriptDelta(chat.transcript, next)
+  if (!delta) return
   chat.transcript = next
-  broadcast(chat, { type: 'transcript', jsonl: next })
+  if (delta.kind === 'append') broadcast(chat, { type: 'transcript_append', jsonl: delta.jsonl })
+  else broadcast(chat, { type: 'transcript', jsonl: next })
 }
 
 function scheduleDelta(chat: ChatRecord): void {
