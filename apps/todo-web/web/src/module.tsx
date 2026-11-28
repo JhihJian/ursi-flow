@@ -8,7 +8,7 @@ import { TodoWorkspace } from './components/TodoWorkspace'
 import { TodoProvider } from './providers'
 import { useTodoStore } from './store/todo-store'
 import { buildTaskMarkdown } from './lib/task-markdown'
-import { copyText } from './lib/clipboard'
+import { copyText } from '@ursi/clipboard'
 import { version } from '../package.json'
 
 /** todo 模块对外暴露的接入代码：宿主只负责调用工厂登记，不实现模块逻辑。 */

@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { region } from '@demand/react'
 import type { Priority, TaskStatus } from '@/api/types'
 import { taskTimeInfo } from '@/lib/format'
-import { copyText } from '@/lib/clipboard'
+import { copyText } from '@ursi/clipboard'
 import { buildTaskMarkdown } from '@/lib/task-markdown'
 import { cx, errorMessage } from '@/lib/ui'
 import { useTodoStore, type DetailState } from '@/store/todo-store'

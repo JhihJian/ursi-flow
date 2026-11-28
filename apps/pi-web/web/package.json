@@ -21,6 +21,7 @@
   "dependencies": {
     "@demand/core": "*",
     "@demand/react": "*",
+    "@ursi/clipboard": "*",
     "@ursi/directory-picker": "*",
     "@ursi/location": "*",
     "@ursi/sidebar": "*",

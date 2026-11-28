@@ -1,0 +1,22 @@
+{
+  "name": "@ursi/clipboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "复制文本到剪贴板的纯函数包：安全上下文走异步剪贴板，局域网 HTTP 走隐藏文本域兜底。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "jsdom": "^27.4.0",
+    "typescript": "~5.7.3",
+    "vitest": "^4.1.12"
+  }
+}

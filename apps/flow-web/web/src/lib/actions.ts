@@ -6,7 +6,7 @@ import type {
   WorkspaceAction,
 } from '@ursi/workspace-shell'
 import type { RunView } from '../api'
-import { copyText } from './clipboard'
+import { copyText } from '@ursi/clipboard'
 import { statusLabel, stopDisabledReason } from './flow'
 
 /** flow 模块对外发布的选中类型：打开了某次运行时发布它。 */
