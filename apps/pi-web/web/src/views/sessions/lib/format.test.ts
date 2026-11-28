@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'vitest'
-import type { SessionRow } from '../api'
+import { row } from '../test-fixtures'
 import {
   DAY_BUCKET_DAYS,
   dailyBuckets,
@@ -19,25 +19,6 @@ import {
   splitPinnedGroups,
   todayKey,
 } from './format'
-
-const row = (over: Partial<SessionRow>): SessionRow => ({
-  id: '01a20000-0000-7000-8000-000000000001',
-  path: '/root/proj-a/session.jsonl',
-  projectDir: 'proj-a',
-  projectKey: '/demo/alpha',
-  projectName: 'alpha',
-  cwd: '/demo/alpha',
-  firstMessage: '第一条用户消息',
-  messageCount: 3,
-  created: Date.parse('2026-01-05T10:00:00.000Z'),
-  modified: Date.parse('2026-01-05T10:05:00.000Z'),
-  size: 2048,
-  format: 'pi',
-  detailsPending: false,
-  runtimes: [],
-  model: null,
-  ...over,
-})
 
 describe('sessionTitle', () => {
   test('改名优先，其次首条用户消息，最后退到 id', () => {
