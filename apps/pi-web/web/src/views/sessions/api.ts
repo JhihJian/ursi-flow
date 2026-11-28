@@ -48,6 +48,8 @@ export interface SessionActivity {
 
 export interface SessionRow {
   id: string
+  /** 实体种类：chat / task / cli / subagent；轨迹页按它决定能否订阅会话流。 */
+  kind: string
   path: string
   projectDir: string
   projectKey: string
@@ -126,6 +128,7 @@ export interface SessionEntity {
 export function toRow(entity: SessionEntity): SessionRow {
   return {
     id: entity.id,
+    kind: entity.kind,
     path: entity.filePath ?? '',
     projectDir: entity.disk?.projectDir ?? '',
     projectKey: entity.disk?.projectKey ?? entity.cwd,

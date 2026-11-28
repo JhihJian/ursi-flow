@@ -169,6 +169,7 @@ describe('useSessions', () => {
 describe('useSessions 的集合流', () => {
   const row = (id: string) => ({
     id,
+    kind: 'cli',
     path: `/s/${id}.jsonl`,
     projectDir: 'p',
     projectKey: '/demo/p',
