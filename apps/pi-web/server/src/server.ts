@@ -44,7 +44,11 @@ sweeper.unref()
  * 可以借，扫描必须自己有节拍；别的进程（pi CLI）写的会话文件靠它进入注册表。
  */
 const SCAN_INTERVAL_MS = 15_000
-void service.rescanAll()
+/**
+ * 启动时先扫一遍再监听：全库首尾读 45ms，第一个请求来时注册表已有数据，集合流的首帧
+ * 不会是空列表再闪一千多帧 upserted。扫不到（目录不存在）不阻塞启动。
+ */
+await service.rescanAll().catch(() => undefined)
 const rescanner = setInterval(() => void service.rescanAll(), SCAN_INTERVAL_MS)
 rescanner.unref()
 
@@ -90,7 +94,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     if (shuttingDown) return
     shuttingDown = true
-    // 顺序：先停心跳与 SSE 订阅者（否则 server.close() 会挂住），再释放对话、落索引。
+    // 顺序：先停心跳与 SSE 订阅者（否则 server.close() 会挂住），再释放对话。
     void (async () => {
       stopHeartbeatSync()
       await disposeAllChats()

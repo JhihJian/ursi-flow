@@ -48,7 +48,12 @@ pub fn scan_root(root: String) -> Result<Vec<SessionEntry>> {
             modified: e.modified,
             size: e.size as f64,
             format: e.format,
-            fingerprint: e.fingerprint,
+            fingerprint: format!("{}:{}:{}:{}", e.fingerprint.size, e.fingerprint.mtime_ns, e.fingerprint.ctime_ns, tail_hash_hex(&e.fingerprint.tail_hash)),
         })
         .collect())
+}
+
+/// 16 字节哈希写成 32 个 hex。pi-web 只拿它做可比较的字符串。
+fn tail_hash_hex(hash: &[u8; 16]) -> String {
+    hash.iter().map(|b| format!("{b:02x}")).collect()
 }

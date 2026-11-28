@@ -63,9 +63,8 @@ describe('formatAge', () => {
 })
 
 describe('sessionMeta', () => {
-  test('明细未到时消息数显示省略号', () => {
-    expect(sessionMeta(row({ messageCount: 3 }))).toBe('3 条 · 2.0 KB')
-    expect(sessionMeta(row({ detailsPending: true }))).toBe('… · 2.0 KB')
+  test('只显示体积：消息数要全文件切行，列表不显示', () => {
+    expect(sessionMeta(row())).toBe('2.0 KB')
   })
 })
 

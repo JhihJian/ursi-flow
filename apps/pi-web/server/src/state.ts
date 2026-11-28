@@ -18,7 +18,6 @@ export interface StatePaths {
   root: string
   homes: string
   catalogDir: string
-  index: string
   prefs: string
 }
 
@@ -28,7 +27,6 @@ export function statePaths(): StatePaths {
     root,
     homes: join(root, 'homes.json'),
     catalogDir: join(root, 'model-catalog'),
-    index: join(root, 'sessions', 'index.json'),
     prefs: join(root, 'sessions', 'prefs.json'),
   }
 }

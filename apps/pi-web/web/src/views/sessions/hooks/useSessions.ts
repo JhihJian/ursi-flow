@@ -3,10 +3,6 @@ import type { Listing, SessionsApi } from '../api'
 import { parseCollectionFrame } from '../api'
 import { applyFrame, type Collection } from '../collection'
 
-/** 明细还在后台读时最多自动再拉这么多轮，避免文件一直在写的会话把轮询挂住。 */
-const MAX_FOLLOW_UPS = 60
-const FOLLOW_UP_DELAY_MS = 800
-const FOLLOW_UP_MAX_DELAY_MS = 5000
 /** 流断了退回轮询的周期；与 `since` 快路径配合，没变化时只传几十个字节。 */
 const POLL_INTERVAL_MS = 15_000
 /** 流连上但一直没帧（代理吞了 SSE）也退回轮询，别让侧栏像卡住一样。 */
@@ -27,8 +23,6 @@ function listingOf(root: string, collection: Collection, source: 'stream' | 'pol
   return {
     root,
     sessions: [...collection.byId.values()],
-    pendingDetails: collection.pendingDetails,
-    truncated: collection.truncated,
     revision: collection.revision,
     heartbeatDetected: collection.heartbeatDetected,
     source,
@@ -40,14 +34,13 @@ function listingOf(root: string, collection: Collection, source: 'stream' | 'pol
  *
  * 服务端每次连接必推一帧 `snapshot`，之后推 `upserted` / `removed`；集合只存当前值，
  * 断线期间的帧补不回来，所以流一断就退回 15 秒轮询（带 `since` 快路径），重连拿到
- * 快照再换回去。补明细不再靠前端追：服务端每 15 秒重扫并把补齐的明细直接推进流。
+ * 快照再换回去。
  */
 export function useSessions(root: string | null, api: SessionsApi) {
   const [listing, setListing] = useState<SessionsListing | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
   const generation = useRef(0)
-  const followUps = useRef(0)
   const revision = useRef<number | undefined>(undefined)
   /** 流的当前集合；轮询期间为 null，流连上拿到快照后换回。 */
   const collection = useRef<Collection | null>(null)
@@ -80,7 +73,6 @@ export function useSessions(root: string | null, api: SessionsApi) {
 
   // 换根目录：清掉上一份列表与版本号，整份重拉。
   useEffect(() => {
-    followUps.current = 0
     revision.current = undefined
     collection.current = null
     streaming.current = false
@@ -88,20 +80,6 @@ export function useSessions(root: string | null, api: SessionsApi) {
     setError(null)
     if (root) void load(root)
   }, [root, load])
-
-  // 补明细（只在轮询兜底时）：服务端每补一批版本号就变，这里隔一会再拉；一轮一轮往后退，
-  // 上千个文件首次补齐时不会每 800ms 就重拉一次整份。流在用时补齐的明细直接推过来，不用追。
-  useEffect(() => {
-    if (!root || !listing || listing.source !== 'poll') return
-    if (listing.pendingDetails === 0) return
-    if (followUps.current >= MAX_FOLLOW_UPS) return
-    const delay = Math.min(FOLLOW_UP_DELAY_MS * 2 ** followUps.current, FOLLOW_UP_MAX_DELAY_MS)
-    const timer = setTimeout(() => {
-      followUps.current += 1
-      void load(root, { background: true })
-    }, delay)
-    return () => clearTimeout(timer)
-  }, [root, listing, load])
 
   /**
    * 轮询兜底：只在流没在用时跑。流连上就停，断了再起。页面隐藏时跳过；
@@ -165,7 +143,6 @@ export function useSessions(root: string | null, api: SessionsApi) {
 
   const reload = useCallback(() => {
     if (!root) return
-    followUps.current = 0
     void load(root)
   }, [root, load])
 

@@ -25,7 +25,8 @@ pub struct SessionEntry {
     /// `pi` 是首行 `{"type":"session"}`；其它格式不收。
     pub format: String,
     /// 四元指纹，给调用方判断是否变化。
-    pub fingerprint: String,
+    /// 与 review-web 服务同一个四元指纹，可直接放进它的索引。
+    pub fingerprint: review_core::Fingerprint,
 }
 
 /// 扫一个根目录，返回全部 pi 格式会话。跳过 `subagents/`。
@@ -110,16 +111,17 @@ fn scan_one(path: &Path) -> std::io::Result<Option<SessionEntry>> {
         modified,
         size: meta.len(),
         format: "pi".into(),
-        fingerprint: fingerprint_string(path, meta.len())?,
+        fingerprint: fingerprint_of(meta, bytes),
     }))
 }
 
-/// 尾窗口内最后一条 user 或 assistant 行的时间。spans 的偏移相对 `tail_start`。
+/// 尾窗口内最后一条带时间戳的消息行：user、assistant、system、toolResult 都算，与 `review_core::time_range`
+/// 同口径。只算 user/assistant 会漏掉会话末尾正在跑的工具调用，按日筛选会把那天判成没有活动。
 fn last_activity(bytes: &[u8], tail_start: usize, spans: &[review_core::Span]) -> Option<i64> {
     for s in spans.iter().rev() {
         let line = &bytes[tail_start + s.start as usize..tail_start + s.end as usize];
         match classify(line) {
-            Kind::User | Kind::Assistant => {
+            Kind::User | Kind::Assistant | Kind::System | Kind::ToolResult => {
                 if let Some(ms) = entry_timestamp(line).and_then(|b| parse_ms(std::str::from_utf8(b).unwrap_or(""))) {
                     return Some(ms);
                 }
@@ -171,22 +173,25 @@ fn basename(p: &str) -> String {
     p.rsplit('/').find(|s| !s.is_empty()).unwrap_or(p).to_string()
 }
 
-fn fingerprint_string(path: &Path, size: u64) -> std::io::Result<String> {
+/// 从已经 mmap 的 `bytes` 算尾 4KB 哈希，不再 open 第二次。
+fn fingerprint_of(meta: std::fs::Metadata, bytes: &[u8]) -> review_core::Fingerprint {
+    #[cfg(unix)]
     use std::os::unix::fs::MetadataExt;
-    let meta = std::fs::metadata(path)?;
-    // 尾 4KB 哈希，与 review-core 的 Fingerprint 同口径，这里只要一个可比较的字符串
-    use std::io::Read;
-    let mut f = std::fs::File::open(path)?;
-    let n = size.min(4 * 1024) as usize;
-    let mut tail = vec![0u8; n];
-    if n > 0 {
-        use std::io::Seek;
-        f.seek(std::io::SeekFrom::Start(size - n as u64))?;
-        f.read_exact(&mut tail)?;
-    }
+    #[cfg(unix)]
+    let (mtime_ns, ctime_ns) = (meta.mtime_nsec(), meta.ctime_nsec());
+    #[cfg(not(unix))]
+    let (mtime_ns, ctime_ns) = (
+        meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(0),
+        meta.created().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_nanos() as i64).unwrap_or(0),
+    );
+    let tail_len = meta.len().min(4 * 1024) as usize;
+    let tail = &bytes[bytes.len() - tail_len..];
     let mut h = blake3::Hasher::new();
-    h.update(&tail);
-    Ok(format!("{}:{}:{}:{}", size, meta.mtime_nsec(), meta.ctime_nsec(), h.finalize().to_hex().get(..16).unwrap_or("")))
+    h.update(tail);
+    let full = h.finalize();
+    let mut tail_hash = [0u8; 16];
+    tail_hash.copy_from_slice(&full.as_bytes()[..16]);
+    review_core::Fingerprint { size: meta.len(), mtime_ns, ctime_ns, tail_hash }
 }
 
 fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
@@ -206,7 +211,7 @@ fn walk(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 // 让 serde 的 camelCase 与 napi 的 camelCase 一致：napi 默认就是 camelCase
 #[test]
 fn serializes_camel_case() {
-    let e = SessionEntry { id: "a".into(), path: "p".into(), cwd: "c".into(), project_key: "k".into(), project_name: "n".into(), project_dir: "d".into(), parent_file: None, name: None, first_message: String::new(), created: 0, modified: 0, size: 0, format: "pi".into(), fingerprint: "f".into() };
+    let e = SessionEntry { id: "a".into(), path: "p".into(), cwd: "c".into(), project_key: "k".into(), project_name: "n".into(), project_dir: "d".into(), parent_file: None, name: None, first_message: String::new(), created: 0, modified: 0, size: 0, format: "pi".into(), fingerprint: review_core::Fingerprint { size: 0, mtime_ns: 0, ctime_ns: 0, tail_hash: [0; 16] } };
     let s = serde_json::to_string(&e).unwrap();
     assert!(s.contains("\"projectKey\"") && s.contains("\"firstMessage\""));
 }
@@ -266,7 +271,7 @@ mod tests {
         assert_eq!(e.project_name, "x");
         assert_eq!(e.project_dir, "--data-dev-x--");
         assert_eq!(e.format, "pi");
-        assert!(!e.fingerprint.is_empty());
+        assert_ne!(e.fingerprint, review_core::Fingerprint::default(), "指纹非零");
     }
 
     #[test]

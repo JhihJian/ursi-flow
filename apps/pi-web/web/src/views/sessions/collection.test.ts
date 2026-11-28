@@ -9,8 +9,6 @@ const snapshot = (revision: number, ids: string[]): CollectionFrame => ({
   revision,
   sessions: ids.map((id) => row({ id })),
   heartbeatDetected: true,
-  pendingDetails: 0,
-  truncated: false,
 })
 
 describe('applyFrame', () => {

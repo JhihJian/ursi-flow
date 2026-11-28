@@ -21,7 +21,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 
 - `server/`：一个零依赖 Node 24 进程，托管 `/api/*` 与独立页面；pi SDK 按需加载。
 - `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、目录与会话列表、底部按钮排）与两种页面（会话、配置）。设计见 `docs/design/pi-web/SINGLE-SIDEBAR.md`。
-- 数据与状态：`$URSI_HOME/pi-web`（home 清单、扫描索引、特别关注、模型目录缓存）；会话文件仍写在各自 pi home 的 `sessions/`。
+- 数据与状态：`$URSI_HOME/pi-web`（home 清单、特别关注、模型目录缓存）；会话文件仍写在各自 pi home 的 `sessions/`。没有扫描索引：全库扫一遍 45ms，比读索引还快。
 
 边界：不做多用户与鉴权（部署在可信局域网，入口防护由前置层承担）；不做终端、文件浏览、附件与图片输入；不改写别人的会话内容（唯一写操作是删除会话文件与记录特别关注）。
 
@@ -43,13 +43,13 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 #### 验收
 
 - 会话 id 取会话头 `id`；服务端创建时用 uuidv7 铸造并经 `SessionManager.create(cwd, dir, { id })` 写入文件头，内存态与磁盘态同键。
-- 无头部老文件按 `(filePath, 首行内容)` 哈希派生 id，`identitySource = 'derived'`，不改写磁盘；这类会话只读（`canRun=false`，原因码 `legacy_without_header`）。
 - `GET /api/sessions` 支持 `home`（home 路径或 id）与 `root`（任意绝对目录）两种作用域，返回同一份实体：实体归属跟随最近一次扫到它的作用域（运行中的除外），换一种访问方式列表不变空；带 `since` 时未变化回 `notModified`，变化回完整列表（epoch 不匹配时要求整份重取）。
-- 扫描只收 `*.jsonl`，跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。扫描读会话头的 `parentSession`（父会话文件绝对路径）写进实体的 `parentFile`；三条写入口径一致：扫描认领缺失时补写、运行中实体缺失时补写（已填不覆盖，先到者优先）、本进程铸造新会话从 `SessionManager` 头部取，心跳占位实体带 `parentSessionFile`。扫描完成时清理失联的心跳占位：只删「discovered、无磁盘事实、无运行态、文件在本扫描根下且不在本次扫描结果里」的实体，真实会话不闪。
+- 扫描调 `review-catalog` 原生模块（Rust，源码在 `apps/review-web/catalog`，由 `scripts/build-napi.sh` 编译到 `server/native/`），只收首行是 `{"type":"session"}` 的 pi 格式：同目录下别的工具落的文件（本机是 Claude Code 的任务队列转储，502 个）不是会话，不收。跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。只读文件头 256KB 与尾 64KB，窗口外的字节不碰；`firstMessage` 是首条 user 行前 200 字，`modified` 是尾窗口内最后一条 user 或 assistant 行的时间，不数消息数。扫描读会话头的 `parentSession`（父会话文件绝对路径）写进实体的 `parentFile`；三条写入口径一致：扫描认领缺失时补写、运行中实体缺失时补写（已填不覆盖，先到者优先）、本进程铸造新会话从 `SessionManager` 头部取，心跳占位实体带 `parentSessionFile`。扫描完成时清理失联的心跳占位：只删「discovered、无磁盘事实、无运行态、文件在本扫描根下且不在本次扫描结果里」的实体，真实会话不闪。
 - 侧栏分叉链由前端从 `parentFile` 构建：父 id 取父文件名内嵌的 uuid（pi 会话文件名含会话 id），不做路径比对；父不在切片（被日期、搜索、「显示更多」或项目分组筛掉）时子升级为根，不出现悬空引用。链在组内先切片后建森林，默认折叠；链内含会话页正指向的会话或任一行有运行态时强制展开，压过用户手动折叠；运行中的 subagent 子会话以占位行挂父会话下，心跳结束后占位行随下一轮扫描的占位清理消失。
 - 外部目录按 LRU 维护（默认 4 个）并带空闲 TTL（默认 30 分钟），过期即移出扫描目标，其下 `discovered` 实体被移除，文件不动。
 - 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）；`evicted` 另由下次扫描回落 `discovered`，`deleted` 由删除摘实体、不是迁移。续聊与起任务在装配前先显式 transition 到 `loading`，所以 `loading` 与 `running` 的删改分别返回 409 `session_loading` / `session_busy` 两个分支都真实可达。
-- 扫描有自己的节拍：组合根 15 秒定时重扫所有已登记 home 与还留着的外部根（单飞），后台补齐的明细直接进注册表；`GET /api/sessions` 只读注册表，读请求不触发扫描。稳定状态下注册表不推帧：心跳续写 `updatedAt` 不算语义变化。
+- 扫描有自己的节拍：组合根启动时先扫一遍再监听（首帧不会是空列表），之后 15 秒定时重扫所有已登记 home 与还留着的外部根（单飞）；`GET /api/sessions` 只读注册表，读请求不触发扫描。一轮扫描的写入只登记不通知，扫完合并成一帧推给订阅者。扫完一个根目录顺带摘掉两类实体：失联的心跳占位、文件被外部删掉的。稳定状态下注册表不推帧：心跳续写 `updatedAt` 不算语义变化。
+- 集合流与列表接口用瘦投影 `projectRow`，只带侧栏读的字段（1164 条 1.38MB 降到 654 条 540KB）；单实体接口仍用 `project` 展开整个实体，对话页要读 `error`、`queue`、`origin`。
 - 集合流 `GET /api/sessions/events`：连接即推 `snapshot`（订阅时刻的完整集合，带 `epoch` 与 `revision`），之后推 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat` 保活；按 `home=` 或 `root=` 只收该作用域。重连不做增量补发，每次连接必推快照。
 - 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。能否续接由 `capabilities.canContinue` 给出，不能返回 409 `session_not_continuable`；未落盘 409 `session_not_persisted`，文件已删 404 `session_not_found`。
 - 续接的 cwd 以会话头为准，调用方可带 `cwd` 覆盖。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`，前端让用户重选后重试。
@@ -115,7 +115,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - `server/src/http/`：路由表（段匹配 + 每条路由声明 home 策略）、响应原语、静态托管。
 - `server/src/shared/`：pi home 校验、SDK 按需加载、原子写与乐观锁、JSONC、frontmatter。
 - `server/src/config/`：home 注册表、settings / skills / agents / mcp / models / plugins 的文件级读写与路由。
-- `server/src/sessions/`：纯磁盘事实：扫描、轨迹、删除、偏好、外部根、会话实体注册表（`registry.ts`，带变更订阅）、集合流与路由。不 import runtime。
+- `server/src/sessions/`：纯磁盘事实：扫描（`catalog.ts` 是原生模块的唯一 JS 入口）、轨迹、删除、偏好、外部根、会话实体注册表（`registry.ts`，带变更订阅）、集合流与路由。不 import runtime。
 - `server/src/runtime/`：活会话运行时域：装配（新建 / 续接含分叉 / 一次性任务）、turn、SSE 事件流、abort / 模型切换 / 交互应答 / evict、跨进程心跳读取与合流、运行时事实投影。
 - `server/src/facts/`：纯提取域：`types.ts` 是 `SessionFacts` 契约，`replay.ts` 把会话 JSONL 重放成事实（零 IO 零依赖，不 import `config`）。
 - 域之间的依赖方向：`sessions` 与 `runtime` 不互相 import，只共用 `sessions/registry.ts` 的实体表；`facts` 谁都不 import；两端由 `server.ts` 接线。

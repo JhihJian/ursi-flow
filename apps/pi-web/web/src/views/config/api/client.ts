@@ -131,8 +131,7 @@ export interface SessionEntity {
   disk: {
     size: number
     mtime: number
-    format: 'pi' | 'legacy' | 'unknown'
-    messageCount: number
+    format: 'pi'
     firstMessage: string
     createdAt: number
     updatedAt: number
@@ -186,8 +185,6 @@ export interface SessionsListing {
   revision: number
   sessions: SessionEntity[]
   notModified?: boolean
-  pendingDetails?: number
-  truncated?: boolean
 }
 
 function toChatOptions(profile: RuntimeProfileView): ChatOptions {

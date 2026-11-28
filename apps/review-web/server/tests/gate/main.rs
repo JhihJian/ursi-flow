@@ -189,8 +189,12 @@ fn select(all: &[Case]) -> (Vec<&Case>, String) {
             all.iter().filter(|c| c.files.iter().any(|f| changed.iter().any(|x| x == *f))).collect()
         };
         let mut lines = vec![format!("GATE_SINCE={since} 变更 {} 个文件：", changed.len())];
+        if all_downstream {
+            lines.push(format!("  {} 变了，跑全部 {} 个用例。", changed.iter().find(|f| f.ends_with("src/lib.rs")).unwrap(), picked.len()));
+            return (picked, lines.join("\n"));
+        }
         for f in &changed {
-            let who: Vec<&str> = if all_downstream { vec!["(lib.rs 变了，跑全部)"] } else { picked.iter().filter(|c| c.files.contains(&f.as_str())).map(|c| c.name).collect() };
+            let who: Vec<&str> = picked.iter().filter(|c| c.files.contains(&f.as_str())).map(|c| c.name).collect();
             lines.push(format!("  {f} → {}", if who.is_empty() { "(无门禁用例)".to_string() } else { who.join(", ") }));
         }
         return (picked, lines.join("\n"));
@@ -546,7 +550,7 @@ fn cases() -> Vec<Case> {
                 Ok(format!("{} 个会话 {}ms", entries.len(), ms))
             },
             cold: false,
-            limits: Limits::new(30, 8_000),
+            limits: Limits::new(20, 2_000),
         },
         // ================= core/fingerprint.rs：文件指纹 =================
         Case {
@@ -572,8 +576,8 @@ fn cases() -> Vec<Case> {
         // ================= server/src/catalog.rs：索引刷新 =================
         Case {
             name: "index_refresh_1k",
-            what: "索引刷新：1000 个文件 stat",
-            files: &[CATALOG, FINGERPRINT],
+            what: "索引刷新：1000 个文件首尾读",
+            files: &[CATALOG, CATALOG_CRATE, FINGERPRINT],
             body: |ctx| {
                 ensure_corpus(ctx)?;
                 let cat = review_web_server::Catalog::new(&ctx.corpus);
@@ -581,13 +585,13 @@ fn cases() -> Vec<Case> {
                 Ok(format!("{n} 个文件"))
             },
             cold: false,
-            limits: Limits::new(60, 4_000),
+            limits: Limits::new(25, 3_000),
         },
         // ================= server/src/catalog.rs：按日筛选 =================
         Case {
             name: "day_filter_1k",
             what: "按日筛选：首尾读 + 区间匹配",
-            files: &[CATALOG, EXTRACT, LINES, FINGERPRINT],
+            files: &[CATALOG, CATALOG_CRATE, LINES, EXTRACT, FINGERPRINT],
             body: |ctx| {
                 ensure_corpus(ctx)?;
                 let cat = review_web_server::Catalog::new(&ctx.corpus);
@@ -602,13 +606,13 @@ fn cases() -> Vec<Case> {
                 Ok(format!("{} 个命中", hits.len()))
             },
             cold: false,
-            limits: Limits::new(80, 4_000),
+            limits: Limits::new(25, 3_000),
         },
         // ================= server/src/main.rs + catalog.rs：接口端到端 =================
         Case {
             name: "api_days_1k",
             what: "接口：GET /api/days",
-            files: &[MAIN, CATALOG, EXTRACT, LINES, FINGERPRINT],
+            files: &[MAIN, CATALOG, CATALOG_CRATE, LINES, EXTRACT, FINGERPRINT],
             body: |ctx| {
                 ensure_corpus(ctx)?;
                 let cat = std::sync::Arc::new(review_web_server::Catalog::new(&ctx.corpus));
@@ -617,12 +621,12 @@ fn cases() -> Vec<Case> {
                 Ok(format!("{} 天", days.len()))
             },
             cold: false,
-            limits: Limits::new(80, 4_000),
+            limits: Limits::new(25, 3_000),
         },
         Case {
             name: "api_sessions_1k",
             what: "接口：GET /api/sessions?day=",
-            files: &[MAIN, CATALOG, EXTRACT, BRANCH, LINES, FINGERPRINT],
+            files: &[MAIN, CATALOG, CATALOG_CRATE, BRANCH, LINES, EXTRACT, FINGERPRINT],
             body: |ctx| {
                 ensure_corpus(ctx)?;
                 let cat = std::sync::Arc::new(review_web_server::Catalog::new(&ctx.corpus));
@@ -636,7 +640,7 @@ fn cases() -> Vec<Case> {
                 Ok(format!("{} 个会话 {}ms", list.len(), ms))
             },
             cold: false,
-            limits: Limits::new(120, 4_000),
+            limits: Limits::new(30, 3_000),
         },
         // ================= 冷 IO：只抓「mmap 换回 read」这类选型回退 =================
         Case {

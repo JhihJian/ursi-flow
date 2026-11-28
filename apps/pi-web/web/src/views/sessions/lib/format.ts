@@ -126,10 +126,9 @@ export function defaultFoldedGroups(
   return folded
 }
 
-/** 行下方的次要信息：消息数与体积，明细还没读到时给省略号。 */
+/** 行下方的次要信息：体积。不显示消息数，见 docs/design/review-web/SESSION-CATALOG.md。 */
 export function sessionMeta(row: SessionRow): string {
-  const count = row.detailsPending ? '…' : `${row.messageCount} 条`
-  return `${count} · ${formatBytes(row.size)}`
+  return formatBytes(row.size)
 }
 
 /** 搜索按空格分词，每个词都要命中标题、首条消息、项目路径或 id。 */

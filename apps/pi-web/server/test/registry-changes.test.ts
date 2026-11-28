@@ -31,12 +31,10 @@ const disk = (id: string): DiskRow => ({
   cwd: '/demo/alpha',
   parentFile: null,
   firstMessage: '你好',
-  messageCount: 1,
   created: 1,
   modified: 1,
   size: 100,
   format: 'pi',
-  detailsPending: false,
 })
 
 const snap = (sessionId: string, over: Partial<RuntimeSnapshot> = {}): RuntimeSnapshot => ({

@@ -11,6 +11,7 @@ node_modules
 /apps/ssh-web/web/dist/
 /apps/ssh-web/target/
 /apps/pi-web/web/dist/
+/apps/pi-web/server/native/
 /apps/review-web/web/dist/
 /apps/ursi-flow/dist/
 /apps/flow-web/web/dist/

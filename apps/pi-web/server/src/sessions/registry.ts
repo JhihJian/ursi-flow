@@ -54,8 +54,7 @@ export interface RuntimeActivity {
 export interface DiskFacts {
   size: number
   mtime: number
-  format: 'pi' | 'legacy' | 'unknown'
-  messageCount: number
+  format: 'pi'
   firstMessage: string
   createdAt: number
   updatedAt: number
@@ -87,7 +86,7 @@ export interface PiSessionCapabilities {
 
 export interface PiSession {
   id: string
-  identitySource: 'minted' | 'header' | 'derived'
+  identitySource: 'minted' | 'header'
   origin: SessionOrigin
   kind: SessionKind
   parentFile: string | null
@@ -118,14 +117,12 @@ export interface DiskRow {
   cwd: string
   /** 会话头里的分叉链：`header.parentSession`，父会话文件的绝对路径；非分叉为 null。 */
   parentFile: string | null
-  name?: string
+  name?: string | null
   firstMessage: string
-  messageCount: number
   created: number
   modified: number
   size: number
-  format: 'pi' | 'legacy' | 'unknown'
-  detailsPending: boolean
+  format: 'pi'
 }
 
 export interface RuntimeSnapshot {
@@ -313,7 +310,6 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
     size: row.size,
     mtime: row.modified,
     format: row.format,
-    messageCount: row.messageCount,
     firstMessage: row.firstMessage,
     createdAt: row.created,
     updatedAt: row.modified,
@@ -339,7 +335,7 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
       // 换一种访问方式列表就是空的。
       existing.origin = origin
       if (before !== JSON.stringify([disk, origin, existing.parentFile])) bump(existing.id)
-      flushChanges()
+      // 不在这里 flush：调用方一轮写几十上百条，由它在末尾合并成一帧。
       return existing
     }
     // 运行中的会话：文件是运行时输出的追加副本，只刷新大小与时间。
@@ -358,7 +354,7 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
 
   const entity: PiSession = {
     id: row.id,
-    identitySource: row.format === 'pi' ? 'header' : 'derived',
+    identitySource: 'header',
     origin,
     kind: 'cli',
     parentFile: row.parentFile,
@@ -380,8 +376,23 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
   }
   entities.set(entity.id, entity)
   bump(entity.id)
-  flushChanges()
   return entity
+}
+
+/**
+ * 文件被外部删除后的清理：扫完一个根目录，`discovered` 且带磁盘事实、文件在这个根下、
+ * 又不在本次扫到的路径里的实体，摘掉。有运行态的不动：别的进程可能正在 rename。
+ * 调用方在 `flushChanges` 前调，删除会和这一轮的写入合并成一帧。
+ */
+export function removeVanished(root: string, scannedPaths: ReadonlySet<string>): void {
+  const prefix = root.endsWith('/') ? root : `${root}/`
+  for (const entity of entities.values()) {
+    if (entity.state !== 'discovered' || !entity.disk || entity.runtimes.length > 0) continue
+    if (!entity.filePath || !entity.filePath.startsWith(prefix)) continue
+    if (scannedPaths.has(entity.filePath)) continue
+    entities.delete(entity.id)
+    bump(entity.id)
+  }
 }
 
 /** 状态字段的唯一写入口：只有这里能改 `state`，每次变化同步 `stateSince`。 */
@@ -708,9 +719,6 @@ export function capabilitiesOf(entity: PiSession): PiSessionCapabilities {
     canContinue: true,
     occupied,
   }
-  if (entity.identitySource === 'derived') {
-    return { ...base, canLoad: false, canTurn: false, canContinue: false, reason: 'legacy_without_header' }
-  }
   if (entity.origin.kind === 'external' && entity.kind === 'cli') {
     // 外部目录的会话要用某个 home 的 profile 才能运行，由调用方显式指定。
     return { ...base, canTurn: false, canContinue: base.canLoad }
@@ -721,4 +729,22 @@ export function capabilitiesOf(entity: PiSession): PiSessionCapabilities {
 /** 对外投影：大字段（disk 的原始行）在这里补上派生值。 */
 export function project(entity: PiSession): PiSession & { capabilities: PiSessionCapabilities } {
   return { ...entity, capabilities: capabilitiesOf(entity) }
+}
+
+/**
+ * 集合流与列表接口的瘦投影：只带前端 `toRow` 读的字段。
+ *
+ * `project` 展开整个实体，含 `queue`、`interactions`、`execution`、`profileRevision`、
+ * `stateSince`、`identitySource`、`persistence`、`error`、`origin`、`seenAt`，这些在侧栏
+ * 一个都不显示，却每次快照都推一遍：1164 条 1.38MB。单实体接口继续用 `project`，
+ * 对话页要读 `error`、`queue`、`origin`。
+ */
+export type SessionRowProjection = Pick<
+  PiSession,
+  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model'
+> & { capabilities: PiSessionCapabilities }
+
+export function projectRow(entity: PiSession): SessionRowProjection {
+  const { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model } = entity
+  return { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model, capabilities: capabilitiesOf(entity) }
 }

@@ -40,12 +40,10 @@ const disk = (id: string, modified: number): DiskRow => ({
   cwd: '/demo/alpha',
   parentFile: null,
   firstMessage: '你好',
-  messageCount: 1,
   created: modified,
   modified,
   size: 100,
   format: 'pi',
-  detailsPending: false,
 })
 
 const HOME = homeOrigin('/pi')

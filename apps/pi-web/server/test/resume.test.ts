@@ -22,12 +22,10 @@ const disk = (id: string, cwd: string, file: string): DiskRow => ({
   projectName: 'proj',
   cwd,
   firstMessage: '你好',
-  messageCount: 1,
   created: 1,
   modified: 1,
   size: 100,
   format: 'pi',
-  detailsPending: false,
 })
 
 test('没有别的进程：续写同一文件；cwd 以会话头为准，调用方可覆盖', (t) => {

@@ -34,10 +34,9 @@ fn main() {
     let cat = Catalog::new(&root);
 
     // ---- 功能 1：打开日历 ----
+    // 冷态 = refresh（scan_root 读全部头尾）+ days（纯内存分桶）。用户打开日历看到的是两者之和。
     let t = Instant::now();
     let files = cat.refresh().unwrap();
-    let cold_refresh = t.elapsed();
-    let t = Instant::now();
     let days = list_days(&cat, tz).unwrap();
     let cold_days = t.elapsed();
     let hot_days = med(|| {
@@ -54,7 +53,7 @@ fn main() {
     println!("语料：{files} 个 pi 文件，{} 天有活动", days.len());
     println!();
     println!("功能                        冷（首次）   热（再次）   规模");
-    println!("{:<26} {:>10.1?} {:>11.1?}   stat {cold_refresh:.0?}，{} 天", "打开日历 /api/days", cold_days, hot_days, days.len());
+    println!("{:<26} {:>10.1?} {:>11.1?}   {} 个文件首尾读，{} 天", "打开日历 /api/days", cold_days, hot_days, files, days.len());
 
     // ---- 功能 2：选一天 ----
     let mut by_count: Vec<(usize, &str)> = days.iter().map(|d| (d.sessions, d.day.as_str())).collect();
@@ -63,13 +62,28 @@ fn main() {
     let median = by_count[by_count.len() / 2].1;
     let busiest = by_count.last().unwrap().1;
     println!();
-    for (label, day) in [("清闲", quiet), ("中位", median), ("最忙", busiest)] {
+    // 「对话最多」按 LLM 请求数排：这是耗时的真实自变量，会话数与字节数都不是。
+    let mut by_requests: Vec<(u64, String)> = vec![];
+    for d in &days {
+        let day = d.day.as_str();
+        let (s, e) = day_bounds(day, tz).unwrap();
+        let paths = cat.candidates_for_day(day, s, e).unwrap();
+        let requests: u64 = paths.iter().map(|p| cat.extract(p).map(|x| x.llm.requests).unwrap_or(0)).sum();
+        by_requests.push((requests, day.to_string()));
+    }
+    by_requests.sort();
+    let chattiest = by_requests.last().unwrap().1.clone();
+    let mut seen = std::collections::HashSet::new();
+    for (label, day) in [("清闲", quiet), ("中位", median), ("会话最多", busiest), ("对话最多", chattiest.as_str())] {
+        if !seen.insert(day) { continue }
         let (s, e) = day_bounds(day, tz).unwrap();
         let paths = cat.candidates_for_day(day, s, e).unwrap();
         let bytes: u64 = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
         let t = Instant::now();
         let before = peak_kb();
-        let n = list_sessions(&cat, day, tz).unwrap().len();
+        let list = list_sessions(&cat, day, tz).unwrap();
+        let n = list.len();
+        let requests: u64 = list.iter().map(|x| x.llm.requests).sum();
         let cold = t.elapsed();
         let peak = peak_kb().saturating_sub(before);
         let hot = med(|| {
@@ -77,7 +91,10 @@ fn main() {
             list_sessions(&cat, day, tz).unwrap();
             t.elapsed()
         });
-        println!("{:<26} {:>10.1?} {:>11.1?}   {n} 个会话 {:.0}MB 峰值+{peak}kB（{day}）", format!("选一天 /api/sessions {label}"), cold, hot, bytes as f64 / 1048576.0);
+        println!(
+            "{:<26} {:>10.1?} {:>11.1?}   {n} 个会话 {:.0}MB {requests} 次请求 峰值+{peak}kB（{day}）",
+            format!("选一天 /api/sessions {label}"), cold, hot, bytes as f64 / 1048576.0
+        );
     }
 
     // ---- 功能 3：点开一个会话 ----

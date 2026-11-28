@@ -8,7 +8,8 @@
 
 import type { CollectionFrame } from './collection'
 
-export type SessionFormat = 'pi' | 'legacy' | 'unknown'
+/** 只有 pi 格式：首行是 `{"type":"session"}`。别的工具落在同一目录的文件不收。 */
+export type SessionFormat = 'pi'
 
 /**
  * 一条会话的运行态。本进程装配的与其它进程心跳合流后挂在实体上，
@@ -59,13 +60,11 @@ export interface SessionRow {
   parentFile: string | null
   name?: string
   firstMessage: string
-  messageCount: number
   created: number
   modified: number
   size: number
   format: SessionFormat
   /** 只有头部元信息，消息数与首条消息还在后台补 */
-  detailsPending: boolean
   /** 本进程装配与其它进程心跳合流后的运行态；空数组表示没人在用它。 */
   runtimes: SessionRuntime[]
   /** 最近一次运行用的模型（会话级事实），侧栏存活会话旁显示。 */
@@ -83,8 +82,6 @@ export const NO_ROWS: SessionRow[] = []
 export interface Listing {
   root: string
   sessions: SessionRow[]
-  pendingDetails: number
-  truncated: boolean
   /** 集合版本号，下次轮询带上它做未变更快路径。 */
   revision: number
   /** 心跳插件是否装在任一 home：没装时任何会话都不会有 `origin: 'process'` 的运行态。 */
@@ -117,8 +114,7 @@ export interface SessionEntity {
     size: number
     mtime: number
     format: SessionFormat
-    messageCount: number
-    firstMessage: string
+      firstMessage: string
     createdAt: number
     updatedAt: number
     projectKey: string
@@ -141,14 +137,12 @@ export function toRow(entity: SessionEntity): SessionRow {
     parentFile: entity.parentFile ?? null,
     ...(entity.title ? { name: entity.title } : {}),
     firstMessage: entity.disk?.firstMessage ?? '',
-    messageCount: entity.disk?.messageCount ?? 0,
     created: entity.disk?.createdAt ?? entity.seenAt,
     // 与服务端 modifiedOf 同一口径：活动时间看文件修改时间，还没落盘的新会话才用注册时刻，
     // 这样既不会被日期筛掉，也不会和刚扫描过的老会话并列。
     modified: entity.disk?.updatedAt ?? entity.seenAt,
     size: entity.disk?.size ?? 0,
-    format: entity.disk?.format ?? 'unknown',
-    detailsPending: false,
+    format: entity.disk?.format ?? 'pi',
     runtimes: entity.runtimes,
     model: entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null,
     state: entity.state,
@@ -190,8 +184,6 @@ export function parseCollectionFrame(raw: string): CollectionFrame | null {
         revision,
         sessions: sessions(payload.sessions),
         heartbeatDetected: payload.heartbeatDetected === true,
-        pendingDetails: Number(payload.pendingDetails ?? 0),
-        truncated: payload.truncated === true,
       }
     case 'upserted':
       return { type: 'upserted', revision, sessions: sessions(payload.sessions) }
@@ -279,16 +271,12 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
         revision?: number
         notModified?: boolean
         sessions?: SessionEntity[]
-        pendingDetails?: number
-        truncated?: boolean
         heartbeatDetected?: boolean
       }>(withRoot('/api/sessions', root, since === undefined ? {} : { since: String(since) }))
       if (payload.notModified) return null
       return {
         root,
         sessions: (payload.sessions ?? []).map(toRow),
-        pendingDetails: payload.pendingDetails ?? 0,
-        truncated: payload.truncated ?? false,
         revision: payload.revision ?? 0,
         heartbeatDetected: payload.heartbeatDetected === true,
       }

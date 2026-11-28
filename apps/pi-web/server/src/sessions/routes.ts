@@ -15,6 +15,8 @@ import {
   homeOrigin,
   listEntities,
   project,
+  projectRow,
+  type SessionRowProjection,
   scopeKeyOf,
   touchExternalRoot,
   transition,
@@ -98,8 +100,8 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
  * 重连不做增量补发：注册表只存当前值，断线期间的帧补不回来，所以每次连接必推快照。
  */
 export type CollectionFrame =
-  | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; pendingDetails: number; truncated: boolean; sessions: Array<PiSession & { capabilities: ReturnType<typeof capabilitiesOf> }> }
-  | { type: 'upserted'; revision: number; sessions: Array<PiSession & { capabilities: ReturnType<typeof capabilitiesOf> }> }
+  | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; sessions: SessionRowProjection[] }
+  | { type: 'upserted'; revision: number; sessions: SessionRowProjection[] }
   | { type: 'removed'; revision: number; ids: string[] }
   | { type: 'meta'; revision: number; heartbeatDetected: boolean }
   /** 保活：EventSource 看不到 SSE 注释，半开连接要靠它检测。 */
@@ -162,7 +164,7 @@ function bindStream(): void {
           return entity && (sub.scope === null || scopeKeyOf(entity.origin) === sub.scope)
         })
         if (inScope.length === 0) continue
-        writeFrame(sub, { type: 'upserted', revision: change.revision, sessions: inScope.map((id) => project(entities.get(id)!)) })
+        writeFrame(sub, { type: 'upserted', revision: change.revision, sessions: inScope.map((id) => projectRow(entities.get(id)!)) })
       }
     }
     if (change.meta) {
@@ -188,16 +190,13 @@ route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
   })
   const sub: Subscriber = { res, scope: origin ? scopeKeyOf(origin) : null }
   const cursor = collectionCursor()
-  const { pendingDetails, truncated } = requireService().scanStatus()
   const frame: CollectionFrame = {
     type: 'snapshot',
     epoch: cursor.epoch,
     revision: cursor.revision,
     reason: 'connected',
     heartbeatDetected: heartbeatPluginFound(),
-    pendingDetails,
-    truncated,
-    sessions: listEntities({ ...(origin ? { origin } : {}) }).map(project),
+    sessions: listEntities({ ...(origin ? { origin } : {}) }).map(projectRow),
   }
   subscribers.add(sub)
   writeFrame(sub, frame)
@@ -219,7 +218,6 @@ route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
 /** 只读注册表：扫描由组合根按节拍做，读请求不再触发。流断开时它是兜底。 */
 route('GET', '/api/sessions', 'none', async ({ url }) => {
   const origin = await originFromQuery(url)
-  const { pendingDetails, truncated } = requireService().scanStatus()
   const state = url.searchParams.get('state') as SessionState | 'live' | null
   const kind = url.searchParams.get('kind') as never
   const entities = listEntities({
@@ -228,18 +226,16 @@ route('GET', '/api/sessions', 'none', async ({ url }) => {
     ...(kind ? { kind } : {}),
     ...(url.searchParams.get('parentFile') ? { parentFile: url.searchParams.get('parentFile') as string } : {}),
     ...(url.searchParams.get('q') ? { query: url.searchParams.get('q') as string } : {}),
-  }).map(project)
+  }).map(projectRow)
 
   const cursor = collectionCursor()
   const since = Number(url.searchParams.get('since') ?? '')
   if (Number.isFinite(since) && since === cursor.revision) {
-    return { ...cursor, notModified: true, pendingDetails, truncated, heartbeatDetected: heartbeatPluginFound() }
+    return { ...cursor, notModified: true, heartbeatDetected: heartbeatPluginFound() }
   }
   return {
     ...cursor,
     sessions: entities,
-    pendingDetails,
-    truncated,
     /** 心跳插件是否装在任一 home：会话视图的运行态功能以此为开关。心跳合流由运行时域定时做。 */
     heartbeatDetected: heartbeatPluginFound(),
     ...(origin?.kind === 'home' ? { homeId: origin.homeId } : {}),

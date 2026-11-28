@@ -9,7 +9,7 @@
 import type { SessionRow } from './api'
 
 export type CollectionFrame =
-  | { type: 'snapshot'; epoch: string; revision: number; sessions: SessionRow[]; heartbeatDetected: boolean; pendingDetails: number; truncated: boolean }
+  | { type: 'snapshot'; epoch: string; revision: number; sessions: SessionRow[]; heartbeatDetected: boolean }
   | { type: 'upserted'; revision: number; sessions: SessionRow[] }
   | { type: 'removed'; revision: number; ids: string[] }
   | { type: 'meta'; revision: number; heartbeatDetected: boolean }
@@ -21,8 +21,6 @@ export interface Collection {
   /** 按 id 索引的实体；列表展示时再排序。 */
   byId: Map<string, SessionRow>
   heartbeatDetected: boolean
-  pendingDetails: number
-  truncated: boolean
 }
 
 /** 帧的 revision 不比当前大就丢：重复帧、乱序帧都不会把旧数据盖回去。 */
@@ -33,8 +31,6 @@ export function applyFrame(current: Collection | null, frame: CollectionFrame): 
       revision: frame.revision,
       byId: new Map(frame.sessions.map((row) => [row.id, row])),
       heartbeatDetected: frame.heartbeatDetected,
-      pendingDetails: frame.pendingDetails,
-      truncated: frame.truncated,
     }
   }
   // 非快照帧只在已有集合并且 revision 更大时应用；重复、乱序、首帧之前的都丢。
