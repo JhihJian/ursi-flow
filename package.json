@@ -19,7 +19,8 @@
     "apps/pi-web/web",
     "packages/directory-picker",
     "packages/sidebar",
-    "packages/location"
+    "packages/location",
+    "vendor/dev-demand/packages/*"
   ],
   "scripts": {
     "build:flow-web": "npm run build -w @ursi/flow-web",
