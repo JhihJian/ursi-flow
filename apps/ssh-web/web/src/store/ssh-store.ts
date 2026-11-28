@@ -1,13 +1,12 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { ApiError, SshApi } from '../api/client'
 import { memoryPercent } from '../resource-metrics'
-import type { Connection, ConnectionInput, HostMetrics, ImportConnectionsResponse, TestConnectionResponse, TmuxSession, TmuxWindow } from '../api/types'
+import type { Device, HostMetrics, TmuxSession, TmuxWindow } from '../api/types'
 
-export type EditorTarget = { kind: 'new' } | { kind: 'edit'; connection: Connection }
-
-/** 终端目标：attach 哪个 tmux 会话（null = 默认 ssh-main）。 */
+/** 终端目标：attach 哪台设备的哪个 tmux 会话（null = 默认 ssh-main）。 */
 export interface TerminalTarget {
-  connectionId: number
+  /** 设备名，即位置契约 `ssh://<设备名>/path` 的那一节。大小写敏感。 */
+  device: string
   tmuxSession: string | null
   /**
    * 远端初始目录（设备内绝对路径）。只在标签首次打开（建 WS）时生效；
@@ -16,9 +15,9 @@ export interface TerminalTarget {
   cwd?: string
 }
 
-/** 一个打开的终端标签：同一 (连接, tmux 会话) 只允许一个标签。 */
+/** 一个打开的终端标签：同一 (设备, tmux 会话) 只允许一个标签。 */
 export interface TerminalTab extends TerminalTarget {
-  /** 稳定标识：`{connectionId}/{tmuxSession ?? 'main'}`，不含 cwd。 */
+  /** 稳定标识：`{device}/{tmuxSession ?? 'main'}`，不含 cwd。 */
   key: string
   /** 终端生命周期：openTerminal 置 connecting，TerminalPane 按 WS/事件推进，卸载落 closed。 */
   state: TerminalState
@@ -26,17 +25,22 @@ export interface TerminalTab extends TerminalTarget {
 
 /** 终端生命周期，驱动标签事件条展示。 */
 export type TerminalState =
-  | /** WS 建立中 */ 'connecting'
-  | /** WS 已建立并可交互 */ 'live'
-  | /** 远端会话正常结束 */ 'ended'
-  | /** 连接失败 */ 'error'
-  | /** 未打开 */ 'closed'
+  /** WS 建立中 */
+  | 'connecting'
+  /** WS 已建立并可交互 */
+  | 'live'
+  /** 远端会话正常结束 */
+  | 'ended'
+  /** 连接失败 */
+  | 'error'
+  /** 未打开 */
+  | 'closed'
 
-export function terminalKey(connectionId: number, tmuxSession: string | null): string {
-  return `${connectionId}/${tmuxSession ?? 'main'}`
+export function terminalKey(device: string, tmuxSession: string | null): string {
+  return `${device}/${tmuxSession ?? 'main'}`
 }
 
-/** 单个连接的 tmux 会话列表状态：sessions 为 null 表示远端无 tmux，error 为查询失败原因。 */
+/** 单台设备的 tmux 会话列表状态：sessions 为 null 表示远端无 tmux，error 为查询失败原因。 */
 export interface SessionsState {
   loading: boolean
   sessions: TmuxSession[] | null
@@ -51,10 +55,10 @@ export interface MetricsPoint {
 }
 
 /**
- * 单条连接的采样状态。error 不覆盖最后一次成功的 sample：
+ * 单台设备的采样状态。error 不覆盖最后一次成功的 sample：
  * 链路抖一下时状态栏继续显示上一轮数值，面板另行说明采样失败。
  */
-export interface ConnectionMetrics {
+export interface DeviceMetrics {
   sample: HostMetrics | null
   error: string | null
   history: MetricsPoint[]
@@ -72,38 +76,39 @@ export interface SshStoreDeps {
 }
 
 export interface SshStoreState {
-  connections: Connection[]
-  /** 树中选中的连接；决定侧栏展开哪个连接的 tmux 会话子级。 */
-  activeId: number | null
+  /** 设备清单，来自 fs-web（本模块不持有连接数据）。按名称码位序排。 */
+  devices: Device[]
+  /** 树中选中的设备名；决定侧栏展开哪台设备的 tmux 会话子级。 */
+  activeDevice: string | null
   /** 打开的终端标签，顺序即标签栏顺序。 */
   terminals: TerminalTab[]
   /** 当前激活的标签 key；null 表示全部关闭（显示占位）。 */
   activeTerminalKey: string | null
-  /** 新建 tmux 会话表单是否展开（提交目标为 activeId）。 */
+  /** 新建 tmux 会话表单是否展开（提交目标为 activeDevice）。 */
   sessionFormOpen: boolean
-  /** 每个连接各自的 tmux 会话列表（树默认全展开，需要逐连接的数据）。 */
-  sessionsByConnection: Record<number, SessionsState>
+  /** 每台设备各自的 tmux 会话列表（树默认全展开，需要逐设备的数据），键为设备名。 */
+  sessionsByDevice: Record<string, SessionsState>
   /** 打开中标签的 window 列表：键为终端标签 key。仅远端有 tmux 的标签有列表。 */
   windowsByTab: Record<string, { loading: boolean; windows: TmuxWindow[]; error: string | null }>
-  /** 连接中设备的最近一次采样与走势；键为连接 id。 */
-  metricsByConnection: Record<number, ConnectionMetrics>
+  /** 连接中设备的最近一次采样与走势；键为设备名。 */
+  metricsByDevice: Record<string, DeviceMetrics>
   /** 资源面板是否展开；状态栏指标不受它影响。 */
   resourcesOpen: boolean
-  /** ssh config 批量导入弹框是否打开。 */
-  batchImportOpen: boolean
-  editor: EditorTarget | null
   notice: string | null
   /** 终端面板亮色（白底）主题，跨刷新保留。 */
   terminalLight: boolean
 
-  loadConnections: () => Promise<void>
-  /** 选中连接：切换树选中并刷新该连接的 tmux 会话列表，不影响已打开的标签。 */
-  selectConnection: (id: number) => Promise<void>
+  /** 首次加载设备清单，并逐台拉取 tmux 会话列表（树默认全部展开）。 */
+  loadDevices: () => Promise<void>
+  /** 手动刷新设备清单：与 loadDevices 同一条路径，清单的唯一事实源在 fs-web。 */
+  refreshDevices: () => Promise<void>
+  /** 选中设备：切换树选中并刷新该设备的 tmux 会话列表，不影响已打开的标签。 */
+  selectDevice: (device: string) => Promise<void>
   /**
    * 打开（或激活）一个终端标签：attach 指定 tmux 会话（null = 默认 ssh-main）。
-   * 同一 (连接, 会话) 已打开时只激活，不改它的 cwd；新开时带上 cwd 作为远端初始目录。
+   * 同一 (设备, 会话) 已打开时只激活，不改它的 cwd；新开时带上 cwd 作为远端初始目录。
    */
-  openTerminal: (connectionId: number, tmuxSession: string | null, cwd?: string) => void
+  openTerminal: (device: string, tmuxSession: string | null, cwd?: string) => void
   /** 激活已打开的标签。 */
   activateTerminal: (key: string) => void
   /** 关闭标签（断开 WS；远端 tmux 会话保留），激活相邻标签。 */
@@ -112,35 +117,26 @@ export interface SshStoreState {
   setTerminalState: (key: string, state: TerminalState) => void
   openSessionForm: () => void
   closeSessionForm: () => void
-  /** 刷新指定连接（缺省为当前选中连接）的 tmux 会话列表。 */
-  refreshTmuxSessions: (id?: number) => Promise<void>
+  /** 刷新指定设备（缺省为当前选中设备）的 tmux 会话列表。 */
+  refreshTmuxSessions: (device?: string) => Promise<void>
   /** 拉取指定终端标签的 window 列表。仅远端有 tmux 的标签有意义。 */
-  refreshTmuxWindows: (tabKey: string, connectionId: number, session: string) => Promise<void>
+  refreshTmuxWindows: (tabKey: string, device: string, session: string) => Promise<void>
   /** 切换会话的当前 window，成功后刷新列表；作用在远端 tmux server 上。 */
-  selectTmuxWindow: (tabKey: string, connectionId: number, session: string, index: number) => Promise<boolean>
+  selectTmuxWindow: (tabKey: string, device: string, session: string, index: number) => Promise<boolean>
   /** 新建 window（名称可空），成功后刷新列表。 */
-  createTmuxWindow: (tabKey: string, connectionId: number, session: string, name?: string) => Promise<boolean>
+  createTmuxWindow: (tabKey: string, device: string, session: string, name?: string) => Promise<boolean>
   /** 关闭 window，成功后刷新列表。 */
-  killTmuxWindow: (tabKey: string, connectionId: number, session: string, index: number) => Promise<boolean>
+  killTmuxWindow: (tabKey: string, device: string, session: string, index: number) => Promise<boolean>
   /** 标签关闭时清掉它的 window 状态。 */
   dropTmuxWindows: (tabKey: string) => void
   /** 移除远端 tmux 会话：kill-session 后刷新列表，打开中的标签一并关闭（其中进程随会话结束）。 */
-  killTmuxSession: (connectionId: number, session: string) => Promise<void>
-  /** 采样指定连接的设备资源；同一连接同一时间只跑一轮。 */
-  refreshMetrics: (id: number) => Promise<void>
-  /** 只保留这些连接的采样状态（已无 live 终端的连接被丢弃）。 */
-  retainMetrics: (ids: number[]) => void
+  killTmuxSession: (device: string, session: string) => Promise<void>
+  /** 采样指定设备的资源；同一设备同一时间只跑一轮。 */
+  refreshMetrics: (device: string) => Promise<void>
+  /** 只保留这些设备的采样状态（已无 live 终端的设备被丢弃）。 */
+  retainMetrics: (devices: string[]) => void
   setResourcesOpen: (open: boolean) => void
   toggleResources: () => void
-  /** 打开/关闭批量导入弹框；打开时由弹框自身拉取发现列表。 */
-  setBatchImportOpen: (open: boolean) => void
-  saveConnection: (target: EditorTarget, input: ConnectionInput) => Promise<void>
-  /** 自检一条 ssh 命令：只验证能否连上，不读远端 tmux。 */
-  verifyConnection: (command: string) => Promise<TestConnectionResponse>
-  /** 批量导入连接：单条失败不阻断其余，失败明细由弹框展示。 */
-  importConnections: (inputs: ConnectionInput[]) => Promise<ImportConnectionsResponse>
-  removeConnection: (id: number) => Promise<void>
-  setEditor: (editor: EditorTarget | null) => void
   setNotice: (message: string | null) => void
   toggleTerminalLight: () => void
 }
@@ -149,6 +145,22 @@ function toMessage(error: unknown): string {
   if (error instanceof ApiError) return error.message
   if (error instanceof Error) return error.message
   return String(error)
+}
+
+/**
+ * 设备清单拉取失败时的文案：`fs_unavailable` 是唯一需要换说法的场景
+ * （用户看到的不是 ssh 问题，而是清单源不可用），其余原样回传服务端消息。
+ */
+function deviceListError(error: unknown): string {
+  if (error instanceof ApiError && error.code === 'fs_unavailable') {
+    return '连不上 fs-web，设备清单不可用'
+  }
+  return toMessage(error)
+}
+
+/** 设备名只有 [A-Za-z0-9._-]，码位序在各运行环境一致，不受 locale 影响，也不能 toLowerCase 折叠大小写。 */
+function compareDevice(left: string, right: string): number {
+  return left < right ? -1 : left > right ? 1 : 0
 }
 
 /** 两次采样之间的网卡速率：计数器回绕或时间不变时按 0 处理。 */
@@ -185,7 +197,7 @@ export function createSshStore(
   const { api } = deps
   const storageKey = deps.storageKey ?? 'ssh.terminal-light'
   /** 在途采样：上一轮没回来时不叠加新请求（ssh 最慢可能到 15s 超时）。 */
-  const metricsInFlight = new Set<number>()
+  const metricsInFlight = new Set<string>()
 
   const readLight = (): boolean => {
     try {
@@ -197,42 +209,52 @@ export function createSshStore(
   }
 
   return create<SshStoreState>((set, get) => ({
-    connections: [],
-    activeId: null,
+    devices: [],
+    activeDevice: null,
     terminals: [],
     activeTerminalKey: null,
     sessionFormOpen: false,
-    sessionsByConnection: {},
+    sessionsByDevice: {},
     windowsByTab: {},
-    metricsByConnection: {},
+    metricsByDevice: {},
     resourcesOpen: false,
-    batchImportOpen: false,
-    editor: null,
     notice: null,
     terminalLight: readLight(),
 
-    loadConnections: async () => {
-      const { connections } = await api.listConnections()
-      set({ connections })
-      // 树默认全部展开：逐连接并行拉取会话列表，失败不影响其他连接。
-      await Promise.allSettled(connections.map((connection) => get().refreshTmuxSessions(connection.id)))
+    loadDevices: async () => {
+      let devices: Device[]
+      try {
+        devices = (await api.listDevices()).devices
+      } catch (error) {
+        set({ notice: deviceListError(error) })
+        return
+      }
+      devices.sort((left, right) => compareDevice(left.name, right.name))
+      set({ devices, notice: null })
+      // 树默认全部展开：逐设备并行拉取会话列表，失败不影响其他设备。
+      await Promise.allSettled(devices.map((device) => get().refreshTmuxSessions(device.name)))
     },
 
-    selectConnection: async (id) => {
-      if (get().activeId !== id) set({ activeId: id })
-      await get().refreshTmuxSessions(id)
+    refreshDevices: async () => {
+      await get().loadDevices()
     },
 
-    openTerminal: (connectionId, tmuxSession, cwd) => {
-      const key = terminalKey(connectionId, tmuxSession)
+    selectDevice: async (device) => {
+      if (get().activeDevice !== device) set({ activeDevice: device })
+      await get().refreshTmuxSessions(device)
+    },
+
+    openTerminal: (device, tmuxSession, cwd) => {
+      const key = terminalKey(device, tmuxSession)
       const { terminals } = get()
       if (terminals.some((tab) => tab.key === key)) {
-        set({ activeTerminalKey: key, sessionFormOpen: false })
+        set({ activeTerminalKey: key, activeDevice: device, sessionFormOpen: false })
         return
       }
       set({
-        terminals: [...terminals, { key, connectionId, tmuxSession, cwd, state: 'connecting' }],
+        terminals: [...terminals, { key, device, tmuxSession, cwd, state: 'connecting' }],
         activeTerminalKey: key,
+        activeDevice: device,
         sessionFormOpen: false,
         notice: null,
       })
@@ -261,15 +283,15 @@ export function createSshStore(
     openSessionForm: () => set({ sessionFormOpen: true }),
     closeSessionForm: () => set({ sessionFormOpen: false }),
 
-    refreshTmuxSessions: async (id) => {
-      const target = id ?? get().activeId
-      if (target === null || target === undefined) return
+    refreshTmuxSessions: async (device) => {
+      const target = device ?? get().activeDevice
+      if (target === null) return
       set((current) => ({
-        sessionsByConnection: {
-          ...current.sessionsByConnection,
+        sessionsByDevice: {
+          ...current.sessionsByDevice,
           [target]: {
             loading: true,
-            sessions: current.sessionsByConnection[target]?.sessions ?? null,
+            sessions: current.sessionsByDevice[target]?.sessions ?? null,
             error: null,
           },
         },
@@ -277,18 +299,18 @@ export function createSshStore(
       try {
         const { sessions } = await api.listTmuxSessions(target)
         set((current) => ({
-          sessionsByConnection: {
-            ...current.sessionsByConnection,
+          sessionsByDevice: {
+            ...current.sessionsByDevice,
             [target]: { loading: false, sessions, error: null },
           },
         }))
       } catch (error) {
         set((current) => ({
-          sessionsByConnection: {
-            ...current.sessionsByConnection,
+          sessionsByDevice: {
+            ...current.sessionsByDevice,
             [target]: {
               loading: false,
-              sessions: current.sessionsByConnection[target]?.sessions ?? null,
+              sessions: current.sessionsByDevice[target]?.sessions ?? null,
               error: toMessage(error),
             },
           },
@@ -296,7 +318,7 @@ export function createSshStore(
       }
     },
 
-    refreshTmuxWindows: async (tabKey, connectionId, session) => {
+    refreshTmuxWindows: async (tabKey, device, session) => {
       const current = get().windowsByTab[tabKey]
       // 已有列表时保留旧数据做占位，避免每次轮询闪烁。
       set((state) => ({
@@ -306,7 +328,7 @@ export function createSshStore(
         },
       }))
       try {
-        const { windows } = await api.listTmuxWindows(connectionId, session)
+        const { windows } = await api.listTmuxWindows(device, session)
         // 标签可能已在拉取期间关闭，别给死标签写状态。
         if (!get().terminals.some((tab) => tab.key === tabKey)) return
         set((state) => ({
@@ -330,10 +352,10 @@ export function createSshStore(
       }
     },
 
-    selectTmuxWindow: async (tabKey, connectionId, session, index) => {
+    selectTmuxWindow: async (tabKey, device, session, index) => {
       try {
-        await api.selectTmuxWindow(connectionId, session, index)
-        await get().refreshTmuxWindows(tabKey, connectionId, session)
+        await api.selectTmuxWindow(device, session, index)
+        await get().refreshTmuxWindows(tabKey, device, session)
         return true
       } catch (error) {
         get().setNotice(toMessage(error))
@@ -341,10 +363,10 @@ export function createSshStore(
       }
     },
 
-    createTmuxWindow: async (tabKey, connectionId, session, name = '') => {
+    createTmuxWindow: async (tabKey, device, session, name = '') => {
       try {
-        await api.createTmuxWindow(connectionId, session, name)
-        await get().refreshTmuxWindows(tabKey, connectionId, session)
+        await api.createTmuxWindow(device, session, name)
+        await get().refreshTmuxWindows(tabKey, device, session)
         return true
       } catch (error) {
         get().setNotice(toMessage(error))
@@ -352,10 +374,10 @@ export function createSshStore(
       }
     },
 
-    killTmuxWindow: async (tabKey, connectionId, session, index) => {
+    killTmuxWindow: async (tabKey, device, session, index) => {
       try {
-        await api.killTmuxWindow(connectionId, session, index)
-        await get().refreshTmuxWindows(tabKey, connectionId, session)
+        await api.killTmuxWindow(device, session, index)
+        await get().refreshTmuxWindows(tabKey, device, session)
         return true
       } catch (error) {
         get().setNotice(toMessage(error))
@@ -372,14 +394,14 @@ export function createSshStore(
       })
     },
 
-    killTmuxSession: async (connectionId, session) => {
-      await api.killTmuxSession(connectionId, session)
-      await get().refreshTmuxSessions(connectionId)
+    killTmuxSession: async (device, session) => {
+      await api.killTmuxSession(device, session)
+      await get().refreshTmuxSessions(device)
       // 会话内进程已随 kill-session 结束，打开中的对应标签一并关闭。
       const { terminals, activeTerminalKey } = get()
       const closed = new Set(
         terminals
-          .filter((tab) => tab.connectionId === connectionId && (tab.tmuxSession ?? 'main') === session)
+          .filter((tab) => tab.device === device && (tab.tmuxSession ?? 'main') === session)
           .map((tab) => tab.key),
       )
       if (closed.size > 0) {
@@ -390,15 +412,15 @@ export function createSshStore(
       }
     },
 
-    refreshMetrics: async (id) => {
-      if (metricsInFlight.has(id)) return
-      metricsInFlight.add(id)
+    refreshMetrics: async (device) => {
+      if (metricsInFlight.has(device)) return
+      metricsInFlight.add(device)
       try {
-        const sample = await api.getMetrics(id)
-        // 请求期间连接被删除时不回写，避免复活已删条目。
-        if (!get().connections.some((connection) => connection.id === id)) return
+        const sample = await api.getMetrics(device)
+        // 请求期间设备从清单里消失时不回写，避免留下无法清理的条目。
+        if (!get().devices.some((item) => item.name === device)) return
         set((current) => {
-          const previous = current.metricsByConnection[id]
+          const previous = current.metricsByDevice[device]
           const through = throughputBetween(previous?.sample ?? null, sample)
           const history = [
             ...(previous?.history ?? []),
@@ -409,20 +431,20 @@ export function createSshStore(
             },
           ].slice(-METRICS_HISTORY_LIMIT)
           return {
-            metricsByConnection: {
-              ...current.metricsByConnection,
-              [id]: { sample, error: null, history, throughput: through },
+            metricsByDevice: {
+              ...current.metricsByDevice,
+              [device]: { sample, error: null, history, throughput: through },
             },
           }
         })
       } catch (error) {
-        if (!get().connections.some((connection) => connection.id === id)) return
+        if (!get().devices.some((item) => item.name === device)) return
         set((current) => {
-          const previous = current.metricsByConnection[id]
+          const previous = current.metricsByDevice[device]
           return {
-            metricsByConnection: {
-              ...current.metricsByConnection,
-              [id]: {
+            metricsByDevice: {
+              ...current.metricsByDevice,
+              [device]: {
                 sample: previous?.sample ?? null,
                 error: toMessage(error),
                 history: previous?.history ?? [],
@@ -432,67 +454,25 @@ export function createSshStore(
           }
         })
       } finally {
-        metricsInFlight.delete(id)
+        metricsInFlight.delete(device)
       }
     },
 
-    retainMetrics: (ids) =>
+    retainMetrics: (devices) =>
       set((current) => {
-        const keep = new Set(ids)
-        const next: Record<number, ConnectionMetrics> = {}
+        const keep = new Set(devices)
+        const next: Record<string, DeviceMetrics> = {}
         let changed = false
-        for (const [key, value] of Object.entries(current.metricsByConnection)) {
-          const id = Number(key)
-          if (keep.has(id)) next[id] = value
+        for (const [device, value] of Object.entries(current.metricsByDevice)) {
+          if (keep.has(device)) next[device] = value
           else changed = true
         }
-        return changed ? { metricsByConnection: next } : {}
+        return changed ? { metricsByDevice: next } : {}
       }),
 
     setResourcesOpen: (open) => set({ resourcesOpen: open }),
     toggleResources: () => set((state) => ({ resourcesOpen: !state.resourcesOpen })),
-    setBatchImportOpen: (open) => set({ batchImportOpen: open }),
 
-    saveConnection: async (target, input) => {
-      if (target.kind === 'new') {
-        await api.createConnection(input)
-        await get().loadConnections()
-      } else {
-        const { connection } = target
-        await api.updateConnection(connection.id, input)
-        await get().loadConnections()
-      }
-      set({ editor: null })
-    },
-
-    verifyConnection: (command) => api.testConnection(command),
-
-    importConnections: async (inputs) => {
-      const result = await api.importConnections(inputs)
-      if (result.imported.length > 0) await get().loadConnections()
-      return result
-    },
-
-    removeConnection: async (id) => {
-      await api.deleteConnection(id)
-      const { terminals, activeTerminalKey } = get()
-      const closed = new Set(terminals.filter((tab) => tab.connectionId === id).map((tab) => tab.key))
-      set({
-        terminals: terminals.filter((tab) => !closed.has(tab.key)),
-        activeTerminalKey: nextActiveKey(terminals, closed, activeTerminalKey),
-        activeId: get().activeId === id ? null : get().activeId,
-      })
-      set((current) => {
-        const sessionsByConnection = { ...current.sessionsByConnection }
-        delete sessionsByConnection[id]
-        const metricsByConnection = { ...current.metricsByConnection }
-        delete metricsByConnection[id]
-        return { sessionsByConnection, metricsByConnection }
-      })
-      await get().loadConnections()
-    },
-
-    setEditor: (editor) => set({ editor }),
     setNotice: (message) => set({ notice: message }),
     toggleTerminalLight: () =>
       set((state) => {

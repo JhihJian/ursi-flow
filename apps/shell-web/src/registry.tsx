@@ -161,19 +161,19 @@ function assertRegistry(modules: WorkspaceModule[], views: WorkspaceView[]): voi
  * 组合根是唯一同时看见多个模块的地方，跨模块的边在这里显式接线：
  * 用 import 连边，删掉文件模块会直接编译失败，不留运行期才发现的悬空调用。
  */
-/** ssh 先建：它的 commands 要注入给 fs，所以顺序上必须在 files 之前。 */
+/**
+ * ssh 先建：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
+ * 设备清单归 fs-web，终端归 tmux-web（目录仍叫 ssh-web）。
+ */
 const ssh = createSshModule({ apiBaseUrl: '/api/ssh-web' })
 
 /**
- * fs 的远程目录能力由 ssh 提供：设备清单给选目录器，终端给目录右键。
- * fs 不 import ssh，只接两个函数；ssh 被移除时这里编译失败。
+ * fs 自己列设备清单（选目录器用），终端由 tmux-web 提供（目录右键用）。
+ * fs 不 import ssh，只接一个函数；ssh 被移除时这里编译失败。
  */
 const files = createFsModule({
   apiBaseUrl: '/api/fs-web',
-  host: {
-    devices: ssh.commands.listDevices,
-    openTerminal: ssh.commands.openTerminal,
-  },
+  host: { openTerminal: ssh.commands.openTerminal },
 })
 
 /** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
@@ -181,12 +181,12 @@ const piModule = createPiModule({ apiBaseUrl: '/api/pi', storageKey: 'ursi.pi' }
 
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
-  // todo 的项目目录可以是远程设备：浏览走 fs 的 browse，设备与终端走 ssh 的 commands。
+  // todo 的项目目录可以是远程设备：浏览与设备清单都走 fs，终端走 tmux-web。
   createTodoModule({
     openRootInFiles: files.commands.openRoot,
     host: {
       listDir: files.commands.browse,
-      devices: ssh.commands.listDevices,
+      devices: files.commands.listDevices,
       openTerminal: ssh.commands.openTerminal,
     },
   }),
@@ -204,10 +204,19 @@ const MODULES: WorkspaceModule[] = [
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
 const WIRES: Array<{ from: string; to: string; capability: string }> = [
-  { from: 'todo', to: 'fs-web', capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse' },
-  { from: 'todo', to: 'ssh', capability: 'host.devices / host.openTerminal → ssh.commands' },
-  { from: 'flow', to: 'fs-web', capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse' },
-  { from: 'ssh', to: 'fs-web', capability: 'host.devices / host.openTerminal → ssh.commands' },
+  {
+    from: 'todo',
+    to: 'fs-web',
+    capability:
+      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.devices → fs.commands.listDevices',
+  },
+  { from: 'todo', to: 'ssh', capability: 'host.openTerminal → ssh.commands.openTerminal' },
+  {
+    from: 'flow',
+    to: 'fs-web',
+    capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse',
+  },
+  { from: 'ssh', to: 'fs-web', capability: 'host.openTerminal → ssh.commands.openTerminal' },
 ]
 
 /**

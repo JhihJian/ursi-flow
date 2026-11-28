@@ -1,5 +1,5 @@
 import { useSshStore } from '../ssh-context'
-import type { ConnectionMetrics } from '../store/ssh-store'
+import type { DeviceMetrics } from '../store/ssh-store'
 import type { ProcessUsage } from '../api/types'
 import {
   diskPercent,
@@ -15,25 +15,24 @@ import {
 } from '../resource-metrics'
 
 /**
- * 设备资源面板：只列当前有 live 终端的连接。
+ * 设备资源面板：只列当前有 live 终端的设备。
  * 每台设备按 orca 资源面板的组织方式展示：内存构成条、带走势线的 CPU / 内存 / 延迟 / 磁盘、
  * 内存占用最高的进程，以及采样时间。开合由状态栏的「资源」按钮控制，
  * 关闭不影响轮询，状态栏仍要显示缩略指标。
  */
 export function ResourcePanel() {
-  const connections = useSshStore((state) => state.connections)
+  const devices = useSshStore((state) => state.devices)
   const terminals = useSshStore((state) => state.terminals)
-  const metricsByConnection = useSshStore((state) => state.metricsByConnection)
+  const metricsByDevice = useSshStore((state) => state.metricsByDevice)
   const refreshMetrics = useSshStore((state) => state.refreshMetrics)
   const setResourcesOpen = useSshStore((state) => state.setResourcesOpen)
 
-  const liveIds: number[] = []
+  const liveDevices: string[] = []
   for (const tab of terminals) {
-    if (tab.state === 'live' && !liveIds.includes(tab.connectionId)) liveIds.push(tab.connectionId)
+    if (tab.state === 'live' && !liveDevices.includes(tab.device)) liveDevices.push(tab.device)
   }
-  const devices = liveIds
-    .map((id) => connections.find((connection) => connection.id === id))
-    .filter((connection) => connection !== undefined)
+  // 终端可能还在跑一台已从清单里移除的设备：清单外的不入面板。
+  const shown = liveDevices.filter((device) => devices.some((item) => item.name === device))
 
   return (
     <aside className="ssh-resources" aria-label="设备资源">
@@ -44,9 +43,9 @@ export function ResourcePanel() {
           className="ssh-resources-action"
           title="立即刷新"
           aria-label="立即刷新"
-          disabled={devices.length === 0}
+          disabled={shown.length === 0}
           onClick={() => {
-            for (const id of liveIds) void refreshMetrics(id)
+            for (const device of liveDevices) void refreshMetrics(device)
           }}
         >
           ↻
@@ -62,14 +61,10 @@ export function ResourcePanel() {
         </button>
       </header>
       <div className="ssh-resources-body">
-        {devices.map((connection) => (
-          <DeviceSection
-            key={connection.id}
-            name={connection.name}
-            metrics={metricsByConnection[connection.id]}
-          />
+        {shown.map((device) => (
+          <DeviceSection key={device} name={device} metrics={metricsByDevice[device]} />
         ))}
-        {devices.length === 0 ? (
+        {shown.length === 0 ? (
           <p className="ssh-resources-empty">当前没有连接中的设备。打开一个终端会话后开始采样。</p>
         ) : null}
       </div>
@@ -77,7 +72,7 @@ export function ResourcePanel() {
   )
 }
 
-function DeviceSection({ name, metrics }: { name: string; metrics?: ConnectionMetrics }) {
+function DeviceSection({ name, metrics }: { name: string; metrics?: DeviceMetrics }) {
   const sample = metrics?.sample ?? null
   const error = metrics?.error ?? null
   const breakdown = sample ? memoryBreakdown(sample) : null

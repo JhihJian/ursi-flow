@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react'
-import { ChevronsRight, Folder, Plus } from 'lucide-react'
-import { parse } from '@ursi/location'
-import { DirBrowser } from '@ursi/directory-picker'
-import type { DeviceOption } from '@ursi/directory-picker'
+import { Fragment, useEffect, useState } from 'react'
+import { ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
+import { ContextMenu, Dialog, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
-import { ContextMenu, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
+import { DevicesDialog, deviceOfRoot } from './devices-dialog.tsx'
+import { DirCompleter } from './dir-completer.tsx'
+import type { CompletionDevice } from './use-path-completion.ts'
 import { copyText } from './lib/clipboard.ts'
 import { useMenuContainer } from './menu-container.ts'
 
@@ -76,6 +76,70 @@ function useFlash(): [string, (message: string) => void] {
     window.setTimeout(() => setFlash(''), 1200)
   }
   return [flash, show]
+}
+
+/**
+ * 设备清单：fs-web 自己的事实，对话框打开时读一次。
+ * 选目录器的设备联想只需要名字，命令细节归设备对话框。
+ */
+function useDevices(): CompletionDevice[] {
+  const api = useTreeStore((state) => state.api)
+  const [devices, setDevices] = useState<CompletionDevice[]>([])
+  useEffect(() => {
+    let cancelled = false
+    api
+      .devices()
+      .then((list) => {
+        if (cancelled) return
+        setDevices(list.map((item) => ({ device: item.name, label: item.name })))
+      })
+      .catch(() => {
+        // 读不到设备清单不影响添加本机目录，静默降级成「只有本机」。
+        if (!cancelled) setDevices([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [api])
+  return devices
+}
+
+/** 添加目录对话框：一个路径输入 + 子目录候选，提交成功即关闭，失败就地显示。 */
+function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
+  const api = useTreeStore((state) => state.api)
+  const addWorkspace = useTreeStore((state) => state.addWorkspace)
+  const devices = useDevices()
+  const [error, setError] = useState<string | null>(null)
+  const [pending, setPending] = useState(false)
+
+  const pick = (uri: string): void => {
+    if (pending) return
+    setPending(true)
+    setError(null)
+    void addWorkspace(uri).then((workspaceId) => {
+      setPending(false)
+      if (workspaceId !== null) {
+        onClose()
+        return
+      }
+      // store 已把失败原因写进 workspaceError，原样回填给选目录器。
+      setError(useTreeStore.getState().workspaceError ?? '添加失败')
+    })
+  }
+
+  return (
+    <Dialog open title="添加目录" onClose={onClose} width={420}>
+      <DirCompleter
+        listDir={api.listDir}
+        devices={devices}
+        onPick={pick}
+        onCancel={onClose}
+        submitLabel="添加此目录"
+        error={error}
+        pending={pending}
+      />
+    </Dialog>
+  )
 }
 
 interface WorkspaceItemProps {
@@ -182,65 +246,30 @@ function WorkspaceItem({ workspace, active, openMenu, onRemove }: WorkspaceItemP
   )
 }
 
-/** 添加目录面板：可直接输路径回车提交，或展开目录浏览器逐级选择。 */
-function AddDirectoryForm({ onDone }: { onDone: () => void }) {
-  const addWorkspace = useTreeStore((state) => state.addWorkspace)
-  const api = useTreeStore((state) => state.api)
-  const [expanded, setExpanded] = useState(false)
+interface WorkspaceGroup {
+  /** 分组键：本机为 `''`，远程为设备名。 */
+  key: string
+  /** 组标题：本机「本机」，远程就是设备名。 */
+  title: string
+  items: WorkspaceInfo[]
+}
 
-  // 设备清单由宿主注入（ssh-web）；独立运行或宿主未接时为空，选目录器只有本机。
-  const listDevices = useTreeStore((state) => state.host.devices)
-  const [devices, setDevices] = useState<DeviceOption[]>([])
-  useEffect(() => {
-    if (!listDevices) return
-    let cancelled = false
-    listDevices()
-      .then((list) => {
-        if (!cancelled) setDevices(list.map((item) => ({ device: item.device, label: item.label })))
-      })
-      .catch(() => {
-        if (!cancelled) setDevices([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [listDevices])
-
-  return (
-    <div className="wsx-wslist-adding">
-      <InlineInput
-        initial=""
-        placeholder="输入路径或位置，如 /data/dev、ssh://nm105/srv"
-        onDone={(value) => {
-          onDone()
-          const root = value.trim()
-          if (root) void addWorkspace(root)
-        }}
-      />
-      {expanded ? (
-        <DirBrowser
-          listDir={api.listDir}
-          initialPath="~"
-          devices={devices}
-          onSelect={(root) => {
-            onDone()
-            void addWorkspace(root)
-          }}
-          onCancel={onDone}
-          selectLabel="添加此目录"
-          placeholder="路径或 ssh://设备/路径 回车跳转，文字过滤"
-        />
-      ) : (
-        <button
-          type="button"
-          className="wsx-wslist-browse-toggle"
-          onClick={() => setExpanded(true)}
-        >
-          浏览目录…
-        </button>
-      )}
-    </div>
-  )
+/** 按设备分组：本机在最前，其余按设备名码位序（设备名限定 ASCII，code unit 序即码位序）。 */
+function groupWorkspaces(workspaces: WorkspaceInfo[]): WorkspaceGroup[] {
+  const groups = new Map<string, WorkspaceGroup>()
+  for (const workspace of workspaces) {
+    const device = deviceOfRoot(workspace.root)
+    const key = device ?? ''
+    const group = groups.get(key) ?? { key, title: device ?? '本机', items: [] }
+    group.items.push(workspace)
+    groups.set(key, group)
+  }
+  return [...groups.values()].sort((left, right) => {
+    if (left.key === right.key) return 0
+    if (left.key === '') return -1
+    if (right.key === '') return 1
+    return left.key < right.key ? -1 : 1
+  })
 }
 
 interface WorkspaceListProps {
@@ -250,12 +279,11 @@ interface WorkspaceListProps {
   onExpand?: () => void
 }
 
-/** 一级侧栏：记录的目录列表。头部为内联添加表单，行右键重命名/说明/移除。 */
+/** 一级侧栏：按设备分组的目录列表。头部添加目录与设备管理，行右键重命名/说明/移除。 */
 export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListProps) {
   const workspaces = useTreeStore((state) => state.workspaces)
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
-  const addWorkspace = useTreeStore((state) => state.addWorkspace)
-  const [adding, setAdding] = useState(false)
+  const [dialog, setDialog] = useState<'add' | 'devices' | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const menuContainer = useMenuContainer()
   /** 把视口坐标换成菜单容器坐标；容器未挂载时不开菜单。 */
@@ -265,6 +293,7 @@ export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListPr
     setMenu({ x: clientX - rect.left, y: clientY - rect.top, items, heading })
   }
   const active = workspaces.find((workspace) => workspace.id === activeWorkspaceId)
+  const groups = groupWorkspaces(workspaces)
 
   if (collapsed) {
     // 折叠 rail：书脊式竖排选中目录名（todo-web 同款），点击展开。
@@ -290,35 +319,52 @@ export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListPr
     <aside
       className="wsx-wslist"
       onContextMenu={(event) => {
-        // 条目自己处理右键；空白处打开添加表单。
+        // 条目自己处理右键；空白处打开添加目录对话框。
         event.preventDefault()
-        setAdding(true)
+        setDialog('add')
       }}
     >
       <div className="wsx-wslist-head">
         <span className="wsx-wslist-title">目录</span>
-        <button
-          type="button"
-          className="wsx-wslist-add"
-          title="添加目录"
-          aria-label="添加目录"
-          onClick={() => setAdding(true)}
-        >
-          <Plus size={12} aria-hidden="true" />
-        </button>
+        <span className="wsx-wslist-head-actions">
+          <button
+            type="button"
+            className="wsx-wslist-add"
+            title="添加目录"
+            aria-label="添加目录"
+            onClick={() => setDialog('add')}
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            className="wsx-wslist-add"
+            title="设备"
+            aria-label="设备"
+            onClick={() => setDialog('devices')}
+          >
+            <Laptop size={12} aria-hidden="true" />
+          </button>
+        </span>
       </div>
-      {adding ? <AddDirectoryForm onDone={() => setAdding(false)} /> : null}
       <ul className="wsx-wslist-items">
-        {workspaces.map((workspace) => (
-          <WorkspaceItem
-            key={workspace.id}
-            workspace={workspace}
-            active={workspace.id === activeWorkspaceId}
-            openMenu={openMenu}
-            onRemove={onRemove}
-          />
+        {groups.map((group) => (
+          <Fragment key={group.key}>
+            <li className="wsx-wslist-title wsx-wslist-group-title">{group.title}</li>
+            {group.items.map((workspace) => (
+              <WorkspaceItem
+                key={workspace.id}
+                workspace={workspace}
+                active={workspace.id === activeWorkspaceId}
+                openMenu={openMenu}
+                onRemove={onRemove}
+              />
+            ))}
+          </Fragment>
         ))}
       </ul>
+      {dialog === 'add' ? <AddDirectoryDialog onClose={() => setDialog(null)} /> : null}
+      {dialog === 'devices' ? <DevicesDialog open onClose={() => setDialog(null)} /> : null}
       <ContextMenu state={menu} onClose={() => setMenu(null)} container={menuContainer} />
     </aside>
   )

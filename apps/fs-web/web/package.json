@@ -14,12 +14,12 @@
     "build": "vite build",
     "dev": "vite",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-virtual": "^3.14.28",
-    "@ursi/directory-picker": "*",
     "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "lucide-react": "0.468.0",
@@ -40,11 +40,14 @@
     "zustand": "^5.1.0"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/markdown-it": "^14.2.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
+    "jsdom": "^27.4.0",
     "typescript": "~5.7.3",
-    "vite": "~6.4.5"
+    "vite": "~6.4.5",
+    "vitest": "^4.1.12"
   }
 }

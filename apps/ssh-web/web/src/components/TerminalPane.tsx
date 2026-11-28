@@ -34,7 +34,7 @@ export function TerminalPane({
   const bridgeRef = useRef<TerminalBridge | null>(null)
   const lastSearchKey = useRef(0)
   const terminalLight = useSshStore((state) => state.terminalLight)
-  const setEditor = useSshStore((state) => state.setEditor)
+  const openSessionForm = useSshStore((state) => state.openSessionForm)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [searchAddon, setSearchAddon] = useState<SearchAddon | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -73,7 +73,7 @@ export function TerminalPane({
       bridge = openTerminalBridge({
         host,
         tooltip,
-        target: { connectionId: tab.connectionId, tmuxSession: tab.tmuxSession, cwd: tab.cwd },
+        target: { device: tab.device, tmuxSession: tab.tmuxSession, cwd: tab.cwd },
         light: store.getState().terminalLight,
         api,
         onState: (state) => {
@@ -100,7 +100,7 @@ export function TerminalPane({
       // 卸载（关闭标签或折叠模块）即断开，采样轮询随之停掉；重展开时重新建桥。
       store.getState().setTerminalState(tab.key, 'closed')
     }
-  }, [tab.key, tab.connectionId, tab.tmuxSession, tab.cwd, api, store])
+  }, [tab.key, tab.device, tab.tmuxSession, tab.cwd, api, store])
 
   // 激活时聚焦终端：首次打开与切标签都靠这里。
   useEffect(() => {
@@ -118,7 +118,7 @@ export function TerminalPane({
     if (!container) return
     const rect = container.getBoundingClientRect()
     const items: MenuState['items'] = [
-      { label: 'New session', onSelect: () => setEditor({ kind: 'new' }) },
+      { label: 'New session', onSelect: () => openSessionForm() },
       { label: 'Search in terminal', onSelect: () => setSearchOpen(true) },
       {
         label: terminalLight ? 'Dark terminal' : 'Light terminal',

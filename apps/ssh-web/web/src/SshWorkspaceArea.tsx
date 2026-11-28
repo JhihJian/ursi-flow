@@ -1,6 +1,4 @@
 import { useRef, useState } from 'react'
-import { ConnectionEditorSheet } from './components/ConnectionEditorSheet'
-import { BatchImportSheet } from './components/BatchImportSheet'
 import { NewSessionForm } from './components/NewSessionForm'
 import { ResourcePanel } from './components/ResourcePanel'
 import { SessionTabBar } from './components/SessionTabBar'
@@ -12,7 +10,7 @@ export interface SearchRequest {
   key: number
 }
 
-/** ssh 工作区：会话标签栏 + 终端栈 + 连接编辑浮层；不含模块标题区。 */
+/** ssh 工作区：会话标签栏 + 终端栈 + 资源面板；不含模块标题区。 */
 export function SshWorkspaceArea() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const terminals = useSshStore((state) => state.terminals)
@@ -60,8 +58,6 @@ export function SshWorkspaceArea() {
             </div>
             {resourcesOpen ? <ResourcePanel /> : null}
           </div>
-          <ConnectionEditorSheet />
-          <BatchImportSheet />
         </div>
       </SshContainerProvider>
     </div>

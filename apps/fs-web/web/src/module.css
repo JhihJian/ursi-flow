@@ -808,11 +808,6 @@ button.wsx-git-sync-status {
   color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
 }
 
-.wsx-wslist-adding {
-  flex: none;
-  margin-bottom: 4px;
-}
-
 .wsx-wslist-input {
   width: 100%;
   min-width: 0;
@@ -960,20 +955,336 @@ button.wsx-git-sync-status {
   height: 100%;
 }
 
-/* 添加目录面板里的「浏览目录…」展开按钮。 */
-.wsx-wslist-browse-toggle {
+/* 头部右侧两个图标按钮（添加目录 / 设备） */
+.wsx-wslist-head-actions {
+  display: inline-flex;
+  gap: 2px;
+}
+
+/* 设备分组标题：排版复用「目录」那一行（.wsx-wslist-title），只补一条分隔用的间距。
+   设备名要原样显示，所以不跟着大写。 */
+.wsx-wslist-group-title {
   display: block;
+  padding: 6px 5px 1px;
+  text-transform: none;
+  letter-spacing: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ---- 选目录：路径输入 + 候选列表 ---- */
+
+.wsx-completer {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wsx-space-xs, 4px);
+  font-size: 12px;
+}
+
+.wsx-completer-input {
   width: 100%;
-  margin-top: 4px;
-  border: 1px dashed var(--wsx-dim, #999999);
-  background: none;
-  padding: 2px 4px;
+  min-width: 0;
   font: inherit;
+  border: 1px solid var(--wsx-dim, #999999);
+  border-radius: 3px;
+  padding: 3px 5px;
+  background: #fff;
+}
+
+.wsx-completer-list {
+  margin: 0;
+  padding: 2px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 3px;
+}
+
+.wsx-completer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.wsx-completer-row:hover,
+.wsx-completer-row--active {
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
+.wsx-completer-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.wsx-completer-note {
+  flex: none;
   font-size: 11px;
-  color: var(--wsx-dim, #999999);
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+}
+
+.wsx-completer-empty {
+  padding: 4px 6px;
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+}
+
+/* 错误就地替掉列表：位置不跳，用户刚敲的字还在输入框里。 */
+.wsx-completer-error {
+  margin: 0;
+  padding: 6px;
+  min-height: 40px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 3px;
+  color: #a00;
+  white-space: pre-wrap;
+}
+
+.wsx-completer-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.wsx-completer-submit {
+  padding: 3px 10px;
+  border: 1px solid var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  border-radius: 3px;
+  background: none;
+  font: inherit;
   cursor: pointer;
 }
-.wsx-wslist-browse-toggle:hover {
-  color: inherit;
-  border-color: inherit;
+
+.wsx-completer-submit:hover:not(:disabled) {
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
+.wsx-completer-submit:disabled {
+  border-color: var(--wsx-muted, var(--ws-muted, #999999));
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  cursor: default;
+}
+
+/* ---- 设备管理对话框 ---- */
+
+/* 右键菜单 portal 进这个盒子：相对定位、不滚动，坐标相对它换算。 */
+.wsx-dialog-anchor {
+  position: relative;
+}
+
+.wsx-dialog-tabs {
+  display: flex;
+  gap: 2px;
+  margin-bottom: var(--wsx-space-sm, 8px);
+  border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
+.wsx-dialog-tab {
+  padding: 3px 8px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: none;
+  font: inherit;
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  cursor: pointer;
+}
+
+.wsx-dialog-tab:hover {
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-dialog-tab--active {
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  border-bottom-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-device-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wsx-space-xs, 4px);
+}
+
+.wsx-device-list {
+  margin: 0;
+  padding: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.wsx-device-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 5px 2px;
+  border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
+/* 导入列表的行是单行：勾选 + 名称 + 命令 */
+.wsx-device-row--inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.wsx-device-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.wsx-device-name {
+  flex: none;
+  font-weight: 600;
+}
+
+.wsx-device-command {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--wsx-mono, var(--ws-mono, monospace));
+  font-size: 11px;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+}
+
+.wsx-device-actions {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+}
+
+.wsx-device-btn {
+  padding: 1px 6px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 3px;
+  background: none;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wsx-device-btn:hover:not(:disabled) {
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
+.wsx-device-btn:disabled {
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  cursor: default;
+}
+
+.wsx-device-btn--primary {
+  border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-device-btn--danger:hover:not(:disabled) {
+  border-color: #b43c3c;
+  color: #b43c3c;
+}
+
+.wsx-device-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+  white-space: pre-wrap;
+}
+
+.wsx-device-note--error {
+  color: #a00;
+}
+
+.wsx-device-hint {
+  font-size: 11px;
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+}
+
+.wsx-device-hint--error {
+  color: #a00;
+}
+
+.wsx-device-warn {
+  margin: 0;
+  font-size: 11px;
+  color: #8a5a00;
+}
+
+.wsx-device-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wsx-space-sm, 8px);
+}
+
+.wsx-device-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.wsx-device-field-label {
+  font-size: 11px;
+  color: var(--wsx-muted, var(--wsx-muted, #999999));
+}
+
+.wsx-device-input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  border: 1px solid var(--wsx-dim, #999999);
+  border-radius: 3px;
+  padding: 3px 5px;
+  background: #fff;
+}
+
+.wsx-device-input[aria-invalid="true"] {
+  border-color: #b43c3c;
+}
+
+.wsx-device-verify {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--wsx-space-sm, 8px);
+}
+
+.wsx-device-foot {
+  display: flex;
+  align-items: center;
+  gap: var(--wsx-space-xs, 4px);
+}
+
+.wsx-device-spacer {
+  flex: 1 1 auto;
+}
+
+.wsx-device-import-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--wsx-space-sm, 8px);
+}
+
+.wsx-device-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+}
+
+.wsx-device-import-name {
+  flex: 0 0 140px;
+}
+
+.wsx-device-import-command {
+  flex: 1 1 auto;
 }

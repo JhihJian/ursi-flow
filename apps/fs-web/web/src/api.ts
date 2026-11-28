@@ -1,5 +1,5 @@
 import { parse } from '@ursi/location'
-import type { ListDirFn } from '@ursi/directory-picker'
+import type { DirListing } from '@ursi/location/listing'
 import type { ApiError, DirListingDto, EntryDto, GitBranchesDto, GitStatusDto, WorkspaceInfo } from '../../server/src/types.ts'
 
 export type { ApiError, DirListingDto, EntryDto, GitBranchesDto, GitStatusDto, WorkspaceInfo }
@@ -22,6 +22,34 @@ interface ReadResult {
   size: number
 }
 
+/** 一台已登记的设备：位置契约里的 `ssh://<name>` 靠 `command` 连过去。 */
+export interface DeviceInfo {
+  name: string
+  command: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** 连接自检结果：ok 时 detail 是远端主机名，否则是 OpenSSH 的失败原因。 */
+export interface DeviceTestResult {
+  ok: boolean
+  detail: string | null
+}
+
+/** 批量导入结果：逐条独立校验，单条失败只记原因。 */
+export interface DeviceImportResult {
+  imported: { name: string }[]
+  failed: { name: string; reason: string }[]
+}
+
+/** 本机 ssh config 里发现的一台可导入主机。 */
+export interface SshConfigHost {
+  host: string
+  user: string | null
+  /** 22 是默认端口，视为未设。 */
+  port: number | null
+}
+
 interface WriteResult {
   mtime: number
 }
@@ -39,6 +67,16 @@ export class WorkspaceApi {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify(body),
     })
+    return this.toResult<T>(res)
+  }
+
+  private async get<T>(route: string): Promise<T> {
+    const res = await fetch(`${this.baseUrl}/${route}`, { headers: { accept: 'application/json' } })
+    return this.toResult<T>(res)
+  }
+
+  /** 响应体解析与错误归一：非 2xx 一律抛 ApiClientError（code 来自服务端 ApiError）。 */
+  private async toResult<T>(res: Response): Promise<T> {
     const json: unknown = await res.json().catch(() => ({ code: 'io', message: `响应不是 JSON（${res.status}）` }))
     if (!res.ok) {
       const apiError = json as ApiError
@@ -48,29 +86,19 @@ export class WorkspaceApi {
   }
 
   async workspaces(): Promise<WorkspaceInfo[]> {
-    const res = await fetch(`${this.baseUrl}/workspaces`, { headers: { accept: 'application/json' } })
-    if (!res.ok) throw new ApiClientError('io', res.status, `workspace 列表请求失败（${res.status}）`)
-    return (await res.json()) as WorkspaceInfo[]
+    return this.get<WorkspaceInfo[]>('workspaces')
   }
 
   /** 任意目录浏览（选目录组件用，不经 workspace 清单）；非 2xx 抛 ApiClientError。 */
-  async browse(rawPath: string): Promise<DirListingDto> {
-    const res = await fetch(`${this.baseUrl}/browse?path=${encodeURIComponent(rawPath)}`, {
-      headers: { accept: 'application/json' },
-    })
-    const json: unknown = await res.json().catch(() => ({ code: 'io', message: `响应不是 JSON（${res.status}）` }))
-    if (!res.ok) {
-      const apiError = json as ApiError
-      throw new ApiClientError(apiError.code ?? 'io', res.status, apiError.message ?? `请求失败（${res.status}）`)
-    }
-    return json as DirListingDto
+  browse(rawPath: string): Promise<DirListingDto> {
+    return this.get<DirListingDto>(`browse?path=${encodeURIComponent(rawPath)}`)
   }
 
   /**
    * 选目录组件的数据源：服务端 DTO 里的位置是 URI 字符串，这里解析成 Location 再交给组件。
    * 模块内的「添加目录」与导出给兄弟模块的 `commands.browse` 共用这一份适配。
    */
-  listDir: ListDirFn = (target) =>
+  listDir = (target: string): Promise<DirListing> =>
     this.browse(target).then((dto) => ({
       location: parse(dto.location),
       parent: dto.parent ? parse(dto.parent) : null,
@@ -140,6 +168,40 @@ export class WorkspaceApi {
 
   removeWorkspace(workspaceId: string): Promise<{ ok: true }> {
     return this.post('workspaces-remove', { workspaceId })
+  }
+
+  /** 设备清单（fs-web 自己持有的事实，按名称码位序）。 */
+  async devices(): Promise<DeviceInfo[]> {
+    const result = await this.get<{ devices: DeviceInfo[] }>('devices')
+    return result.devices
+  }
+
+  /** 连接自检：只跑一次远端 `hostname`，不落库。 */
+  devicesTest(command: string): Promise<DeviceTestResult> {
+    return this.post('devices-test', { command })
+  }
+
+  devicesCreate(name: string, command: string): Promise<{ name: string }> {
+    return this.post('devices', { name, command })
+  }
+
+  devicesImport(devices: { name: string; command: string }[]): Promise<DeviceImportResult> {
+    return this.post('devices-import', { devices })
+  }
+
+  /** 改名与改命令都是可选字段，至少给一项；改名后其下目录需要重新就绪。 */
+  devicesUpdate(name: string, patch: { newName?: string; command?: string }): Promise<void> {
+    return this.post('devices-update', { name, ...patch }).then(() => undefined)
+  }
+
+  devicesRemove(name: string): Promise<void> {
+    return this.post('devices-remove', { name }).then(() => undefined)
+  }
+
+  /** 本机 ssh config 里声明的具体主机，给批量导入用。 */
+  async sshConfigHosts(): Promise<SshConfigHost[]> {
+    const result = await this.get<{ hosts: SshConfigHost[] }>('ssh-config/hosts')
+    return result.hosts
   }
 }
 

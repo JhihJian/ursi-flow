@@ -48,7 +48,7 @@ export function useSshStore<T>(selector: (state: SshStoreState) => T): T {
 }
 
 /**
- * 模块 Provider：一个 controller + 一次连接列表加载，侧边栏与工作区共用。
+ * 模块 Provider：一个 controller + 一次设备清单加载，侧边栏与工作区共用。
  * 必须是纯上下文组件，不能渲染布局 DOM。
  */
 export function SshModuleProvider({
@@ -67,12 +67,11 @@ export function SshModuleProvider({
 
 function SshBootstrap({ children }: { children?: ReactNode }) {
   const { store } = useSshController()
-  const loadConnections = store((state) => state.loadConnections)
+  const loadDevices = store((state) => state.loadDevices)
+  // loadDevices 自己把失败写成 notice：清单拉不到时树留空，页面照常可用。
   useEffect(() => {
-    void loadConnections().catch((error: unknown) =>
-      store.getState().setNotice(error instanceof Error ? error.message : String(error)),
-    )
-  }, [loadConnections, store])
+    void loadDevices()
+  }, [loadDevices])
   return (
     <>
       <SshMetricsPolling />
@@ -85,29 +84,30 @@ function SshBootstrap({ children }: { children?: ReactNode }) {
 const METRICS_POLL_MS = 15_000
 
 /**
- * 只给「有 live 终端」的连接采样。live 集合变化才重建定时器，
+ * 只给「有 live 终端」的设备采样。live 集合变化才重建定时器，
  * 没有连接中设备时一次请求都不发（折叠模块后终端卸载，集合自然清空）。
  */
 function SshMetricsPolling() {
   const { store } = useSshController()
+  // 设备名是大小写敏感的标识，按码位序排，不折叠大小写；用换行拼键（设备名不含换行）。
   const liveKey = useSshStore((state) =>
     Array.from(
-      new Set(state.terminals.filter((tab) => tab.state === 'live').map((tab) => tab.connectionId)),
+      new Set(state.terminals.filter((tab) => tab.state === 'live').map((tab) => tab.device)),
     )
-      .sort((left, right) => left - right)
-      .join(','),
+      .sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+      .join('\n'),
   )
   // 打开面板时立即补一轮，不用等下一个周期。
   const resourcesOpen = useSshStore((state) => state.resourcesOpen)
 
   useEffect(() => {
-    const ids = liveKey ? liveKey.split(',').map(Number) : []
-    store.getState().retainMetrics(ids)
-    if (ids.length === 0) return
+    const devices = liveKey ? liveKey.split('\n') : []
+    store.getState().retainMetrics(devices)
+    if (devices.length === 0) return
     let cancelled = false
     const tick = (): void => {
       if (cancelled) return
-      for (const id of ids) void store.getState().refreshMetrics(id)
+      for (const device of devices) void store.getState().refreshMetrics(device)
     }
     tick()
     const timer = setInterval(tick, METRICS_POLL_MS)
