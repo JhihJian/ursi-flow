@@ -3,14 +3,14 @@ import { NewSessionForm } from './components/NewSessionForm'
 import { ResourcePanel } from './components/ResourcePanel'
 import { SessionTabBar } from './components/SessionTabBar'
 import { TerminalPane } from './components/TerminalPane'
-import { SshContainerProvider, useTmuxStore } from './tmux-context'
+import { TmuxContainerProvider, useTmuxStore } from './tmux-context'
 
 /** 一次终端搜索请求；key 为单调递增计数，激活的 TerminalPane 只响应比上次更新的 key。 */
 export interface SearchRequest {
   key: number
 }
 
-/** ssh 工作区：会话标签栏 + 终端栈 + 资源面板；不含模块标题区。 */
+/** tmux-web 工作区：会话标签栏 + 终端栈 + 资源面板；不含模块标题区。 */
 export function TmuxWorkspaceArea() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const terminals = useTmuxStore((state) => state.terminals)
@@ -34,13 +34,13 @@ export function TmuxWorkspaceArea() {
   }
 
   return (
-    <div className="ssh-embed ssh-embed-col" ref={setContainer} onKeyDownCapture={handleKeyDown}>
-      <SshContainerProvider value={container}>
-        <div className="ssh-main">
+    <div className="tmux-embed tmux-embed-col" ref={setContainer} onKeyDownCapture={handleKeyDown}>
+      <TmuxContainerProvider value={container}>
+        <div className="tmux-main">
           <SessionTabBar />
           {sessionFormOpen ? <NewSessionForm /> : null}
-          <div className="ssh-main-body">
-            <div className="ssh-terminal-stack">
+          <div className="tmux-main-body">
+            <div className="tmux-terminal-stack">
               {terminals.map((tab) => (
                 <TerminalPane
                   key={tab.key}
@@ -51,7 +51,7 @@ export function TmuxWorkspaceArea() {
                 />
               ))}
               {terminals.length === 0 ? (
-                <div className="ssh-terminal ssh-terminal-placeholder">
+                <div className="tmux-terminal tmux-terminal-placeholder">
                   从左侧选择 tmux 会话，或右键新建
                 </div>
               ) : null}
@@ -59,7 +59,7 @@ export function TmuxWorkspaceArea() {
             {resourcesOpen ? <ResourcePanel /> : null}
           </div>
         </div>
-      </SshContainerProvider>
+      </TmuxContainerProvider>
     </div>
   )
 }

@@ -180,7 +180,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
           const path = project.path
           if (!path) return '该项目未设置目录'
           // 远程目录要经 ssh 设备打开，文件模块自己不连设备。解析不了的旧值不在这一步拦，交给文件模块报错。
-          if (locationOfPath(path)?.scheme === 'ssh' && !shell.enabled('ssh')) return '远程目录需要 SSH 模块'
+          if (locationOfPath(path)?.scheme === 'ssh' && !shell.enabled('tmux-web')) return '远程目录需要终端模块'
           return null
         },
         confirm: (selection) => {
@@ -206,8 +206,8 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
         appliesTo: (selection) =>
           selection !== null && selection.kind === PROJECT_KIND && locationOfProject(selection)?.scheme === 'ssh',
         disabledReason: (selection, shell) => {
-          if (!host.openTerminal) return '组合根未接入 SSH 模块能力'
-          if (!shell.enabled('ssh')) return 'SSH 模块未在当前 profile 中启用'
+          if (!host.openTerminal) return '组合根未接入终端模块能力'
+          if (!shell.enabled('tmux-web')) return '终端模块未在当前 profile 中启用'
           const location = locationOfProject(selection)
           if (!location) return '该项目未设置有效的远程目录'
           return null
@@ -217,12 +217,12 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
           return `会在设备 ${location?.device ?? ''} 上打开终端并进入\n${location?.path ?? ''}\n继续？`
         },
         run: async (selection, shell) => {
-          if (!host.openTerminal) throw new Error('组合根未接入 SSH 模块能力')
+          if (!host.openTerminal) throw new Error('组合根未接入终端模块能力')
           const location = locationOfProject(selection)
           // 动作只在远程项目上出现；走到这里没有设备名说明选中已变，按错误处理而不是静默打开本机。
           if (!location?.device) throw new Error('该项目未设置有效的远程目录')
           await host.openTerminal({ device: location.device, cwd: location.path })
-          shell.reveal('ssh')
+          shell.reveal('tmux-web')
         },
       },
       {

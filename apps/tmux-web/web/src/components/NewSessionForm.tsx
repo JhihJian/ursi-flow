@@ -27,9 +27,9 @@ export function NewSessionForm() {
   }
 
   return (
-    <div className="ssh-new-session">
+    <div className="tmux-new-session">
       <input
-        className="ssh-input"
+        className="tmux-input"
         autoFocus
         placeholder={activeDevice ? `在 ${activeDevice} 新建会话` : '先选择一台设备'}
         value={name}
@@ -42,12 +42,12 @@ export function NewSessionForm() {
           if (event.key === 'Escape') closeSessionForm()
         }}
       />
-      {error ? <div className="ssh-tree-note ssh-error-note">{error}</div> : null}
-      <div className="ssh-confirm-actions">
-        <button type="button" className="ssh-btn ssh-btn-primary" onClick={submitNew}>
+      {error ? <div className="tmux-tree-note tmux-error-note">{error}</div> : null}
+      <div className="tmux-confirm-actions">
+        <button type="button" className="tmux-btn tmux-btn-primary" onClick={submitNew}>
           打开
         </button>
-        <button type="button" className="ssh-btn" onClick={closeSessionForm}>
+        <button type="button" className="tmux-btn" onClick={closeSessionForm}>
           取消
         </button>
       </div>

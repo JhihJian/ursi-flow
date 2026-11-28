@@ -9,7 +9,7 @@ import { version } from '../package.json'
 export interface TmuxWebModuleOptions extends TmuxControllerOptions {}
 
 /**
- * ssh 模块对外提供的具名能力：由工厂导出，交给组合根注入给需要的模块（如 fs-web、todo-web）。
+ * tmux-web 模块对外提供的具名能力：由工厂导出，交给组合根注入给需要的模块（如 fs-web、todo-web）。
  * 设备清单不在这里：它已经是 fs-web 的 `commands.listDevices`，组合根直接注入即可，本模块不再代理。
  * 调用方只认识设备名与设备内路径这类普通值，不需要知道 tmux 会话或 API 形状。
  */
@@ -19,7 +19,7 @@ export interface TmuxCommands {
 }
 
 /**
- * ssh 模块工厂。一个工厂一条 controller（API 通道 + store）实例：
+ * tmux-web 模块工厂。一个工厂一条 controller（API 通道 + store）实例：
  * apiBaseUrl、storageKey 都在这里注入，组件经 Context 取用，不设模块级单例。
  * 工作区一页一个实例；折叠即卸载，重开按会话重新 attach。
  */
@@ -30,7 +30,7 @@ export function createTmuxModule(
 
   /**
    * 命令直接走工厂闭包里的 controller（api + store），不依赖 Provider 是否已挂载：
-   * ssh 未在当前 profile 里展开时，跨模块调用依然要能工作。
+   * tmux-web 未在当前 profile 里展开时，跨模块调用依然要能工作。
    */
   const commands: TmuxCommands = {
     openTerminal: async ({ device, cwd }) => {
@@ -49,8 +49,8 @@ export function createTmuxModule(
 
   return {
     commands,
-    id: 'ssh',
-    title: 'SSH',
+    id: 'tmux-web',
+    title: '终端',
     version,
     Provider,
     Sidebar: TmuxSidebar,

@@ -43,19 +43,19 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
   if (!live || (windows.length === 0 && !windowsState?.error)) return null
 
   return (
-    <div className="ssh-window-bar" role="tablist" aria-label="tmux window 列表">
+    <div className="tmux-window-bar" role="tablist" aria-label="tmux window 列表">
       {windows.map((window) => (
         <span
           key={window.index}
-          className={window.active ? 'ssh-window-item active' : 'ssh-window-item'}
+          className={window.active ? 'tmux-window-item active' : 'tmux-window-item'}
           title={`${window.name}（${window.panes} 窗格）`}
           onClick={() => void selectTmuxWindow(tab.key, device, session, window.index)}
         >
-          <span className="ssh-window-index">{window.index}</span>
-          <span className="ssh-window-name">{window.name}</span>
+          <span className="tmux-window-index">{window.index}</span>
+          <span className="tmux-window-name">{window.name}</span>
           <button
             type="button"
-            className="ssh-window-close"
+            className="tmux-window-close"
             aria-label={`关闭 window ${window.index}`}
             title="关闭 window（其中进程一并结束）"
             onClick={(event) => {
@@ -69,7 +69,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
       ))}
       <button
         type="button"
-        className="ssh-window-new"
+        className="tmux-window-new"
         aria-label="新建 window"
         title="新建 window"
         onClick={() => void createTmuxWindow(tab.key, device, session)}
@@ -77,7 +77,7 @@ export function WindowBar({ tab }: { tab: TerminalTab }) {
         +
       </button>
       {windowsState?.error ? (
-        <span className="ssh-window-error" title={windowsState.error}>
+        <span className="tmux-window-error" title={windowsState.error}>
           window 列表获取失败
         </span>
       ) : null}

@@ -36,14 +36,17 @@ export const PROFILES = { kind: 'app.profiles', id: 'profiles' } as const
 /** 注册信息页同上。 */
 export const REGISTRY = { kind: 'app.registry', id: 'registry' } as const
 
-/** 宿主与外壳共用的存储前缀：激活的 profile、各 profile 的展开状态、自定义 profile 都在它下面。 */
-export const STORAGE_KEY = 'ursi.workspace'
+/**
+ * 宿主与外壳共用的存储前缀：激活的 profile、各 profile 的展开状态、自定义 profile 都在它下面。
+ * v2：tmux-web 模块 id 由 ssh 改名，旧布局作废。
+ */
+export const STORAGE_KEY = 'ursi.workspace.v2'
 
 /** 模块来源标注：包名或仓库内路径。id 撞上未登记来源时显式报错。 */
 const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
-  'ssh': '@ursi/tmux-web/module',
+  'tmux-web': '@ursi/tmux-web/module',
   'sandbox': '@ursi/sandbox-web/module',
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
@@ -164,18 +167,18 @@ function assertRegistry(modules: WorkspaceModule[], views: WorkspaceView[]): voi
  * 用 import 连边，删掉文件模块会直接编译失败，不留运行期才发现的悬空调用。
  */
 /**
- * tmux-web 先建（模块 id 仍是 ssh，见下）：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
+ * tmux-web 先建：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
  * 设备清单归 fs-web，终端归 tmux-web。
  */
-const ssh = createTmuxModule({ apiBaseUrl: '/api/tmux-web' })
+const tmux = createTmuxModule({ apiBaseUrl: '/api/tmux-web' })
 
 /**
  * fs 自己列设备清单（选目录器用），终端由 tmux-web 提供（目录右键用）。
- * fs 不 import ssh，只接一个函数；ssh 被移除时这里编译失败。
+ * fs 不 import tmux-web，只接一个函数；tmux-web 被移除时这里编译失败。
  */
 const files = createFsModule({
   apiBaseUrl: '/api/fs-web',
-  host: { openTerminal: ssh.commands.openTerminal },
+  host: { openTerminal: tmux.commands.openTerminal },
 })
 
 /** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
@@ -200,7 +203,7 @@ const MODULES: WorkspaceModule[] = [
       listDir: files.commands.browse,
       devices: files.commands.listDevices,
       deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
-      openTerminal: ssh.commands.openTerminal,
+      openTerminal: tmux.commands.openTerminal,
     },
   }),
   // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览，不接设备清单。
@@ -210,7 +213,7 @@ const MODULES: WorkspaceModule[] = [
     host: { listDir: files.commands.browse },
   }),
   files,
-  ssh,
+  tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
 ]
@@ -223,13 +226,13 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     capability:
       'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.devices → fs.commands.listDevices',
   },
-  { from: 'todo', to: 'ssh', capability: 'host.openTerminal → ssh.commands.openTerminal' },
+  { from: 'todo', to: 'tmux-web', capability: 'host.openTerminal → tmux.commands.openTerminal' },
   {
     from: 'flow',
     to: 'fs-web',
     capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse',
   },
-  { from: 'ssh', to: 'fs-web', capability: '服务端：经 FS_WEB_API 查设备清单与 ssh 参数（不经组合根）' },
+  { from: 'tmux-web', to: 'fs-web', capability: '服务端：经 FS_WEB_API 查设备清单与 ssh 参数（不经组合根）' },
 ]
 
 /**
@@ -238,9 +241,9 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
  * 侧边栏展开状态、每节高度与工作区列宽按 profile 隔离持久化。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'fs-web', 'ssh'] },
-  { id: 'terminal', title: '终端', modules: ['ssh', 'fs-web'] },
-  { id: 'sandbox', title: '沙箱', modules: ['sandbox', 'ssh'] },
+  { id: 'work', title: '工作', modules: ['todo', 'fs-web', 'tmux-web'] },
+  { id: 'terminal', title: '终端', modules: ['tmux-web', 'fs-web'] },
+  { id: 'sandbox', title: '沙箱', modules: ['sandbox', 'tmux-web'] },
   { id: 'flow', title: 'Flow', modules: ['flow', 'fs-web'] },
   { id: 'pi', title: 'Pi', modules: ['pi', 'fs-web'] },
 ]

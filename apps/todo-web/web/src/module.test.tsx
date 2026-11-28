@@ -88,7 +88,7 @@ describe('在文件模块打开项目目录', () => {
     const action = createTodoModule({ openRootInFiles: vi.fn() }).actions!.find(
       (item) => item.id === 'open-project-in-files',
     )!
-    expect(confirmText(action, taskSelection('t-remote'), shellWith(['fs-web', 'ssh']))).toBe(
+    expect(confirmText(action, taskSelection('t-remote'), shellWith(['fs-web', 'tmux-web']))).toBe(
       '会在文件模块里登记并打开目录\nssh://nm105/srv/proj\n继续？',
     )
   })
@@ -99,21 +99,21 @@ describe('在文件模块打开项目目录', () => {
     )!
     // 列表里只剩本机任务，但详情面板还停在远程任务上。
     useTodoStore.setState({ tasks: [task('t-local', 'local')], detail: { mode: 'view', task: task('t-remote', 'remote') } })
-    expect(action.disabledReason!(taskSelection('t-remote'), shellWith(['fs-web', 'ssh']))).toBeNull()
-    expect(confirmText(action, taskSelection('t-remote'), shellWith(['fs-web', 'ssh']))).toContain(
+    expect(action.disabledReason!(taskSelection('t-remote'), shellWith(['fs-web', 'tmux-web']))).toBeNull()
+    expect(confirmText(action, taskSelection('t-remote'), shellWith(['fs-web', 'tmux-web']))).toContain(
       'ssh://nm105/srv/proj',
     )
   })
 
-  it('远程目录在 ssh 模块未启用时给出禁用原因', () => {
+  it('远程目录在终端模块未启用时给出禁用原因', () => {
     const action = createTodoModule({ openRootInFiles: vi.fn() }).actions!.find(
       (item) => item.id === 'open-project-in-files',
     )!
     expect(action.disabledReason!(projectSelection('remote'), shellWith(['fs-web']))).toBe(
-      '远程目录需要 SSH 模块',
+      '远程目录需要终端模块',
     )
-    expect(action.disabledReason!(projectSelection('remote'), shellWith(['fs-web', 'ssh']))).toBeNull()
-    // 本机目录不需要 ssh 模块。
+    expect(action.disabledReason!(projectSelection('remote'), shellWith(['fs-web', 'tmux-web']))).toBeNull()
+    // 本机目录不需要终端模块。
     expect(action.disabledReason!(projectSelection('local'), shellWith(['fs-web']))).toBeNull()
   })
 
@@ -122,7 +122,7 @@ describe('在文件模块打开项目目录', () => {
     const action = createTodoModule({ openRootInFiles }).actions!.find(
       (item) => item.id === 'open-project-in-files',
     )!
-    const shell = shellWith(['fs-web', 'ssh'])
+    const shell = shellWith(['fs-web', 'tmux-web'])
     await action.run(projectSelection('remote'), shell)
     expect(openRootInFiles).toHaveBeenCalledWith('ssh://nm105/srv/proj')
     expect(shell.reveal).toHaveBeenCalledWith('fs-web')
@@ -140,33 +140,33 @@ describe('在此打开终端', () => {
 
   it('本机项目不适用，远程项目适用，任务选中不适用', () => {
     const action = terminalAction()
-    expect(action.appliesTo(projectSelection('local'), shellWith(['ssh']))).toBe(false)
-    expect(action.appliesTo(projectSelection('remote'), shellWith(['ssh']))).toBe(true)
+    expect(action.appliesTo(projectSelection('local'), shellWith(['tmux-web']))).toBe(false)
+    expect(action.appliesTo(projectSelection('remote'), shellWith(['tmux-web']))).toBe(true)
     // 任务选中即使属于远程项目也不出这个动作，动作绑在项目选中上。
-    expect(action.appliesTo(taskSelection('t-remote'), shellWith(['ssh']))).toBe(false)
+    expect(action.appliesTo(taskSelection('t-remote'), shellWith(['tmux-web']))).toBe(false)
   })
 
-  it('未注入 openTerminal 或 ssh 模块未启用时给出禁用原因', () => {
-    const shell = shellWith(['ssh'])
+  it('未注入 openTerminal 或终端模块未启用时给出禁用原因', () => {
+    const shell = shellWith(['tmux-web'])
     const bare = createTodoModule().actions!.find((item) => item.id === 'open-terminal-here')!
-    expect(bare.disabledReason!(projectSelection('remote'), shell)).toBe('组合根未接入 SSH 模块能力')
+    expect(bare.disabledReason!(projectSelection('remote'), shell)).toBe('组合根未接入终端模块能力')
 
     expect(terminalAction().disabledReason!(projectSelection('remote'), shellWith([]))).toBe(
-      'SSH 模块未在当前 profile 中启用',
+      '终端模块未在当前 profile 中启用',
     )
     expect(terminalAction().disabledReason!(projectSelection('remote'), shell)).toBeNull()
   })
 
-  it('确认文案带出设备与路径，运行后展开 ssh 模块', async () => {
+  it('确认文案带出设备与路径，运行后展开终端模块', async () => {
     openTerminal.mockClear()
     const action = terminalAction()
-    const shell = shellWith(['ssh'])
+    const shell = shellWith(['tmux-web'])
     expect(confirmText(action, projectSelection('remote'), shell)).toBe(
       '会在设备 nm105 上打开终端并进入\n/srv/proj\n继续？',
     )
     await action.run(projectSelection('remote'), shell)
     expect(openTerminal).toHaveBeenCalledWith({ device: 'nm105', cwd: '/srv/proj' })
-    expect(shell.reveal).toHaveBeenCalledWith('ssh')
+    expect(shell.reveal).toHaveBeenCalledWith('tmux-web')
   })
 })
 

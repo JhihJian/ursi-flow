@@ -35,12 +35,12 @@ export function ResourcePanel() {
   const shown = liveDevices.filter((device) => devices.some((item) => item.name === device))
 
   return (
-    <aside className="ssh-resources" aria-label="设备资源">
-      <header className="ssh-resources-head">
-        <span className="ssh-resources-title">资源</span>
+    <aside className="tmux-resources" aria-label="设备资源">
+      <header className="tmux-resources-head">
+        <span className="tmux-resources-title">资源</span>
         <button
           type="button"
-          className="ssh-resources-action"
+          className="tmux-resources-action"
           title="立即刷新"
           aria-label="立即刷新"
           disabled={shown.length === 0}
@@ -52,7 +52,7 @@ export function ResourcePanel() {
         </button>
         <button
           type="button"
-          className="ssh-resources-action"
+          className="tmux-resources-action"
           title="关闭资源面板"
           aria-label="关闭资源面板"
           onClick={() => setResourcesOpen(false)}
@@ -60,12 +60,12 @@ export function ResourcePanel() {
           ×
         </button>
       </header>
-      <div className="ssh-resources-body">
+      <div className="tmux-resources-body">
         {shown.map((device) => (
           <DeviceSection key={device} name={device} metrics={metricsByDevice[device]} />
         ))}
         {shown.length === 0 ? (
-          <p className="ssh-resources-empty">当前没有连接中的设备。打开一个终端会话后开始采样。</p>
+          <p className="tmux-resources-empty">当前没有连接中的设备。打开一个终端会话后开始采样。</p>
         ) : null}
       </div>
     </aside>
@@ -79,15 +79,15 @@ function DeviceSection({ name, metrics }: { name: string; metrics?: DeviceMetric
   const history = metrics?.history ?? []
 
   return (
-    <section className="ssh-device">
-      <div className="ssh-device-head">
-        <span className="ssh-device-name">{name}</span>
-        {sample?.hostname ? <span className="ssh-device-host">{sample.hostname}</span> : null}
+    <section className="tmux-device">
+      <div className="tmux-device-head">
+        <span className="tmux-device-name">{name}</span>
+        {sample?.hostname ? <span className="tmux-device-host">{sample.hostname}</span> : null}
       </div>
-      {error ? <p className="ssh-device-error">采样失败：{error}</p> : null}
+      {error ? <p className="tmux-device-error">采样失败：{error}</p> : null}
       {sample ? (
         <>
-          <p className="ssh-device-meta">
+          <p className="tmux-device-meta">
             已运行 {formatUptime(sample.uptime_secs)}
             {sample.swap_total_kb > 0
               ? ` · 交换 ${formatKb(sample.swap_total_kb - sample.swap_free_kb)} / ${formatKb(sample.swap_total_kb)}`
@@ -95,11 +95,11 @@ function DeviceSection({ name, metrics }: { name: string; metrics?: DeviceMetric
           </p>
           {breakdown ? (
             <>
-              <div className="ssh-memory-bar" aria-hidden="true">
-                <span className="ssh-memory-used" style={{ width: `${breakdown.usedPercent}%` }} />
-                <span className="ssh-memory-cache" style={{ width: `${breakdown.cachePercent}%` }} />
+              <div className="tmux-memory-bar" aria-hidden="true">
+                <span className="tmux-memory-used" style={{ width: `${breakdown.usedPercent}%` }} />
+                <span className="tmux-memory-cache" style={{ width: `${breakdown.cachePercent}%` }} />
               </div>
-              <p className="ssh-memory-legend">
+              <p className="tmux-memory-legend">
                 <span>
                   <i className="used" aria-hidden="true" />
                   已用 {formatKb(breakdown.usedKb)}
@@ -141,10 +141,10 @@ function DeviceSection({ name, metrics }: { name: string; metrics?: DeviceMetric
             />
           ) : null}
           {sample.processes.length > 0 ? <ProcessList processes={sample.processes} /> : null}
-          <p className="ssh-device-foot">采样于 {sampledAtText(sample.sampled_at)}</p>
+          <p className="tmux-device-foot">采样于 {sampledAtText(sample.sampled_at)}</p>
         </>
       ) : error ? null : (
-        <p className="ssh-device-pending">采样中…</p>
+        <p className="tmux-device-pending">采样中…</p>
       )}
     </section>
   )
@@ -162,10 +162,10 @@ function MetricRow({
   samples?: Array<number | null>
 }) {
   return (
-    <div className="ssh-metric">
-      <span className="ssh-metric-label">{label}</span>
-      <span className="ssh-metric-value">{value}</span>
-      <span className="ssh-metric-detail">{detail}</span>
+    <div className="tmux-metric">
+      <span className="tmux-metric-label">{label}</span>
+      <span className="tmux-metric-value">{value}</span>
+      <span className="tmux-metric-detail">{detail}</span>
       {samples ? <Sparkline samples={samples} /> : null}
     </div>
   )
@@ -173,15 +173,15 @@ function MetricRow({
 
 function ProcessList({ processes }: { processes: ProcessUsage[] }) {
   return (
-    <div className="ssh-processes">
-      <div className="ssh-processes-title">进程 · 内存前 {processes.length}</div>
+    <div className="tmux-processes">
+      <div className="tmux-processes-title">进程 · 内存前 {processes.length}</div>
       {processes.map((process) => (
-        <div className="ssh-process-row" key={process.pid}>
-          <span className="ssh-process-name" title={`${process.name}（pid ${process.pid}）`}>
+        <div className="tmux-process-row" key={process.pid}>
+          <span className="tmux-process-name" title={`${process.name}（pid ${process.pid}）`}>
             {process.name}
           </span>
-          <span className="ssh-process-rss">{formatKb(process.rss_kb)}</span>
-          <span className="ssh-process-mem">{process.mem_percent.toFixed(1)}%</span>
+          <span className="tmux-process-rss">{formatKb(process.rss_kb)}</span>
+          <span className="tmux-process-mem">{process.mem_percent.toFixed(1)}%</span>
         </div>
       ))}
     </div>
@@ -207,7 +207,7 @@ function Sparkline({ samples }: { samples: Array<number | null> }) {
   }
   return (
     <svg
-      className="ssh-metric-spark"
+      className="tmux-metric-spark"
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}

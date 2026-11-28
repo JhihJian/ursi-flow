@@ -67,7 +67,7 @@ tmux-web 为内网主机提供浏览器里的远端 PTY 终端与 tmux 会话管
 
 #### 验收
 
-- tmux-web 以 `@ursi/tmux-web/module` 接入 ursi-flow 工作区外壳：侧边栏是设备树与会话入口，工作区是标签栏加终端；`createTmuxModule({ apiBaseUrl })` 工厂创建独立的 store 实例，不设模块级单例；独立入口与嵌入共用同一套组件。模块 id 与标题目前仍是 `ssh` 与 `SSH`，与目录名不一致，改名是独立事项。
+- tmux-web 以 `@ursi/tmux-web/module` 接入 ursi-flow 工作区外壳：侧边栏是设备树与会话入口，工作区是标签栏加终端；`createTmuxModule({ apiBaseUrl })` 工厂创建独立的 store 实例，不设模块级单例；独立入口与嵌入共用同一套组件。模块 id 是 `tmux-web`，标题是「终端」。
 - 工厂返回 `WorkspaceModule & { commands: TmuxCommands }`，由组合根注入给需要的模块。`TmuxCommands` 只有一条：`openTerminal({ device, cwd })`。它先看 store 里的设备清单，为空则 `loadDevices()` 拉一次，再对默认会话（null）调 `openTerminal(device, null, cwd)`；已打开同一（设备, 默认会话）只激活。命令直接走工厂闭包里的 controller（api + store），不依赖 Provider 是否已挂载：模块未在当前 profile 展开时，跨模块调用依然可用，打开的标签在该模块下次展开时出现。设备是否存在不在这里核对，由服务端回 `device_not_found`，错误落在终端事件条上。
 - 设备清单不由本模块代理：它是 fs-web 的 `commands.listDevices`，组合根直接注入即可。
 - 嵌入时宿主 vite 把 `/api/tmux-web/*` 代理到 8091 并重写为 `/api/*`（HTTP 与 WS 同规则，目标地址可用 `TMUX_WEB_API` 覆盖），服务端路由保持 `/api` 不变；模块所有请求（含终端 WS）都走注入的前缀 `/api/tmux-web`。

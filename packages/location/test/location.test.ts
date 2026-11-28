@@ -6,7 +6,6 @@ import {
   basename,
   build,
   childOf,
-  crumbs,
   equals,
   isWithin,
   parentOf,
@@ -113,15 +112,7 @@ test('parse 与 build 互逆', () => {
   }
 })
 
-test('crumbs 逐段累积并保留设备', () => {
-  const loc = parse('ssh://nm105/srv/proj')
-  assert.deepEqual(
-    crumbs(loc).map((crumb) => [crumb.name, crumb.loc.uri]),
-    [
-      ['srv', 'ssh://nm105/srv'],
-      ['proj', 'ssh://nm105/srv/proj'],
-    ],
-  )
+test('pathSegmentsOf 逐段切分', () => {
   assert.deepEqual(pathSegmentsOf(parse('file:///')), [])
   assert.deepEqual(pathSegmentsOf(parse('file:///a/b')), ['a', 'b'])
 })

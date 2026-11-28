@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { DeviceTree } from './components/DeviceTree'
-import { SshContainerProvider, useTmuxStore } from './tmux-context'
+import { TmuxContainerProvider, useTmuxStore } from './tmux-context'
 import { STATE_LABEL } from './terminal-state'
 
-/** ssh 侧边栏：设备树 + 折叠条；容器 ref 供右键菜单换算坐标。 */
+/** tmux-web 侧边栏：设备树 + 折叠条；容器 ref 供右键菜单换算坐标。 */
 export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const terminals = useTmuxStore((state) => state.terminals)
@@ -18,10 +18,10 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
   ]
 
   return (
-    <div className="ssh-embed ssh-embed-col" ref={setContainer}>
-      <SshContainerProvider value={container}>
+    <div className="tmux-embed tmux-embed-col" ref={setContainer}>
+      <TmuxContainerProvider value={container}>
         <SidebarFrame
-          title={activeTab?.device ?? 'SSH'}
+          title={activeTab?.device ?? '终端'}
           collapsed={collapsed}
           collapse={collapse}
           expand={expand}
@@ -29,7 +29,7 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
         >
           <DeviceTree />
         </SidebarFrame>
-      </SshContainerProvider>
+      </TmuxContainerProvider>
     </div>
   )
 }
