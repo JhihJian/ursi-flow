@@ -165,6 +165,11 @@ function idOf(header, path) {
   return basename(path).replace(/\.jsonl$/i, '')
 }
 
+/** pi 自己写的分叉链：header 的 `parentSession` 指向源会话文件（绝对路径），非分叉会话没有这个字段。 */
+function parentFileOf(header): string | null {
+  return typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : null
+}
+
 /** 头部 + 文件属性组成一行；消息数留空，`detailsPending` 为 true。 */
 function rowOf({ path, size, mtimeMs }, header) {
   const projectDir = basename(dirname(path))
@@ -176,6 +181,7 @@ function rowOf({ path, size, mtimeMs }, header) {
     projectDir,
     ...projectOf(cwd, projectDir),
     cwd,
+    parentFile: parentFileOf(header),
     name: undefined,
     firstMessage: '',
     messageCount: 0,

@@ -270,3 +270,28 @@ test('后台补齐明细后经 onDetail 交出去，带上扫描根；不必等�
   await scanner.whenIdle()
   assert.equal(delivered.length, 5)
 })
+
+test('分叉会话的头部 parentSession 进 DiskRow；非分叉为 null', async (t) => {
+  const root = await makeFixtureRoot()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const parentId = '01a20000-0000-7000-8000-000000000009'
+  const parentPath = join(root, 'proj-alpha', `2026-01-04T09-00-00-000Z_${parentId}.jsonl`)
+  const childPath = join(root, 'proj-alpha', `2026-01-05T11-00-00-000Z_01a20000-0000-7000-8000-000000000008.jsonl`)
+  await writeFile(parentPath, canonicalSession('/demo/alpha', parentId))
+  await writeFile(
+    childPath,
+    // 分叉会话：头部带 parentSession 指向父文件。
+    [
+      `${JSON.stringify({ type: 'session', version: 3, id: '01a20000-0000-7000-8000-000000000008', timestamp: '2026-01-05T11:00:00.000Z', cwd: '/demo/alpha', parentSession: parentPath })}\n`,
+      `${JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: '2026-01-05T11:00:01.000Z', message: { role: 'user', content: [{ type: 'text', text: '分叉出来的提问' }] } })}\n`,
+    ].join(''),
+  )
+  const scanner = createScanner()
+  const { sessions } = await scanner.list(root)
+  const child = sessions.find((session) => session.id === '01a20000-0000-7000-8000-000000000008')
+  assert.ok(child)
+  assert.equal(child.parentFile, parentPath)
+  // 非分叉会话与老格式会话都是 null。
+  assert.equal(sessions.find((session) => session.id === CANONICAL_ID).parentFile, null)
+  assert.equal(sessions.find((session) => session.id === LEGACY_ID).parentFile, null)
+})

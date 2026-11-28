@@ -45,7 +45,8 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - 会话 id 取会话头 `id`；服务端创建时用 uuidv7 铸造并经 `SessionManager.create(cwd, dir, { id })` 写入文件头，内存态与磁盘态同键。
 - 无头部老文件按 `(filePath, 首行内容)` 哈希派生 id，`identitySource = 'derived'`，不改写磁盘；这类会话只读（`canRun=false`，原因码 `legacy_without_header`）。
 - `GET /api/sessions` 支持 `home`（home 路径或 id）与 `root`（任意绝对目录）两种作用域，返回同一份实体：实体归属跟随最近一次扫到它的作用域（运行中的除外），换一种访问方式列表不变空；带 `since` 时未变化回 `notModified`，变化回完整列表（epoch 不匹配时要求整份重取）。
-- 扫描只收 `*.jsonl`，跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。
+- 扫描只收 `*.jsonl`，跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。扫描读会话头的 `parentSession`（父会话文件绝对路径）写进实体的 `parentFile`；三条写入口径一致：扫描认领缺失时补写、运行中实体缺失时补写（已填不覆盖，先到者优先）、本进程铸造新会话从 `SessionManager` 头部取，心跳占位实体带 `parentSessionFile`。扫描完成时清理失联的心跳占位：只删「discovered、无磁盘事实、无运行态、文件在本扫描根下且不在本次扫描结果里」的实体，真实会话不闪。
+- 侧栏分叉链由前端从 `parentFile` 构建：父 id 取父文件名内嵌的 uuid（pi 会话文件名含会话 id），不做路径比对；父不在切片（被日期、搜索、「显示更多」或项目分组筛掉）时子升级为根，不出现悬空引用。链在组内先切片后建森林，默认折叠；链内含会话页正指向的会话或任一行有运行态时强制展开，压过用户手动折叠；运行中的 subagent 子会话以占位行挂父会话下，心跳结束后占位行随下一轮扫描的占位清理消失。
 - 外部目录按 LRU 维护（默认 4 个）并带空闲 TTL（默认 30 分钟），过期即移出扫描目标，其下 `discovered` 实体被移除，文件不动。
 - 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）；`evicted` 另由下次扫描回落 `discovered`，`deleted` 由删除摘实体、不是迁移。续聊与起任务在装配前先显式 transition 到 `loading`，所以 `loading` 与 `running` 的删改分别返回 409 `session_loading` / `session_busy` 两个分支都真实可达。
 - 扫描有自己的节拍：组合根 15 秒定时重扫所有已登记 home 与还留着的外部根（单飞），后台补齐的明细直接进注册表；`GET /api/sessions` 只读注册表，读请求不触发扫描。稳定状态下注册表不推帧：心跳续写 `updatedAt` 不算语义变化。

@@ -29,6 +29,7 @@ const disk = (id: string): DiskRow => ({
   projectKey: '/demo/alpha',
   projectName: 'alpha',
   cwd: '/demo/alpha',
+  parentFile: null,
   firstMessage: '你好',
   messageCount: 1,
   created: 1,

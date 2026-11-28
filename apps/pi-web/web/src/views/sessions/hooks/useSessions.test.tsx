@@ -175,6 +175,7 @@ describe('useSessions 的集合流', () => {
     projectKey: '/demo/p',
     projectName: 'p',
     cwd: '/demo/p',
+    parentFile: null,
     firstMessage: '你好',
     messageCount: 1,
     created: 1,
@@ -197,7 +198,7 @@ describe('useSessions 的集合流', () => {
     heartbeatDetected: true,
     pendingDetails: 0,
     truncated: false,
-    sessions: ids.map((id) => ({ id, state: 'discovered', kind: 'cli', filePath: `/s/${id}.jsonl`, cwd: '/demo/p', title: null, persistence: 'file', error: null, capabilities: row(id).capabilities, model: null, seenAt: 1, origin: { kind: 'home', homeId: 'h', homePath: '/pi' }, disk: null, runtimes: [] })),
+    sessions: ids.map((id) => ({ id, state: 'discovered', kind: 'cli', filePath: `/s/${id}.jsonl`, cwd: '/demo/p', title: null, parentFile: null, persistence: 'file', error: null, capabilities: row(id).capabilities, model: null, seenAt: 1, origin: { kind: 'home', homeId: 'h', homePath: '/pi' }, disk: null, runtimes: [] })),
   })
   const upserted = (revision: number, ids: string[]) => ({
     type: 'upserted',

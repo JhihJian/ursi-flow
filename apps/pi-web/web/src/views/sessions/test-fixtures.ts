@@ -10,6 +10,7 @@ export function entity(over: Partial<SessionEntity> = {}): SessionEntity {
     filePath: '/root/proj-a/session.jsonl',
     cwd: '/demo/alpha',
     title: null,
+    parentFile: null,
     persistence: 'file',
     error: null,
     capabilities: {

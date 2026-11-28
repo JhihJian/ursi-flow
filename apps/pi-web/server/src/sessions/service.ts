@@ -13,6 +13,7 @@ import {
   getEntity,
   homeOrigin,
   listEntities,
+  pruneHeartbeatPlaceholders,
   removeEntity,
   upsertDisk,
   type DiskRow,
@@ -154,6 +155,8 @@ export async function createSessionService(): Promise<SessionService> {
       for (const row of listing.sessions as DiskRow[]) upsertDisk(origin, row)
       lastStatus = { pendingDetails: listing.pendingDetails, truncated: listing.truncated }
       // 该作用域里内存态会话（尚未落文件）也要出现在列表里。
+      // 扫描完成后顺带清理心跳残留占位：条件与顺序见 registry 的注释。
+      pruneHeartbeatPlaceholders(root, new Set(listing.sessions.map((row) => (row as DiskRow).path)))
       return {
         sessions: listEntities({ origin }),
         pendingDetails: listing.pendingDetails,

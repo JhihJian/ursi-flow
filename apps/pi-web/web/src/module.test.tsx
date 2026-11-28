@@ -23,6 +23,7 @@ interface SessionEntityFixture {
   cwd: string
   title: string | null
   persistence: string
+  parentFile: string | null
   seenAt: number
   origin: { kind: string; homeId: string; homePath: string }
   disk: {
@@ -68,6 +69,7 @@ const SESSION: SessionEntityFixture = {
   cwd: '/tmp/proj',
   title: '修一个 bug',
   persistence: 'file',
+  parentFile: null,
   seenAt: 1,
   origin: { kind: 'home', homeId: HOME.id, homePath: HOME.path },
   disk: {
@@ -344,6 +346,31 @@ describe('Pi Web 模块', () => {
     expect(foot?.querySelector('[aria-label="配置"]')).not.toBeNull()
     // 三段切换不再存在。
     expect(container.querySelector('[role="tablist"]')).toBeNull()
+  })
+
+  test('分叉链在侧栏缩进挂树：父行有折叠按钮，活链默认展开', async () => {
+    const parentPath = '/tmp/pi-home/sessions/2026-01-01T00-00-00-000Z_01a20000-0000-7000-8000-0000000000aa.jsonl'
+    diskSessions = [
+      { ...SESSION, id: 'child', filePath: '/tmp/pi-home/sessions/child.jsonl', title: '子会话', parentFile: parentPath, runtimes: [{ origin: 'process', status: 'running', host: 'h', pid: 1, updatedAt: 1 }] },
+      { ...SESSION, id: '01a20000-0000-7000-8000-0000000000aa', filePath: parentPath, title: '父会话', parentFile: null },
+    ]
+    await act(async () => root.render(<Harness />))
+    await settle()
+    await settle()
+    // 组默认折叠（无选中会话）：点组头展开后链才可见。
+    const groupHead = container.querySelector('.session-group')
+    expect(groupHead).not.toBeNull()
+    await act(async () => {
+      groupHead?.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+    await settle()
+    // 子行挂在子树容器里，父行带折叠按钮且链强制展开（子会话有运行态）。
+    expect(container.querySelector('.session-children')).not.toBeNull()
+    expect(container.querySelector('.session-children')?.textContent).toContain('子会话')
+    const toggle = container.querySelector('.session-chain-toggle[aria-expanded="true"]')
+    expect(toggle).not.toBeNull()
+    // 平铺的散行没有折叠按钮。
+    expect(container.textContent).toContain('父会话')
   })
 
   test('默认只看今天：几天前的会话被筛掉，活着的会话豁免仍可见', async () => {
