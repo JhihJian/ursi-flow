@@ -48,9 +48,11 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - 扫描只收 `*.jsonl`，跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。
 - 外部目录按 LRU 维护（默认 4 个）并带空闲 TTL（默认 30 分钟），过期即移出扫描目标，其下 `discovered` 实体被移除，文件不动。
 - 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）；`evicted` 另由下次扫描回落 `discovered`，`deleted` 由删除摘实体、不是迁移。续聊与起任务在装配前先显式 transition 到 `loading`，所以 `loading` 与 `running` 的删改分别返回 409 `session_loading` / `session_busy` 两个分支都真实可达。
-- 同一 `sessionId` 的装配单飞：并发「继续」拿到同一个运行时，不出现并行追加同一份 JSONL。
-- 上游 `sessionFile` 不是跨接口的键：删除与续聊都只按实体 `sessionId` 定位，客户端不传路径。续聊时服务端按实体的 `filePath` 打开文件，home 按实体归属取；能否续聊由 `capabilities.canContinue` 给出，不能续聊返回 409 `session_not_continuable`。
-- 跨进程保护：同机另一个 pi 进程的心跳挂在这条会话上时，`capabilitiesOf` 给 `canContinue: false` 与原因码 `runtime_elsewhere`（两个运行时追同一个文件会双写），续聊装配返回 409 `runtime_elsewhere`；跨机心跳不拦，v1 的 live 事实以会话文件为准。`abort` 先取消运行中的一次性任务再走对话中止，两者都没有时返回 409 `session_not_local`。
+- 扫描有自己的节拍：组合根 15 秒定时重扫所有已登记 home 与还留着的外部根（单飞），后台补齐的明细直接进注册表；`GET /api/sessions` 只读注册表，读请求不触发扫描。稳定状态下注册表不推帧：心跳续写 `updatedAt` 不算语义变化。
+- 集合流 `GET /api/sessions/events`：连接即推 `snapshot`（订阅时刻的完整集合，带 `epoch` 与 `revision`），之后推 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat` 保活；按 `home=` 或 `root=` 只收该作用域。重连不做增量补发，每次连接必推快照。
+- 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。能否续接由 `capabilities.canContinue` 给出，不能返回 409 `session_not_continuable`；未落盘 409 `session_not_persisted`，文件已删 404 `session_not_found`。
+- 续接的 cwd 以会话头为准，调用方可带 `cwd` 覆盖。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`，前端让用户重选后重试。
+- 被别的进程占用时（`capabilities.occupied`：同机另一个 pi 进程的心跳挂在这条会话上）不续写同一个文件：SDK 没有文件锁，两个进程各自追加会互相覆盖。续接接口用 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，新会话头带 `parentSession`、落在源文件所在目录、cwd 同原会话，原文件一个字节不动。跨机心跳不算占用。`abort` 先取消运行中的一次性任务再走对话中止，两者都没有时返回 409 `session_not_local`。
 
 ### 轨迹
 
@@ -59,7 +61,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - `GET /api/sessions/:id/trajectory` 返回该会话唯一的轨迹：首行补齐 `type: "session"`、老写法映射成 `message` 行、坏行丢弃并计数；这是会话页只读模式与续聊模式共用的同一份权威。有运行时的会话返回 JSON 包裹（`{ text, revision, source: 'runtime' }`），客户端按 `content-type` 识别。
 - 文件存在本地运行时且已落盘内容时以运行时为准，其它情况以文件为准；接口形态一致。
 - 体积超过上限返回 413 与中文说明；支持 gzip 协商。
-- 事件流 `GET /api/sessions/:id/events` 只对存在本地运行时的会话开放，帧带 `revision`，重连按 `since` 续接。
+- 事件流 `GET /api/sessions/:id/events` 只对存在本地运行时的会话开放，帧带 `revision`，重连按 `since` 续接；对话进展（正在执行的工具、重试中、压缩中）也进实体 `runtimes[].activity`，随集合流推给侧栏。
 
 ### 运行事实
 
@@ -106,13 +108,13 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 
 ## 模块结构
 
-- `server/src/server.ts`：入口与组合根（配置 → 路由 → 静态 → 信号）：把 runtime 域能力注入会话域，启动心跳合流定时器与外部根回收。
+- `server/src/server.ts`：入口与组合根（配置 → 路由 → 静态 → 信号）：把「本地运行时的权威行文本」接到会话域，启动定时重扫、心跳合流定时器与外部根回收。
 - `server/src/config.ts`、`state.ts`：唯一读环境变量与状态目录布局的地方。
 - `server/src/http/`：路由表（段匹配 + 每条路由声明 home 策略）、响应原语、静态托管。
 - `server/src/shared/`：pi home 校验、SDK 按需加载、原子写与乐观锁、JSONC、frontmatter。
 - `server/src/config/`：home 注册表、settings / skills / agents / mcp / models / plugins 的文件级读写与路由。
-- `server/src/sessions/`：纯磁盘事实：扫描、轨迹、删除、偏好、外部根、会话实体注册表（`registry.ts`）与路由。不 import runtime，动作类能力由组合根注入。
-- `server/src/runtime/`：活会话运行时域：装配（新会话 / resume / 一次性任务）、turn、SSE 事件流、abort / 模型切换 / 交互应答 / evict、跨进程心跳读取与合流、运行时事实投影。
+- `server/src/sessions/`：纯磁盘事实：扫描、轨迹、删除、偏好、外部根、会话实体注册表（`registry.ts`，带变更订阅）、集合流与路由。不 import runtime。
+- `server/src/runtime/`：活会话运行时域：装配（新建 / 续接含分叉 / 一次性任务）、turn、SSE 事件流、abort / 模型切换 / 交互应答 / evict、跨进程心跳读取与合流、运行时事实投影。
 - `server/src/facts/`：纯提取域：`types.ts` 是 `SessionFacts` 契约，`replay.ts` 把会话 JSONL 重放成事实（零 IO 零依赖，不 import `config`）。
 - 域之间的依赖方向：`sessions` 与 `runtime` 不互相 import，只共用 `sessions/registry.ts` 的实体表；`facts` 谁都不 import；两端由 `server.ts` 接线。
 - `server/src/config/builtin-plugins.ts`：内置扩展清单与安装（文件复制，临时文件 + rename 保证原子）；探测规则复用心跳的 `detectPlugin`。
