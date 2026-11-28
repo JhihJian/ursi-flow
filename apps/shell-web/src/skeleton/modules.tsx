@@ -45,6 +45,7 @@ function useElementSize<T extends HTMLElement>() {
 interface DemoSpec {
   id: string
   title: string
+  version: string
   /** 侧边栏里的占位行，点击即发布选中。 */
   rows: string[]
   /** 工作区占位块数量。 */
@@ -133,6 +134,7 @@ function createDemoModule(spec: DemoSpec): WorkspaceModule {
   return {
     id: spec.id,
     title: spec.title,
+    version: spec.version,
     Sidebar,
     Workspace: () => <DemoWorkspace spec={spec} />,
     context: {
@@ -252,6 +254,7 @@ function createSharedContextModule(): WorkspaceModule {
   return {
     id: 'terminal',
     title: '终端',
+    version: '0.1.0',
     Provider: TabsProvider,
     Sidebar: SharedSidebar,
     Workspace: SharedWorkspace,
@@ -346,6 +349,7 @@ function createFilesModule(): WorkspaceModule & {
     commands,
     id: 'files',
     title: '文件',
+    version: '0.1.0',
     Sidebar,
     Workspace,
     context: {
@@ -361,6 +365,7 @@ function createFilesModule(): WorkspaceModule & {
 const TASKS: DemoSpec = {
   id: 'tasks',
   title: '任务',
+  version: '0.1.0',
   rows: ['整理需求', '拆分模块', '补测试', '更新文档'],
   panes: 1,
   kind: 'demo.task',
@@ -369,6 +374,7 @@ const TASKS: DemoSpec = {
 const SANDBOX: DemoSpec = {
   id: 'sandboxes',
   title: '沙箱',
+  version: '0.1.0',
   rows: ['web-preview', 'pi-agent', 'browser-01'],
   panes: 2,
   kind: 'demo.sandbox',

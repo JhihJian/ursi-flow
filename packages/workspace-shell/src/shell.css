@@ -466,6 +466,19 @@
   white-space: nowrap;
 }
 
+/* 版本串贴状态栏最右，模块多时向内收拢。 */
+.ws-status-versions {
+  flex: none;
+  max-width: 40%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.ws-status-extra + .ws-status-versions {
+  margin-left: auto;
+}
+
 /* ===== profile 配置页 ===== */
 
 .ws-profiles {

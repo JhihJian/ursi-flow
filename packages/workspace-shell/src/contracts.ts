@@ -32,6 +32,11 @@ export interface WorkspaceModule {
   id: string
   title: string
   /**
+   * 模块版本号，取自模块自己的 package.json。状态栏与注册信息页展示它，
+   * 让用户在界面上看到每个模块的版本；由工厂声明，外壳只读不写。
+   */
+  version: string
+  /**
    * 该模块三块内容的共同 React 上下文根（dnd、路由、controller 等）。
    * 必须是纯上下文组件：不渲染 DOM、不参与布局，否则侧边栏与工作区会各拿一份。
    */

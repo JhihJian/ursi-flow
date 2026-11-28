@@ -413,6 +413,9 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
           <StatusSegments modules={expandedModule ? [expandedModule] : []} selection={selection} />
         </div>
         <span className="ws-status-extra">{status}</span>
+        <span className="ws-status-versions" title="启用模块的版本号">
+          {enabled.map((module) => `${module.id} ${module.version}`).join(' · ')}
+        </span>
       </footer>
     </>
   )

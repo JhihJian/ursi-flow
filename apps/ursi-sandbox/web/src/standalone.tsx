@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { useLocation } from 'react-router'
 import { SandboxSidebar } from './SandboxSidebar'
 import { SandboxWorkspace } from './SandboxWorkspace'
+import { version } from '../package.json'
 
 const NARROW = '(max-width: 767px)'
 
@@ -40,6 +41,7 @@ export function SandboxStandalone() {
       <div className="sbx-standalone-main">
         <SandboxWorkspace />
       </div>
+      <footer className="sbx-standalone-version">sandbox v{version}</footer>
     </div>
   )
 }

@@ -8,7 +8,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | --- | --- |
 | [工作区外壳](packages/workspace-shell/SPEC.md) | 固定骨架与全局选中：标题栏、可堆叠的侧边栏、工作区、右侧控制面板、状态栏。模块只声明侧边栏、工作区与上下文，外壳负责布局、折叠、选中分派与操作渲染，不含领域逻辑。独立入口在 `shell-web`，todo、fs、ssh、沙箱与 pi 系列模块以 npm workspace 包或仓库内源码接入，组合关系见 `shell-web/src/registry.tsx`。新模块按 [接入规范](packages/workspace-shell/MODULE-CONTRACT.md) 实现。 |
 | [位置契约](packages/location/SPEC.md) | 纯函数包 `@ursi/location`，定义工作目录的身份：`file:///abs/path` 与 `ssh://<设备>/abs/path`。解析、构造、派生相邻位置、求持久化键，前后端共用。它是约定不是服务：没有进程与数据库，设备清单归 fs-web 的设备表。设计见 [URI 契约](docs/design/location/URI-CONTRACT.md)。 |
-| [目录选择组件](packages/directory-picker/SPEC.md) | 共享 UI 包：给各应用的「输入服务器目录」场景提供统一的目录浏览组件（设备下拉 + 面包屑 + 路径/过滤二合一 + 子目录列表）。目标与结果都是位置 URI，数据由调用方注入 `listDir`，设备清单由调用方注入 `devices`，浏览路由归各应用服务端。fs-web 自己的 DirCompleter（输入即时联想）基于 `@ursi/location/listing`；`@ursi/directory-picker` 仍在 todo/flow/pi 使用，待迁移。 |
+| [目录选择组件](packages/directory-picker/SPEC.md) | 共享 UI 包 `DirCompleter`：双栏选目录器，左栏设备列表带检索，右栏路径输入即时联想。输入与结果都是位置 URI，进入目录后以服务端规范化过的位置为基底；切分与过滤来自 `@ursi/location/listing`。数据由调用方注入 `listDir` 与 `devices`，包不发请求；没有登记设备时退化为单栏。fs-web、todo-web、flow-web、pi-web 都用它，数据源一律是 fs-web 的 `browse`。 |
 | [侧栏共用组件](packages/sidebar/SPEC.md) | 共享 UI 包：列表行 `SidebarRow`（主标签 + 说明，一种布局，只开 click / contextmenu / ref 三个口子，业务状态由调用方拼进 className）、分组 `SidebarGroup`（父行 + 子级树，管折叠、缩进、参考线，open 受控）与右键菜单 `ContextMenu`（收编七份拷贝，四份违反样式契约的 `position: fixed`；portal 进调用方指定的不滚动容器，坐标相对容器）。不做树组件。todo、ssh、fs、pi、flow 的侧边栏与 todo 工作区已接入，仓库里不再有本地 `ContextMenu` 实现。 |
 | [fs-web 文件管理器](apps/fs-web/SPEC.md) | 工作区的文件资源管理器：目录树、文件编辑、目录操作与 git 状态视图，持有设备注册表（连接表）。每个 workspace 是一个位置 URI，本机目录与 SSH 远程目录共用同一套界面与操作，远程目录查自己的设备表取连接参数、一次操作一次 ssh 调用，没有 git 视图。 |
 | [SUMM-Todo 看板](apps/todo-web/SPEC.md) | 独立的待办 Web 看板，读写 SUMM-Todo 本机 SQLite 库，展示项目、任务和周期统计。 |

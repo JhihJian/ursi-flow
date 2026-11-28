@@ -12,6 +12,7 @@ import { setApiBase } from './api-base'
 import { SandboxDataProvider, statuses, useSandboxData } from './common'
 import { SandboxSidebar } from './SandboxSidebar'
 import { SandboxWorkspace } from './SandboxWorkspace'
+import { version } from '../package.json'
 
 export interface SandboxModuleOptions {
   /** 沙箱 Gateway 代理基准路径，如 /sbx。 */
@@ -45,6 +46,7 @@ export function createSandboxModule(options: SandboxModuleOptions = {}): Workspa
   return {
     id: 'sandbox',
     title: '沙箱',
+    version,
     Provider,
     Sidebar: SandboxSidebar,
     Workspace: SandboxWorkspace,

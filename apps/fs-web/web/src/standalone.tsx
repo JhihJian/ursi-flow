@@ -6,6 +6,7 @@ import type { FsHostBindings } from './tree-store.ts'
 import { reloadParentOf } from './explorer.tsx'
 import { useGitStore } from './git-store.ts'
 import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
+import { version } from '../package.json'
 
 /**
  * 独立预览入口：不依赖工作区外壳（@ursi/workspace-shell）的固定骨架，
@@ -52,7 +53,8 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
 
     return (
       <FsScope api={api} host={host}>
-        <Group orientation="horizontal" className="wsx-app">
+        <div className="wsx-root">
+          <Group orientation="horizontal" className="wsx-app">
           <Panel
             id="fs-side"
             className="wsx-app-side"
@@ -86,7 +88,9 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
           <Panel id="fs-main" className="wsx-app-main" minSize={280}>
             <FsWorkspace fileKey={selectedFile} />
           </Panel>
-        </Group>
+          </Group>
+          <footer className="wsx-version">fs-web v{version}</footer>
+        </div>
       </FsScope>
     )
   }

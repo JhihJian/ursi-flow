@@ -4,6 +4,7 @@ import { TmuxSidebar } from './TmuxSidebar'
 import { TmuxWorkspaceArea } from './TmuxWorkspaceArea'
 import { TmuxStatus } from './components/TmuxStatus'
 import { TmuxModuleProvider, type SshController } from './tmux-context'
+import { version } from '../package.json'
 
 const COLLAPSED_SIZE = 32
 
@@ -62,6 +63,7 @@ function StandaloneLayout() {
       </Group>
       <footer className="ssh-standalone-status">
         <TmuxStatus />
+        <span className="ssh-standalone-version">tmux-web v{version}</span>
       </footer>
     </div>
   )

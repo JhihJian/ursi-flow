@@ -11,6 +11,7 @@ export function createExecutorModule(): WorkspaceModule {
   return {
     id: 'executor',                        // 小写短横线，全局唯一，用于持久化键
     title: 'Executor',
+    version: pkg.version,                  // 取自本模块 package.json，状态栏与注册信息页展示
     Provider: ExecutorProvider,            // 可选：包住侧边栏 / 工作区 / 状态栏的纯上下文根
     Sidebar: ExecutorSidebar,              // ({ collapsed, collapse, expand }) => UI
     Workspace: ExecutorWorkspace,          // 工作区内容，不带模块标题区
@@ -27,7 +28,7 @@ export function createExecutorModule(): WorkspaceModule {
 }
 ```
 
-必填只有 `id`、`title`、`Sidebar`、`Workspace`、`context`。
+必填只有 `id`、`title`、`version`、`Sidebar`、`Workspace`、`context`。
 
 ## 2. 侧边栏：两种形态都由模块渲染
 

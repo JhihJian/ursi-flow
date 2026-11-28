@@ -1248,3 +1248,14 @@ input {
     display: none;
   }
 }
+
+/* 版本号：右下角常驻，不占布局。 */
+.dae-version {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #999;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+}

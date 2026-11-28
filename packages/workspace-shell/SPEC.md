@@ -20,10 +20,11 @@ parent: ../../SPEC.md
 
 ### 模块声明
 
-模块对象声明 `id`、`title`、`Sidebar`、`Workspace`、`context`，可选 `Provider`、`collapsedSidebarSize`、`defaultExpanded`、`keepMounted` 与 `actions`。完整规范见 [MODULE-CONTRACT.md](MODULE-CONTRACT.md)。
+模块对象声明 `id`、`title`、`version`、`Sidebar`、`Workspace`、`context`，可选 `Provider`、`collapsedSidebarSize`、`defaultExpanded`、`keepMounted` 与 `actions`。完整规范见 [MODULE-CONTRACT.md](MODULE-CONTRACT.md)。
 
 #### 验收
 
+- `version` 取自模块自己的 package.json，由工厂声明；状态栏展示每个启用模块的版本，注册信息页逐模块展示。
 - `Sidebar` 收到 `{ collapsed, collapse, expand }`，自己渲染展开与折叠两种形态；外壳不接收模块自绘的窄条组件，也不按摘要排版折叠 UI。
 - `Workspace` 不含模块标题区；模块标题由侧边栏承担。
 - `context` 声明本模块发布的选中 `kind`、摘要 `summary`，以及可选的状态栏组件 `Status`。
@@ -90,13 +91,14 @@ parent: ../../SPEC.md
 
 ### 状态栏
 
-状态栏左侧渲染展开模块的上下文：声明了 `context.Status` 的模块留出槽位并渲染组件；否则在全局选中属于该模块时显示 `context.summary`。右侧显示宿主 `status`。
+状态栏左侧渲染展开模块的上下文：声明了 `context.Status` 的模块留出槽位并渲染组件；否则在全局选中属于该模块时显示 `context.summary`。右侧是宿主 `status` 与启用模块的版本串（`<模块id> <版本>`，` · ` 分隔）。
 
 #### 验收
 
 - 模块的 `Status` 随模块状态变化更新，不需要重新展开侧边栏。
 - 没有展开模块也没有选中时显示 `No selection`。
 - 状态栏固定 24px，不随窗口或分栏变化。
+- 版本串随 profile 的启用集合变化，能在界面上看到每个启用模块的版本号。
 
 ### 页面 profile
 

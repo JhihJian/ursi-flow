@@ -1098,6 +1098,7 @@
 .ssh-standalone-status {
   display: flex;
   align-items: center;
+  gap: 12px;
   justify-content: flex-end;
   flex: none;
   height: 24px;
@@ -1106,4 +1107,9 @@
   border-top: 1px solid var(--ssh-gray-200);
   color: var(--ssh-gray-600);
   font-size: 11px;
+}
+
+.ssh-standalone-version {
+  flex: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
 }

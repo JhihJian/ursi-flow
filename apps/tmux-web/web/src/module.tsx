@@ -4,6 +4,7 @@ import { TmuxSidebar } from './TmuxSidebar'
 import { TmuxWorkspaceArea } from './TmuxWorkspaceArea'
 import { TmuxStatus } from './components/TmuxStatus'
 import { createTmuxController, TmuxModuleProvider, type TmuxControllerOptions } from './tmux-context'
+import { version } from '../package.json'
 
 export interface TmuxWebModuleOptions extends TmuxControllerOptions {}
 
@@ -50,6 +51,7 @@ export function createTmuxModule(
     commands,
     id: 'ssh',
     title: 'SSH',
+    version,
     Provider,
     Sidebar: TmuxSidebar,
     Workspace: TmuxWorkspaceArea,

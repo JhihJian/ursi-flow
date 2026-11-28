@@ -99,3 +99,19 @@ button {
 .wsx-separator:hover {
   background: var(--wsx-line, #e5e5e5);
 }
+
+/* 版本号：右下角常驻，不占布局。 */
+.wsx-root {
+  position: relative;
+  height: 100%;
+}
+
+.wsx-version {
+  position: absolute;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #999;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+}
