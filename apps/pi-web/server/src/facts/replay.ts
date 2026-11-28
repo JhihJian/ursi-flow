@@ -37,9 +37,7 @@ const SKILL_LOCATION_TAG = /<location>([\s\S]*?)<\/location>/
  * 重放会话文件内容。坏行跳过，不抛错：一份会话里有几行坏数据不该让整个事实集消失。
  */
 export function replay(jsonl: string): SessionFacts {
-  const rows = parseRows(jsonl)
-  const onBranch = new Set(selectBranch(rows))
-  const branch = rows.filter((_, index) => onBranch.has(index))
+  const branch = selectBranch(parseRows(jsonl))
 
   const sections = new Map<string, string>()
   const tools = new Map<string, string>()
@@ -181,24 +179,18 @@ function parseRows(jsonl: string): Row[] {
 /**
  * 取当前分支：从最后一条带 id 的行沿 parentId 回溯到根。没有 id 的行没有树上的位置，
  * 按原顺序保留；带 id 但不在分支上的行属于别的分叉，丢弃。
- *
- * 输入是行数组，返回在分支上的行下标。只要行带 id 与 parentId 就能调用，不必是解析后的整行：
- * 按需解码的提取器只解码行首就能拿到这两个键。
  */
-export function selectBranch<T extends { id?: string | null; parentId?: string | null }>(
-  rows: T[],
-): number[] {
+function selectBranch(rows: Row[]): Row[] {
   const byId = new Map<string, number>()
   rows.forEach((row, index) => {
     if (typeof row.id === 'string' && !byId.has(row.id)) byId.set(row.id, index)
   })
-  if (byId.size === 0) return rows.map((_, index) => index)
+  if (byId.size === 0) return rows
 
   let cursor: string | null = null
   for (let index = rows.length - 1; index >= 0; index -= 1) {
-    const id = rows[index].id
-    if (typeof id === 'string') {
-      cursor = id
+    if (typeof rows[index].id === 'string') {
+      cursor = rows[index].id
       break
     }
   }
@@ -214,9 +206,9 @@ export function selectBranch<T extends { id?: string | null; parentId?: string |
     cursor = typeof parentId === 'string' ? parentId : null
   }
 
-  const branch: number[] = []
+  const branch: Row[] = []
   rows.forEach((row, index) => {
-    if (onBranch.has(index) || typeof row.id !== 'string') branch.push(index)
+    if (onBranch.has(index) || typeof row.id !== 'string') branch.push(row)
   })
   return branch
 }
