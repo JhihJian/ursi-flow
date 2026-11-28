@@ -18,6 +18,8 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@demand/core": "*",
+    "@demand/react": "*",
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-virtual": "^3.14.28",
     "@ursi/location": "*",
