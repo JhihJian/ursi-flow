@@ -78,21 +78,6 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - `facts/` 零依赖：`replay.ts` 只做 JSON 与字符串处理，不读配置目录、不做 IO、不 import `config`，输入就是会话文件内容。
 - 会话页在线程头部下方挂事实面板（`web/src/views/chat/facts-panel.tsx`），只读这份事实，随事件流的节流帧重拉（默认折叠成一行）；拿不到（409 / 404 / 网络失败）就整块隐藏，不在前端拼。
 
-### 按日提取
-
-按时间范围（通常是某一天）从会话文件里取出 cwd、首末消息时间、user 的 prompt 原文、assistant 的回复正文、skills 清单与实际读取的 SKILL.md、以及平均上下文长度、平均延迟与总 token。只读，落在 `sessions` 域。设计见 `docs/design/pi-web/DAY-EXTRACT.md`。
-
-#### 验收
-
-- `GET /api/sessions/extract?root=&day=YYYY-MM-DD&tzOffsetMin=` 返回该日有活动的会话，按 `modified` 降序。命中条件是 `dayEnd > firstMessageAt && dayStart <= modified`，两个时间都取自索引，不读文件；时区由 `tzOffsetMin` 给定，服务端不猜。
-- 首末消息时间只认 `role` 为 `user` 或 `assistant` 的消息行，与 `modified` 同口径。索引里新增 `firstMessageAt`，由 `readTotals` 在既有的一次遍历里累出。
-- 跳过 `subagents/` 子目录。首行带 `parentSession` 的会话原样输出并带上该字段，不合并去重。
-- 提取只解码需要的行：toolResult 行不解码，assistant、user、system、compaction 行解码并解析，其它行只取 `id` 与 `parentId`。分支选择复用 `facts/replay.ts` 的 `selectBranch`，不在主线上的行丢弃。
-- 需求 3 的「读取」口径是 `read` 工具调用且 `path` 以 `SKILL.md` 结尾，`<skill>` 块另算；`bash` 里的 `cat SKILL.md` 不计入。
-- 需求 4 只累加 assistant 行的 usage。`avgContextTokens` 只在 `usage.totalTokens > 0` 的请求上平均，`avgDurationMs` 在全部请求上平均，结果带 `requests`、`sampled`、`unsampled` 三个计数。
-- `extract.ts` 零依赖：只做 Buffer 与 JSON 处理，输入是会话文件的 Buffer，不做 IO。
-- 性能基准分「读、切、解析」三层、两种梯度（行数变多与单行变大），改解析器必跑；正确性对照是按需解码与全量解析在真实文件上输出一致。基准数据与实测记录随设计文档维护。
-
 ### 侧栏与页面
 
 #### 验收

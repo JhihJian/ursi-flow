@@ -66,7 +66,6 @@
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
 | `GET /api/sessions/:id/facts` | none | 会话运行事实。有本地运行时返回实时投影（`source: runtime`），否则读会话文件重放（`source: file`） |
-| `GET /api/sessions/extract?root=&day=&tzOffsetMin=` | none | 按日提取：返回该日有活动的会话的 cwd、首末消息时间、prompt 原文、回复正文、skills 与 LLM 统计。命中判定只读索引，只对命中文件做一次提取。见 `docs/design/pi-web/DAY-EXTRACT.md` |
 
 返回体就是 `facts/types.ts` 的 `SessionFacts`（前端 `web/src/views/chat/facts-api.ts` 同构）：
 
