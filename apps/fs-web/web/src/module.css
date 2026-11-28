@@ -982,43 +982,77 @@ button.wsx-git-sync-status {
   font-size: 12px;
 }
 
-/* 设备条：一行平铺的小标签，当前设备的底色与候选行高亮同色。 */
+/* 双栏：左栏设备（检索 + 列表），右栏路径输入 + 子目录。 */
+.wsx-completer-body {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  gap: var(--wsx-space-sm, 8px);
+  align-items: start;
+}
+
 .wsx-completer-devices {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex-direction: column;
+  gap: var(--wsx-space-xs, 4px);
+  min-width: 0;
 }
 
-.wsx-completer-chip,
-.wsx-completer-chip-more {
+.wsx-completer-search {
+  width: 100%;
+  min-width: 0;
   font: inherit;
-  font-size: 11px;
-  line-height: 1;
-  padding: 4px 7px;
-  border-radius: 9px;
-  border: 1px solid var(--wsx-dim, #bbbbbb);
+  border: 1px solid var(--wsx-dim, var(--ws-muted, #999999));
+  border-radius: 3px;
+  padding: 3px 5px;
+  background: #fff;
+}
+
+.wsx-completer-device-list {
+  margin: 0;
+  padding: 2px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.wsx-completer-device {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 3px;
   background: transparent;
   color: inherit;
-  white-space: nowrap;
-}
-
-.wsx-completer-chip {
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.wsx-completer-chip:hover {
-  border-color: var(--wsx-dim, var(--ws-muted, #999999));
-}
-
-.wsx-completer-chip.is-active {
+/* 游标（鼠标悬停或键盘移动）用淡底；当前设备（输入框指向的那台）用深一档并加粗。 */
+.wsx-completer-device:hover,
+.wsx-completer-device.is-cursor {
   background: var(--wsx-line, var(--ws-line, #e5e5e5));
-  border-color: var(--wsx-dim, var(--ws-muted, #999999));
+  opacity: 0.7;
+}
+
+.wsx-completer-device.is-active {
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+  opacity: 1;
+}
+
+.wsx-completer-device.is-active .wsx-completer-name {
   font-weight: 500;
 }
 
-.wsx-completer-chip-more {
-  border-style: dashed;
-  opacity: 0.8;
+.wsx-completer-main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--wsx-space-xs, 4px);
+  min-width: 0;
 }
 
 .wsx-completer-input {
