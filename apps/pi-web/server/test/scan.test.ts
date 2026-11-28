@@ -247,3 +247,26 @@ test('刚补过明细的活跃会话只刷新大小与时间，不每轮重读�
   assert.equal(row.size, (await stat(path)).size)
   assert.ok(row.modified >= Date.parse('2026-01-06T00:00:00.000Z'))
 })
+
+test('后台补齐明细后经 onDetail 交出去，带上扫描根；不必等下一次列目录', async (t) => {
+  const root = await makeFixtureRoot()
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const scanner = createScanner()
+  const delivered: Array<{ root: string; row: { id: string; messageCount: number; detailsPending: boolean } }> = []
+  scanner.onDetail((payload) => delivered.push(payload))
+
+  await scanner.list(root)
+  // 列目录返回时明细还没补，这时什么都还没交出去
+  assert.equal(delivered.length, 0)
+  await scanner.whenIdle()
+
+  assert.equal(delivered.length, 5)
+  assert.ok(delivered.every((item) => item.root === root))
+  assert.ok(delivered.every((item) => item.row.detailsPending === false))
+  const alpha = delivered.find((item) => item.row.id === CANONICAL_ID)
+  assert.equal(alpha?.row.messageCount, 3)
+  // 文件没变再列一次：不重读，也不再交一次
+  await scanner.list(root)
+  await scanner.whenIdle()
+  assert.equal(delivered.length, 5)
+})

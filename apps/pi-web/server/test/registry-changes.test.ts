@@ -159,27 +159,40 @@ test('心跳合流逐实体通知：新建占位与已有实体的运行态变�
   assert.ok(ids.includes('beat-existing'))
   assert.ok(ids.includes('beat-fresh'))
   assert.equal(existing.runtimes.filter((item) => item.origin === 'process').length, 1)
-  // 内容没变的心跳不会再通知
+  const beat = (sessionId: string, status: 'running' | 'idle', updatedAt: number) => ({
+    sessionId,
+    fact: {
+      instanceId: `process:h:${sessionId === 'beat-existing' ? 1 : 2}:${sessionId}`,
+      origin: 'process' as const,
+      host: 'other-host',
+      pid: sessionId === 'beat-existing' ? 1 : 2,
+      status: status as 'running' | 'idle',
+      updatedAt,
+    },
+    ...(sessionId === 'beat-fresh' ? { hint: { sessionFile: '/pi/sessions/beat-fresh.jsonl', cwd: '/demo/x' } } : {}),
+  })
+
+  // 心跳续写 updatedAt 不是语义变化：同一批心跳换了个时刻再来，什么都不推
   const quiet = collect(
     () => true,
-    () => {
-      syncProcessRuntimes([
-        {
-          sessionId: 'beat-existing',
-          fact: {
-            instanceId: 'process:h:1:beat-existing',
-            origin: 'process',
-            host: 'other-host',
-            pid: 1,
-            status: 'running',
-            updatedAt: 999,
-          },
-        },
-      ])
-    },
+    () => syncProcessRuntimes([beat('beat-existing', 'running', 999), beat('beat-fresh', 'idle', 999)]),
   )
-  // updatedAt 变了算变化（运行态数组不同），但只会推这一条
-  assert.ok(quiet.every((frame) => frame.removed.length === 0))
+  assert.equal(quiet.length, 0)
+
+  // 状态从 running 变 idle 才是变化：只推这一条
+  const flipped = collect(
+    (list) => list.length > 0,
+    () => syncProcessRuntimes([beat('beat-existing', 'idle', 1000), beat('beat-fresh', 'idle', 1000)]),
+  )
+  assert.deepEqual(flipped.flatMap((frame) => frame.upserted), ['beat-existing'])
+
+  // 心跳消失（进程退出）：运行态被摘掉，也算变化
+  const gone = collect(
+    (list) => list.length > 0,
+    () => syncProcessRuntimes([]),
+  )
+  assert.deepEqual(gone.flatMap((frame) => frame.upserted), ['beat-existing', 'beat-fresh'])
+  assert.equal(existing.runtimes.length, 0)
 })
 
 test('运行态的 activity 变化算实质变化：会通知并刷 seenAt', () => {
