@@ -509,6 +509,9 @@ export interface ProcessSessionHint {
 /**
  * 跨进程心跳：只替换 `origin: 'process'` 的那批运行态。
  *
+ * 心跳每 15 秒续写一次 `updatedAt`，那不是语义变化：比较时把它去掉，否则每个活着的
+ * 外部会话每个节拍都会推一帧，集合流被心跳刷屏。
+ *
  * 尚未登记的会话先按心跳建一条 `discovered` 实体（它是磁盘上被别的进程用着的会话，
  * 不是本进程在跑），归属按会话文件落在哪个 home 的 sessions/ 下判定。
  */
@@ -525,7 +528,7 @@ export function syncProcessRuntimes(
     if (!bySession.has(entity.id) && !entity.runtimes.some((item) => item.origin === 'process')) continue
     const local = entity.runtimes.filter((item) => item.origin === 'local')
     const next = [...local, ...(bySession.get(entity.id) ?? [])]
-    if (JSON.stringify(next) === JSON.stringify(entity.runtimes)) continue
+    if (sameFacts(next, entity.runtimes)) continue
     entity.runtimes = next
     bump(entity.id)
   }
@@ -561,6 +564,13 @@ export function syncProcessRuntimes(
     bump(sessionId)
   }
   flushChanges()
+}
+
+/** 运行态事实的语义比较：`updatedAt` 只是心跳时刻，不算。 */
+function sameFacts(a: RuntimeFact[], b: RuntimeFact[]): boolean {
+  const strip = (list: RuntimeFact[]) =>
+    list.map(({ updatedAt: _at, ...rest }) => rest).sort((x, y) => x.instanceId.localeCompare(y.instanceId))
+  return JSON.stringify(strip(a)) === JSON.stringify(strip(b))
 }
 
 export function getEntity(sessionId: string): PiSession | null {
