@@ -11,6 +11,11 @@ body {
   height: 100%;
 }
 
+/* standalone 分区标在根 div 上，高度链要穿过它传给 ws-shell。 */
+.app-standalone {
+  height: 100%;
+}
+
 /* 不占侧边栏的宿主页面（设置、注册表） */
 .app-page {
   height: 100%;
