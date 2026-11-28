@@ -1,0 +1,177 @@
+/*
+ * @ursi/directory-picker：路径输入 + 候选列表选目录器的样式。
+ * 颜色直接消费外壳 --ws-* 变量，一层回退，不定义自己的变量体系。
+ * 类名统一 dp-completer 前缀，无全局选择器；组件自己 import 本文件，调用方不用单独引。
+ */
+
+.dp-completer {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+/* 双栏：左栏设备（检索 + 列表），右栏路径输入 + 子目录。 */
+.dp-completer-body {
+  display: grid;
+  grid-template-columns: 168px 1fr;
+  gap: 8px;
+  align-items: start;
+}
+
+.dp-completer-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dp-completer-search {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  border: 1px solid var(--ws-muted, #999999);
+  border-radius: 3px;
+  padding: 3px 5px;
+  background: #fff;
+}
+
+.dp-completer-device-list {
+  margin: 0;
+  padding: 2px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+}
+
+.dp-completer-device {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  font: inherit;
+  text-align: left;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 游标（鼠标悬停或键盘移动）用淡底；当前设备（输入框指向的那台）用深一档并加粗。 */
+.dp-completer-device:hover,
+.dp-completer-device.is-cursor {
+  background: var(--ws-line, #e5e5e5);
+  opacity: 0.7;
+}
+
+.dp-completer-device.is-active {
+  background: var(--ws-line, #e5e5e5);
+  opacity: 1;
+}
+
+.dp-completer-device.is-active .dp-completer-name {
+  font-weight: 500;
+}
+
+.dp-completer-main {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.dp-completer-input {
+  width: 100%;
+  min-width: 0;
+  font: inherit;
+  border: 1px solid var(--ws-muted, #999999);
+  border-radius: 3px;
+  padding: 3px 5px;
+  background: #fff;
+}
+
+.dp-completer-list {
+  margin: 0;
+  padding: 2px 0;
+  max-height: 220px;
+  overflow-y: auto;
+  list-style: none;
+  border: 1px solid var(--ws-line, #e5e5e5);
+  border-radius: 3px;
+}
+
+.dp-completer-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 2px 6px;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.dp-completer-row:hover,
+.dp-completer-row--active {
+  background: var(--ws-line, #e5e5e5);
+}
+
+.dp-completer-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.dp-completer-note {
+  flex: none;
+  font-size: 11px;
+  color: var(--ws-muted, #999999);
+}
+
+.dp-completer-empty {
+  padding: 4px 6px;
+  color: var(--ws-muted, #999999);
+}
+
+/* 错误就地替掉列表：位置不跳，用户刚敲的字还在输入框里。 */
+.dp-completer-error {
+  margin: 0;
+  padding: 6px;
+  min-height: 40px;
+  border: 1px solid var(--ws-line, #e5e5e5);
+  border-radius: 3px;
+  color: #a00;
+  white-space: pre-wrap;
+}
+
+.dp-completer-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.dp-completer-submit {
+  padding: 3px 10px;
+  border: 1px solid var(--ws-ink, #1a1a1a);
+  border-radius: 3px;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dp-completer-submit:hover:not(:disabled) {
+  background: var(--ws-line, #e5e5e5);
+}
+
+.dp-completer-submit:disabled {
+  border-color: var(--ws-muted, #999999);
+  color: var(--ws-muted, #999999);
+  cursor: default;
+}
