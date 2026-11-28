@@ -257,7 +257,7 @@ test('syncRuntime 按目标状态迁移，装配失败可以带错误落成 fail
   assert.equal(entity.id, 'assemble-failed')
 })
 
-test('同机异进程心跳：canContinue 为 false，理由 runtime_elsewhere', async () => {
+test('同机异进程心跳：仍可续接，但 occupied 为真，续接接口据此分叉', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-origin-home-'))
   writeFileSync(join(dir, 'settings.json'), '{}')
   mkdirSync(join(dir, 'sessions'), { recursive: true })
@@ -267,6 +267,7 @@ test('同机异进程心跳：canContinue 为 false，理由 runtime_elsewhere',
     const file = join(dir, 'sessions', 'proj', `${id}.jsonl`)
     const entity = upsertDisk(homeOrigin(dir), { ...disk(id, 1), path: file })
     assert.equal(capabilitiesOf(entity).canContinue, true)
+    assert.equal(capabilitiesOf(entity).occupied, false)
 
     syncProcessRuntimes([
       {
@@ -283,10 +284,27 @@ test('同机异进程心跳：canContinue 为 false，理由 runtime_elsewhere',
       },
     ])
     const after = capabilitiesOf(entity)
-    assert.equal(after.canContinue, false)
-    assert.equal(after.reason, 'runtime_elsewhere')
-    // v1 只读：运行态能力维持现状，不因心跳变隐
+    // 被别的进程占着不是不能续，是不能续写同一个文件
+    assert.equal(after.canContinue, true)
+    assert.equal(after.occupied, true)
+    assert.equal(after.reason, undefined)
     assert.equal(after.canLoad, true)
+    // 跨机心跳不算占用：那边写的是它自己机器上的副本
+    syncProcessRuntimes([
+      {
+        sessionId: id,
+        fact: {
+          instanceId: `process:other-host:1:${id}`,
+          origin: 'process' as const,
+          host: 'other-host',
+          pid: 1,
+          status: 'running' as const,
+          updatedAt: Date.now(),
+        },
+        hint: { sessionFile: file, cwd: '/demo/proj' },
+      },
+    ])
+    assert.equal(capabilitiesOf(entity).occupied, false)
   } finally {
     await homes.remove(home.id)
     rmSync(dir, { recursive: true, force: true })

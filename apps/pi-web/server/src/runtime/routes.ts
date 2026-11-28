@@ -2,19 +2,24 @@ import { readFile } from 'node:fs/promises'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError } from '../shared/pi-home.ts'
 import { replay } from '../facts/replay.ts'
-import { getEntity, project } from '../sessions/registry.ts'
+import { existsSync } from 'node:fs'
+import { capabilitiesOf, getEntity, project, transition, type PiSession } from '../sessions/registry.ts'
+import { resolveRequestedHome } from '../shared/pi-home.ts'
 import {
   abortChat,
   answerUiRequest,
   attachChatStream,
   closeChat,
+  createChat,
   getChat,
   liveChat,
   promptChat,
+  runtimeFor,
   setChatModel,
 } from './chat.ts'
 import { liveFactsText, projectLiveFacts } from './facts.ts'
-import { abortSessionTask } from './session-task.ts'
+import { abortSessionTask, startSessionTask } from './session-task.ts'
+import { homes } from '../config/registry.ts'
 
 /**
  * 运行时域路由：这些接口都作用在「活的会话运行时」上。
@@ -31,6 +36,130 @@ function requireEntity(id: string) {
   if (!entity) throw new HomeError(`没有这个会话：${id}`, 404, 'session_absent')
   return entity
 }
+
+/**
+ * 续接计划：按会话此刻的占用情况决定续写还是分叉，调用方不用选。
+ *
+ * - 别的进程开着（含本机终端）：分叉，新会话落在源文件所在目录，cwd 同原会话。
+ * - 没有：续写同一个文件，新条目追加到原 JSONL，与 pi TUI 的恢复一致。
+ * - 原 cwd 不存在：409 `cwd_missing` 带原路径，用户重选后带 `cwd` 重试。
+ */
+export type ResumePlan =
+  | { kind: 'resume'; file: string; cwd: string }
+  | { kind: 'fork'; file: string; cwd: string; sourceId: string }
+
+export function planResume(entity: PiSession, requestedCwd?: string): ResumePlan {
+  const { canContinue, reason, occupied } = capabilitiesOf(entity)
+  if (!canContinue) {
+    throw new HomeError(`这条会话不能续接：${reason ?? '当前状态不允许'}`, 409, 'session_not_continuable')
+  }
+  if (!entity.filePath) {
+    throw new HomeError(`会话还没有落盘，不能续接：${entity.id}`, 409, 'session_not_persisted')
+  }
+  if (!existsSync(entity.filePath)) {
+    throw new HomeError(`会话文件已不存在：${entity.filePath}`, 404, 'session_not_found')
+  }
+  const original = entity.cwd
+  const cwd = requestedCwd ?? original
+  if (!cwd || !existsSync(cwd)) {
+    throw new HomeError(`会话的工作目录已不存在：${original}`, 409, 'cwd_missing', { cwd: original })
+  }
+  return occupied
+    ? { kind: 'fork', file: entity.filePath, cwd: original, sourceId: entity.id }
+    : { kind: 'resume', file: entity.filePath, cwd }
+}
+
+/** 建 home 的解析：接受 home id 或路径。 */
+async function resolveHome(homeRaw: unknown): Promise<string> {
+  if (typeof homeRaw !== 'string' || !homeRaw.trim()) {
+    throw new HomeError('home 必填', 400, 'invalid_home')
+  }
+  const raw = homeRaw.trim()
+  const summary = homes.list().find((entry) => entry.id === raw || entry.path === raw)
+  return resolveRequestedHome(summary ? summary.path : raw)
+}
+
+const text = (value: unknown): string | undefined =>
+  typeof value === 'string' && value.trim() ? value.trim() : undefined
+
+/**
+ * 新建对话。只接受 home + cwd + model + thinkingLevel（另可带 subagent）。
+ * 续接在 `/api/sessions/:id/runtime`，一次性任务在 `/api/session-tasks`。
+ */
+route('POST', '/api/sessions', 'none', async ({ body }) => {
+  const payload = await body<Record<string, unknown>>()
+  if (payload.kind === 'task') {
+    throw new HomeError('一次性任务请用 POST /api/session-tasks', 400, 'invalid_request')
+  }
+  if (payload.sessionId !== undefined) {
+    throw new HomeError('续接请用 POST /api/sessions/:id/runtime', 400, 'invalid_request')
+  }
+  const home = await resolveHome(payload.home ?? payload.homeId)
+  const chat = await createChat({
+    home,
+    cwd: text(payload.cwd),
+    model: text(payload.model),
+    thinkingLevel: text(payload.thinkingLevel),
+    subagent: text(payload.subagent) ?? null,
+  })
+  const entity = getEntity(chat.sessionId)
+  return { session: entity ? project(entity) : null }
+})
+
+/**
+ * 续接：给一条已有会话装配本地运行时。
+ *
+ * 这条会话在本进程已有运行时就直接返回（幂等）；两个请求同时到，后到的拿到同一份
+ * （并发是单飞，不是 409）。续写还是分叉由 `planResume` 决定。
+ */
+route('POST', '/api/sessions/:id/runtime', 'none', async ({ params, body }) => {
+  const entity = requireEntity(params.id)
+  const payload = await body<Record<string, unknown>>()
+  const running = runtimeFor(entity.id)
+  if (running) {
+    const current = getEntity(running.sessionId)
+    return { session: current ? project(current) : null, forked: running.sessionId !== entity.id }
+  }
+  const plan = planResume(entity, text(payload.cwd))
+  const home =
+    entity.origin.kind === 'home'
+      ? entity.origin.homePath
+      : await resolveHome(payload.home ?? payload.homeId)
+  // 先把实体标成「装配中」：并发的 turn / model / delete 拿到 409，而不是又装一份运行时。
+  if (plan.kind === 'resume') transition(entity.id, 'loading')
+  const chat = await createChat({
+    home,
+    cwd: text(payload.cwd),
+    model: text(payload.model),
+    thinkingLevel: text(payload.thinkingLevel),
+    subagent: text(payload.subagent) ?? null,
+    ...(plan.kind === 'fork'
+      ? { forkFrom: { sessionId: plan.sourceId, file: plan.file, cwd: plan.cwd } }
+      : { sessionFile: plan.file }),
+  })
+  const result = getEntity(chat.sessionId)
+  return { session: result ? project(result) : null, forked: plan.kind === 'fork' }
+})
+
+/**
+ * 一次性任务：不进对话列表的会话，跑完即止。与对话分开地址，
+ * `POST /api/sessions` 不再靠 `kind` 分支。
+ */
+route('POST', '/api/session-tasks', 'none', async ({ body }) => {
+  const payload = await body<Record<string, unknown>>()
+  const home = await resolveHome(payload.home ?? payload.homeId)
+  const task = await startSessionTask({
+    agent: homes.list().find((entry) => entry.path === home)?.name ?? home,
+    home,
+    subagent: text(payload.subagent) ?? null,
+    instruct: typeof payload.instruct === 'string' ? payload.instruct : '',
+    cwd: text(payload.cwd),
+    model: text(payload.model),
+    thinkingLevel: text(payload.thinkingLevel),
+  })
+  const entity = getEntity(task.sessionId)
+  return { session: entity ? project(entity) : null, task }
+})
 
 /** 没有本地运行时的统一报错：与轨迹、事件流、中止三个入口同一个 code。 */
 function notLocal(id: string): HomeError {

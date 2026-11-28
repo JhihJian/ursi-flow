@@ -77,6 +77,11 @@ export interface PiSessionCapabilities {
   canEvict: boolean
   canDelete: boolean
   canContinue: boolean
+  /**
+   * 同机另一个 pi 进程正开着这条会话。续接照样可以，只是不能续写同一个文件
+   * （两个进程各自追加会互相覆盖），续接接口会分叉成新会话。
+   */
+  occupied: boolean
   reason?: string
 }
 
@@ -644,7 +649,8 @@ export function modifiedOf(entity: PiSession): number {
 }
 
 /**
- * 同机另一个进程正在用这条会话：两个运行时同时追同一个文件会双写，本进程只读。
+ * 同机另一个进程正在用这条会话。SDK 没有文件锁，本进程不能续写同一个文件，
+ * 要用就分叉。跨机心跳不算：那边的进程写的是它自己机器上的副本。
  */
 export function foreignRuntimeOf(entity: PiSession): RuntimeFact | null {
   return entity.runtimes.find((item) => item.origin === 'process' && item.host === LOCAL_HOST) ?? null
@@ -653,29 +659,21 @@ export function foreignRuntimeOf(entity: PiSession): RuntimeFact | null {
 /** 能力由状态与身份派生，不单独存字段。 */
 export function capabilitiesOf(entity: PiSession): PiSessionCapabilities {
   const local = entity.runtimes.some((item) => item.origin === 'local')
+  const occupied = foreignRuntimeOf(entity) !== null
   const base: PiSessionCapabilities = {
     canLoad: entity.state === 'discovered' || entity.state === 'evicted' || entity.state === 'failed',
     canTurn: entity.state === 'ready' || entity.state === 'running',
     canEvict: local,
     canDelete: entity.state !== 'running' && entity.state !== 'loading',
     canContinue: true,
+    occupied,
   }
   if (entity.identitySource === 'derived') {
     return { ...base, canLoad: false, canTurn: false, canContinue: false, reason: 'legacy_without_header' }
   }
   if (entity.origin.kind === 'external' && entity.kind === 'cli') {
     // 外部目录的会话要用某个 home 的 profile 才能运行，由调用方显式指定。
-    const foreign = foreignRuntimeOf(entity) !== null
-    return {
-      ...base,
-      canTurn: false,
-      canContinue: foreign ? false : base.canLoad,
-      ...(foreign ? { reason: 'runtime_elsewhere' } : {}),
-    }
-  }
-  // 同机异进程心跳：v1 只读，跨机心跳不管（live 事实以会话文件为准）。
-  if (foreignRuntimeOf(entity)) {
-    return { ...base, canContinue: false, reason: 'runtime_elsewhere' }
+    return { ...base, canTurn: false, canContinue: base.canLoad }
   }
   return base
 }

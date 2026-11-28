@@ -1,6 +1,6 @@
 import { realpathSync, statSync, unlinkSync, readFileSync, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { listAgentProfiles, THINKING_LEVELS as AGENT_THINKING_LEVELS, type AgentProfile } from '../config/agents.ts'
 import { HomeError } from '../shared/pi-home.ts'
 import { loadSdk, type Sdk } from '../shared/sdk.ts'
@@ -27,6 +27,10 @@ type ExtensionUIContext = NonNullable<Parameters<AgentSession['bindExtensions']>
 export interface AssemblyOptions {
   /** 已 realpath 的 pi home。 */
   home: string
+  /**
+   * 新建会话时是它的工作目录；续聊或分叉时是覆盖会话头里的 cwd：原目录已删或
+   * 挪走时由调用方让用户重选后带上来。
+   */
   cwd?: string
   /** `provider/modelId`。 */
   model?: string
@@ -34,7 +38,11 @@ export interface AssemblyOptions {
   subagent?: string | null
   /** 续聊：只接受落在该 home 的 sessions/ 下的绝对路径。 */
   sessionFile?: string | null
-  /** 扩展 UI 上下文（对话用）；不传则不绑定交互能力，与一次性任务的行为一致。 */
+  /**
+   * 分叉：源会话正被别的进程写着，不能续写同一个文件。把源文件除头以外的条目
+   * 复制成新会话再装配，新会话落在源文件所在目录。与 `sessionFile` 互斥。
+   */
+  forkFrom?: { file: string; cwd: string } | null
   uiContext?: ExtensionUIContext
   abortHandler?: () => void
 }
@@ -225,17 +233,22 @@ export async function assembleSession(options: AssemblyOptions): Promise<Assembl
   const thinking = normalizeThinkingLevel(options.thinkingLevel)
   const subagent = options.subagent ? resolveSubagent(options.home, options.subagent) : null
 
-  // 续聊以会话文件里的 cwd 为唯一起点，不接受调用方另传 cwd。
   const resumeFile = options.sessionFile ? assertSessionFileIn(options.home, options.sessionFile) : null
-  if (resumeFile && options.cwd && options.cwd.trim()) {
-    throw new HomeError('续聊不接受 cwd：会话文件里已经记录了工作目录', 400, 'invalid_request')
+  const forkSource = options.forkFrom ? assertSessionFileIn(options.home, options.forkFrom.file) : null
+  if (resumeFile && forkSource) {
+    throw new HomeError('sessionFile 与 forkFrom 只能传一个', 400, 'invalid_request')
   }
+  const cwdOverride = options.cwd && options.cwd.trim() ? resolveCwd(options.cwd) : null
 
   const sdk = await loadSdk()
-  const sessionManager = resumeFile ? sdk.SessionManager.open(resumeFile) : null
-  const cwd = resumeFile
-    ? resolveCwd(sessionManager?.getCwd() || undefined)
-    : resolveCwd(options.cwd)
+  // 续写：原目录没了但调用方重选过，就用重选的。
+  // 分叉：新会话落在源文件所在目录，cwd 同原会话（原目录没了同样用重选的）。
+  const sessionManager = resumeFile
+    ? sdk.SessionManager.open(resumeFile, undefined, cwdOverride ?? undefined)
+    : forkSource
+      ? sdk.SessionManager.forkFrom(forkSource, cwdOverride ?? resolveCwd(options.forkFrom!.cwd), dirname(forkSource))
+      : null
+  const cwd = sessionManager ? resolveCwd(sessionManager.getCwd()) : resolveCwd(options.cwd)
 
   // 服务先建出来：它把该 home 的扩展与它们注册的 provider 都装进 modelRuntime。
   // 不先做这一步，扩展注册的模型在下面的范围解析与显式模型校验里会找不到。

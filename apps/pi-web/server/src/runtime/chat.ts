@@ -8,7 +8,6 @@ import { profileRevisionOf } from '../config/registry.ts'
 import { CHAT_IDLE_MS, CHAT_UI_TIMEOUT_MS, MAX_CHATS as MAX_CHATS_VALUE } from '../config.ts'
 import {
   detachRuntime,
-  foreignRuntimeOf,
   getEntity,
   syncRuntime,
   transition,
@@ -75,6 +74,8 @@ export interface ChatRecord extends ChatInfo {
   lastPrompt: string
   /** 运行时实例标识：心跳与释放都按它比对，同一会话不同实例互不干扰。 */
   instanceId: string
+  /** 从哪条会话分叉来的；不是分叉的为 null。续接接口靠它做幂等：源会话再续接拿回这一份。 */
+  forkedFrom: string | null
   session: AgentSession
   unsubscribe: () => void
   transcript: string
@@ -182,6 +183,19 @@ export function chatTranscript(sessionId: string): string | null {
  */
 export function liveChat(sessionId: string): ChatRecord | null {
   return chats.get(sessionId) ?? null
+}
+
+/**
+ * 这条会话在本进程有没有运行时，包括从它分叉出来的那一份。
+ * 分叉出来的运行时挂在另一个 id 上，但用户点的是源会话，续接要幂等地拿回同一份。
+ */
+export function runtimeFor(sessionId: string): ChatInfo | null {
+  const own = chats.get(sessionId)
+  if (own) return publicInfo(own)
+  for (const chat of chats.values()) {
+    if (chat.forkedFrom === sessionId) return publicInfo(chat)
+  }
+  return null
 }
 
 function publicInfo(chat: ChatRecord): ChatInfo {
@@ -478,7 +492,10 @@ export interface CreateChatOptions {
   model?: string
   thinkingLevel?: string
   subagent?: string | null
+  /** 续写同一文件。 */
   sessionFile?: string | null
+  /** 源会话正被别的进程写着：复制成新会话再装配。 */
+  forkFrom?: { sessionId: string; file: string; cwd: string } | null
 }
 
 export async function createChat(options: CreateChatOptions): Promise<ChatInfo> {
@@ -492,11 +509,9 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
 
   // 续聊：装配期间先把实体标成「装配中」，并发请求据此拿 409 而不是又装一份。
   // 文件名就是会话 id，装配后再按真实 id 补一次（幂等），两种口径都不漏。
+  // 能不能续、要不要分叉由续接接口判定，这里只管装配。
   const resumeId = options.sessionFile ? sessionIdOfFile(options.sessionFile) : null
-  if (resumeId) {
-    assertNoForeignRuntime(resumeId)
-    transition(resumeId, 'loading')
-  }
+  if (resumeId) transition(resumeId, 'loading')
 
   let chatId: string | null = null
   const uiContext = createUiContext(() => chatId)
@@ -510,6 +525,7 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
       thinkingLevel: options.thinkingLevel,
       subagent: options.subagent,
       sessionFile: options.sessionFile,
+      forkFrom: options.forkFrom && { file: options.forkFrom.file, cwd: options.forkFrom.cwd },
       uiContext: uiContext as never,
       abortHandler: () => {
         if (chatId) void abortChat(chatId)
@@ -550,6 +566,7 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     model: assembled.model,
     thinkingLevel: assembled.thinkingLevel,
     sessionFile: assembled.sessionFile,
+    forkedFrom: options.forkFrom?.sessionId ?? null,
     name: null,
     lastPrompt: '',
     state: 'idle',
@@ -594,21 +611,6 @@ export function transcriptOf(session: AgentSession): string {
 /** 会话文件路径推会话 id：pi 的会话文件名就是会话头里的 id。 */
 function sessionIdOfFile(filePath: string): string {
   return basename(filePath).replace(/\.jsonl$/i, '')
-}
-
-/**
- * 同机另一个 pi 进程正在用这条会话时拒绝装配：两个运行时追同一个文件会双写。
- * 跨机心跳不拦（v1 允许双开，live 事实以会话文件为准）。
- */
-function assertNoForeignRuntime(sessionId: string): void {
-  const entity = getEntity(sessionId)
-  const foreign = entity ? foreignRuntimeOf(entity) : null
-  if (!foreign) return
-  throw new HomeError(
-    `这条会话正被本机另一个 pi 进程使用（pid ${foreign.pid}），先关掉那个进程再续聊`,
-    409,
-    'runtime_elsewhere',
-  )
 }
 
 // ---------------------------------------------------------------------------
