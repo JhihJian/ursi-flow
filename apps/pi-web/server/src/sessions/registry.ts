@@ -250,6 +250,11 @@ function dropExternalRoot(root: string): void {
   flushChanges()
 }
 
+/** 还留着的外部根：定时重扫要知道扫哪些目录。 */
+export function externalRootsList(): string[] {
+  return [...externalRoots.keys()]
+}
+
 export function sweepExternalRoots(now = Date.now()): void {
   for (const [root, state] of [...externalRoots.entries()]) {
     if (now - state.lastUsed > EXTERNAL_ROOT_TTL_MS) dropExternalRoot(root)

@@ -39,6 +39,15 @@ const serveStatic = createStaticHandler(STATIC_DIR)
 const sweeper = setInterval(() => sweepExternalRoots(), 60_000)
 sweeper.unref()
 
+/**
+ * 定时重扫：与前端轮询周期一致。读接口只读注册表，集合流上线后没有轮询请求
+ * 可以借，扫描必须自己有节拍；别的进程（pi CLI）写的会话文件靠它进入注册表。
+ */
+const SCAN_INTERVAL_MS = 15_000
+void service.rescanAll()
+const rescanner = setInterval(() => void service.rescanAll(), SCAN_INTERVAL_MS)
+rescanner.unref()
+
 /** 跨进程心跳的定期合流：会话清单只读，刷新运行态由运行时域按节拍做。 */
 const stopHeartbeatSync = startHeartbeatSync()
 

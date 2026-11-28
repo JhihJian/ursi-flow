@@ -9,7 +9,9 @@ import { createPrefs } from './prefs.ts'
 import { deleteSessionFile } from './delete.ts'
 import { localPathOf } from '../shared/locate.ts'
 import {
+  externalOrigin,
   getEntity,
+  homeOrigin,
   listEntities,
   removeEntity,
   upsertDisk,
@@ -20,11 +22,19 @@ import {
 import { statePaths } from '../state.ts'
 import { MAX_TEXT_BYTES, SCAN_MAX_FILES } from '../config.ts'
 import { HomeError } from '../shared/pi-home.ts'
+import { homes } from '../config/registry.ts'
+import {
+  externalRootsList,
+  originOfRoot,
+  scopeKeyOf,
+} from './registry.ts'
 
 /**
  * 会话域服务：扫描、索引、轨迹文本、删除与偏好。
  *
  * 扫描结果一律写进 registry，接口只读注册表里的实体；不再各自维护一份列表。
+ * 扫描有自己的节拍（`rescanAll`，由组合根定时调），不再由读请求触发：
+ * 读接口只读，集合流上线后也没有轮询请求可以借。
  */
 
 const PERSIST_DELAY_MS = 5000
@@ -33,7 +43,15 @@ export interface SessionService {
   scanner: ReturnType<typeof createScanner>
   prefs: ReturnType<typeof createPrefs>
   resolveRoot(input: unknown): Promise<string>
-  list(origin: SessionOrigin): Promise<{ sessions: PiSession[]; pendingDetails: number; truncated: boolean }>
+  /** 扫一个作用域并把磁盘事实写进注册表。 */
+  list(
+    origin: SessionOrigin,
+    options?: { ensure?: boolean },
+  ): Promise<{ sessions: PiSession[]; pendingDetails: number; truncated: boolean }>
+  /** 扫所有已登记 home 的 sessions/ 与还留着的外部根。同一时刻只跑一个。 */
+  rescanAll(): Promise<void>
+  /** 最近一次扫描的截断与待补明细数，给集合流的快照帧用。 */
+  scanStatus(): { pendingDetails: number; truncated: boolean }
   forget(session: PiSession): void
   remove(session: PiSession, root: string): Promise<string[]>
   streamText(session: PiSession, res: import('node:http').ServerResponse, acceptEncoding: string): Promise<void>
@@ -95,6 +113,14 @@ export async function createSessionService(): Promise<SessionService> {
   const prefs = createPrefs({ file: statePaths().prefs })
   await prefs.load()
 
+  // 后台补齐的明细直接进注册表：定时扫描的间隙里新会话不再一直显示「消息数 0」。
+  scanner.onDetail(({ root, row }: { root: string; row: DiskRow }) => upsertDisk(originOfRoot(root), row))
+
+  let scanning: Promise<void> | null = null
+  let lastStatus = { pendingDetails: 0, truncated: false }
+  /** 扫过的作用域：新加的 home、新选的外部根第一次被读到时要立刻扫，不能等节拍。 */
+  const scanned = new Set<string>()
+
   async function resolveRoot(input: unknown): Promise<string> {
     const expanded = localPathOf(typeof input === 'string' ? input : '', 'invalid_root')
     const info = await stat(expanded).catch(() => null)
@@ -112,17 +138,48 @@ export async function createSessionService(): Promise<SessionService> {
     prefs,
     resolveRoot,
 
-    /** 扫一个作用域并把磁盘事实写进注册表，返回该作用域的实体。 */
-    async list(origin) {
+    /**
+     * 扫一个作用域并把磁盘事实写进注册表，返回该作用域的实体。
+     * `ensure` 为真时只在从没扫过的情况下扫：读接口用它，新目录立刻有结果，
+     * 老目录靠节拍。
+     */
+    async list(origin, options = {}) {
+      const key = scopeKeyOf(origin)
+      if (options.ensure && scanned.has(key)) {
+        return { sessions: listEntities({ origin }), ...lastStatus }
+      }
+      scanned.add(key)
       const root = rootOf(origin)
       const listing = await scanner.list(root)
       for (const row of listing.sessions as DiskRow[]) upsertDisk(origin, row)
+      lastStatus = { pendingDetails: listing.pendingDetails, truncated: listing.truncated }
       // 该作用域里内存态会话（尚未落文件）也要出现在列表里。
       return {
         sessions: listEntities({ origin }),
         pendingDetails: listing.pendingDetails,
         truncated: listing.truncated,
       }
+    },
+
+    async rescanAll() {
+      if (scanning) return scanning
+      scanning = (async () => {
+        const targets: SessionOrigin[] = []
+        for (const entry of homes.list()) {
+          if (!entry.valid) continue
+          const origin = homeOrigin(entry.path)
+          if (!targets.some((item) => scopeKeyOf(item) === scopeKeyOf(origin))) targets.push(origin)
+        }
+        for (const root of externalRootsList()) targets.push(externalOrigin(root))
+        for (const origin of targets) await this.list(origin).catch(() => undefined)
+      })().finally(() => {
+        scanning = null
+      })
+      return scanning
+    },
+
+    scanStatus() {
+      return lastStatus
     },
 
     forget(session) {
