@@ -74,6 +74,23 @@ test('别的进程开着：分叉成新会话，落在源文件所在目录，cw
   writeFileSync(file, '')
   const id = 'resume-busy'
   const entity = upsertDisk({ kind: 'home', homeId: 'h', homePath: home }, disk(id, cwd, file))
+  const otherPid = process.pid + 1
+  syncProcessRuntimes([
+    {
+      sessionId: id,
+      fact: {
+        instanceId: `process:${hostname()}:${otherPid}:${id}`,
+        origin: 'process',
+        host: hostname(),
+        pid: otherPid,
+        status: 'running',
+        updatedAt: Date.now(),
+      },
+      hint: { sessionFile: file, cwd },
+    },
+  ])
+  assert.deepEqual(planResume(entity), { kind: "fork", file, cwd, sourceId: id })
+  // 本进程自己的心跳不算占用：不该因为自己刚释放运行时的心跳残留而分叉。
   syncProcessRuntimes([
     {
       sessionId: id,
@@ -88,7 +105,7 @@ test('别的进程开着：分叉成新会话，落在源文件所在目录，cw
       hint: { sessionFile: file, cwd },
     },
   ])
-  assert.deepEqual(planResume(entity), { kind: "fork", file, cwd, sourceId: id })
+  assert.equal(planResume(entity).kind, 'resume')
   // 跨机心跳不算占用：那边写的是它自己机器上的副本
   syncProcessRuntimes([
     {

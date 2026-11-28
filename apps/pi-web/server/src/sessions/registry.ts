@@ -702,9 +702,18 @@ export function modifiedOf(entity: PiSession): number {
 /**
  * 同机另一个进程正在用这条会话。SDK 没有文件锁，本进程不能续写同一个文件，
  * 要用就分叉。跨机心跳不算：那边的进程写的是它自己机器上的副本。
+ *
+ * 本进程自己的心跳也不算：pi-web 装配的会话同样加载了心跳扩展，会话上同时
+ * 挂着 local 与 process 两条事实是常态。释放运行时后心跳文件要等下一轮合流
+ * （最长 12 秒）才消失，SDK 崩溃的残留更是要等到服务进程退出；按 pid 排除
+ * 自己，这两段窗口内续接都不会误判占用而多分叉一份会话文件。
  */
 export function foreignRuntimeOf(entity: PiSession): RuntimeFact | null {
-  return entity.runtimes.find((item) => item.origin === 'process' && item.host === LOCAL_HOST) ?? null
+  return (
+    entity.runtimes.find(
+      (item) => item.origin === 'process' && item.host === LOCAL_HOST && item.pid !== process.pid,
+    ) ?? null
+  )
 }
 
 /** 能力由状态与身份派生，不单独存字段。 */

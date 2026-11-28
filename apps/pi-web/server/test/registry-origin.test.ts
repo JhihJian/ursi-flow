@@ -268,6 +268,27 @@ test('同机异进程心跳：仍可续接，但 occupied 为真，续接接口�
     assert.equal(capabilitiesOf(entity).canContinue, true)
     assert.equal(capabilitiesOf(entity).occupied, false)
 
+    const otherPid = process.pid + 1
+    syncProcessRuntimes([
+      {
+        sessionId: id,
+        fact: {
+          instanceId: `process:${hostname()}:${otherPid}:${id}`,
+          origin: 'process' as const,
+          host: hostname(),
+          pid: otherPid,
+          status: 'running' as const,
+          updatedAt: Date.now(),
+        },
+        hint: { sessionFile: file, cwd: '/demo/proj' },
+      },
+    ])
+    const after = capabilitiesOf(entity)
+    // 被别的进程占着不是不能续，是不能续写同一个文件
+    assert.equal(after.canContinue, true)
+    assert.equal(after.occupied, true)
+    // 本进程自己的心跳不算占用：pi-web 装配的会话同样加载了心跳扩展，
+    // 释放运行时后心跳残留的窗口内续接不应该误分叉。
     syncProcessRuntimes([
       {
         sessionId: id,
@@ -282,10 +303,7 @@ test('同机异进程心跳：仍可续接，但 occupied 为真，续接接口�
         hint: { sessionFile: file, cwd: '/demo/proj' },
       },
     ])
-    const after = capabilitiesOf(entity)
-    // 被别的进程占着不是不能续，是不能续写同一个文件
-    assert.equal(after.canContinue, true)
-    assert.equal(after.occupied, true)
+    assert.equal(capabilitiesOf(entity).occupied, false)
     assert.equal(after.reason, undefined)
     assert.equal(after.canLoad, true)
     // 跨机心跳不算占用：那边写的是它自己机器上的副本
