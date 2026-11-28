@@ -9,7 +9,27 @@ import { useSessions } from './useSessions'
  * 列表同步：流优先，轮询兜底。
  *
  * 轮询那组用例用一个永远连不上的 EventSource：后台刷新带版本号，服务端说没变就沿用
- * 上一份列表；补明细的轮询一轮轮往后退，不会一直按固定间隔重拉。
+ * 上一份列表；流在用时轮询停掉，流断了才退回 15 秒一轮的轮询。
+ */
+
+/** 与 useSessions 一致：首帧超时 8 秒，超时后退回轮询，周期 15 秒。 */
+const FIRST_FRAME_MS = 8_000
+const POLL_MS = 15_000
+
+/**
+ * 走到第一次兜底拉取。要分两步推：act 只在自己结束时 flush render，
+ * 首帧超时的 setPolling(true) 要先 flush 出去，轮询的 setInterval 才挂得上。
+ */
+async function reachFirstFallbackPoll() {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(FIRST_FRAME_MS)
+  })
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(POLL_MS)
+  })
+}
+
+/*
  * 流那组用例由测试手动推帧：快照到达后换源、流断了退回轮询、重连后换回。
  */
 
@@ -31,11 +51,9 @@ class EventSourceStub {
   }
 }
 
-const listing = (revision: number, pendingDetails = 0): Listing => ({
+const listing = (revision: number): Listing => ({
   root: '/sessions',
   sessions: [],
-  pendingDetails,
-  truncated: false,
   revision,
   heartbeatDetected: false,
 })
@@ -56,7 +74,7 @@ beforeEach(() => {
     fetchSessions: (_root, since) => {
       calls.push({ since })
       try {
-        return Promise.resolve(since === undefined ? listing(7, 3) : respond(since))
+        return Promise.resolve(since === undefined ? listing(7) : respond(since))
       } catch (failure) {
         return Promise.reject(failure)
       }
@@ -90,7 +108,7 @@ function Probe({ api }: { api: SessionsApi }) {
   const state = useSessions('/sessions', api)
   return (
     <span data-testid="state">
-      {state.listing ? `${state.listing.revision}:${state.listing.pendingDetails}:${state.listing.source}` : 'none'}|{String(state.loading)}|
+      {state.listing ? `${state.listing.revision}:${state.listing.source}` : 'none'}|{String(state.loading)}|
       {state.error ?? '-'}|{state.listing?.sessions.length ?? 0}
     </span>
   )
@@ -99,42 +117,36 @@ function Probe({ api }: { api: SessionsApi }) {
 const text = () => container.querySelector('[data-testid="state"]')?.textContent
 
 describe('useSessions', () => {
-  test('首次整份拉取且不带版本号，随后补明细轮询带上版本号', async () => {
+  test('首次整份拉取且不带版本号，随后的轮询带上版本号', async () => {
     await act(async () => root.render(<Probe api={api} />))
     expect(calls).toEqual([{ since: undefined }])
-    expect(text()).toBe('7:3:poll|false|-|0')
+    expect(text()).toBe('7:poll|false|-|0')
 
     respond = () => null
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-    })
+    await reachFirstFallbackPoll()
     expect(calls[1]).toEqual({ since: 7 })
-    // 没变就沿用上一份：版本号与待补数都还是 7:3
-    expect(text()).toBe('7:3:poll|false|-|0')
+    // 没变就沿用上一份
+    expect(text()).toBe('7:poll|false|-|0')
   })
 
   test('版本号变了就换成新列表', async () => {
     await act(async () => root.render(<Probe api={api} />))
-    respond = () => listing(8, 0)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-    })
-    expect(text()).toBe('8:0:poll|false|-|0')
+    respond = () => listing(8)
+    await reachFirstFallbackPoll()
+    expect(text()).toBe('8:poll|false|-|0')
   })
 
   test('后台刷新失败不清空列表也不置 loading', async () => {
     await act(async () => root.render(<Probe api={api} />))
-    expect(text()).toBe('7:3:poll|false|-|0')
-    // 首次拉成功后服务端挂掉：下一轮补明细刷新失败，界面保留上一份列表。
+    expect(text()).toBe('7:poll|false|-|0')
+    // 首次拉成功后服务端挂掉：下一轮刷新失败，界面保留上一份列表。
     respond = () => {
       throw new Error('网络抖动')
     }
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-    })
+    await reachFirstFallbackPoll()
     expect(calls).toHaveLength(2)
     expect(calls[1]).toEqual({ since: 7 })
-    expect(text()).toBe('7:3:poll|false|-|0')
+    expect(text()).toBe('7:poll|false|-|0')
   })
 
   test('首次拉取失败才清空列表并报错', async () => {
@@ -144,25 +156,6 @@ describe('useSessions', () => {
       ),
     )
     expect(text()).toBe('none|false|目录不可读|0')
-  })
-
-  test('补明细的间隔一轮轮往后退，不是固定 800ms', async () => {
-    await act(async () => root.render(<Probe api={api} />))
-    respond = () => listing(8, 3)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(1000)
-    })
-    expect(calls).toHaveLength(2)
-    // 第二轮要等 1600ms：再走 700ms 还没到，走满 1600ms 才发。
-    respond = () => listing(9, 3)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(700)
-    })
-    expect(calls).toHaveLength(2)
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(900)
-    })
-    expect(calls).toHaveLength(3)
   })
 })
 
@@ -177,12 +170,10 @@ describe('useSessions 的集合流', () => {
     cwd: '/demo/p',
     parentFile: null,
     firstMessage: '你好',
-    messageCount: 1,
     created: 1,
     modified: 1,
     size: 1,
     format: 'pi' as const,
-    detailsPending: false,
     runtimes: [],
     model: null,
     state: 'discovered' as const,
@@ -196,8 +187,6 @@ describe('useSessions 的集合流', () => {
     revision,
     reason: 'connected',
     heartbeatDetected: true,
-    pendingDetails: 0,
-    truncated: false,
     sessions: ids.map((id) => ({ id, state: 'discovered', kind: 'cli', filePath: `/s/${id}.jsonl`, cwd: '/demo/p', title: null, parentFile: null, persistence: 'file', error: null, capabilities: row(id).capabilities, model: null, seenAt: 1, origin: { kind: 'home', homeId: 'h', homePath: '/pi' }, disk: null, runtimes: [] })),
   })
   const upserted = (revision: number, ids: string[]) => ({
@@ -208,33 +197,33 @@ describe('useSessions 的集合流', () => {
 
   test('快照到达后数据源换成流，轮询停掉；之后按帧合并', async () => {
     await act(async () => root.render(<Probe api={api} />))
-    expect(text()).toBe('7:3:poll|false|-|0')
+    expect(text()).toBe('7:poll|false|-|0')
     const source = EventSourceStub.sources[0]
     expect(source.url).toContain('/api/sessions/events')
 
     await act(async () => source.emit(entityFrame(20, ['a', 'b'])))
-    expect(text()).toBe('20:0:stream|false|-|2')
+    expect(text()).toBe('20:stream|false|-|2')
 
-    // 快照之后补明细的定时器不会再触发轮询：流在用时靠帧
+    // 快照之后轮询不再触发：流在用时靠帧
     await act(async () => {
       await vi.advanceTimersByTimeAsync(20_000)
     })
     expect(calls).toHaveLength(1)
 
     await act(async () => source.emit(upserted(21, ['c'])))
-    expect(text()).toBe('21:0:stream|false|-|3')
+    expect(text()).toBe('21:stream|false|-|3')
     await act(async () => source.emit({ type: 'removed', revision: 22, ids: ['a', '不存在'] }))
-    expect(text()).toBe('22:0:stream|false|-|2')
+    expect(text()).toBe('22:stream|false|-|2')
     // 乱序帧丢掉
     await act(async () => source.emit({ type: 'removed', revision: 21, ids: ['b'] }))
-    expect(text()).toBe('22:0:stream|false|-|2')
+    expect(text()).toBe('22:stream|false|-|2')
   })
 
   test('流断了退回轮询，重连拿到快照再换回', async () => {
     await act(async () => root.render(<Probe api={api} />))
     const source = EventSourceStub.sources[0]
     await act(async () => source.emit(entityFrame(20, ['a'])))
-    expect(text()).toBe('20:0:stream|false|-|1')
+    expect(text()).toBe('20:stream|false|-|1')
 
     respond = () => null
     await act(async () => source.onerror?.())
@@ -243,11 +232,11 @@ describe('useSessions 的集合流', () => {
       await vi.advanceTimersByTimeAsync(15_000)
     })
     expect(calls.at(-1)).toEqual({ since: 20 })
-    expect(text()).toBe('20:0:stream|false|-|1')
+    expect(text()).toBe('20:stream|false|-|1')
 
     // 重连：EventSource 自己会重连，拿到新快照整份替换，轮询再停
     await act(async () => source.emit(entityFrame(30, ['x', 'y', 'z'])))
-    expect(text()).toBe('30:0:stream|false|-|3')
+    expect(text()).toBe('30:stream|false|-|3')
     const afterReconnect = calls.length
     await act(async () => {
       await vi.advanceTimersByTimeAsync(30_000)
@@ -259,16 +248,14 @@ describe('useSessions 的集合流', () => {
     await act(async () => root.render(<Probe api={api} />))
     const source = EventSourceStub.sources[0]
     await act(async () => source.emit(upserted(99, ['z'])))
-    expect(text()).toBe('7:3:poll|false|-|0')
+    expect(text()).toBe('7:poll|false|-|0')
   })
 
   test('连上但一直没帧：退回轮询，不让侧栏像卡住一样', async () => {
     await act(async () => root.render(<Probe api={api} />))
     await act(async () => EventSourceStub.sources[0].onopen?.())
-    expect(text()).toBe('7:3:poll|false|-|0')
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(8_000 + 15_000)
-    })
+    expect(text()).toBe('7:poll|false|-|0')
+    await reachFirstFallbackPoll()
     expect(calls.length).toBeGreaterThanOrEqual(2)
   })
 })

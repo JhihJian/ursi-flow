@@ -28,12 +28,10 @@ const disk = (id: string, over: Partial<DiskRow> = {}): DiskRow => ({
   cwd: '/demo/alpha',
   parentFile: null,
   firstMessage: '你好',
-  messageCount: 1,
   created: 1,
   modified: 1,
   size: 100,
   format: 'pi',
-  detailsPending: false,
   ...over,
 })
 

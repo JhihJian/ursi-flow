@@ -7,7 +7,7 @@
 use std::path::Path;
 
 /// 指纹。四项全等才视为未变。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Fingerprint {
     pub size: u64,
     pub mtime_ns: i64,

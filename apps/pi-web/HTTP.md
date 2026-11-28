@@ -35,8 +35,8 @@
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions` | none | 会话集合，只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`、`pendingDetails`、`truncated`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
-| `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（整条实体）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。重连不做增量补发：每次连接必推快照，客户端整份替换。同 tick 既有删除又有更新时先推 `removed` 再推 `upserted` |
+| `GET /api/sessions` | none | 会话集合（瘦投影，只带侧栏读的字段，见下），只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
+| `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（瘦投影）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。重连不做增量补发：每次连接必推快照，客户端整份替换。同 tick 既有删除又有更新时先推 `removed` 再推 `upserted` |
 | `GET/PUT /api/sessions/prefs` | none | 项目特别关注 |
 | `GET /api/sessions/roots?home=` | none | 该 home 的会话根 |
 | `GET /api/sessions/:id` | none | 单个实体（状态、运行态、能力、模型、队列） |
@@ -98,15 +98,17 @@
 
 ## 会话实体
 
+单实体接口（`GET /api/sessions/:id` 与运行时域各接口的 `session`）给完整实体：
+
 ```ts
 {
-  id, identitySource: 'minted' | 'header' | 'derived',
+  id, identitySource: 'minted' | 'header',
   origin: { kind: 'home', homeId, homePath } | { kind: 'external', rootPath },
   kind: 'chat' | 'task' | 'cli' | 'subagent',
   persistence: 'memory' | 'file', filePath, cwd, title,
   /** 分叉链：父会话文件的绝对路径（pi 会话头 parentSession 或心跳 hint parentSessionFile）；非分叉为 null。前端由父文件名内嵌 uuid 推导 parentId。 */
   parentFile,
-  disk: { size, mtime, format, messageCount, firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,
+  disk: { size, mtime, format: 'pi', firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,
   state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted',
   stateSince, error: { message, phase } | null,
   runtimes: [{ instanceId, origin: 'local' | 'process', host, pid, status, updatedAt }],
@@ -142,5 +144,5 @@
 | `PI_WEB_STATIC_DIR` | `web/dist` | 独立页面产物 |
 | `PI_WEB_MAX_CHATS` / `PI_WEB_CHAT_IDLE_MS` / `PI_WEB_CHAT_UI_TIMEOUT_MS` | 8 / 1800000 / 120000 | 对话上限、空闲回收、扩展 UI 兜底超时 |
 | `PI_WEB_MAX_TASKS` / `PI_WEB_TASK_TIMEOUT_MS` | 4 / 600000 | 一次性任务上限与超时 |
-| `PI_WEB_MAX_FILES` / `PI_WEB_MAX_TEXT_BYTES` | 5000 / 67108864 | 扫描文件数上限、轨迹体积上限 |
+| `PI_WEB_MAX_TEXT_BYTES` | 67108864 | 轨迹体积上限 |
 | `PI_WEB_EXTERNAL_ROOTS` / `PI_WEB_EXTERNAL_ROOT_TTL_MS` | 4 / 1800000 | 外部目录 LRU 与空闲回收 |

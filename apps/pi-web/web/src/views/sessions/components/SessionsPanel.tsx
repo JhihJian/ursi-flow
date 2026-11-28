@@ -226,8 +226,6 @@ export function SessionsPanel({
           <p className="sidebar-foot">
             {listing ? `${listing.sessions.length} 个会话 · ${groups.length} 个项目` : '—'}
             {runningCount > 0 ? ` · ${runningCount} 个运行中` : ''}
-            {listing && listing.pendingDetails > 0 ? ` · 补明细 ${listing.pendingDetails}` : ''}
-            {listing?.truncated ? ' · 已截断' : ''}
             {daySummary ? ` · ${daySummary}` : ''}
           </p>
         </div>

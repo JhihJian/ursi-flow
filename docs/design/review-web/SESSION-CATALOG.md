@@ -8,7 +8,7 @@ references:
 
 # 会话清单扫描：一份 Rust 实现，两个消费者
 
-pi-web 侧栏的会话列表靠扫描本机 pi 会话目录建出来，现在由 `apps/pi-web/server/src/sessions/scan.ts` 用 Node 实现：首次列目录每个文件读 4KB 头部，后台逐行 `JSON.parse` 整文件补 `messageCount` 与首条消息，指纹缓存落盘 892KB 的 `index.json`。review-web 已经为「按日回看」做了 mmap 切行、首尾读、四元指纹、按行首分派只解码需要的行。两边扫的是同一个目录，做的是同一件事。
+pi-web 侧栏的会话列表靠扫描本机 pi 会话目录建出来。改造前由 `apps/pi-web/server/src/sessions/scan.ts` 用 Node 实现：首次列目录每个文件读 4KB 头部，后台逐行 `JSON.parse` 整文件补 `messageCount` 与首条消息，指纹缓存落盘 892KB 的 `index.json`。下文「现状」指改造前；第 6、7 节已实施，实测见文末。review-web 已经为「按日回看」做了 mmap 切行、首尾读、四元指纹、按行首分派只解码需要的行。两边扫的是同一个目录，做的是同一件事。
 
 结论：
 
@@ -81,37 +81,52 @@ review-catalog 每次扫都实时读尾部，没有节流没有落盘。口径�
 
 不收它们：列表少 45% 的噪音，`formatOf` 的三个分支变一个，`idOf` 的三级回退用不到。pi-web SPEC 里「扫描只收 `*.jsonl`」改为「只收首行是 `{"type":"session"}` 的 pi 格式」。
 
-## 6 pi-web 侧的改动
+## 6 pi-web 侧的改动（已实施）
 
 | 文件 | 改动 |
 | --- | --- |
-| `server/src/sessions/scan.ts` | **删除**。`createScanner`、`readTotals`、`foldRow`、`index.json` 的 load/toJSON 全部不要 |
-| `server/src/sessions/catalog.ts` | **新建**。`require('review-catalog.linux-x64-gnu.node')`，导出 `scanRoot(root)` 的 TypeScript 包装，返回类型 `DiskRow[]` |
-| `server/src/sessions/service.ts` | `createSessionService` 删 scanner 与 persister。`list(origin)` 改为调 `scanRoot`，对每条 `upsertDisk`，循环结束调**一次** `flushChanges`，再 `pruneHeartbeatPlaceholders`。`forget`/`remove` 删 `scanner.forget` 与 `persister.schedule`。`scanStatus()` 删掉，`pendingDetails`/`truncated` 恒为 0/false 后从响应里去掉 |
-| `server/src/sessions/registry.ts` | `upsertDisk` 不变。`DiskRow` 删 `messageCount`、`detailsPending`。`pruneHeartbeatPlaceholders` 不变，调用方从 `list()` 来 |
-| `server/src/sessions/routes.ts` | `GET /api/sessions` 与 `/events` 的响应删 `pendingDetails`、`truncated`。`project()` 只投影前端 `toRow` 读的 14 个字段，响应从 1.38MB 降到约 0.6MB |
-| `server/src/server.ts` | `await service.rescanAll()` 后再 `listen()`。首尾读全库 45ms，启动多等 50ms。扫不到目录不阻塞启动 |
-| `server/test/scan.test.ts` | **删除**。16 个用例全是 scanner 的 |
-| `server/test/catalog.test.ts` | **新建**。对 `scanRoot` 的 fixture 目录测：只收 pi 格式、跳过 subagents、firstMessage 截 200、modified 取尾窗口、id 与首行一致 |
-| `server/package.json` | 不加 npm 依赖。`.node` 文件由 `cargo build` 产出后放到 `server/native/`，`.gitignore` 不收产物，`prestart` 或 `deploy.sh` 负责构建 |
-| `web/src/views/sessions/api.ts` | `SessionRow` 删 `messageCount`、`detailsPending` |
+| `server/src/sessions/scan.ts`、`server/test/scan.test.ts` | **删除**。`createScanner`、`readTotals`、`foldRow`、`index.json` 的 load/toJSON 与 16 个用例全部不要 |
+| `server/src/sessions/catalog.ts` | **新建**。`createRequire` 加载 `server/native/review-catalog.<platform>.node`，导出 `scanRoot(root)`，返回类型 `CatalogEntry[]`（camelCase）。模块级缓存，第二次调用不重复加载 |
+| `server/src/sessions/service.ts` | `createSessionService` 删 scanner 与 persister。`list(origin)` 调 `scanRoot`，对每条 `upsertDisk`，循环结束调 `removeVanished`、`flushChanges`。`scanStatus()` 删掉。`flush()` 保留空实现给关停流程 |
+| `server/src/sessions/registry.ts` | `DiskRow` 删 `messageCount`、`detailsPending`，`format` 只剩 `'pi'`。`DiskFacts` 同步。`upsertDisk` 只 `bump` 不 `flush`。新增 `removeVanished(root, paths)`。`identitySource` 删 `'derived'`，`capabilitiesOf` 删 `legacy_without_header` 分支。新增 `projectRow()` 瘦投影 |
+| `server/src/sessions/routes.ts` | `GET /api/sessions` 与 `/events` 的响应删 `pendingDetails`、`truncated`，`sessions` 改用 `projectRow` |
+| `server/src/server.ts` | `await service.rescanAll()` 后再 `listen()`。扫不到目录不阻塞启动 |
+| `server/src/config.ts`、`server/src/state.ts` | 删 `SCAN_MAX_FILES`、`PI_WEB_MAX_FILES`、`statePaths().index` |
+| `server/test/catalog.test.ts` | **新建**。5 个用例：只收 pi 格式与项目键、头窗口 256KB 能命中 200KB 后的首条 user 行、截 200 字、目录不存在返回空、`list()` 对外部删除的感知与重扫不重复登记 |
+| `server/test/collection-stream.test.ts` | 写入后显式 `flushChanges()`。它原来依赖 `upsertDisk` 自动 flush 这个实现细节 |
+| `server/native/` | 新目录，放 `.node` 产物，不进 git。由 `apps/review-web/scripts/build-napi.sh` 生成 |
+| `web/src/views/sessions/api.ts` | `SessionRow` 删 `messageCount`、`detailsPending`，`Listing` 删 `pendingDetails`、`truncated`，`SessionFormat` 只剩 `'pi'` |
 | `web/src/views/sessions/lib/format.ts` | `sessionMeta` 只显示体积 |
-| `web/src/views/sessions/components/SessionsPanel.tsx` | 删 `pendingDetails` 显示与基于它的重拉 |
-| `web/src/views/sessions/hooks/useSessions.ts` | 删 `pendingDetails > 0` 驱动的重拉 |
+| `web/src/views/sessions/components/SessionsPanel.tsx` | 删 `pendingDetails`、`truncated` 显示 |
+| `web/src/views/sessions/hooks/useSessions.ts` | 删 `pendingDetails > 0` 驱动的追轮询与三个退避常量 |
+| `web/src/views/config/api/client.ts` | 同步删四个字段 |
 
-两处与迁移无关但正好一起修的现有问题：
+### 与原方案的三处偏差
+
+- **`project()` 没动，加了 `projectRow()`。** 原方案是收窄 `project()`，但 `runtime/routes.ts` 有 5 处用它，前端对话页从单实体接口读 `error`、`queue`、`origin`、`stateSince`、`seenAt`。集合流与列表用 `projectRow`（10 个字段 + `capabilities`），单实体接口继续用 `project`。
+- **`collection-stream.test.ts` 改了 4 行。** 它直接调 `upsertDisk` 后等帧，依赖的是「写入口自动 flush」。契约改成「写入口只登记，调用方在轮末 flush」后，测试显式加 `flushChanges()`，断言一字未改。
+- **前端 `useSessions.test.tsx` 删了 1 个用例改了 4 个。** 「补明细间隔退避」随机制删除。其余轮询用例原来借补明细定时器在 1 秒内触发第二拉，现在要过首帧超时 8 秒 + 轮询周期 15 秒，且 `act` 只在自己结束时 flush render，要分两步推时钟。
+
+### 顺手修的两个现有问题
 
 - `upsertDisk` 内部直接调 `flushChanges()`，1164 条就是 1164 帧。改为只 `bump()`，由 `list()` 末尾统一 flush。
-- 文件被外部删除后，带磁盘事实的实体现在不会被移除，直到进程重启。`list()` 完成后对 `origin` 下 `disk !== null` 且 `filePath` 不在本次结果里的 `discovered` 实体调 `removeEntity`，有运行态的跳过。
+- 文件被外部删除后，带磁盘事实的实体原来不会被移除，直到进程重启。`removeVanished` 在 `list()` 完成后摘掉 `origin` 下 `disk !== null`、`discovered`、无运行态、文件不在本次结果里的实体。
 
-## 7 review-web 侧的改动
+## 7 review-web 侧的改动（已实施）
 
 | 文件 | 改动 |
 | --- | --- |
-| `catalog/` | **新建 crate** `review-catalog`，纯 Rust。`scan_root(root) -> Vec<SessionEntry>` |
-| `catalog-napi/` | **新建 crate** `review-catalog-napi`，薄包装。`cargo build -p review-catalog-napi --release` 产出 `libreview_catalog_napi.so`，复制为 `review-catalog.linux-x64-gnu.node` |
-| `server/src/catalog.rs` | `Catalog::refresh` 的目录遍历改用 `review_catalog::scan_root`，删掉自己那套 `walk` 与首尾读。索引里多存 `first_message`、`name`、`project_*`，`/api/days` 与 `/api/sessions` 的摘要可以直接用 |
-| `core/` | 不动。零 IO 依赖的约束不破坏，`catalog` 在 `core` 之上 |
+| `catalog/` | **新建 crate** `review-catalog`，纯 Rust。`scan_root(root) -> Vec<SessionEntry>`。`SessionEntry.fingerprint` 直接是 `review_core::Fingerprint`，服务端不用重新 stat |
+| `catalog-napi/` | **新建 crate** `review-catalog-napi`，薄包装。`cargo build -p review-catalog-napi --release` 产出 `libreview_catalog_napi.so`，`scripts/build-napi.sh` 复制为 pi-web 的 `server/native/review-catalog.linux-x64-gnu.node` |
+| `core/src/fingerprint.rs` | `Fingerprint` 加 `Serialize`、`Deserialize`、`Default` 派生，纯数据 |
+| `server/src/catalog.rs` | **重写**。删掉自己那套 `walk`、`read_head_tail`、首 20 字节判断、`Fingerprint::of` 调用。`refresh()` 调 `scan_root`，`Entry` 存首尾时间与首条消息。`candidates_for_day` 用 `created`/`modified` 做区间匹配，不再调 `review_core::time_range`。`days()` 不再做 IO |
+| `core/` 其余 | 不动。`time_range` 保留给 corpus 对照与 `extract` 路径 |
+
+### 代价：日历冷态 14ms 变 43ms
+
+原来 review-web 的首尾读是 64KB + 4KB，`scan_root` 是 256KB + 64KB（首条 user 行最远 111KB，64KB 拿不到）。653 个文件每个多读 250KB，冷态多 30ms。2 秒内只发生一次，感知不到。
+
+换来的：一份实现、一份口径；每个文件从 open 三次（walk 读 20 字节、`Fingerprint::of` 读尾、`read_head_tail`）变成 mmap 一次，`index_refresh_1k` 从 60ms 降到 17ms，`day_filter_1k` 与 `api_days_1k` 从 80ms 降到 17ms；`modified` 把 toolResult 与 system 算进去，最忙一天从 102 个会话变成 116 个，修正了尾部正在跑工具调用的会话被漏判的问题。
 
 ## 8 构建与部署
 
@@ -142,12 +157,11 @@ review-catalog 每次扫都实时读尾部，没有节流没有落盘。口径�
 
 ## 10 门禁
 
-`server/tests/gate/main.rs` 加两个用例，绑定到新 crate：
+`server/tests/gate/main.rs` 加一个用例，绑定到新 crate。真实语料用例不加：门禁不能依赖 `~/.pi/agent/sessions` 存在，653 文件的实测由 `server/examples/catalog_bench.rs` 承担。
 
 | 用例 | 测什么 | 覆盖文件 | 基线 |
 | --- | --- | --- | --- |
-| `catalog_scan_653` | 真实语料全扫 | `catalog/src/lib.rs` | 45ms，内存 8MB |
-| `catalog_scan_1k` | 合成 1000 文件全扫 | `catalog/src/lib.rs` | 待实测 |
+| `catalog_scan_1k` | 合成 1000 文件全扫 | `catalog/src/lib.rs`、`lines.rs`、`extract.rs` | 24ms，内存 1MB |
 
 ## 实测记录
 

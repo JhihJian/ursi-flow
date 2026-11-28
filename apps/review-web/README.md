@@ -6,7 +6,9 @@ Rust 实现，严格性能优先。会话文件是事实，本应用只读不写
 
 ## 目录
 
-- `core/`：`review-core`，纯函数 crate。指纹、首尾读、切行、按行首分派、分支选择、typed 反序列化。不打开文件、不建索引、不知道 HTTP。
+- `core/`：`review-core`，纯函数 crate。指纹、切行、按行首分派、分支选择、typed 反序列化。不打开文件、不建索引、不知道 HTTP。
+- `catalog/`：`review-catalog`，扫描会话目录的纯函数 crate。`scan_root(root)` 对每个 pi 格式文件 mmap 一次，读头 256KB 与尾 64KB，返回 id、路径、cwd、项目键、首条消息、首尾时间与指纹。不知道 HTTP。
+- `catalog-napi/`：`review-catalog-napi`，把 `scan_root` 包成 Node 原生模块给 pi-web 用。`scripts/build-napi.sh` 编译并复制到 `apps/pi-web/server/native/`。
 - `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、三个只读接口、静态托管。
 - `web/`：React 页面。三栏：日期、会话列表、详情。
 - `SPEC.md`：功能与验收。`docs/design/review-web/DAY-EXTRACT.md`：设计取舍与实测记录。
@@ -64,28 +66,30 @@ cd web && npm run typecheck && npm run build
 
 | 用户动作 | 接口 | 热 | 冷 | 规模 |
 | --- | --- | --- | --- | --- |
-| 打开日历 | `GET /api/days` | **0.17ms** | 14ms | 652 文件 141 天 |
-| 选一天，会话最多 | `GET /api/sessions?day=` | **15ms** | 15ms | 115 个会话 67MB 2948 次请求 |
-| 选一天，对话最多 | 同上 | **40ms** | 40ms | 57 个会话 110MB 12877 次请求 |
+| 打开日历 | `GET /api/days` | **0.09ms** | 43ms | 653 文件 141 天 |
+| 选一天，会话最多 | `GET /api/sessions?day=` | **20ms** | 20ms | 116 个会话 81MB 3264 次请求 |
+| 选一天，对话最多 | 同上 | **44ms** | 44ms | 60 个会话 111MB 13028 次请求 |
 | 选一天，普通 | 同上 | **2ms** | 2ms | 1 到 6 个会话，几百次请求 |
 | 点开一个会话，最大 | `GET /api/sessions/{id}` | **2.1ms** | 2.5ms | 30MB 68 次请求 |
 | 点开一个会话，普通 | 同上 | **0.3ms** | 0.4ms | 1 到 2.6MB，41 到 69 次请求 |
 
 三个承诺，每个都说清楚成本跟什么成正比：
 
-- **打开日历不读文件正文。** 只 stat 652 个文件加各读首尾 4KB，与文件大小和会话长度都无关。启动后第一次 14ms 是因为要 stat，之后 0.17ms。
+- **打开日历不读文件正文。** 每个文件只读头 256KB 与尾 64KB（与文件大小和会话长度都无关），拿到首尾时间、首条消息、项目键。启动后第一次 43ms 是这 653 次首尾读，之后 0.09ms。
+
+  这一份扫描逻辑在 `catalog/` crate 里，pi-web 的侧栏列表经 Node 原生模块用的是同一个函数。窗口比 review-web 原来的 64KB + 4KB 大，因为首条 user 行前最多隔着 111KB 的 system 行，日历冷态因此从 14ms 变成 43ms。2 秒内只发生一次，感知不到。
 - **选一天的耗时约等于 8ms 固定开销加每次 LLM 请求 3 微秒，与字节数和会话数都无关。** 每个 assistant 行要反序列化一次，占 79% 字节的工具返回跳过。固定开销是 stat、首尾读与索引查找。六天的实测：
 
   | 日期 | 会话数 | 字节 | LLM 请求 | 耗时 | 每次请求 |
   | --- | --- | --- | --- | --- | --- |
-  | 11-12 | 115 | 67MB | 2948 | 15ms | 5.1us |
-  | 11-18 | 43 | 39MB | 4702 | 19ms | 4.0us |
-  | 11-17 | 46 | 70MB | 5404 | 20ms | 3.7us |
-  | 11-26 | 68 | 48MB | 8914 | 30ms | 3.3us |
-  | 11-25 | 85 | 47MB | 11953 | 37ms | 3.1us |
-  | 11-24 | 57 | 110MB | 12877 | 40ms | 3.1us |
+  | 11-12 | 116 | 81MB | 3264 | 20ms | 6.1us |
+  | 11-18 | 43 | 89MB | 4739 | 20ms | 4.2us |
+  | 11-17 | 46 | 80MB | 5404 | 22ms | 4.1us |
+  | 11-26 | 68 | 67MB | 8913 | 32ms | 3.6us |
+  | 11-25 | 86 | 71MB | 12780 | 40ms | 3.1us |
+  | 11-24 | 60 | 111MB | 13028 | 44ms | 3.4us |
 
-  请求越多每次越便宜，因为固定开销被摊薄。11-24 比 11-12 字节多 64% 但会话数只有一半，耗时却是 2.7 倍，靠字节数和会话数都预测不了，只能看请求数。
+  请求越多每次越便宜，因为固定开销被摊薄。11-24 比 11-12 字节多 37%，会话数只有一半，耗时是 2.2 倍，靠字节数和会话数都预测不了，只能看请求数。
 - **点开一个会话与它的大小几乎无关。** 30MB 的巨型会话 2.1ms，1MB 的 0.3ms。差别在请求次数（68 比 41），不在字节。
 
 ### 内存峰值
@@ -94,8 +98,8 @@ cd web && npm run typecheck && npm run build
 
 | 动作 | 规模 | 峰值内存 | 由什么决定 |
 | --- | --- | --- | --- |
-| 打开日历 | 652 文件 | 2.3MB | 索引：路径加指纹，每文件约 300 字节 |
-| 选一天 | 1 到 115 个会话 | 2.3 到 16MB | **提取时的中间结构**：每个会话提取都要把 prompts 与 replies 建成 `String` 向量再丢掉只留计数，每个会话约 120KB |
+| 打开日历 | 653 文件 | 2.3MB | 索引：路径、指纹、首条消息，每文件约 400 字节 |
+| 选一天 | 1 到 116 个会话 | 2.3 到 16MB | **提取时的中间结构**：每个会话提取都要把 prompts 与 replies 建成 `String` 向量再丢掉只留计数，每个会话约 120KB |
 | 点开会话 | 30MB 文件 | 31MB | **mmap 页**：扫过的页全部计入 RSS，约等于文件大小 |
 | 点开会话 | 1MB 文件 | 0.8MB | 同上 |
 
@@ -167,11 +171,12 @@ GATE_SINCE=HEAD 变更 1 个文件：
 | `extract_1g` | 提取，1GB | `extract.rs` `branch.rs` `lines.rs` | 110ms | 1GB |
 | `time_range_1g` | 首尾读，1GB | `extract.rs` `lines.rs` | **0.05ms** | **0.3MB** |
 | `skills_10k` | skills 清单解析，1 万条 | `extract.rs` | 4.6ms | 7MB |
-| `fingerprint_1k` | 文件指纹，1000 个文件 | `fingerprint.rs` | 20ms | 0.3MB |
-| `index_refresh_1k` | 索引刷新，1000 个文件 | `catalog.rs` `fingerprint.rs` | 12ms | 1.1MB |
-| `day_filter_1k` | 按日筛选，100 命中 | `catalog.rs` `extract.rs` `lines.rs` `fingerprint.rs` | 18ms | 1MB |
-| `api_days_1k` | 接口 `GET /api/days` | `main.rs` `catalog.rs` `extract.rs` `lines.rs` `fingerprint.rs` | 19ms | 1.3MB |
-| `api_sessions_1k` | 接口 `GET /api/sessions?day=` | `main.rs` `catalog.rs` `extract.rs` `branch.rs` `lines.rs` `fingerprint.rs` | 17ms | 1.4MB |
+| `fingerprint_1k` | 文件指纹，1000 个文件 | `fingerprint.rs` | 19ms | 0.3MB |
+| `catalog_scan_1k` | 清单扫描：1000 个文件各读头尾 | `catalog/lib.rs` `lines.rs` `extract.rs` | 17ms | 0.9MB |
+| `index_refresh_1k` | 索引刷新，1000 个文件 | `catalog.rs` `catalog/lib.rs` `fingerprint.rs` | 17ms | 1.8MB |
+| `day_filter_1k` | 按日筛选，100 命中 | `catalog.rs` `catalog/lib.rs` `lines.rs` `extract.rs` `fingerprint.rs` | 16ms | 1.7MB |
+| `api_days_1k` | 接口 `GET /api/days` | `main.rs` `catalog.rs` `catalog/lib.rs` `lines.rs` `extract.rs` `fingerprint.rs` | 17ms | 1.7MB |
+| `api_sessions_1k` | 接口 `GET /api/sessions?day=` | `main.rs` `catalog.rs` `catalog/lib.rs` `branch.rs` `lines.rs` `extract.rs` `fingerprint.rs` | 18ms | 1.8MB |
 | `cold_mmap_64mb_line` | 冷 IO，64MB 首次触碰 | `extract.rs` `lines.rs` | 9ms | 66MB |
 | `cold_mmap_1g` | 冷 IO，1GB 首次触碰 | `extract.rs` `lines.rs` | 109ms | 1GB |
 
@@ -181,13 +186,14 @@ GATE_SINCE=HEAD 变更 1 个文件：
 
 | 改了 | 跑 | 用例数 | 耗时 |
 | --- | --- | --- | --- |
-| `core/src/lines.rs` | 所有依赖它的 | 14 | 2.1s |
+| `core/src/lines.rs` | 所有依赖它的 | 15 | 2.1s |
 | `core/src/branch.rs` | `branch` `extract_*` `api_sessions` | 5 | 1.5s |
-| `core/src/extract.rs` | `extract_*` `typed` `time_range` `skills` `day_filter` `api_*` `cold_*` | 10 | 1.6s |
+| `core/src/extract.rs` | `extract_*` `typed` `time_range` `skills` `catalog_scan` `day_filter` `api_*` `cold_*` | 11 | 1.6s |
 | `core/src/fingerprint.rs` | `fingerprint` `index_refresh` `day_filter` `api_*` | 5 | 113ms |
+| `catalog/src/lib.rs` | `catalog_scan` `index_refresh` `day_filter` `api_*` | 5 | 90ms |
 | `server/src/catalog.rs` | `index_refresh` `day_filter` `api_*` | 4 | 90ms |
 | `server/src/main.rs` | `api_days` `api_sessions` | 2 | 58ms |
-| 任一 `lib.rs` | 全部 | 17 | 2.1s |
+| 任一 `lib.rs` | 全部 | 18 | 2.1s |
 
 两个梯度互补：`*_100k` 是行数多单行小，`*_1g` 与 `*_64mb_line` 是行数少单行大。一次退化只改慢了大行的处理时，`*_100k` 可能看不出来，`*_1g` 会抓到。反过来也一样。
 
@@ -195,7 +201,7 @@ GATE_SINCE=HEAD 变更 1 个文件：
 
 **mmap 扫过的页全部计入 RSS，所以凡是扫全文件的用例，峰值约等于文件大小。** 1GB 文件峰值 1GB，这是 mmap 的物理事实，不是数据结构分配。数据结构本身很小：10 万行的 span 向量 800KB，分支的 HashMap 与 HashSet 约 10MB。
 
-真正与文件大小无关的只有 `time_range_1g`：0.05ms、0.2MB，因为它只读头 64KB 与尾 4KB。这是需求 0「按日检索不解析文件」的保证。
+真正与文件大小无关的只有 `time_range_1g`：0.05ms、0.2MB，它只拿头尾窗口的字节。`catalog_scan_1k` 也与文件大小无关：每个文件只 mmap 后读头 256KB 与尾 64KB，1000 个文件 17ms、0.9MB。这是需求 0「按日检索不解析文件」的保证。
 
 要把 `extract` 的峰值内存降下来只有一条路：分块处理，读一块处理一块释放一块。当前没做，门禁如实记录 1GB 的基线，改进后会看到数字下降。
 

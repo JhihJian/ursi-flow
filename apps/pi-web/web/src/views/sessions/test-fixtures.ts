@@ -28,7 +28,6 @@ export function entity(over: Partial<SessionEntity> = {}): SessionEntity {
       size: 2048,
       mtime: Date.parse('2026-01-05T10:05:00.000Z'),
       format: 'pi',
-      messageCount: 3,
       firstMessage: '第一条用户消息',
       createdAt: Date.parse('2026-01-05T10:00:00.000Z'),
       updatedAt: Date.parse('2026-01-05T10:05:00.000Z'),

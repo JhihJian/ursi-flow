@@ -19,8 +19,8 @@ references:
 
 #### 验收
 
-- `GET /api/days?tz=` 返回有会话活动的日期与当天会话数，只读每个文件的首尾 4KB，不读正文。全库 1151 个文件在本机 42 毫秒。
-- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `first_message_at < day_end && last_message_at >= day_start`，半开区间。跨日的会话在每一天都出现。
+- `GET /api/days?tz=` 返回有会话活动的日期与当天会话数。每个文件只 mmap 后读头 256KB 与尾 64KB，不读正文，与文件大小无关。全库 653 个 pi 文件在本机 43 毫秒。
+- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `created < day_end && modified >= day_start`，半开区间。`created` 是会话头 `timestamp`，`modified` 是尾窗口内最后一条带时间戳的消息行（user、assistant、system、toolResult 都算，漏掉 toolResult 会把末尾正在跑工具的会话判成那天没活动）。跨日的会话在每一天都出现。
 - 不按文件名日期分桶。文件名时间是 UTC 创建时刻，全库 650 个 pi 文件里 587 个跨本地日。文件名日期只用于剪枝：晚于查询日的文件一定不命中。
 - 时区由请求的 IANA 名给定，服务端不猜。默认 `Asia/Shanghai`。夏令时切换日也正确。
 - 只认首行是 `{"type":"session"` 的 pi 格式文件。同目录下的 Claude Code 风格文件不在范围。跳过 `subagents/` 子目录。
@@ -43,7 +43,7 @@ references:
 
 - toolResult 行不解码。`{"type":"message"` 开头且 `"message":{"role":"toolResult"` 的行只做一次 `memmem` 取 `timestamp`。
 - assistant、user、system、compaction 行用 serde 的 typed 反序列化，文本字段用 `Cow<str>` 借用 mmap，有转义时才分配。
-- 首尾读与文件大小无关：全库首尾读 42 毫秒，单个 30MB 文件 0.00 毫秒。
+- 扫描与文件大小无关：全库 653 个文件各读头 256KB 与尾 64KB 共 43 毫秒，合成 1000 个文件 17 毫秒。
 - 一天的完整提取（40 个文件 40MB）56 毫秒，page cache 热。
 - `cargo test --release` 里的基准分两种梯度断言：toolResult 单行从 10KB 到 1MB 时解析成本涨不到 4 倍；行数涨 10 倍时提取耗时涨不到 15 倍。
 - `REVIEW_CORPUS` 指向真实语料时，`cargo test --test corpus` 断言 typed 提取与全量 `serde_json::Value` 解析在全部文件上逐字段一致。652 个文件 0 个不一致。
@@ -56,7 +56,8 @@ references:
 #### 验收
 
 - axum 0.8 + tokio，与仓库里 todo-web、tmux-web 一致。监听 `0.0.0.0`，端口由 `PORT` 指定，默认 8097。
-- 索引是 `HashMap<路径, 指纹>`，进程内存，不落盘。指纹是 `(size, mtime_ns, ctime_ns, tail_hash)`，四项全等才视为未变。每次查询前刷新一次 stat，2 秒内复用。
+- 索引是 `HashMap<路径, 条目>`，进程内存，不落盘。条目存 `review_catalog::scan_root` 的结果：指纹、首尾时间、首条消息、cwd、项目键。指纹是 `(size, mtime_ns, ctime_ns, tail_hash)`，四项全等才视为未变。每次查询前调 `scan_root` 刷新一次，2 秒内复用。
+- 目录遍历、格式判断、首尾读只有 `catalog/` crate 这一份实现。pi-web 的侧栏列表经 `catalog-napi/` 编译出的 Node 原生模块调同一个 `scan_root`，两边口径一致。
 - 提取在 `spawn_blocking` 里跑。
 - 列表接口只返回摘要，正文按会话懒加载。
-- `core/` 零 IO 依赖，测试直接喂字节。
+- `core/` 零 IO 依赖，测试直接喂字节。`catalog/` 在 `core/` 之上，是唯一打开会话文件做首尾读的地方。

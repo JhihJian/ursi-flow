@@ -40,7 +40,6 @@ export const MAX_TASKS = num(process.env.PI_WEB_MAX_TASKS, 4)
 export const TASK_TIMEOUT_MS = num(process.env.PI_WEB_TASK_TIMEOUT_MS, 600_000)
 
 /** 会话扫描：单次上限、正文上限、外部根数量与空闲 TTL。 */
-export const SCAN_MAX_FILES = num(process.env.PI_WEB_MAX_FILES, 5000)
 export const MAX_TEXT_BYTES = num(process.env.PI_WEB_MAX_TEXT_BYTES, 64 * 1024 * 1024)
 export const EXTERNAL_ROOT_LIMIT = num(process.env.PI_WEB_EXTERNAL_ROOTS, 4)
 export const EXTERNAL_ROOT_TTL_MS = num(process.env.PI_WEB_EXTERNAL_ROOT_TTL_MS, 30 * 60_000)

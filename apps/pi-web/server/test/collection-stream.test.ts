@@ -11,6 +11,7 @@ import {
   removeEntity,
   upsertDisk,
   type DiskRow,
+  flushChanges,
 } from '../src/sessions/registry.ts'
 import '../src/sessions/routes.ts'
 
@@ -48,12 +49,10 @@ const disk = (id: string, modified = 1): DiskRow => ({
   cwd: '/demo/alpha',
   parentFile: null,
   firstMessage: '你好',
-  messageCount: 1,
   created: modified,
   modified,
   size: 100,
   format: 'pi',
-  detailsPending: false,
 })
 
 type Frame = { type: string; [key: string]: any }
@@ -120,6 +119,7 @@ test('连接即推快照；之后的变化按 upserted 与 removed 推', async (
   const url = await setup(t)
   const origin = homeOrigin('/pi')
   const present = upsertDisk(origin, disk('stream-present', 10))
+  flushChanges()
   const stream = await openStream(`${url}/api/sessions/events`)
   t.after(() => stream.close())
 
@@ -131,6 +131,7 @@ test('连接即推快照；之后的变化按 upserted 与 removed 推', async (
 
   // 新登记一条：只推这一条，不是整份
   const added = upsertDisk(origin, disk('stream-added', 20))
+  flushChanges()
   const upserted = await stream.next()
   assert.equal(upserted.type, 'upserted')
   assert.deepEqual((upserted.sessions as Array<{ id: string }>).map((item) => item.id), [added.id])
@@ -159,6 +160,7 @@ test('带 ?home= 的连接只收该作用域：快照只含它，别的 home 的
   })
   upsertDisk(mine.origin, disk('scope-mine', 10))
   upsertDisk(other.origin, disk('scope-other', 10))
+  flushChanges()
 
   const stream = await openStream(`${url}/api/sessions/events?home=${encodeURIComponent(mine.dir)}`)
   t.after(() => stream.close())
@@ -169,6 +171,7 @@ test('带 ?home= 的连接只收该作用域：快照只含它，别的 home 的
   // 别的 home 新增：这条连接不该收到
   upsertDisk(other.origin, disk('scope-other-2', 20))
   upsertDisk(mine.origin, disk('scope-mine-2', 20))
+  flushChanges()
   const frame = await stream.next()
   assert.equal(frame.type, 'upserted')
   assert.deepEqual((frame.sessions as Array<{ id: string }>).map((item) => item.id), ['scope-mine-2'])
