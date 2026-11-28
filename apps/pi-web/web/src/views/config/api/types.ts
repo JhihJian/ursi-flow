@@ -444,10 +444,16 @@ export interface ChatOptions {
 }
 
 /** 建会话：传 home 与 cwd 是新建，只传 sessionId 是在已有实体上装配运行时（续聊）。 */
+/** 新建对话：只在当前 home 下建一条新会话。续接走 `resumeChat`。 */
 export interface ChatCreateInput {
   home?: string
   cwd?: string
   model?: string
   thinkingLevel?: string
-  sessionId?: string
+}
+
+/** 续接结果：`forked` 为真表示原会话正被别的进程开着，实际接上的是它的分叉。 */
+export interface ChatResumeResult {
+  chat: ChatInfo
+  forked: boolean
 }

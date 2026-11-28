@@ -10,7 +10,7 @@ import {
 } from 'react'
 import {
   createApiClient,
-  type ApiError,
+  ApiError,
   type ChatInfo,
   type ChatModelOption,
   type ChatOptions,
@@ -126,7 +126,11 @@ export interface ChatController {
 
   submit: (text: string, mode?: 'steer' | 'followUp') => Promise<SubmitResult>
   /** 在会话页发消息前先装配运行时；home 由服务端按实体归属取，只传 sessionId。 */
-  resume: (sessionId: string) => Promise<ChatInfo | null>
+  /**
+   * 续接：装配这条会话的运行时。原会话被别的进程开着时服务端会分叉一条，用 notice 告知。
+   * 原目录不存在时抛 `cwd_missing`（`details.cwd` 是原路径），带上用户重选的 `cwd` 再调一次即可。
+   */
+  resume: (sessionId: string, cwd?: string) => Promise<ChatInfo | null>
   abort: () => Promise<string>
   switchModel: (provider: string, modelId: string, thinkingLevel?: string) => Promise<void>
   setThinkingLevel: (level: string) => Promise<void>
@@ -524,15 +528,29 @@ export function ChatProvider({
 
   // ---- 建立对话与收发 -----------------------------------------------------
 
+  /** 上次续接因原目录缺失而失败的会话：下次发消息带上侧栏新选的目录。 */
+  const cwdRetry = useRef<string | null>(null)
   const resume = useCallback(
-    async (sessionId: string): Promise<ChatInfo | null> => {
+    async (sessionId: string, cwd?: string): Promise<ChatInfo | null> => {
       try {
-        const chat = await api.createChat({ sessionId })
+        const { chat, forked } = await api.resumeChat(sessionId, cwd)
         setChats((current) => [chat, ...current.filter((item) => item.sessionId !== chat.sessionId)])
         setError(null)
+        if (forked) {
+          notify({
+            kind: 'info',
+            message: '这条会话正被别的进程开着，已在它的分叉上续接；原文件不动。',
+          })
+        }
         if (chat.fallbackMessage) notify({ kind: 'info', message: chat.fallbackMessage })
         return chat
       } catch (failure) {
+        if (failure instanceof ApiError && failure.code === 'cwd_missing') {
+          // 原目录没了：说清楚是哪个，让用户在侧栏点一个新目录再发一次。
+          const original = String(failure.details.cwd ?? '未知')
+          setError(`这条会话的工作目录已不存在：${original}。在左侧点一个目录后再发一次。`)
+          return null
+        }
         notify({ kind: 'error', message: errorText(failure) })
         return null
       }
@@ -550,9 +568,15 @@ export function ChatProvider({
         let target: ChatInfo | null = active
         if (!target) {
           if (options.sessionId) {
-            // 会话页指向一条还没装配的会话：续聊就是同一条实体上 load，不新建。
-            target = await resume(options.sessionId)
-            if (!target) return { ok: false, message: '装配运行时失败' }
+            // 对话页指向一条还没装配的会话：续聊就是在它上面装配，不新建。
+            // 平时不传目录（会话落回它自己的）；只有上次因目录缺失失败、用户在侧栏重选之后才带上。
+            const picked = cwdRetry.current === options.sessionId ? options.cwd?.trim() : undefined
+            target = await resume(options.sessionId, picked || undefined)
+            if (!target) {
+              cwdRetry.current = options.sessionId
+              return { ok: false, message: error ?? '装配运行时失败' }
+            }
+            cwdRetry.current = null
           } else {
             if (!home) return { ok: false, message: '先选择一份 pi home' }
             const cwd = options.cwd?.trim()
