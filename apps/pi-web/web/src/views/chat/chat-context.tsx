@@ -87,9 +87,7 @@ export interface ChatController {
   optionsError: string | null
   refreshOptions: () => Promise<void>
 
-  /** 本进程装配过的对话。 */
-  chats: ChatInfo[]
-  /** 会话页指向的那条；空会话页或还没装配时为 null。 */
+  /** 对话页当前这条会话的运行时事实；空对话页或还没装配时为 null。 */
   active: ChatInfo | null
 
   transcript: string
@@ -164,7 +162,8 @@ export function ChatProvider({
   const [chatOptions, setChatOptions] = useState<ChatOptions | null>(null)
   const [optionsError, setOptionsError] = useState<string | null>(null)
 
-  const [chats, setChats] = useState<ChatInfo[]>([])
+  // 只存当前这一条：别的会话的运行时事实在 SessionsLayer 的实体里，这里不重复一份。
+  const [activeChat, setActiveChat] = useState<ChatInfo | null>(null)
 
   const [transcript, setTranscript] = useState('')
   const [partial, setPartial] = useState('')
@@ -195,15 +194,9 @@ export function ChatProvider({
     [options.onNotice],
   )
 
-  // 当前会话 = 会话页指向的实体对应的运行时；空会话页时为 null。
-  // 路由键是 sessionId，createChat 的响应就带它，建完立刻就能对上。
-  const active = useMemo(
-    () =>
-      options.sessionId === null
-        ? null
-        : (chats.find((chat) => chat.sessionId === options.sessionId) ?? null),
-    [chats, options.sessionId],
-  )
+  // 当前会话：对话页指向的会话已装配才有；空对话页时为 null。
+  // 路由键是 sessionId，装配的响应就带它，建完立刻就能对上。
+  const active = activeChat?.sessionId === options.sessionId ? activeChat : null
   const activeId = active?.sessionId ?? null
   const activeModel = useMemo(
     () => (active ? modelOptionFor(chatOptions, active.model) : null),
@@ -211,15 +204,11 @@ export function ChatProvider({
   )
 
   const patchChat = useCallback((sessionId: string, patch: Partial<ChatInfo>) => {
-    setChats((current) =>
-      current.map((chat) => (chat.sessionId === sessionId ? { ...chat, ...patch } : chat)),
-    )
+    setActiveChat((current) => (current?.sessionId === sessionId ? { ...current, ...patch } : current))
   }, [])
 
   // 轮询是异步的：刚建好的对话可能在某个早已发出的列表请求里还没有，
   // 因此合并时保留会话页那一条，不让它被旧响应冲掉。
-  const activeIdRef = useRef<string | null>(null)
-  activeIdRef.current = options.sessionId
 
   // ---- home 与可选项 -------------------------------------------------------
 
@@ -250,46 +239,14 @@ export function ChatProvider({
     void refreshOptions()
   }, [refreshOptions])
 
-  // 换 home：别的 home 下的运行时与这里无关，整份清掉；PiNav 同时会离开会话页。
+  // 换 home：别的 home 下的运行时与这里无关，整份清掉；PiNav 同时会离开对话页。
   const lastHome = useRef(home)
   useEffect(() => {
     if (lastHome.current === home) return
     lastHome.current = home
-    setChats([])
+    setActiveChat(null)
     setDraftState(EMPTY_DRAFT)
   }, [home])
-
-  // ---- 运行时列表 ---------------------------------------------------------
-
-  const refreshChats = useCallback(async () => {
-    if (!home) {
-      setChats([])
-      return
-    }
-    try {
-      const listing = await api.listChats(home)
-      setChats((current) => {
-        const known = new Set(listing.chats.map((chat) => chat.sessionId))
-        // 会话页那一条可能还没出现在列表里，保留它。
-        const keep = current.filter(
-          (chat) => !known.has(chat.sessionId) && chat.sessionId === activeIdRef.current,
-        )
-        return [...listing.chats, ...keep]
-      })
-    } catch {
-      /* 列表失败不清空已有内容 */
-    }
-  }, [api, home])
-
-  useEffect(() => {
-    if (!home) {
-      setChats([])
-      return
-    }
-    void refreshChats()
-    const timer = setInterval(() => void refreshChats(), 10_000)
-    return () => clearInterval(timer)
-  }, [home, refreshChats])
 
   const setDraft = useCallback((patch: Partial<ChatDraft>) => {
     setDraftState((current) => ({ ...current, ...patch }))
@@ -501,7 +458,7 @@ export function ChatProvider({
           .catch((failure: unknown) => {
             if (!alive) return
             if (failure instanceof Error && (failure as ApiError).status === 404) {
-              setChats((current) => current.filter((chat) => chat.sessionId !== activeId))
+              setActiveChat(null)
               notify({ kind: 'error', message: '这条对话已在服务端结束' })
             }
           })
@@ -534,7 +491,7 @@ export function ChatProvider({
     async (sessionId: string, cwd?: string): Promise<ChatInfo | null> => {
       try {
         const { chat, forked } = await api.resumeChat(sessionId, cwd)
-        setChats((current) => [chat, ...current.filter((item) => item.sessionId !== chat.sessionId)])
+        setActiveChat(chat)
         setError(null)
         if (forked) {
           notify({
@@ -557,6 +514,20 @@ export function ChatProvider({
     },
     [api, notify],
   )
+
+  // 进入对话页指着一条已有会话：立刻装配，不等用户发第一条消息；装配好 active 就有了，
+  // 会话流随之接上。失败（目录缺失、不能续接）就留给红条与用户下一次发送，不反复自动重试。
+  const autoResumed = useRef<string | null>(null)
+  useEffect(() => {
+    const id = options.sessionId
+    if (!id || !home || active?.sessionId === id) return
+    if (autoResumed.current === id) return
+    autoResumed.current = id
+    void resume(id).then((chat) => {
+      // 分叉后接上的是新会话，页面要跟着换到它。
+      if (chat && chat.sessionId !== id) options.onChatCreated(chat)
+    })
+  }, [options.sessionId, options.onChatCreated, home, active, resume])
 
   const submit = useCallback(
     async (text: string, mode?: 'steer' | 'followUp'): Promise<SubmitResult> => {
@@ -589,10 +560,7 @@ export function ChatProvider({
               ...(model ? { model } : {}),
               ...(thinkingLevel ? { thinkingLevel } : {}),
             })
-            setChats((current) => [
-              target as ChatInfo,
-              ...current.filter((chat) => chat.sessionId !== target?.sessionId),
-            ])
+            setActiveChat(target as ChatInfo)
             setTranscript('')
             if (target.fallbackMessage) notify({ kind: 'info', message: target.fallbackMessage })
             // 页面原地填上 id，事件流随之接上；首条消息等它握上手再发，
@@ -681,11 +649,8 @@ export function ChatProvider({
         notify({ kind: 'error', message: `释放运行时失败：${errorText(failure)}` })
         return
       }
-      setChats((current) => current.filter((item) => item.sessionId !== sessionId))
-      if (sessionId !== activeId) {
-        void refreshChats()
-        return
-      }
+      if (sessionId !== activeId) return
+      setActiveChat(null)
       setStreaming(false)
       setPartial('')
       setThinking('')
@@ -694,9 +659,8 @@ export function ChatProvider({
       setUiRequests([])
       // 释放后事实改由会话文件重放给出（source 从 runtime 变 file），事件流已断，这里补一次重取。
       setFactsTick((current) => current + 1)
-      void refreshChats()
     },
-    [activeId, api, notify, refreshChats],
+    [activeId, api, notify],
   )
 
   // ---- 新对话的模型与思考级别 ---------------------------------------------
@@ -716,7 +680,6 @@ export function ChatProvider({
     options: chatOptions,
     optionsError,
     refreshOptions,
-    chats,
     active,
     transcript,
     partial,

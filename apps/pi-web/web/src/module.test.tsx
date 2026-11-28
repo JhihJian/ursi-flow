@@ -88,11 +88,13 @@ const SESSION: SessionEntityFixture = {
   capabilities: { canLoad: true, canTurn: false, canEvict: false, canDelete: true, canContinue: true, occupied: false },
 }
 
-/** jsdom 没有 EventSource：给一个只够 ChatProvider 挂回调的桩。 */
+/** jsdom 没有 EventSource：给一个只够 ChatProvider 挂回调的桩。集合流那条留给用例手动推帧。 */
 class EventSourceStub {
+  static all: EventSourceStub[] = []
   onmessage: ((event: { data: string }) => void) | null = null
   onerror: (() => void) | null = null
   constructor(public url: string) {
+    EventSourceStub.all.push(this)
     // 服务端首帧：ChatProvider 等它握上手才发首条消息。
     esOpened.push(url)
     setTimeout(() => {
@@ -101,6 +103,10 @@ class EventSourceStub {
     }, 0)
   }
   close() {}
+  /** 当前活着的集合流：给集合帧用。 */
+  static collection(): EventSourceStub | undefined {
+    return EventSourceStub.all.filter((s) => s.url.includes('/api/sessions/events')).at(-1)
+  }
 }
 let esOpened: string[] = []
 let esFrames: string[] = []
@@ -127,6 +133,7 @@ beforeEach(() => {
   posts = []
   esOpened = []
   esFrames = []
+  EventSourceStub.all = []
   assembled = []
   runtimeReply = 'ok'
   diskSessions = [SESSION]
@@ -153,10 +160,22 @@ beforeEach(() => {
         )
       }
       assembled.push(SESSION.id)
+      // 真实服务端装配后会推一帧 upserted：这里直接改磁盘清单，下一次拉列表就带本进程运行时。
+      diskSessions = diskSessions.map((row) =>
+        row.id === SESSION.id
+          ? { ...row, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] }
+          : row,
+      )
       return respond({
         session: { ...SESSION, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] },
         forked: runtimeReply === 'forked',
       })
+    }
+    if (method === 'POST' && /\/api\/sessions\/[^/]+\/evict$/.test(path)) {
+      posts.push({ path, body: {} })
+      assembled = assembled.filter((id) => !path.includes(id))
+      diskSessions = diskSessions.map((row) => (row.id === SESSION.id ? { ...row, state: 'discovered', runtimes: [] } : row))
+      return respond({ ok: true })
     }
     if (method === 'POST' && /\/api\/sessions\/[^/]+\/turn$/.test(path)) {
       posts.push({ path, body: JSON.parse(String(init?.body)) as Record<string, unknown> })
@@ -383,7 +402,7 @@ describe('Pi Web 模块', () => {
     expect(esOpened).toHaveLength(1)
     // 测试桩的文件接口回空串，轨迹页照实报出来；「续接」在顶栏右侧。
     expect(visible('.pichat-thread')?.textContent).toContain('解析会话内容失败')
-    expect(visible('button.pichat-button')?.textContent).toBe('续接')
+    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('续接')
 
     await act(async () =>
       item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })),
@@ -496,6 +515,59 @@ describe('Pi Web 模块', () => {
     expect(visible('.pichat-banner.is-error')).toBeNull()
     expect(visible('.pichat-banner')?.textContent).toContain('分叉')
     expect(posts[1]?.path).toBe('/api/sessions/sess-1/turn')
+  })
+
+  test('进对话页就装配、会话流接上；释放运行时后回到这条会话的轨迹页', async () => {
+    await act(async () => root.render(<Harness />))
+    await settle()
+    await settle()
+    const item = await expandAndPick()
+    await act(async () => item.click())
+    await settle()
+    await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    posts = []
+    esOpened = []
+    // 点「续接」进对话页：不发消息就装配，事件流跟着这条会话开。
+    await act(async () => visible('button.pichat-button')?.click())
+    await waitFor(() => visible('.pichat-composer') !== null)
+    expect(posts.map((p) => p.path)).toEqual(['/api/sessions/sess-1/runtime'])
+    expect(esOpened.some((url) => url.includes('/api/sessions/sess-1/events'))).toBe(true)
+    expect(visible('.pichat-bar .pichat-state')?.textContent).toBe('空闲')
+    expect(visible('.pichat-bar-actions')?.textContent).not.toContain('续接')
+
+    // 服务端装配后推一帧 upserted，侧栏行就有了本进程运行时：右键「释放运行时」可用。
+    const collectionStream = EventSourceStub.collection()!
+    // 流先给快照再给增量：这里直接给带本进程运行时的快照。
+    await act(async () =>
+      collectionStream.onmessage?.({
+        data: JSON.stringify({
+          type: 'snapshot',
+          epoch: 'e',
+          revision: Date.now(),
+          reason: 'connected',
+          heartbeatDetected: false,
+          pendingDetails: 0,
+          truncated: false,
+          sessions: diskSessions,
+        }),
+      }),
+    )
+    await settle()
+    await act(async () =>
+      item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })),
+    )
+    await settle()
+    const evict = [...container.querySelectorAll<HTMLElement>('.sb-menu-item')].find((b) =>
+      b.textContent?.includes('释放运行时'),
+    )
+    expect(evict?.hasAttribute('disabled'), evict?.outerHTML).toBe(false)
+    posts = []
+    await act(async () => evict?.click())
+    await settle()
+    expect(posts.map((p) => p.path)).toEqual(['/api/sessions/sess-1/evict'])
+    await waitFor(() => visible('.pichat-composer') === null)
+    expect(visible('.pichat-bar-title')?.textContent).toBe('修一个 bug')
+    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('续接')
   })
 
   test('折叠态只留一条可点击窄条，带 home 名', async () => {

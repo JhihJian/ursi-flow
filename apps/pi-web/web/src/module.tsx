@@ -78,7 +78,7 @@ function SessionsLayer({
   children: ReactNode
 }) {
   const { sessionsRoot } = usePi()
-  const { page, toDraft } = usePiNav()
+  const { page, toDraft, toTrajectory } = usePiNav()
   const chatApi = useMemo(() => createApiClient(apiBaseUrl), [apiBaseUrl])
   return (
     <SessionsProvider
@@ -90,7 +90,11 @@ function SessionsLayer({
         onDeleted: (sessionId) => {
           if (page.kind !== 'config' && page.id === sessionId) toDraft()
         },
-        onEvict: (sessionId) => chatApi.closeChat(sessionId).then(() => undefined),
+        // 对话页释放运行时后回到这条会话的轨迹页：页面还指着它，但已没有输入框可发。
+        onEvict: async (sessionId) => {
+          await chatApi.closeChat(sessionId)
+          if (page.kind === 'chat' && page.id === sessionId) toTrajectory(sessionId)
+        },
       }}
     >
       {children}
