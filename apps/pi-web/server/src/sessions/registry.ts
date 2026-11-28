@@ -11,6 +11,9 @@ import { ConflictError } from '../shared/rw.ts'
  * 磁盘扫描、对话运行时、一次性任务、跨进程心跳都往这一张表里写各自的字段，
  * 读者（三个视图）只读同一份对象。字段归属见 docs/design/pi-web/OVERVIEW.md：
  * `disk` 归扫描器，`state`/`queue`/`error`/`execution` 归状态机，`runtimes` 按来源分区。
+ *
+ * 表一变就通知订阅者（`onChange`）：每次写入口登记受影响的会话 id，同一轮同步写
+ * 合并成一次通知。集合流据此推增量，不用再轮询整张表。
  */
 
 export type SessionState =
@@ -34,6 +37,18 @@ export interface RuntimeFact {
   pid: number
   status: 'idle' | 'running'
   updatedAt: number
+  /** 本进程运行时此刻在做什么；心跳进程给不出，恒为空。 */
+  activity?: RuntimeActivity
+}
+
+/** 运行中的进展：给侧栏与状态栏显示「正在执行工具 / 重试中 / 压缩中」。 */
+export interface RuntimeActivity {
+  /** 正在执行的工具名；没有工具在跑则省略。 */
+  tool?: string
+  /** 自动重试中：第几次、最多几次。 */
+  retry?: { attempt: number; maxAttempts: number }
+  /** 正在压缩上下文。 */
+  compacting: boolean
 }
 
 export interface DiskFacts {
@@ -122,6 +137,8 @@ export interface RuntimeSnapshot {
   profileRevision?: number
   execution?: TaskExecution | null
   instanceId: string
+  /** 本进程运行时此刻在做什么；不传表示「没有进展可报」。 */
+  activity?: RuntimeActivity
 }
 
 /**
@@ -144,8 +161,56 @@ const LOCAL_HOST = hostname()
 const entities = new Map<string, PiSession>()
 let revision = 0
 
-function bump(): void {
+/**
+ * 变化通知：全局版本号加一个脏集合。
+ *
+ * 只给版本号，读者就得整表比对；只给 id，`noteHeartbeatSync` 这种不属于任何实体的
+ * 变化又没法表达。所以两者都留：`bump(id)` 登记受影响的会话，`bump()` 表示「有变化
+ * 但说不出是谁」。订阅者在 `flushChanges` 里按实体是否还在表里分成 upserted 与 removed，
+ * 调用方不用区分删除与更新。
+ */
+export interface RegistryChange {
+  upserted: string[]
+  removed: string[]
+  /** 有不属于单条实体的变化，例如心跳插件是否装上。 */
+  meta: boolean
+  revision: number
+}
+
+export type RegistryListener = (change: RegistryChange) => void
+
+const dirty = new Set<string>()
+let metaDirty = false
+const listeners = new Set<RegistryListener>()
+
+function bump(id?: string): void {
   revision += 1
+  if (id === undefined) metaDirty = true
+  else dirty.add(id)
+}
+
+/** 订阅表的变化，返回取消函数。监听器里抛出的异常不影响其它监听器。 */
+export function onChange(listener: RegistryListener): () => void {
+  listeners.add(listener)
+  return () => {
+    listeners.delete(listener)
+  }
+}
+
+/** 写入口离开前调一次：把这一轮登记的变化合并成一帧通知，没有变化就不发。 */
+export function flushChanges(): void {
+  if (dirty.size === 0 && !metaDirty) return
+  const change: RegistryChange = { upserted: [], removed: [], meta: metaDirty, revision }
+  for (const id of dirty) (entities.has(id) ? change.upserted : change.removed).push(id)
+  dirty.clear()
+  metaDirty = false
+  for (const listener of [...listeners]) {
+    try {
+      listener(change)
+    } catch {
+      /* 一个订阅者出错不该挡住其余订阅者 */
+    }
+  }
 }
 
 export function collectionCursor(): { epoch: string; revision: number } {
@@ -180,8 +245,9 @@ function dropExternalRoot(root: string): void {
     // 有本地运行时的会话不在这里移除：它的文件还在被写，交给运行时释放后再回收。
     if (entity.runtimes.some((fact) => fact.origin === 'local')) continue
     entities.delete(entity.id)
-    bump()
+    bump(entity.id)
   }
+  flushChanges()
 }
 
 export function sweepExternalRoots(now = Date.now()): void {
@@ -256,7 +322,8 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
       // 同一个 sessions 目录既能按 home 访问也能按 root 访问，不对齐的话
       // 换一种访问方式列表就是空的。
       existing.origin = origin
-      if (before !== JSON.stringify([disk, origin])) bump()
+      if (before !== JSON.stringify([disk, origin])) bump(existing.id)
+      flushChanges()
       return existing
     }
     // 运行中的会话：文件是运行时输出的追加副本，只刷新大小与时间。
@@ -290,7 +357,8 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
     seenAt: Date.now(),
   }
   entities.set(entity.id, entity)
-  bump()
+  bump(entity.id)
+  flushChanges()
   return entity
 }
 
@@ -299,7 +367,7 @@ function setState(entity: PiSession, to: SessionState): void {
   if (entity.state === to) return
   entity.state = to
   entity.stateSince = Date.now()
-  bump()
+  bump(entity.id)
 }
 
 /**
@@ -321,6 +389,7 @@ export function transition(
   }
   setState(entity, to)
   if (opts && 'error' in opts) entity.error = opts.error ?? null
+  flushChanges()
   return entity
 }
 
@@ -353,7 +422,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       seenAt: Date.now(),
     }
     entities.set(entity.id, entity)
-    bump()
+    bump(entity.id)
   } else {
     const stateChanged = entity.state !== snapshot.toState
     const changed =
@@ -362,6 +431,8 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       || entity.queue !== (snapshot.queue ?? 0)
       || entity.filePath !== snapshot.filePath
       || (snapshot.title != null && snapshot.title !== entity.title)
+      || JSON.stringify(entity.runtimes.find((item) => item.instanceId === snapshot.instanceId)?.activity ?? null)
+        !== JSON.stringify(snapshot.activity ?? null)
     entity.error = snapshot.error ?? null
     entity.filePath = snapshot.filePath ?? entity.filePath
     entity.persistence = entity.filePath ? 'file' : 'memory'
@@ -390,9 +461,11 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     pid: process.pid,
     status: snapshot.toState === 'running' ? 'running' : 'idle',
     updatedAt: now,
+    ...(snapshot.activity ? { activity: snapshot.activity } : {}),
   }
   const others = entity.runtimes.filter((item) => item.instanceId !== snapshot.instanceId)
   entity.runtimes = [fact, ...others]
+  flushChanges()
   return entity
 }
 
@@ -404,14 +477,17 @@ export function detachRuntime(sessionId: string, instanceId: string): void {
   if (entity.runtimes.some((item) => item.origin === 'local')) return
   if (entity.persistence === 'memory' && !entity.filePath) {
     entities.delete(sessionId)
-    bump()
+    bump(sessionId)
+    flushChanges()
     return
   }
   // 释放是运行时的最后一步，必须走完：哪怕当前状态不在迁移表里也落成 evicted。
   setState(entity, 'evicted')
   entity.queue = 0
   entity.interactions = 0
-  bump()
+  // 运行态字段变了也要算一次变化：setState 在状态已是 evicted 时不会登记。
+  bump(sessionId)
+  flushChanges()
 }
 
 /**
@@ -440,14 +516,13 @@ export function syncProcessRuntimes(
     list.push(fact)
     bySession.set(sessionId, list)
   }
-  let changed = false
   for (const entity of entities.values()) {
     if (!bySession.has(entity.id) && !entity.runtimes.some((item) => item.origin === 'process')) continue
     const local = entity.runtimes.filter((item) => item.origin === 'local')
     const next = [...local, ...(bySession.get(entity.id) ?? [])]
     if (JSON.stringify(next) === JSON.stringify(entity.runtimes)) continue
     entity.runtimes = next
-    changed = true
+    bump(entity.id)
   }
   const hints = new Map(facts.map((item) => [item.sessionId, item.hint]))
   for (const [sessionId, list] of bySession) {
@@ -478,9 +553,9 @@ export function syncProcessRuntimes(
       seenAt: Date.now(),
     }
     entities.set(sessionId, entity)
-    changed = true
+    bump(sessionId)
   }
-  if (changed) bump()
+  flushChanges()
 }
 
 export function getEntity(sessionId: string): PiSession | null {
@@ -488,7 +563,8 @@ export function getEntity(sessionId: string): PiSession | null {
 }
 
 export function removeEntity(sessionId: string): void {
-  if (entities.delete(sessionId)) bump()
+  if (entities.delete(sessionId)) bump(sessionId)
+  flushChanges()
 }
 
 export function entityCount(): number {
@@ -506,6 +582,7 @@ export function noteHeartbeatSync(pluginDetected: boolean): void {
   if (heartbeatPluginDetected === pluginDetected) return
   heartbeatPluginDetected = pluginDetected
   bump()
+  flushChanges()
 }
 
 export function heartbeatPluginFound(): boolean {
