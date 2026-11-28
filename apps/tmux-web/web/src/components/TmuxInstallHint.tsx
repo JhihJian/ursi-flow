@@ -10,12 +10,12 @@ const TMUX_INSTALL: { platform: string; command: string }[] = [
 
 export function TmuxInstallHint() {
   return (
-    <div className="ssh-tmux-hint">
-      <div className="ssh-tmux-hint-title">远端安装 tmux</div>
+    <div className="tmux-tmux-hint">
+      <div className="tmux-tmux-hint-title">远端安装 tmux</div>
       {TMUX_INSTALL.map((item) => (
-        <div className="ssh-tmux-hint-row" key={item.command}>
-          <span className="ssh-tmux-hint-os">{item.platform}</span>
-          <code className="ssh-tmux-hint-code">{item.command}</code>
+        <div className="tmux-tmux-hint-row" key={item.command}>
+          <span className="tmux-tmux-hint-os">{item.platform}</span>
+          <code className="tmux-tmux-hint-code">{item.command}</code>
         </div>
       ))}
     </div>

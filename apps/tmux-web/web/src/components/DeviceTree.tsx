@@ -100,10 +100,10 @@ export function DeviceTree() {
   }
 
   const renderSessionChildren = (device: string, state: SessionsState | undefined) => {
-    if (!state || state.loading) return <div className="ssh-tree-note">查询中…</div>
+    if (!state || state.loading) return <div className="tmux-tree-note">查询中…</div>
     if (state.error !== null) {
       return (
-        <div className="ssh-tree-note ssh-error-note">
+        <div className="tmux-tree-note tmux-error-note">
           {state.error}
           <TmuxInstallHint />
         </div>
@@ -111,7 +111,7 @@ export function DeviceTree() {
     }
     if (state.sessions === null) {
       return (
-        <div className="ssh-tree-note">
+        <div className="tmux-tree-note">
           远端未安装 tmux，连接后将回退普通 shell，断开即结束。
           <TmuxInstallHint />
         </div>
@@ -130,17 +130,17 @@ export function DeviceTree() {
             onContextMenu={(event) => openSessionContextMenu(event, device, session.name)}
           />
         ))}
-        {state.sessions.length === 0 ? <div className="ssh-tree-note">远端暂无 tmux 会话</div> : null}
+        {state.sessions.length === 0 ? <div className="tmux-tree-note">远端暂无 tmux 会话</div> : null}
       </>
     )
   }
 
   return (
-    <div className="ssh-tree" onContextMenu={(event) => openContextMenu(event, null)}>
-      <div className="ssh-sidebar-head">
+    <div className="tmux-tree" onContextMenu={(event) => openContextMenu(event, null)}>
+      <div className="tmux-sidebar-head">
         <button
           type="button"
-          className="ssh-mini-btn"
+          className="tmux-mini-btn"
           title="刷新设备清单与会话列表"
           aria-label="刷新设备清单"
           onClick={() => void refreshDevices()}
@@ -148,14 +148,14 @@ export function DeviceTree() {
           ↻
         </button>
       </div>
-      <div className="ssh-item-list">
+      <div className="tmux-item-list">
         {devices.map((device) => {
           const expanded = !collapsed.has(device.name)
           const selected = device.name === activeDevice
           return (
             <SidebarGroup
               key={device.name}
-              className="ssh-tree-row parent"
+              className="tmux-tree-row parent"
               open={expanded}
               onToggle={() => toggleCollapse(device.name)}
               onClick={() => void selectDevice(device.name)}
@@ -169,17 +169,17 @@ export function DeviceTree() {
           )
         })}
         {devices.length === 0 ? (
-          <div className="ssh-empty">设备清单为空，连接在「文件」模块里维护</div>
+          <div className="tmux-empty">设备清单为空，连接在「文件」模块里维护</div>
         ) : null}
       </div>
-      {notice && !pendingKill ? <div className="ssh-tree-note ssh-error-note">{notice}</div> : null}
+      {notice && !pendingKill ? <div className="tmux-tree-note tmux-error-note">{notice}</div> : null}
       {pendingKill ? (
-        <div className="ssh-confirm">
-          <div className="ssh-confirm-text">
+        <div className="tmux-confirm">
+          <div className="tmux-confirm-text">
             移除 tmux 会话 <b>{pendingKill.session}</b>（其中进程一并结束）。输入会话名确认：
           </div>
           <input
-            className="ssh-input"
+            className="tmux-input"
             autoFocus
             value={killConfirmName}
             onChange={(event) => setKillConfirmName(event.target.value)}
@@ -191,13 +191,13 @@ export function DeviceTree() {
               }
             }}
           />
-          <div className="ssh-confirm-actions">
-            <button type="button" className="ssh-btn ssh-btn-danger" onClick={submitKill}>
+          <div className="tmux-confirm-actions">
+            <button type="button" className="tmux-btn tmux-btn-danger" onClick={submitKill}>
               移除
             </button>
             <button
               type="button"
-              className="ssh-btn"
+              className="tmux-btn"
               onClick={() => {
                 setPendingKill(null)
                 setKillConfirmName('')
@@ -235,7 +235,7 @@ function SessionChildRow({
       : undefined
   return (
     <SidebarRow
-      className="ssh-tree-row child"
+      className="tmux-tree-row child"
       active={open}
       onClick={onClick}
       onContextMenu={onContextMenu}

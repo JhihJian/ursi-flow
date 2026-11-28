@@ -3,7 +3,7 @@ import { Group, Panel, Separator, usePanelRef, type PanelSize } from 'react-resi
 import { TmuxSidebar } from './TmuxSidebar'
 import { TmuxWorkspaceArea } from './TmuxWorkspaceArea'
 import { TmuxStatus } from './components/TmuxStatus'
-import { TmuxModuleProvider, type SshController } from './tmux-context'
+import { TmuxModuleProvider, type TmuxController } from './tmux-context'
 import { version } from '../package.json'
 
 const COLLAPSED_SIZE = 32
@@ -12,7 +12,7 @@ const COLLAPSED_SIZE = 32
  * 独立入口：左栏设备树，右栏终端，二者与嵌入外壳用的是同一批组件。
  * controller 由 main.tsx 创建；设备清单加载由 TmuxModuleProvider 统一负责。
  */
-export default function App({ controller }: { controller: SshController }) {
+export default function App({ controller }: { controller: TmuxController }) {
   return (
     <TmuxModuleProvider controller={controller}>
       <StandaloneLayout />
@@ -36,11 +36,11 @@ function StandaloneLayout() {
   }
 
   return (
-    <div className="ssh-embed ssh-standalone-root">
-      <Group orientation="horizontal" className="ssh-standalone-body">
+    <div className="tmux-embed tmux-standalone-root">
+      <Group orientation="horizontal" className="tmux-standalone-body">
         <Panel
-          id="ssh-side"
-          className="ssh-embed-col"
+          id="tmux-side"
+          className="tmux-embed-col"
           panelRef={panelRef}
           defaultSize={lastExpanded.current}
           minSize={220}
@@ -56,14 +56,14 @@ function StandaloneLayout() {
             expand={() => panelRef.current?.resize(lastExpanded.current)}
           />
         </Panel>
-        <Separator className="ssh-standalone-separator" />
-        <Panel id="ssh-main" className="ssh-embed-col" minSize={320}>
+        <Separator className="tmux-standalone-separator" />
+        <Panel id="tmux-main" className="tmux-embed-col" minSize={320}>
           <TmuxWorkspaceArea />
         </Panel>
       </Group>
-      <footer className="ssh-standalone-status">
+      <footer className="tmux-standalone-status">
         <TmuxStatus />
-        <span className="ssh-standalone-version">tmux-web v{version}</span>
+        <span className="tmux-standalone-version">tmux-web v{version}</span>
       </footer>
     </div>
   )

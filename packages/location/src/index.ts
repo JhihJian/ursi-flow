@@ -165,14 +165,6 @@ export function pathSegmentsOf(loc: Location): string[] {
   return loc.path === '/' ? [] : loc.path.slice(1).split('/')
 }
 
-/** 面包屑：每一段带它自己的位置。 */
-export function crumbs(loc: Location): { name: string; loc: Location }[] {
-  return pathSegmentsOf(loc).map((name, index, parts) => {
-    const path = '/' + parts.slice(0, index + 1).join('/')
-    return { name, loc: loc.scheme === 'file' ? makeFile(path) : makeSsh(loc.device!, path) }
-  })
-}
-
 /** 同一设备下的两个位置。 */
 export function sameDevice(a: Location, b: Location): boolean {
   return a.scheme === b.scheme && a.device === b.device

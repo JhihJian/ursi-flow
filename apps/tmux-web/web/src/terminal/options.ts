@@ -5,7 +5,7 @@ import { terminalMinimumContrastRatio, terminalTheme } from './theme'
 export const TERMINAL_SCROLLBACK_ROWS = 5000
 
 /**
- * 字体族兜底值，正常情况下由 module.css 的 --ssh-font-mono 提供同一份字体链，
+ * 字体族兜底值，正常情况下由 module.css 的 --tmux-font-mono 提供同一份字体链，
  * 这里只在取不到变量（例如页面被单独嵌入、样式未加载）时使用。
  */
 export const TERMINAL_FONT_FALLBACK =
@@ -16,7 +16,7 @@ const TERMINAL_FONT_SIZE = 13
 const TERMINAL_LINE_HEIGHT = 1.4
 
 /**
- * xterm 初始化选项。字体沿用页面的 --ssh-font-mono（同一款等宽字体、同一字号），
+ * xterm 初始化选项。字体沿用页面的 --tmux-font-mono（同一款等宽字体、同一字号），
  * 字重回到 400，让终端文字与页面正文同级，不再比周围重一号；
  * 其余取值对齐 orca 的 buildDefaultTerminalOptions（粗体用亮色、可控滚动、窄滑条）。
  */

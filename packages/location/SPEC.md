@@ -36,13 +36,12 @@ ssh://<设备名>/abs/path    远程，设备名是 fs-web 设备表里的名字
 
 ### 派生
 
-`parentOf`、`childOf`、`basename`、`crumbs`、`pathSegmentsOf` 从一个位置推出相邻位置，保留 scheme 与设备。`isWithin` 判断同设备下的包含关系。
+`parentOf`、`childOf`、`basename`、`pathSegmentsOf` 从一个位置推出相邻位置，保留 scheme 与设备。`isWithin` 判断同设备下的包含关系。
 
 #### 验收
 
 - `parentOf` 在根目录返回 `null`，其余返回上级并保留设备。
 - `childOf` 拒绝 `..`、`.`、空串、含 `/` 与 NUL 的名称。
-- `crumbs` 每段带自己的位置，根目录为空数组。
 
 ### 持久化键
 

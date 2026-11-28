@@ -12,8 +12,8 @@ export function SessionTabBar() {
   const labelOf = (tmuxSession: string | null): string => tmuxSession ?? 'main'
 
   return (
-    <div className="ssh-tabbar" role="tablist">
-      <div className="ssh-tabbar-strip">
+    <div className="tmux-tabbar" role="tablist">
+      <div className="tmux-tabbar-strip">
         {terminals.map((tab) => (
           <div
             key={tab.key}
@@ -22,18 +22,18 @@ export function SessionTabBar() {
             title={labelOf(tab.tmuxSession)}
             className={
               tab.key === activeTerminalKey
-                ? `ssh-tab active state-${tab.state}`
-                : `ssh-tab state-${tab.state}`
+                ? `tmux-tab active state-${tab.state}`
+                : `tmux-tab state-${tab.state}`
             }
             onClick={() => activateTerminal(tab.key)}
             onAuxClick={(event) => {
               if (event.button === 1) closeTerminal(tab.key)
             }}
           >
-            <span className="ssh-tab-label">{labelOf(tab.tmuxSession)}</span>
+            <span className="tmux-tab-label">{labelOf(tab.tmuxSession)}</span>
             <button
               type="button"
-              className="ssh-tab-close"
+              className="tmux-tab-close"
               aria-label="关闭会话"
               onClick={(event) => {
                 event.stopPropagation()
@@ -44,11 +44,11 @@ export function SessionTabBar() {
             </button>
           </div>
         ))}
-        {terminals.length === 0 ? <div className="ssh-tabbar-empty">无会话</div> : null}
+        {terminals.length === 0 ? <div className="tmux-tabbar-empty">无会话</div> : null}
       </div>
       <button
         type="button"
-        className="ssh-tabbar-add"
+        className="tmux-tabbar-add"
         title="新建 tmux 会话"
         aria-label="新建 tmux 会话"
         disabled={activeDevice === null}

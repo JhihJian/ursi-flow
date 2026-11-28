@@ -276,4 +276,4 @@ WantedBy=default.target
 
 升级后在 fs-web 的设备对话框里重建：优先用「从 ssh config 导入」按 Host 批量建表，名称与命令可以逐条改；不在 `~/.ssh/config` 里的设备手工新填一条。旧目录的 URI 只要设备名不变就继续可用。
 
-卸载脚本的 `--purge-data` 不碰 `$URSI_HOME/ssh`，旧库留在原位，核对完由人工删除。
+卸载脚本的 `--purge-data` 不碰 `$URSI_HOME/ssh`，旧库留在原位。核对无误后把整个 `$URSI_HOME/ssh` 目录删掉，之后 `--purge-data` 不再需要特殊处理。

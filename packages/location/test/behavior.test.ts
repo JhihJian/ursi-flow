@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createHash } from 'node:crypto'
-import { basename, build, childOf, crumbs, isWithin, parentOf, parse, pathSegmentsOf, sameDevice } from '../src/index.ts'
+import { basename, build, childOf, isWithin, parentOf, parse, pathSegmentsOf, sameDevice } from '../src/index.ts'
 import { keyOf } from '../src/keys.ts'
 
 test('keyOf 与 sha256(uri) 前 16 hex 一致', async () => {
@@ -18,11 +18,6 @@ test('空格、中文、井号、百分号在 URI 里可逆', () => {
 
 test('不折叠 ..，越界交给 provider', () => {
   assert.equal(parse('file:///a/../b').path, '/a/../b')
-})
-
-test('crumbs 在根目录为空', () => {
-  assert.deepEqual(crumbs(parse('file:///')), [])
-  assert.deepEqual(crumbs(parse('ssh://nm105/')), [])
 })
 
 test('isWithin 根目录包含一切同设备位置', () => {

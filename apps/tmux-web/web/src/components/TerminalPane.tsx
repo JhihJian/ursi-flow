@@ -132,16 +132,16 @@ export function TerminalPane({
     <div
       className={
         terminalLight
-          ? 'ssh-terminal-pane ssh-terminal-surface light'
-          : 'ssh-terminal-pane ssh-terminal-surface'
+          ? 'tmux-terminal-pane tmux-terminal-surface light'
+          : 'tmux-terminal-pane tmux-terminal-surface'
       }
       style={{ background: surfaceBackground, visibility: active ? 'visible' : 'hidden' }}
       onContextMenu={openMenu}
     >
       {/* window 条只跟激活标签走：非激活面板隐藏时也用不着展示。 */}
       {active ? <WindowBar tab={tab} /> : null}
-      <div className="ssh-terminal-host" ref={hostRef} />
-      <div className="ssh-link-tooltip" ref={tooltipRef} style={{ display: 'none' }} />
+      <div className="tmux-terminal-host" ref={hostRef} />
+      <div className="tmux-link-tooltip" ref={tooltipRef} style={{ display: 'none' }} />
       <TerminalSearch
         open={searchOpen}
         light={terminalLight}
@@ -149,8 +149,8 @@ export function TerminalPane({
         onClose={() => setSearchOpen(false)}
         onRestoreFocus={focusTerminal}
       />
-      {failed ? <div className="ssh-banner ssh-banner-error">{failed}</div> : null}
-      {ended ? <div className="ssh-banner ssh-banner-ended">{ended}</div> : null}
+      {failed ? <div className="tmux-banner tmux-banner-error">{failed}</div> : null}
+      {ended ? <div className="tmux-banner tmux-banner-ended">{ended}</div> : null}
       <ContextMenu state={menu} onClose={() => setMenu(null)} container={container} />
     </div>
   )

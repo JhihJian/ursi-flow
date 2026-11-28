@@ -62,7 +62,7 @@ function parseEventFrame(raw: string): EventFrame | null {
 }
 
 /**
- * 终端字体族直接继承面板的 computed fontFamily（来自 module.css 的 --ssh-font-mono），
+ * 终端字体族直接继承面板的 computed fontFamily（来自 module.css 的 --tmux-font-mono），
  * 页面与终端因此共用同一条字体链，不会各自回退到不同字体，也不用在 TS 里再抄一份字体表。
  */
 function resolveFontFamily(host: HTMLElement): string {

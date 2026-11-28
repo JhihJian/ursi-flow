@@ -22,29 +22,29 @@ export function TmuxStatus() {
   const live = activeTab?.state === 'live'
 
   return (
-    <span className="ssh-status">
-      <span className="ssh-status-text">
-        SSH{' '}
+    <span className="tmux-status">
+      <span className="tmux-status-text">
+        终端{' '}
         {activeTab
           ? `${activeTab.device}/${activeTab.tmuxSession ?? 'ssh-main'} · `
           : ''}
         {STATE_LABEL[activeTab?.state ?? 'closed'] ?? '未连接'}
         {live ? (
           <>
-            <span className="ssh-status-metric">
+            <span className="tmux-status-metric">
               CPU {percentText(sample?.cpu_percent ?? null)}
             </span>
-            <span className="ssh-status-metric">
+            <span className="tmux-status-metric">
               内存 {percentText(sample ? memoryPercent(sample) : null)}
             </span>
-            <span className="ssh-status-metric">延迟 {latencyText(sample?.latency_ms ?? null)}</span>
+            <span className="tmux-status-metric">延迟 {latencyText(sample?.latency_ms ?? null)}</span>
           </>
         ) : null}
-        {terminals.length > 1 ? <span className="ssh-status-metric">标签 {terminals.length}</span> : null}
+        {terminals.length > 1 ? <span className="tmux-status-metric">标签 {terminals.length}</span> : null}
       </span>
       <button
         type="button"
-        className="ssh-status-toggle"
+        className="tmux-status-toggle"
         aria-expanded={resourcesOpen}
         title={resourcesOpen ? '收起资源面板' : '展开资源面板'}
         onClick={toggleResources}

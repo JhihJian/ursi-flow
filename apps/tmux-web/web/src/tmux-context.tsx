@@ -5,7 +5,7 @@ import type { TerminalEvent } from './terminal/bridge'
 import { createTmuxStore, type TmuxStoreState, type TerminalState } from './store/tmux-store'
 
 /** tmux-web 的一条运行实例：API 通道 + store。工厂创建，一页一个实例。 */
-export interface SshController {
+export interface TmuxController {
   api: TmuxApi
   store: UseBoundStore<StoreApi<TmuxStoreState>>
 }
@@ -17,25 +17,25 @@ export interface TmuxControllerOptions {
   storageKey?: string
 }
 
-export function createTmuxController(options: TmuxControllerOptions = {}): SshController {
+export function createTmuxController(options: TmuxControllerOptions = {}): TmuxController {
   const api = new TmuxApi({ baseUrl: options.apiBaseUrl })
   const store = createTmuxStore({ api, storageKey: options.storageKey })
   return { api, store }
 }
 
-const ControllerContext = createContext<SshController | null>(null)
+const ControllerContext = createContext<TmuxController | null>(null)
 
 export function TmuxControllerProvider({
   controller,
   children,
 }: {
-  controller: SshController
+  controller: TmuxController
   children?: ReactNode
 }) {
   return <ControllerContext.Provider value={controller}>{children}</ControllerContext.Provider>
 }
 
-export function useTmuxController(): SshController {
+export function useTmuxController(): TmuxController {
   const controller = useContext(ControllerContext)
   if (!controller) throw new Error('tmux-web: 缺少 TmuxControllerProvider')
   return controller
@@ -55,7 +55,7 @@ export function TmuxModuleProvider({
   controller,
   children,
 }: {
-  controller: SshController
+  controller: TmuxController
   children?: ReactNode
 }) {
   return (
@@ -74,7 +74,7 @@ function TmuxBootstrap({ children }: { children?: ReactNode }) {
   }, [loadDevices])
   return (
     <>
-      <SshMetricsPolling />
+      <TmuxMetricsPolling />
       {children}
     </>
   )
@@ -87,7 +87,7 @@ const METRICS_POLL_MS = 15_000
  * 只给「有 live 终端」的设备采样。live 集合变化才重建定时器，
  * 没有连接中设备时一次请求都不发（折叠模块后终端卸载，集合自然清空）。
  */
-function SshMetricsPolling() {
+function TmuxMetricsPolling() {
   const { store } = useTmuxController()
   // 设备名是大小写敏感的标识，按码位序排，不折叠大小写；用换行拼键（设备名不含换行）。
   const liveKey = useTmuxStore((state) =>
@@ -123,7 +123,7 @@ function SshMetricsPolling() {
 /** 模块根容器（.tmux-embed）：右键菜单的 portal 目标与绝对定位坐标系。 */
 const ContainerContext = createContext<HTMLElement | null>(null)
 
-export const SshContainerProvider = ContainerContext.Provider
+export const TmuxContainerProvider = ContainerContext.Provider
 
 export function useTmuxContainer(): HTMLElement | null {
   return useContext(ContainerContext)
