@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { usePathCompletion, type CompletionDevice } from './use-path-completion'
-import type { ListDirFn } from './types'
+import type { CreateDirFn, ListDirFn } from './types'
 import './style.css'
 
 /** 版面：inline 是窄栏内嵌（默认），dialog 是模态弹框里的宽版面（双栏竖排、列表更高）。 */
@@ -16,6 +16,8 @@ const LOCAL_DEVICE = '~'
 export interface DirCompleterProps {
   /** 数据注入：任意导航目标（位置 URI 或本机简写）→ 子目录清单。 */
   listDir: ListDirFn
+  /** 数据注入：在当前导航位置下新建子目录；不传则不出新建入口。 */
+  createDir?: CreateDirFn
   /** 可切换的设备：输入停在 `ssh://` 阶段时按设备名前缀联想。 */
   devices?: CompletionDevice[]
   /** 设备 → ssh 命令，左栏检索时一并匹配；不传只按名称匹配。 */
@@ -48,6 +50,7 @@ export interface DirCompleterProps {
  */
 export function DirCompleter({
   listDir,
+  createDir,
   devices,
   deviceCommandOf = () => undefined,
   initial = '~',
@@ -59,8 +62,32 @@ export function DirCompleter({
   variant = 'inline',
 }: DirCompleterProps) {
   const [input, setInput] = useState(initial)
-  const completion = usePathCompletion({ listDir, devices, input, setInput, onCancel })
+  const completion = usePathCompletion({ listDir, createDir, devices, input, setInput, onCancel })
   const clickTimer = useRef<number | null>(null)
+
+  // 内联新建表单的开关；创建成功（creating 从 true 落回 false 且无错）后自动收起。
+  const [createOpen, setCreateOpen] = useState(false)
+  const [createName, setCreateName] = useState('')
+  const prevCreating = useRef(false)
+  useEffect(() => {
+    if (prevCreating.current && !completion.creating && completion.createError === null) {
+      setCreateOpen(false)
+      setCreateName('')
+    }
+    prevCreating.current = completion.creating
+  }, [completion.creating, completion.createError])
+
+  const toggleCreate = () => {
+    completion.clearCreateError()
+    setCreateName('')
+    setCreateOpen((open) => !open)
+  }
+
+  const commitCreate = () => {
+    const name = createName.trim()
+    if (!name || name.includes('/') || completion.creating) return
+    completion.create(name)
+  }
 
   /** 输入当前指向哪台设备：`ssh://` 位置取设备名，其余（含 `file://` 与本机简写）都是本机。 */
   const currentDevice = useMemo<string | null>(() => {
@@ -122,6 +149,7 @@ export function DirCompleter({
 
   // 调用方的提交失败优先：它比「该目录读不出来」更接近用户刚做的动作。
   const shownError = error ?? completion.error
+  const createNameOk = createName.trim() !== '' && !createName.trim().includes('/')
 
   /** 把焦点从左栏挪回右栏的路径框：选了设备后接着敲路径。 */
   const pathInputRef = useRef<HTMLInputElement>(null)
@@ -224,6 +252,44 @@ export function DirCompleter({
             onFocus={(event) => event.target.select()}
             onKeyDown={completion.onKeyDown}
           />
+          {completion.canCreate && createOpen ? (
+            <div className="dp-completer-create">
+              <input
+                className="dp-completer-create-name"
+                type="text"
+                value={createName}
+                placeholder="新文件夹名称"
+                aria-label="新文件夹名称"
+                autoFocus
+                onChange={(event) => setCreateName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing || event.keyCode === 229) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    commitCreate()
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    toggleCreate()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="dp-completer-create-ok"
+                onClick={commitCreate}
+                disabled={!createNameOk || completion.creating}
+              >
+                {completion.creating ? '创建中…' : '创建'}
+              </button>
+              <button type="button" className="dp-completer-create-cancel" onClick={toggleCreate}>
+                取消
+              </button>
+            </div>
+          ) : null}
+          {completion.createError !== null ? <p className="dp-completer-error">{completion.createError}</p> : null}
           {shownError !== null ? (
             <p className="dp-completer-error">{shownError}</p>
           ) : (
@@ -255,6 +321,11 @@ export function DirCompleter({
             </ul>
           )}
           <div className="dp-completer-foot">
+            {completion.canCreate && !createOpen ? (
+              <button type="button" className="dp-completer-new" onClick={toggleCreate}>
+                ＋ 新建文件夹
+              </button>
+            ) : null}
             <button
               type="button"
               className="dp-completer-submit"

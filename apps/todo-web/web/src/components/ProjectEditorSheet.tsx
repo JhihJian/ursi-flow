@@ -138,6 +138,7 @@ function ProjectForm({ id, project }: ProjectFormProps) {
             {host.listDir ? (
               <DirCompleter
                 listDir={host.listDir}
+                createDir={host.createDir}
                 devices={devices}
                 deviceCommandOf={commandOf}
                 initial={project?.path ?? '~'}

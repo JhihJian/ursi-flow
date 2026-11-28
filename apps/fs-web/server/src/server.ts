@@ -224,6 +224,25 @@ export async function createServer(
     }
   }
 
+  /**
+   * 任意位置新建目录：给「选目录时顺手建一层」用，与 browseDir 同形态，不经 workspace
+   * 清单、不受 root 约束。目标是已存在的父目录（位置 URI 或本机简写），name 单段校验，
+   * 建完返回新目录的规范位置 URI。远程位置需要 ssh provider 可用。
+   */
+  async function createDirAt(body: Record<string, unknown>): Promise<{ location: string }> {
+    const raw = typeof body.target === 'string' ? body.target.trim() : ''
+    if (!raw) throw new ProviderError('bad_request', 400, 'target 缺失')
+    if (typeof body.name !== 'string') throw new ProviderError('bad_request', 400, 'name 缺失')
+    let scheme: Scheme
+    try {
+      scheme = parse(raw, { home: os.homedir() }).scheme
+    } catch (error) {
+      throw new ProviderError('bad_request', 400, error instanceof Error ? error.message : String(error))
+    }
+    const location = await providers[scheme].createDir(raw, body.name)
+    return { location: location.uri }
+  }
+
   /** 运行时添加目录：位置 URI → provider 规范化（本机 realpath / 远程 realpath）→ 必须是目录 → 位置键 id → 落盘 → 入清单。 */
   async function addWorkspace(body: Record<string, unknown>): Promise<WorkspaceInfo> {
     const root = body.root
@@ -482,6 +501,11 @@ export async function createServer(
 
     if (req.method === 'GET' && route === 'browse') {
       send(res, 200, await browseDir(new URL(req.url ?? '/', 'http://localhost').searchParams))
+      return
+    }
+
+    if (req.method === 'POST' && route === 'create-dir') {
+      send(res, 200, await createDirAt(await readJsonBody(req)))
       return
     }
 

@@ -105,6 +105,10 @@ export class WorkspaceApi {
       entries: dto.entries,
     }))
 
+  /** 在已存在的目录下新建子目录（选目录时顺手建一层）。 */
+  createDir = (target: string, name: string): Promise<void> =>
+    this.post<{ location: string }>('create-dir', { target, name }).then(() => undefined)
+
   list(workspaceId: string, path: string[]): Promise<{ entries: EntryDto[] }> {
     return this.post('list', { workspaceId, path })
   }

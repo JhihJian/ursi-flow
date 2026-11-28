@@ -189,6 +189,7 @@ const piModule = createPiModule({
   storageKey: 'ursi.pi',
   host: {
     listDir: files.commands.browse,
+    createDir: files.commands.createDir,
     devices: files.commands.listDevices,
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
   },
@@ -201,16 +202,17 @@ const MODULES: WorkspaceModule[] = [
     openRootInFiles: files.commands.openRoot,
     host: {
       listDir: files.commands.browse,
+      createDir: files.commands.createDir,
       devices: files.commands.listDevices,
       deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
       openTerminal: tmux.commands.openTerminal,
     },
   }),
-  // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览，不接设备清单。
+  // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
   createFlowModule({
     apiBaseUrl: '/api/flow-web',
     openRootInFiles: files.commands.openRoot,
-    host: { listDir: files.commands.browse },
+    host: { listDir: files.commands.browse, createDir: files.commands.createDir },
   }),
   files,
   tmux,
@@ -224,13 +226,14 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'todo',
     to: 'fs-web',
     capability:
-      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.devices → fs.commands.listDevices',
+      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices',
   },
   { from: 'todo', to: 'tmux-web', capability: 'host.openTerminal → tmux.commands.openTerminal' },
   {
     from: 'flow',
     to: 'fs-web',
-    capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse',
+    capability:
+      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir',
   },
   { from: 'tmux-web', to: 'fs-web', capability: '服务端：经 FS_WEB_API 查设备清单与 ssh 参数（不经组合根）' },
 ]

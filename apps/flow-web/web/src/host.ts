@@ -1,5 +1,5 @@
 import { createContext, useContext } from 'react'
-import type { ListDirFn } from '@ursi/directory-picker'
+import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 
 /** flow 模块需要的宿主能力；由组合根经工厂选项注入，组件经 React context 读取，不进 store。 */
 export interface FlowHost {
@@ -8,6 +8,8 @@ export interface FlowHost {
    * 不提供设备清单：flow home 必须在工作台所在机器上，选目录器只有本机一项。
    */
   listDir?: ListDirFn
+  /** 在选目录器当前位置下新建子目录（组合根接 fs-web 的 `commands.createDir`）；不传则没有新建入口。 */
+  createDir?: CreateDirFn
 }
 
 export const FlowHostContext = createContext<FlowHost>({})

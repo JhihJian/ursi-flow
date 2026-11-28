@@ -1,5 +1,5 @@
 import { parse } from '@ursi/location'
-import type { ListDirFn } from '@ursi/directory-picker'
+import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 import type {
   Selection,
   ShellHandle,
@@ -31,6 +31,8 @@ export interface FlowModuleOptions {
   host?: {
     /** 浏览本机目录，给 flow home 的选目录器当数据源（组合根接 fs-web 的 `commands.browse`）。 */
     listDir?: ListDirFn
+    /** 在选目录器当前位置下新建子目录（组合根接 fs-web 的 `commands.createDir`）；不传则没有新建入口。 */
+    createDir?: CreateDirFn
   }
 }
 

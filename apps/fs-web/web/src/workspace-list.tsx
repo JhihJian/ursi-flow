@@ -137,6 +137,7 @@ function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
       <div {...region('add-directory')}>
         <DirCompleter
           listDir={api.listDir}
+          createDir={api.createDir}
           devices={devices}
           deviceCommandOf={deviceCommandOf}
           onPick={pick}

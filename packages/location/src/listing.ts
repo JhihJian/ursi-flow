@@ -58,6 +58,20 @@ export function splitInput(input: string): { dir: string; prefix: string } {
   return { dir: head ? `${head}${before}` : before || '/', prefix }
 }
 
+/**
+ * 目录拼子项：`dir` 以斜杠结尾就直拼，否则补一个。目录必须非空。
+ *
+ * - `('~/', 'pro')` → `'~/pro/'`
+ * - `('file:///data', 'api')` → `'file:///data/api/'`
+ * - `('ssh://nm105', 'srv')` → `'ssh://nm105/srv/'`
+ *
+ * 尾斜杠是联想协议的「往下钻」语义：拼出来的目标直接可再切分、可继续列子目录。
+ */
+export function joinDir(dir: string, name: string): string {
+  if (!dir) throw new Error('joinDir：dir 不能为空')
+  return (dir.endsWith('/') ? dir : `${dir}/`) + name + '/'
+}
+
 /** 按 prefix 过滤：前缀匹配，大小写不敏感，保持原顺序；空串返回全部。 */
 export function filterEntries(entries: DirEntry[], prefix: string): DirEntry[] {
   if (prefix === '') return entries.slice()

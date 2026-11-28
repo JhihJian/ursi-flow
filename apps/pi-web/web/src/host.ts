@@ -1,10 +1,12 @@
 import { createContext, useContext } from 'react'
-import type { DeviceOption, ListDirFn } from '@ursi/directory-picker'
+import type { CreateDirFn, DeviceOption, ListDirFn } from '@ursi/directory-picker'
 
 /** pi 模块需要的宿主能力；由组合根经工厂选项注入，组件经 React context 读取，不进 store。 */
 export interface PiHost {
   /** 浏览目录，给选 pi home 的选目录器当数据源。组合根注入 fs-web 的浏览命令。 */
   listDir?: ListDirFn
+  /** 在选目录器当前位置下新建子目录（组合根接 fs-web 的 `commands.createDir`）；不传则没有新建入口。 */
+  createDir?: CreateDirFn
   /** 已登记设备清单；选目录器左栏列出它们。没接时空清单（只有本机）。 */
   devices?: () => Promise<DeviceOption[]>
   /** 设备 → ssh 命令，左栏检索时一并匹配。 */
