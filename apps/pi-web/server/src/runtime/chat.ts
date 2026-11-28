@@ -12,6 +12,7 @@ import {
   getEntity,
   syncRuntime,
   transition,
+  type RuntimeActivity,
 } from '../sessions/registry.ts'
 import { loadSdk } from '../shared/sdk.ts'
 import { catalogCwd, readCachedCatalog } from '../config/models-runtime.ts'
@@ -85,6 +86,8 @@ export interface ChatRecord extends ChatInfo {
   /** 中止扩展 UI 对话框：按 Esc 不该被一个等确认的扩展拖住两分钟。 */
   stopController: AbortController
   lastActivity: number
+  /** 此刻在做什么：正在跑的工具、重试、压缩。工具可以并行，所以是一组。 */
+  activity: { tools: Set<string>; retry: { attempt: number; maxAttempts: number } | null; compacting: boolean }
 }
 
 const MAX_CHATS = MAX_CHATS_VALUE
@@ -146,6 +149,7 @@ function syncEntity(chat: ChatRecord): void {
     error: chat.error ? { message: chat.error, phase: 'turn' } : null,
     profileRevision: profileRevisionOf(chat.home),
     instanceId: chat.instanceId,
+    activity: activityView(chat.activity),
   })
 }
 
@@ -566,6 +570,7 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     flushTimer: null,
     stopController: new AbortController(),
     lastActivity: Date.now(),
+    activity: { tools: new Set(), retry: null, compacting: false },
   }
   chat.unsubscribe = assembled.session.subscribe((event) => handleEvent(chat, event))
   chats.set(chat.sessionId, chat)
@@ -626,6 +631,10 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       setChatState(chat, 'idle')
       chat.partial = ''
       chat.partialThinking = ''
+      // 被中止的工具不会再发 end：回合结束就是进展清零的地方。
+      chat.activity.tools.clear()
+      chat.activity.retry = null
+      chat.activity.compacting = false
       refreshTranscript(chat)
       syncEntity(chat)
       broadcast(chat, { type: 'agent_settled', aborted: event.aborted === true })
@@ -674,10 +683,6 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       refreshTranscript(chat)
       broadcast(chat, { type: 'turn_end' })
       break
-    case 'compaction_end':
-      refreshTranscript(chat)
-      broadcast(chat, { ...event })
-      break
     case 'entry_appended':
       // SDK 目前并不总是发这个事件，落盘后仍以 refreshTranscript 的整段回放为准。
       flushDelta(chat)
@@ -693,18 +698,76 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
     }
     case 'thinking_level_changed':
       chat.thinkingLevel = typeof event.level === 'string' ? event.level : chat.thinkingLevel
+      syncEntity(chat)
       broadcast(chat, { type: 'thinking_level_changed', level: event.level })
       break
     case 'session_info_changed':
       chat.name = typeof event.name === 'string' ? event.name : null
+      syncEntity(chat)
       broadcast(chat, { type: 'session_info_changed', name: event.name ?? null })
       break
     case 'agent_end':
       break
-    default:
-      // 工具的 start/update/end 与压缩、重试事件平铺转发：前端要 toolName、
-      // toolCallId 与 durationMs，多套一层 `event` 没有意义。
+    case 'tool_execution_start':
+    case 'tool_execution_end':
+    case 'compaction_start':
+    case 'compaction_end':
+    case 'auto_retry_start':
+    case 'auto_retry_end':
+      applyActivity(chat.activity, event)
+      syncEntity(chat)
+      if (event.type === 'compaction_end') refreshTranscript(chat)
       broadcast(chat, { ...event })
+      break
+    default:
+      // 工具的 update 与摘要重试事件平铺转发：前端要 toolName、toolCallId 与
+      // durationMs，多套一层 `event` 没有意义。它们不改变实体上的进展。
+      broadcast(chat, { ...event })
+  }
+}
+
+export type ChatActivity = ChatRecord['activity']
+
+/**
+ * 进展只在这一个函数里改：工具可以并行，所以用一组名字；重试与压缩同一时刻最多一个。
+ * 被中止的工具不会再发 `tool_execution_end`，回合结束（`agent_settled`）时统一清零。
+ */
+export function applyActivity(
+  activity: ChatActivity,
+  event: { type: string } & Record<string, unknown>,
+): void {
+  switch (event.type) {
+    case 'tool_execution_start':
+      if (typeof event.toolName === 'string') activity.tools.add(event.toolName)
+      break
+    case 'tool_execution_end':
+      activity.tools.delete(event.toolName as string)
+      break
+    case 'compaction_start':
+      activity.compacting = true
+      break
+    case 'compaction_end':
+      activity.compacting = false
+      break
+    case 'auto_retry_start':
+      activity.retry = {
+        attempt: Number(event.attempt) || 0,
+        maxAttempts: Number(event.maxAttempts) || 0,
+      }
+      break
+    case 'auto_retry_end':
+      activity.retry = null
+      break
+  }
+}
+
+/** 进展投影到实体上的形状；没有进展时只剩 `compacting: false`。 */
+export function activityView(activity: ChatActivity): RuntimeActivity {
+  const [tool] = activity.tools
+  return {
+    ...(tool ? { tool } : {}),
+    ...(activity.retry ? { retry: activity.retry } : {}),
+    compacting: activity.compacting,
   }
 }
 
