@@ -11,7 +11,7 @@ import { ProviderError } from './local-provider.ts'
  * 设备注册表：位置契约里的 `ssh://<设备名>` 到此查实际连机器的 ssh 参数。
  *
  * 设备清单是 fs-web 自己管的事实，落在本地 sqlite（`node:sqlite`，无第三方依赖），
- * 不再向 ssh-web 查询。表结构与 ssh-web 的连接表一致，便于一次性迁移。
+ * 表结构与原 ssh-web 的连接表一致。
  */
 
 /**
@@ -52,7 +52,7 @@ const COLUMNS = 'id, name, command, created_at AS createdAt, updated_at AS updat
 
 /**
  * 打开设备库并建表。`:memory:` 是测试默认值；
- * 文件路径的父目录不存在时按需创建（与 ssh-web 的 connect 行为一致）。
+ * 文件路径的父目录不存在时按需创建。
  */
 export function createDeviceStore(dbPath: string): DeviceStore {
   if (dbPath !== ':memory:') {

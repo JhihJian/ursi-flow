@@ -30,7 +30,7 @@
 | `ENTRY_ADDR` | `:8095` | Caddy 入口监听地址，端口冲突时改这里 |
 | `BACKEND_HOST` | `127.0.0.1` | 五个后端的监听地址 |
 | `TODO_PORT` | `8090` | todo-web |
-| `SSH_PORT` | `8091` | ssh-web |
+| `SSH_PORT` | `8091` | tmux-web（变量名保留旧名） |
 | `FLOW_PORT` | `8094` | flow-web |
 | `PI_WEB_PORT` | `8093` | pi-web（配置、对话、会话浏览） |
 | `FS_PORT` | `8199` | fs-web |
@@ -40,6 +40,9 @@
 | `NODE` | PATH 里的 `node` | 单元里写入该绝对路径 |
 | `CADDY` | PATH 里的 `caddy` | 入口单元与配置校验使用 |
 | `SERVICE_PATH` | Homebrew、`~/.local/bin` 与系统目录 | 仅 macOS：写进 launchd 代理的 `PATH` |
+| `FS_WEB_DEVICES_DB` | 单元渲染为 `$URSI_HOME/fs-web/devices.db` | 不是 `deploy.env` 键：fs-web 的设备库路径（设备注册表） |
+| `FS_WEB_API` | 单元渲染为 `http://$BACKEND_HOST:$FS_PORT/api/fs-web` | 不是 `deploy.env` 键：tmux-web 去哪里查设备清单与 ssh 参数 |
+| `TMUX_WEB_STATIC_DIR` | 单元渲染为 `apps/tmux-web/web/dist` | 不是 `deploy.env` 键：tmux-web 的静态产物目录 |
 
 安装根取脚本所在仓库的绝对路径，不需要配置。渲染产物：Caddy 配置在 `$URSI_HOME/deploy/Caddyfile`，systemd 单元在 `$XDG_CONFIG_HOME/systemd/user/`，launchd 代理在 `~/Library/LaunchAgents/`（各自只从那里加载）。仓库目录或 Node 路径变了，重跑脚本即可重新渲染。
 
@@ -63,10 +66,10 @@
 | 路径 | 内容 | 增长特点 |
 | --- | --- | --- |
 | `$URSI_HOME/todo/todo.db` | 待办库 | 随任务与记录增长，通常 MB 级 |
-| `$URSI_HOME/ssh/ssh.db` | SSH 连接配置 | 条目数决定，很小 |
 | `$URSI_HOME/flow/` | Flow 包（用户编写） | 用户维护，不由服务写入 |
 | `$URSI_HOME/flow-web/` | 设置与运行日志 | 每次运行一个目录，需要按天清理 |
 | `$URSI_HOME/fs-web/workspaces.json` | 文件模块目录清单 | 很小 |
+| `$URSI_HOME/fs-web/devices.db` | 设备注册表（连接表） | 条目数决定，很小 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
 | `$URSI_HOME/deploy/Caddyfile` | 渲染出的入口配置 | 固定一个文件 |
 | `$URSI_HOME/logs/` | 仅 macOS：六个 launchd 代理的 stdout/stderr | 固定六个文件，需要人工清理 |
@@ -99,13 +102,13 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | --- | --- | --- | --- |
 | Caddy 入口 | `ENTRY_ADDR` | `caddy run --config $URSI_HOME/deploy/Caddyfile` | 无 |
 | todo-web-server | `BACKEND_HOST:TODO_PORT` | `target/release/todo-web-server` | `$URSI_HOME/todo/todo.db` |
-| ssh-web-server | `BACKEND_HOST:SSH_PORT` | `target/release/ssh-web-server` | `$URSI_HOME/ssh/ssh.db`、`~/.ssh` |
+| tmux-web-server | `BACKEND_HOST:SSH_PORT` | `target/release/tmux-web-server` | `~/.ssh` |
 | flow-web | `BACKEND_HOST:FLOW_PORT` | `node src/main.ts` | `$URSI_HOME/flow`（只读）、`$URSI_HOME/flow-web` |
 | pi-web | `BACKEND_HOST:PI_WEB_PORT` | `node src/server.ts` | `$URSI_HOME/pi-web`、`~/.pi/agent` |
-| fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web` |
+| fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 
-后端之间只有一条互相调用的边：fs-web 访问远程目录时向 ssh-web 查询连接参数，地址由单元里的 `SSH_WEB_API` 指定，渲染为 `http://BACKEND_HOST:SSH_PORT/api`。ssh-web 没起来时 fs-web 照常启动，只是 ssh 位置的目录报 503 `ssh_unavailable`，本机目录不受影响。
+后端之间只有一条互相调用的边：tmux-web 向 fs-web 查询设备清单与连接参数，地址由 `FS_WEB_API` 指定，渲染为 `http://BACKEND_HOST:FS_PORT/api/fs-web`。fs-web 没起来时 tmux-web 照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
 
 ## 入口路由
 
@@ -113,7 +116,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | --- | --- | --- |
 | `/` 及其余静态路径 | `apps/shell-web/dist` | SPA 回退 `index.html` |
 | `/api/fs-web/*` | fs-web | 保留（fs-web 服务自身认这个前缀） |
-| `/api/ssh-web/*` | ssh-web | 把 `/api/ssh-web` 换成 `/api`，含 WebSocket |
+| `/api/tmux-web/*` | tmux-web | 把 `/api/tmux-web` 换成 `/api`，含 WebSocket |
 | `/api/flow-web/*` | flow-web | 换成 `/api` |
 | `/api/pi/*` | pi-web | 去掉 `/api/pi` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE |
 | `/api/*` | todo-web | 保留（todo-web 自身就是 `/api`） |
@@ -133,8 +136,8 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 	handle /api/fs-web/* {
 		reverse_proxy @BACKEND_HOST@:@FS_PORT@
 	}
-	handle /api/ssh-web/* {
-		uri replace /api/ssh-web /api
+	handle /api/tmux-web/* {
+		uri replace /api/tmux-web /api
 		reverse_proxy @BACKEND_HOST@:@SSH_PORT@
 	}
 	handle /api/flow-web/* {
@@ -172,17 +175,17 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 2. 停止全部服务（`systemctl --user stop` 或 `launchctl bootout`）。
 3. 根目录 `npm ci`（锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css` 与 `npm run build:shell-web`。
 4. `cd apps/ursi-flow && npm ci && npm run build`（flow-web 从包入口取引擎与执行器；首次发布前没有依赖就先装）。
-5. `cargo build --release`（`apps/todo-web`、`apps/ssh-web`）。
+5. `cargo build --release`（`apps/todo-web`、`apps/tmux-web`）。
 6. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与六个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
 7. 冒烟。
 
-冒烟项：入口 `/` 返回 200；`/api/health`、`/api/ssh-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/fs-web/workspaces` 返回 200；五个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
+冒烟项：入口 `/` 返回 200；`/api/health`、`/api/tmux-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/fs-web/workspaces` 返回 200；五个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
 
 回滚：`git checkout <上一版提交>`，锁文件有变化时重跑 `npm ci`，再执行一次 `deploy.sh`。数据目录不动。冒烟任一关键项失败即判回滚。
 
 ## 服务管理
 
-六个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-ssh-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-fs-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
+六个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-tmux-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-fs-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
 
 - 模板里用 `@ROOT@`、`@NODE@`、`@CADDY@`、`@URSI_HOME@`、`@SERVICE_PATH@`、端口与监听地址占位符，安装时渲染，仓库或数据根移动后重跑脚本即可。
 - 常驻策略等价：systemd 是 `Restart=always`、`RestartSec=2`，launchd 是 `KeepAlive` 加 `ThrottleInterval 2`。`WorkingDirectory` 指到各自的服务根（`apps/*/server` 或 Cargo 清单所在目录）；`WorkingDirectory` 不对，`node src/main.ts` 与静态目录解析都会失效。
@@ -233,7 +236,7 @@ WantedBy=default.target
 
 ## 备份
 
-两个 SQLite 库用 `sqlite3 ... ".backup"` 取一致性快照，`$URSI_HOME/flow-web`、`$URSI_HOME/fs-web`、`$URSI_HOME/pi-web` 直接打包。备份写到主机之外，避免和源数据抢同一块盘；本地临时中转可以放 `$URSI_HOME/backups`，用 `prune.sh` 或人工清理。`~/.pi/agent` 含 `auth.json`，按密钥材料单独处理。
+`$URSI_HOME/todo/todo.db` 与 `$URSI_HOME/fs-web/devices.db` 两个 SQLite 库用 `sqlite3 ... ".backup"` 取一致性快照，`$URSI_HOME/flow-web`、`$URSI_HOME/fs-web`、`$URSI_HOME/pi-web` 直接打包。备份写到主机之外，避免和源数据抢同一块盘；本地临时中转可以放 `$URSI_HOME/backups`，用 `prune.sh` 或人工清理。`~/.pi/agent` 含 `auth.json`，按密钥材料单独处理。
 
 ## 卸载
 
@@ -245,7 +248,7 @@ WantedBy=default.target
 | `uninstall.sh --purge-build` | 另删 `node_modules`、Rust `target`、各 `web/dist` |
 | `uninstall.sh --purge-data --yes` | 另删 `$URSI_HOME` 下的运行数据目录 |
 
-`--purge-data` 删除 `todo`、`ssh`、`flow-web`、`fs-web`、`pi-web`，保留 `$URSI_HOME/flow`（用户编写的 Flow 包）与 `$URSI_HOME/backups`。`~/.pi/agent` 与 CLI 共用，任何参数下都不删除。仓库目录本身也不在脚本处理范围内。
+`--purge-data` 删除 `todo`、`flow-web`、`fs-web`、`pi-web`，保留 `$URSI_HOME/flow`（用户编写的 Flow 包）、`$URSI_HOME/ssh`（旧连接库，留给人工核对后自行删除）与 `$URSI_HOME/backups`。`~/.pi/agent` 与 CLI 共用，任何参数下都不删除。仓库目录本身也不在脚本处理范围内。
 
 ## 首次部署
 
@@ -264,3 +267,13 @@ WantedBy=default.target
 - 入口是明文 HTTP，浏览器到入口的流量不加密。跨出可信网络时必须走 HTTPS 或 VPN，不在本方案内。
 - `~/.ursi/todo/todo.db` 可能同时被 SUMM-Todo 一侧的进程读写，并发写由 SQLite 自身加锁处理；本方案不引入第二个看板进程。
 - 入口静态产物含 4MB 级编辑器分块，静态分支必须保留 `encode`。
+
+## 从旧的 SSH 连接库迁移
+
+设备表搬到 fs-web 之后，旧的连接库不再被任何服务读取，也不做自动迁移：设备命令的合法性规则已经变了（首词必须是 `ssh`，含引号或反斜杠一律拒绝），静默搬运可能把一条旧命令搬成一条不能用的。
+
+升级前先留快照：停掉终端单元（`systemctl --user stop ursi-tmux-web` 或 `launchctl bootout user/$(id -u)/com.ursi.tmux-web`），再对 `$URSI_HOME/ssh` 下那个库文件用 `sqlite3 ... ".backup"` 取一份快照，然后把这个文件搬到主机之外。
+
+升级后在 fs-web 的设备对话框里重建：优先用「从 ssh config 导入」按 Host 批量建表，名称与命令可以逐条改；不在 `~/.ssh/config` 里的设备手工新填一条。旧目录的 URI 只要设备名不变就继续可用。
+
+卸载脚本的 `--purge-data` 不碰 `$URSI_HOME/ssh`，旧库留在原位，核对完由人工删除。

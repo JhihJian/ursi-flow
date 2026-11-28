@@ -1,5 +1,5 @@
 {
-  "$comment": "位置契约测试向量。TS 实现跑全部字段；Rust 侧（ssh-web）至少跑 scheme/device/path 三字段。改这个文件必须两边同时通过。",
+  "$comment": "位置契约测试向量。TS 实现跑全部字段；tmux-web 的 Rust 侧曾跑 scheme/device/path 三字段，设备注册表迁到 fs-web 后它不再解析 URI；重新接进来时改这个文件要两边同时通过。",
   "parse": [
     { "input": "file:///data/dev/x", "uri": "file:///data/dev/x", "scheme": "file", "device": null, "path": "/data/dev/x" },
     { "input": "file://localhost/data/x", "uri": "file:///data/x", "scheme": "file", "device": null, "path": "/data/x" },

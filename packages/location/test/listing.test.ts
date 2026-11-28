@@ -79,7 +79,7 @@ test('pickCandidate 多个命中返回 null，让用户继续敲', () => {
   assert.equal(pickCandidate(sample, ''), null)
 })
 
-test('isValidDevice 接受 ssh-web 的连接名', () => {
+test('isValidDevice 接受设备表里的设备名', () => {
   for (const name of ['nm105', 'a.b_c-1', 'NM105', '10.144.144.4', 'dev_1.a']) {
     assert.equal(isValidDevice(name), true, name)
   }

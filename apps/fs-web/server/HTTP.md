@@ -1,10 +1,10 @@
 # fs-web HTTP 契约
 
-基址 `/api/fs-web`。除 `GET workspaces` 与 `GET browse` 外一律 `POST + JSON body`；路径一律用 `path` 字段传 segments 数组（相对 workspace root），不走 URL 编码。错误统一 `{ code, message }`，code 取值见 `server/src/types.ts` 的 `ApiError`。
+基址 `/api/fs-web`。除 `GET workspaces`、`GET browse`、`GET devices`、`GET devices/{name}/ssh-args` 与 `GET ssh-config/hosts` 外一律 `POST + JSON body`；路径一律用 `path` 字段传 segments 数组（相对 workspace root），不走 URL 编码。错误统一 `{ code, message }`，code 取值见 `server/src/types.ts` 的 `ApiError`。
 
 ## 安全边界
 
-服务无鉴权且可运行时添加任意本机目录（攻击面等于本机文件系统经 HTTP 可读写），因此安全前提是：
+服务无鉴权且可运行时添加任意本机目录或已登记设备上的目录（攻击面等于这些机器上的文件系统经 HTTP 可读写），因此安全前提是：
 
 - 默认监听 `0.0.0.0:8199`，无鉴权，以可信内网为前提。
 - 带浏览器 `Origin` 头的请求必须来自回环地址或与 Host 同名的站点（覆盖 shell-web 开发代理形态），否则 403 `forbidden_origin`，防恶意网页盲打写接口；无 Origin 的客户端不受影响。
@@ -18,7 +18,7 @@
 | --- | --- | --- | --- |
 | workspaces | GET | - | `WorkspaceInfo[]` |
 | browse | GET | - | `DirListingDto`（query `path`）；任意位置的子目录清单，不经 workspace 清单、只读列目录（选目录组件用）。`path` 是位置 URI（`file:///abs`、`ssh://设备/abs`）或本机简写（绝对路径、`~`），`~` 在服务端展开；返回 `location`（realpath 后的 URI）、`parent`（设备根为 null）与 `entries` |
-| workspaces-add | POST | `{ root, label? }` | `WorkspaceInfo`；`root` 是位置 URI 或本机简写。设备未登记 404 `device_not_found`，ssh 连不上 503 `ssh_unavailable`，路径不存在 404 `not_found`，不是目录 400 `not_dir`，已记录同一位置返回 409 `exists`；未配置 `SSH_WEB_API` 时 ssh 位置一律 503 `ssh_unavailable` |
+| workspaces-add | POST | `{ root, label? }` | `WorkspaceInfo`；`root` 是位置 URI 或本机简写。设备未登记 404 `device_not_found`，ssh 连不上 503 `ssh_unavailable`，路径不存在 404 `not_found`，不是目录 400 `not_dir`，已记录同一位置返回 409 `exists` |
 | workspaces-rename | POST | `{ workspaceId, label?, description? }` | `WorkspaceInfo`；至少一项，只改元数据，id 与 root 不变；传空字符串 description 表示清除说明 |
 | workspaces-remove | POST | `{ workspaceId }` | `{ ok: true }`；只从清单移除，不动文件系统，未就绪条目也可移除 |
 | list | POST | `{ workspaceId, path }` | `{ entries: EntryDto[] }`（目录优先、按名排序） |
@@ -31,6 +31,23 @@
 | delete | POST | `{ workspaceId, path }` | `{ ok: true }`；目录递归删除 |
 
 `EntryDto = { name, type: 'dir' \| 'file', size, mtime }`。
+
+## 设备注册表
+
+设备是 fs-web 自己管的事实，落在本地 sqlite 库（`node:sqlite`，默认与状态文件同目录的 `devices.db`，`FS_WEB_DEVICES_DB` 可覆盖）。表 `devices(id, name UNIQUE, command, created_at, updated_at)`，`command` 是完整 ssh 调用命令。设备名规则 `[A-Za-z0-9][A-Za-z0-9._-]*`（位置契约的 `isValidDevice`），命令必须以 `ssh` 开头且不含引号或反斜杠，否则 400 `bad_request` 并提示改用 `~/.ssh/config` 别名。凭据由 `~/.ssh/config` 与 ssh-agent 提供，服务端不存密码与密钥。历史连接数据不迁移，库从空开始。
+
+| 接口 | 方法 | 请求 | 响应 | 错误 |
+| --- | --- | --- | --- | --- |
+| devices | GET | - | `{ devices: [{ name, command, createdAt, updatedAt }] }`，按 name 排序 | - |
+| devices | POST | `{ name, command }` | 201 `{ name }` | 设备名或命令非法 400 `bad_request`；重名 409 `exists` |
+| devices-test | POST | `{ command }` | `{ ok, detail }`；`detail` 成功时是远端主机名，失败时是 ssh 的 stderr 原文 | 命令非法 400 `bad_request`；连不上不算错误，返回 `ok: false` |
+| devices-import | POST | `{ devices: [{ name, command }] }` | `{ imported: [{ name }], failed: [{ name, reason }] }`，逐条独立成败 | `devices` 不是数组 400 `bad_request`；单条失败记在 `failed`，不中断其余条目 |
+| devices-update | POST | `{ name, newName?, command? }` | `{ success: true }` | 设备不存在 404 `not_found`；改名撞名 409 `exists`；名称或命令非法、两项都缺 400 `bad_request` |
+| devices-remove | POST | `{ name }` | `{ success: true }` | 设备不存在 404 `not_found` |
+| devices/{name}/ssh-args | GET | - | `{ name, args }`，`args` 是命令去掉首词 `ssh`（并去掉 `-t`/`-tt`）后的参数数组 | 设备名非法 400 `bad_request`；未登记 404 `device_not_found` |
+| ssh-config/hosts | GET | - | `{ hosts: [{ host, user, port }] }`；`user` 为 null 表示配置未指定，`port` 为 null 表示 22 或未指定 | `~/.ssh/config` 不存在 500 `io` |
+
+自检与导入的命令都用 `execFile` 直接调用 ssh，带 `BatchMode=yes`、`StrictHostKeyChecking=accept-new`、`LogLevel=ERROR`，不分配 PTY。删除设备只删一行，不级联删目录，其下目录变为未就绪。
 
 ## git-status
 

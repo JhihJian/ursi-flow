@@ -104,8 +104,15 @@ export function createExecutorModule(): WorkspaceModule {
 
 ```tsx
 // 组合根
-const files = createFsModule({ apiBaseUrl: '/api/fs-web' })
-const todo = createTodoModule({ openRootInFiles: files.commands.openRoot })
+const terminal = createTmuxModule({ apiBaseUrl: '/api/tmux-web' })
+const files = createFsModule({
+  apiBaseUrl: '/api/fs-web',
+  host: { openTerminal: terminal.commands.openTerminal },
+})
+const todo = createTodoModule({
+  openRootInFiles: files.commands.openRoot,
+  devices: files.commands.listDevices,
+})
 
 // 发送方的操作
 disabledReason: (_selection, shell) =>
@@ -120,7 +127,7 @@ run: async (selection, shell) => {
 
 - 跨模块传递的只有**普通值**。接收方把参数当作不可信输入：按 id 的，id 必须先在它自己的可见清单里；按路径的，必须校验并让用户在该操作的 `confirm` 里看到实际路径。
 - 跨模块指一个目录时传[位置契约](../location/SPEC.md)的 URI 字符串（`file:///abs/path`、`ssh://<设备>/abs/path`），不传裸路径。「哪台机器的哪个目录」由 URI 自带，发送方不需要知道接收方怎么处理远程目录。
-- 方向反过来时同理：一个模块需要别的能力（设备清单、在某目录开终端），不是去 import 对方，而是在自己的工厂选项里声明 `host: { ... }` 一组函数类型，由组合根把对方的 `commands` 填进去。fs-web 的 `host.devices` 与 `host.openTerminal` 就是这种形态。
+- 方向反过来时同理：一个模块需要别的能力（在某目录开终端），不是去 import 对方，而是在自己的工厂选项里声明 `host: { ... }` 一组函数类型，由组合根把对方的 `commands` 填进去。fs-web 的 `host.openTerminal` 就是这种形态，它的 `host` 现在只有这一个函数。设备清单不是跨模块能力：它归 fs-web，需要的模块接 fs-web 的 `commands.listDevices`，不经过 `host`，也没有别的模块提供它。
 - 会改变接收方持久状态的命令（例如登记目录）必须由调用方声明 `confirm`，确认文案用函数形式带出实际参数。
 - 禁止用事件总线或字符串意图名代替这条边：那样在 import 图里看不见依赖，删模块只有运行期才炸。
 

@@ -24,7 +24,7 @@ function ProjectForm({ id, project }: ProjectFormProps) {
   const [browsing, setBrowsing] = useState(false)
   const [formError, setFormError] = useState<string | null>(null)
 
-  // 设备清单由组合根注入（ssh-web）；独立运行或宿主未接时为空，选目录器只有本机。
+  // 设备清单由组合根注入（fs-web 的 commands.listDevices）；独立运行或宿主未接时为空，选目录器只有本机。
   const listDevices = host.devices
   const [devices, setDevices] = useState<DeviceOption[]>([])
   useEffect(() => {

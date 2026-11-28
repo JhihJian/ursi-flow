@@ -8,7 +8,8 @@
 | --- | --- | --- |
 | 1 | 本机目录浏览 + 编辑闭环 + 运行时目录管理（状态文件持久化、二级侧栏目录列表） | 虚拟目录、watch/SSE、拖拽移动、搜索、上传下载、二进制预览 |
 | 1.5 | Git 状态视图：分支/上游（含 ahead/behind）、变更文件徽标与目录聚合、增删行数（手动刷新 + 文件操作后刷新）；推送/拉取同步动作与状态条 | diff 内容查看、暂存/提交、轮询与自动刷新、SSH 远端 git |
-| 2（当前） | SSH 远程目录：以位置 URI 为身份，经 ssh-web 取连接参数，一次操作一次 ssh 调用；选目录器可切设备，目录右键「在此打开终端」 | 远程 watch、跨主机复制、连接池 |
+| 2 | SSH 远程目录与设备注册表：以位置 URI 为身份，设备命令存本地 sqlite（`node:sqlite`），一次操作一次 ssh 调用；目录右键「在此打开终端」 | 远程 watch、跨主机复制、连接池 |
+| 3（当前） | 添加目录联想输入、设备管理对话框、连接管理界面从 tmux-web 搬入 | 历史连接数据迁移、凭据托管、SSH 连接池 |
 
 ## 关键决策
 
@@ -27,11 +28,18 @@ workspace 的 `root` 是[位置契约](../../packages/location/SPEC.md)里的 UR
 
 ### SSH 远程目录
 
-- 设备名就是 ssh-web 的连接名，设备清单的唯一事实源是 ssh-web 连接表；fs-web 不复制、不缓存。
-- 连接参数由服务端向 ssh-web `GET /connections/by-name/{name}/ssh-args` 查询，地址由 `SSH_WEB_API` 注入（shell-web 部署下为 `http://127.0.0.1:8091/api`），未配置时 ssh 位置一律 503。
+- 设备名就是本服务设备表里的名字，设备表是设备清单的唯一事实源，落在本地 sqlite（`node:sqlite`，默认与状态文件同目录的 `devices.db`，`FS_WEB_DEVICES_DB` 可覆盖）。
+- 连接参数直接查库：存的是完整 ssh 调用命令（如 `ssh -p 10000 root@nm105`），凭据仍由 `~/.ssh/config` 与 ssh-agent 提供，fs-web 不存密码与密钥。
 - 一次操作一次 `ssh` 调用，远端只依赖 POSIX shell 与 coreutils（`realpath`、`stat`、`base64`），内容以 base64 走 stdout，不依赖 SFTP；连接复用交给用户 ssh 配置的 ControlMaster，fs-web 不建连接池。
 - 远端脚本里的路径一律单引号转义，先 `realpath` 再做前缀校验，与本机越界防护对等。ssh 调用带 `-o LogLevel=ERROR`，远端登录 banner 不会盖掉真实错误。
-- 错误分类：设备不在连接表 404 `device_not_found`，ssh 自身失败（exit 255）503 `ssh_unavailable`，远端路径不存在 404 `not_found`。
+- 错误分类：设备不在本服务设备表 404 `device_not_found`，ssh 自身失败（exit 255）503 `ssh_unavailable`，远端路径不存在 404 `not_found`。
+
+### 设备注册表
+
+- 表 `devices(name UNIQUE, command, created_at, updated_at)`；设备名规则与位置契约同源（`@ursi/location` 的 `isValidDevice`，`[A-Za-z0-9][A-Za-z0-9._-]*`），命令必须以 `ssh` 开头且不含引号或反斜杠，要端口或用户就写成 ssh config 别名。
+- 自检是批量 ssh 跑一次 `hostname`（`BatchMode=yes`、`StrictHostKeyChecking=accept-new`、`LogLevel=ERROR`，15 秒超时），只验证传输层与认证，不写库；失败原因原样给前端展示。
+- 从 `~/.ssh/config` 导入：取 `Host` 行的具体别名（跳过通配符与否定模式），再用 `ssh -G` 查最终生效的 user 与 port，逐条导入并分别返回成功与失败原因。
+- 不迁移历史连接库：设备表从空开始，需要哪台机器就在对话框里新建或从 ssh config 导入。
 
 ### 安全基线
 
@@ -48,9 +56,11 @@ workspace 的 `root` 是[位置契约](../../packages/location/SPEC.md)里的 UR
 - 添加的目录 `id` 取 realpath 后位置 URI 的 sha256 前 16 位，跨重启稳定，重命名不影响已打开文件。
 - 每条记录的 `root` 是位置 URI，`provider` 缺省取 root 的 scheme；播种时两者不一致直接启动失败。
 
-### 前端：二级侧边栏
+### 前端：一级侧栏
 
-- 模块栏为二级侧边栏（参考 todo-web ProjectSidebar）：一级 144px 固定宽目录列表（名称 + 说明、点击切换、右键重命名/说明/移除，内联输入与内联确认，契约禁原生对话框）；二级为 git 摘要 + 虚拟化文件树。嵌入模式拖宽/折叠由外壳管理，模块内不嵌套可拖拽布局；standalone 预览页自带拖宽与折叠 rail（书脊式竖排）。
+- 一级侧栏头部两个按钮（「添加目录」与「设备」），目录按设备分组：组标题不可点，本机在最前，没有目录的设备不显示组；行右键重命名/说明/移除，输入与确认内联，契约禁原生对话框。二级为 git 摘要 + 虚拟化文件树。嵌入模式拖宽/折叠由外壳管理，模块内不嵌套可拖拽布局；standalone 预览页自带拖宽与折叠 rail（书脊式竖排）。
+- 「添加目录」是 `@ursi/sidebar` 的 `Dialog` 包 `DirCompleter`：路径输入 + 子目录候选，防抖 200ms 联想、↑↓/Enter/Tab/Esc 键盘操作，`ssh://` 阶段联想设备名；提交失败就地显示，不关对话框。选目录器数据源是 `@ursi/location/listing` 的纯函数加 fs 自己的 `browse`，不再依赖 `@ursi/directory-picker`。
+- 「设备」是三个标签的 Dialog：连接列表（自检/编辑/删除）、新建连接（即时校验、保存前自检、失败可「仍然保存」、改名提示受影响目录数）、从 ssh config 导入（勾选可改名，展示逐条结果）。删除连接走 heading 二次确认，不级联删目录。
 - 侧栏视觉对齐 orca 右侧栏「文件资源管理器」：树行 24px 高、每层 16px 缩进、行内边距 8px（容器 4px + 按钮 4px），单行不换行；行首 `lucide-react` 图标（ChevronRight 展开、Folder / FolderOpen、按扩展名分的 FileText / FileCode / FileJson / FileImage / File），行尾 git 状态字母 10px 半粗右对齐。hover 与选中用 4px 圆角底色（选中比 hover 深一档），不再用左侧 2px 色条。目录列与文件树统一 12px 字号，目录名 500 字重、文件名与路径用次级色；列标题沿用外壳的衬线小标题，git 摘要条保持原样。`lucide-react` 是前端新依赖（与 ursi-sandbox 同版本），只用于侧栏与目录列表。
 - 侧栏最小宽度为 340px（`SIDEBAR_MIN_SIZE`，嵌入时由模块声明 `minSidebarSize` 交给外壳，独立入口的 Panel 用同一个常量）：144px 目录列 + 8px 间距 + git 摘要条约 172px（分支、变更计数、↑↓ 与右侧 6px 留白）。摘要条不换行，chip 内边距 1px/6px、间距 4px，↑↓ 共用一个分段框；分支名过长时自己省略号截断（悬停 title 与分支弹层仍可看全名），不把计数和 ↑↓ 顶出可视区。
 - 点击文件发布 `workspace.file` 选中，编辑器由外壳工作区区域渲染，不塞进窄栏；树行组件自写 + `@tanstack/react-virtual` 虚拟化。
@@ -96,6 +106,7 @@ fs-web/
 │   ├── src/types.ts         # ApiError / EntryDto / WorkspaceInfo 等共享类型
 │   ├── src/local-provider.ts # Provider 接口 + 本机文件系统实现
 │   ├── src/ssh-provider.ts   # SSH 远程目录实现（一次操作一次 ssh 调用）
+│   ├── src/devices.ts        # 设备注册表（node:sqlite）：表、校验、自检、ssh config 发现
 │   ├── src/git-provider.ts   # git 只读命令封装与 porcelain 解析（仅 file）
 │   ├── src/server.ts         # node:http 路由 + workspace 清单 + 状态文件 + 启动入口
 │   ├── HTTP.md               # HTTP 契约
@@ -106,7 +117,10 @@ fs-web/
 │   ├── git-store.ts    # git 快照：徽标映射、过期丢弃
 │   ├── git-bar.tsx     # git 摘要条（分支/变更数/重试入口）
 │   ├── editor-store.ts # 编辑器状态：草稿、mtime 乐观锁、冲突分支
-│   ├── workspace-list.tsx # 一级目录列表（添加/重命名/移除，右键菜单）
+│   ├── workspace-list.tsx # 一级目录列表（按设备分组，两个对话框入口，右键菜单）
+│   ├── devices-dialog.tsx # 设备管理对话框（连接列表 / 新建连接 / 从 ssh config 导入）
+│   ├── dir-completer.tsx # 添加目录对话框里的路径输入 + 候选列表
+│   ├── use-path-completion.ts # 路径联想状态与按键语义（防抖、generation、设备名联想）
 │   ├── explorer.tsx    # 二级侧边栏布局（目录列表 + git 摘要 + 文件树）
 │   ├── tree.tsx        # 虚拟化文件树（行内重命名、悬浮删除）
 │   ├── dir-actions.tsx # 选中目录工具条（刷新/新建/重命名/删除）
@@ -124,7 +138,7 @@ fs-web/
 ```sh
 # 服务（无依赖，Node 24 直跑 TS）
 node fs-web/server/src/server.ts          # 默认 0.0.0.0:8199；目录清单存 ~/.local/state/fs-web/
-SSH_WEB_API=http://127.0.0.1:8091/api node fs-web/server/src/server.ts   # 接上 ssh-web 才能添加 ssh:// 目录
+FS_WEB_DEVICES_DB=/data/fs-web/devices.db node fs-web/server/src/server.ts   # 设备库位置，不设时与状态文件同目录的 devices.db
 FS_WEB_CONFIG=xxx.json node fs-web/server/src/server.ts --host 0.0.0.0 --port 8199   # 仅首次播种；FS_WEB_STATE 可改状态文件位置
 
 # 前端：嵌入工作区宿主

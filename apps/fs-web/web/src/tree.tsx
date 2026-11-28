@@ -123,7 +123,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) 
       { label: '刷新', onSelect: () => void refreshAll() },
       { label: '新建文件夹', onSelect: onCreateDir },
     ]
-    // 远程目录才有「在此打开终端」：本机终端不归 ssh-web 管，宿主没接线时也不显示。
+    // 远程目录才有「在此打开终端」：本机终端不归 tmux-web 管，宿主没接线时也不显示。
     const location = locationOf(row.key)
     if (openTerminal && location?.scheme === 'ssh' && location.device) {
       items.push({
