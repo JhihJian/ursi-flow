@@ -203,8 +203,10 @@ font-size: 10px;
   color: var(--gray-400);
 }
 
+/** 浏览弹框就地报的「pi home 只能在本机」要醒目：加粗。 */
 .pi-manager-root .preset-add-hint.error {
 color: var(--danger);
+  font-weight: 600;
 }
 
 .pi-manager-root .preset-list {
@@ -1975,10 +1977,16 @@ color: var(--gray-900);
 }
 
 .pi-manager-root .preset-create-path {
-  display: flex;
+display: flex;
   gap: var(--space-xs);
 }
 .pi-manager-root .preset-create-path .preset-inline-input {
-  flex: 1;
+flex: 1;
   min-width: 0;
+}
+
+/* 路径行右侧的「浏览」按钮与输入框等高，不换行。 */
+.pi-manager-root .preset-create-path .btn {
+flex: none;
+  white-space: nowrap;
 }
