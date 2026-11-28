@@ -22,7 +22,7 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
     refresh,
     saveHome,
   } = useFlowStore()
-  const { listDir } = useFlowHost()
+  const { listDir, createDir } = useFlowHost()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
 
@@ -93,6 +93,7 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
                 <div className="flow-home-dir">
                   <DirCompleter
                     listDir={listDir}
+                    createDir={createDir}
                     initial={config?.flowHome ?? '~'}
                     onPick={(uri) => void saveHome(uri).then(stopEditing)}
                     onCancel={stopEditing}

@@ -18,6 +18,7 @@
 | --- | --- | --- | --- |
 | workspaces | GET | - | `WorkspaceInfo[]` |
 | browse | GET | - | `DirListingDto`（query `path`）；任意位置的子目录清单，不经 workspace 清单、只读列目录（选目录组件用）。`path` 是位置 URI（`file:///abs`、`ssh://设备/abs`）或本机简写（绝对路径、`~`），`~` 在服务端展开；返回 `location`（realpath 后的 URI）、`parent`（设备根为 null）与 `entries` |
+| create-dir | POST | `{ target, name }` | `{ location }`；在已存在的目录 `target`（位置 URI 或本机简写）下新建子目录 `name`（单段名称），不经 workspace 清单、不受 root 约束（选目录时顺手建一层用）。返回新目录 realpath 后的 URI。父目录不存在 404 `not_found`，名称非法 400 `bad_request`，重名 409 `exists`，本机无权限 403 `io`，设备未登记 404 `device_not_found`，ssh 失败 503 `ssh_unavailable` |
 | workspaces-add | POST | `{ root, label? }` | `WorkspaceInfo`；`root` 是位置 URI 或本机简写。设备未登记 404 `device_not_found`，ssh 连不上 503 `ssh_unavailable`，路径不存在 404 `not_found`，不是目录 400 `not_dir`，已记录同一位置返回 409 `exists` |
 | workspaces-rename | POST | `{ workspaceId, label?, description? }` | `WorkspaceInfo`；至少一项，只改元数据，id 与 root 不变；传空字符串 description 表示清除说明 |
 | workspaces-remove | POST | `{ workspaceId }` | `{ ok: true }`；只从清单移除，不动文件系统，未就绪条目也可移除 |
@@ -65,5 +66,5 @@
 - segments 逐段校验：拒绝 `.`/`..`、绝对段、`/`、`\`、NUL、控制字符、超 255 字符。
 - 目标路径 realpath 后必须仍在 root 的 realpath 之下，软链跳出即拒绝（403 `path_outside_root`）。ssh workspace 在远端做同一套校验。
 - ssh workspace 的 git 接口一律 501 `git_unavailable`；一次操作一次 ssh 调用，ssh 自身失败（exit 255）为 503 `ssh_unavailable`。
-- `GET browse` 是唯一的例外：不经 workspace 清单、只读列子目录（返回名与 parent，不读文件内容），权限与 workspaces-add 同级；写接口仍全部约束在 workspace root 内。
+- `GET browse` 与 `POST create-dir` 是唯二不经 workspace 清单的接口：browse 只读列子目录（返回名与 parent，不读文件内容）；create-dir 只在已存在目录下建一层子目录（名称单段校验，不递归建多级）。两者权限与 workspaces-add 同级；其余写接口仍全部约束在 workspace root 内。
 - 请求体上限 5MB；write 先写同目录临时文件再 rename 原子替换。

@@ -213,3 +213,76 @@
   background: var(--ws-ink, #1a1a1a);
   color: #ffffff;
 }
+
+/* 新建文件夹入口：脚注左侧的幽灵按钮，与右侧提交按钮同排。 */
+.dp-completer-new {
+  margin-right: auto;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: var(--ws-ink-dim, #6b6b6b);
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.dp-completer-new:hover {
+  color: var(--ws-ink, #1a1a1a);
+}
+
+.dp-completer-new:focus-visible {
+  outline: 1px solid var(--ws-ink, #1a1a1a);
+  outline-offset: 2px;
+}
+
+/* 内联新建表单：名称输入 + 创建/取消，占错误提示上方一行。 */
+.dp-completer-create {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  margin-bottom: 4px;
+}
+
+.dp-completer-create-name {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--ws-line, #d4d4d4);
+  border-radius: 3px;
+  font: inherit;
+  color: inherit;
+  background: var(--ws-surface, #ffffff);
+}
+
+.dp-completer-create-name:focus {
+  outline: 1px solid var(--ws-ink, #1a1a1a);
+  outline-offset: -1px;
+}
+
+.dp-completer-create-ok,
+.dp-completer-create-cancel {
+  padding: 5px 12px;
+  border: 1px solid var(--ws-line, #d4d4d4);
+  border-radius: 3px;
+  background: none;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.dp-completer-create-ok:hover:not(:disabled),
+.dp-completer-create-cancel:hover {
+  border-color: var(--ws-ink, #1a1a1a);
+}
+
+.dp-completer-create-ok:focus-visible,
+.dp-completer-create-cancel:focus-visible {
+  outline: 1px solid var(--ws-ink, #1a1a1a);
+  outline-offset: 2px;
+}
+
+.dp-completer-create-ok:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

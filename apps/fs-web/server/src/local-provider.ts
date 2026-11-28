@@ -18,6 +18,8 @@ export interface WorkspaceProvider {
   realize(target: string): Promise<Location>
   /** 列子目录，给选目录组件用；不受 workspace 清单约束。 */
   browse(target: string): Promise<{ location: Location; parent: Location | null; entries: { name: string }[] }>
+  /** 在 target（已存在的目录）下新建子目录 name（单段名称），返回新目录的规范位置；不受 workspace 清单约束。 */
+  createDir(target: string, name: string): Promise<Location>
   list(workspace: WorkspaceConfig, segments: string[]): Promise<EntryDto[]>
   read(
     workspace: WorkspaceConfig,
@@ -188,6 +190,16 @@ export function createLocalProvider(): WorkspaceProvider {
           .sort((a, b) => a.localeCompare(b, 'zh-Hans-CN'))
           .map((name) => ({ name })),
       }
+    },
+
+    /** 在已存在的目录下新建子目录：名称单段校验，建完 realpath 返回规范位置（父目录段里有软链也修正）。 */
+    async createDir(target, name) {
+      assertValidSegment(name)
+      const location = await provider.realize(target)
+      const absolute = path.join(location.path, name)
+      await fs.mkdir(absolute).catch((error) => mapFsError(error, [name]))
+      const real = await fs.realpath(absolute).catch((error) => mapFsError(error, [name]))
+      return parse(real)
     },
 
     async list(workspace, segments) {

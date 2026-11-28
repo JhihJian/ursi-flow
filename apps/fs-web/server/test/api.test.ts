@@ -4,6 +4,7 @@ import { execFile } from 'node:child_process'
 import { promises as fs } from "node:fs"
 import os from 'node:os'
 import path from 'node:path'
+import { parse } from '@ursi/location'
 import { createServer } from '../src/server.ts'
 import type { ApiError, EntryDto } from '../src/types.ts'
 
@@ -862,6 +863,53 @@ test('browse 列任意绝对路径的子目录，不要求已登记', wrap(async
     assert.equal(json.location, fileUri(await fs.realpath(outer)))
     assert.equal(json.parent, fileUri(path.dirname(await fs.realpath(outer))))
     assert.deepEqual(json.entries, [{ name: 'child-a' }, { name: 'child-b' }])
+  } finally {
+    await fs.rm(outer, { recursive: true, force: true })
+  }
+}))
+
+test('create-dir 在任意已存在目录下新建子目录，返回规范位置', wrap(async (ctx) => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-mkdir-'))
+  try {
+    const res = await post('create-dir', { target: outer, name: '新目录' })
+    assert.equal(res.status, 200)
+    assert.deepEqual(res.json, {
+      location: parse(await fs.realpath(path.join(outer, '新目录'))).uri,
+    })
+    const stats = await fs.stat(path.join(outer, '新目录'))
+    assert.ok(stats.isDirectory())
+    // 建过的目录可再 browse，子项里出现它。
+    const listed = await fetch(`${ctx.baseUrl}/browse?path=${encodeURIComponent(outer)}`)
+    const json = (await listed.json()) as { entries: { name: string }[] }
+    assert.deepEqual(json.entries, [{ name: '新目录' }])
+  } finally {
+    await fs.rm(outer, { recursive: true, force: true })
+  }
+}))
+
+test('create-dir 的错误分支：父目录缺失、名称非法与重名', wrap(async (ctx) => {
+  const outer = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-mkdir-err-'))
+  try {
+    const missing = await post('create-dir', { target: path.join(outer, 'nope'), name: 'x' })
+    assert.equal(missing.status, 404)
+    expectError(missing.json, 'not_found')
+
+    const dotdot = await post('create-dir', { target: outer, name: '..' })
+    assert.equal(dotdot.status, 400)
+    expectError(dotdot.json, 'bad_request')
+
+    const slash = await post('create-dir', { target: outer, name: 'a/b' })
+    assert.equal(slash.status, 400)
+    expectError(slash.json, 'bad_request')
+
+    await fs.mkdir(path.join(outer, 'dup'))
+    const dup = await post('create-dir', { target: outer, name: 'dup' })
+    assert.equal(dup.status, 409)
+    expectError(dup.json, 'exists')
+
+    const noName = await post('create-dir', { target: outer })
+    assert.equal(noName.status, 400)
+    expectError(noName.json, 'bad_request')
   } finally {
     await fs.rm(outer, { recursive: true, force: true })
   }

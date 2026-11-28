@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
 import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { useWorkspace } from '@ursi/workspace-shell'
-import type { ListDirFn } from '@ursi/directory-picker'
+import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 import { parse } from '@ursi/location'
 import { TodoSidebar } from './components/TodoSidebar'
 import { TodoWorkspace } from './components/TodoWorkspace'
@@ -25,6 +25,8 @@ const OWNED_KINDS: ReadonlySet<string> = new Set([TASK_KIND, PROJECT_KIND])
 export interface TodoHostBindings {
   /** 选目录器的数据源，通常是 fs-web 的 `commands.browse`。不传则项目编辑面板只有手输。 */
   listDir?: ListDirFn
+  /** 在选目录器当前位置下新建子目录，通常是 fs-web 的 `commands.createDir`。不传则选目录器没有新建入口。 */
+  createDir?: CreateDirFn
   /** 可切换的远程设备清单，通常是 fs-web 的 `commands.listDevices`。不传则选目录器只有本机。 */
   devices?: () => Promise<Array<{ device: string; label: string }>>
   /** 设备 → ssh 命令，选目录器的左栏检索一并匹配命令；`listDevices` 只给名字，命令由宿主另接。 */

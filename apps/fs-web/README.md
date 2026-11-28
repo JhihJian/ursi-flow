@@ -20,7 +20,7 @@ Node 24 原生运行 TypeScript（`--experimental-strip-types` 已默认，仅�
 ### 统一目录抽象：能力声明式 Provider
 
 ```
-WorkspaceProvider = { realize, browse, list, read, write, stat, mkdir, rename, delete }
+WorkspaceProvider = { realize, browse, createDir, list, read, write, stat, mkdir, rename, delete }
 gitStatus / gitPush / gitPull / gitBranches 是可选能力，仅 file 实现
 ```
 
@@ -59,7 +59,7 @@ workspace 的 `root` 是[位置契约](../../packages/location/SPEC.md)里的 UR
 ### 前端：一级侧栏
 
 - 一级侧栏头部两个按钮（「添加目录」与「设备」），目录按设备分组：组标题不可点，本机在最前，没有目录的设备不显示组；行右键重命名/说明/移除，输入与确认内联，契约禁原生对话框。二级为 git 摘要 + 虚拟化文件树。嵌入模式拖宽/折叠由外壳管理，模块内不嵌套可拖拽布局；standalone 预览页自带拖宽与折叠 rail（书脊式竖排）。
-- 「添加目录」是 `@ursi/sidebar` 的 `Dialog` 包 `DirCompleter`：路径输入 + 子目录候选，防抖 200ms 联想、↑↓/Enter/Tab/Esc 键盘操作，`ssh://` 阶段联想设备名；提交失败就地显示，不关对话框。选目录器来自共享包 `@ursi/directory-picker`，切分与过滤是 `@ursi/location/listing` 的纯函数，数据源是 fs 自己的 `browse`。
+- 「添加目录」是 `@ursi/sidebar` 的 `Dialog` 包 `DirCompleter`：路径输入 + 子目录候选，防抖 200ms 联想、↑↓/Enter/Tab/Esc 键盘操作，`ssh://` 阶段联想设备名；右栏底部可顺手新建文件夹（`create-dir`），成功后自动进入新目录；提交失败就地显示，不关对话框。选目录器来自共享包 `@ursi/directory-picker`，切分与过滤是 `@ursi/location/listing` 的纯函数，数据源是 fs 自己的 `browse`。
 - 「设备」是三个标签的 Dialog：连接列表（自检/编辑/删除）、新建连接（即时校验、保存前自检、失败可「仍然保存」、改名提示受影响目录数）、从 ssh config 导入（勾选可改名，展示逐条结果）。删除连接走 heading 二次确认，不级联删目录。
 - 侧栏视觉对齐 orca 右侧栏「文件资源管理器」：树行 24px 高、每层 16px 缩进、行内边距 8px（容器 4px + 按钮 4px），单行不换行；行首 `lucide-react` 图标（ChevronRight 展开、Folder / FolderOpen、按扩展名分的 FileText / FileCode / FileJson / FileImage / File），行尾 git 状态字母 10px 半粗右对齐。hover 与选中用 4px 圆角底色（选中比 hover 深一档），不再用左侧 2px 色条。目录列与文件树统一 12px 字号，目录名 500 字重、文件名与路径用次级色；列标题沿用外壳的衬线小标题，git 摘要条保持原样。`lucide-react` 是前端新依赖（与 ursi-sandbox 同版本），只用于侧栏与目录列表。
 - 侧栏最小宽度为 340px（`SIDEBAR_MIN_SIZE`，嵌入时由模块声明 `minSidebarSize` 交给外壳，独立入口的 Panel 用同一个常量）：144px 目录列 + 8px 间距 + git 摘要条约 172px（分支、变更计数、↑↓ 与右侧 6px 留白）。摘要条不换行，chip 内边距 1px/6px、间距 4px，↑↓ 共用一个分段框；分支名过长时自己省略号截断（悬停 title 与分支弹层仍可看全名），不把计数和 ↑↓ 顶出可视区。

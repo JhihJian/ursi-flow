@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
-import { filterEntries, isValidDevice, pickCandidate, splitInput } from '../src/listing.ts'
+import { filterEntries, isValidDevice, joinDir, pickCandidate, splitInput } from '../src/listing.ts'
 import type { DirEntry } from '../src/listing.ts'
 
 test('splitInput 切出要列的目录与过滤前缀', () => {
@@ -89,6 +89,23 @@ test('isValidDevice 拒绝空串、用户与端口、空白与非法首字符', 
   for (const name of ['', '-a', '.a', '_a', 'a b', 'a:b', 'user@host', 'a/b']) {
     assert.equal(isValidDevice(name), false, name)
   }
+})
+
+test('joinDir 目录拼子项，结果带尾斜杠可直接再切分', () => {
+  const vectors: { dir: string; name: string; out: string }[] = [
+    { dir: '~/', name: 'pro', out: '~/pro/' },
+    { dir: '~', name: 'pro', out: '~/pro/' },
+    { dir: 'file:///data', name: 'api', out: 'file:///data/api/' },
+    { dir: 'ssh://nm105', name: 'srv', out: 'ssh://nm105/srv/' },
+    { dir: 'ssh://nm105/srv/', name: 'app', out: 'ssh://nm105/srv/app/' },
+    { dir: '/', name: 'data', out: '/data/' },
+  ]
+  for (const vector of vectors) {
+    assert.equal(joinDir(vector.dir, vector.name), vector.out, `${vector.dir} + ${vector.name}`)
+    // 与 splitInput 互逆：拼出来的目标再切一刀，目录就是它自己。
+    assert.equal(splitInput(joinDir(vector.dir, vector.name)).dir, joinDir(vector.dir, vector.name))
+  }
+  assert.throws(() => joinDir('', 'x'), /dir 不能为空/)
 })
 
 test('listing 出口是纯函数，不发请求也不依赖 Node', () => {

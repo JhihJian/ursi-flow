@@ -302,6 +302,87 @@ function rowOfDevice(container: HTMLElement, name: string): HTMLElement {
   return row
 }
 
+/** 新建目录的注入桩：记录调用并按脚本决定成功还是失败。 */
+function fakeCreateDir(fail: (target: string, name: string) => string | null = () => null): {
+  createDir: (target: string, name: string) => Promise<void>
+  calls: Array<{ target: string; name: string }>
+} {
+  const calls: Array<{ target: string; name: string }> = []
+  const createDir = async (target: string, name: string): Promise<void> => {
+    calls.push({ target, name })
+    const reason = fail(target, name)
+    if (reason) throw new Error(reason)
+  }
+  return { createDir, calls }
+}
+
+function createEntry(container: HTMLElement): HTMLInputElement {
+  const input = container.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')
+  if (!(input instanceof HTMLInputElement)) throw new Error('没有新建目录输入框')
+  return input
+}
+
+function createEntryOrNull(container: HTMLElement): HTMLInputElement | null {
+  return container.querySelector<HTMLInputElement>('input[aria-label="新文件夹名称"]')
+}
+
+function createButtonOf(container: HTMLElement, cls: string): HTMLButtonElement {
+  const button = container.querySelector<HTMLButtonElement>(`.${cls}`)
+  if (!(button instanceof HTMLButtonElement)) throw new Error(`没有 .${cls}`)
+  return button
+}
+
+test('没注入 createDir 就不出新建入口', () => {
+  const { listDir } = fakeListDir(TREE)
+  const { container } = render(<DirCompleter listDir={listDir} onPick={() => {}} />)
+  expect(container.querySelector('.dp-completer-new')).toBeNull()
+})
+
+test('新建文件夹：在当前位置建目录，成功后进入它', async () => {
+  const { listDir, calls: listCalls } = fakeListDir(TREE)
+  const { createDir, calls } = fakeCreateDir()
+  const { container } = render(<DirCompleter listDir={listDir} createDir={createDir} onPick={() => {}} />)
+
+  await waitFor(() => expect(rowNames(container)).toEqual(['work', 'docs']))
+  fireEvent.click(container.querySelector<HTMLButtonElement>('.dp-completer-new')!)
+  const nameInput = createEntry(container)
+  expect(document.activeElement).toBe(nameInput)
+
+  // 名称含 / 不能提交。
+  fireEvent.change(nameInput, { target: { value: 'a/b' } })
+  expect(createButtonOf(container, 'dp-completer-create-ok').disabled).toBe(true)
+
+  fireEvent.change(nameInput, { target: { value: 'newbox' } })
+  fireEvent.click(createButtonOf(container, 'dp-completer-create-ok'))
+  expect(calls).toEqual([{ target: 'file:///home/u', name: 'newbox' }])
+  // 成功后进入新目录：输入框换位并请求新目录的清单，表单收起。
+  await waitFor(() => expect(inputOf(container).value).toBe('file:///home/u/newbox/'))
+  await waitFor(() => expect(listCalls.length).toBe(2))
+  await waitFor(() => expect(createEntryOrNull(container)).toBeNull())
+})
+
+test('新建失败就地显示，可重试；Esc 关闭表单', async () => {
+  const { listDir } = fakeListDir(TREE)
+  const { createDir } = fakeCreateDir((_target, name) => (name === 'bad' ? '已存在同名条目' : null))
+  const { container } = render(<DirCompleter listDir={listDir} createDir={createDir} onPick={() => {}} />)
+
+  await waitFor(() => expect(rowNames(container)).toEqual(['work', 'docs']))
+  fireEvent.click(container.querySelector<HTMLButtonElement>('.dp-completer-new')!)
+  fireEvent.change(createEntry(container), { target: { value: 'bad' } })
+  fireEvent.click(createButtonOf(container, 'dp-completer-create-ok'))
+  await waitFor(() => expect(container.querySelector('.dp-completer-error')?.textContent).toBe('已存在同名条目'))
+  // 失败后表单仍在，改名重试。
+  fireEvent.change(createEntry(container), { target: { value: 'good' } })
+  fireEvent.click(createButtonOf(container, 'dp-completer-create-ok'))
+  await waitFor(() => expect(createEntryOrNull(container)).toBeNull())
+  expect(container.querySelector('.dp-completer-error')).toBeNull()
+
+  // 再开再关：Esc 关闭表单。
+  fireEvent.click(container.querySelector<HTMLButtonElement>('.dp-completer-new')!)
+  fireEvent.keyDown(createEntry(container), { key: 'Escape' })
+  expect(createEntryOrNull(container)).toBeNull()
+})
+
 test('底部按钮对当前输入提交，空输入与提交中禁用，error 就地显示', async () => {
   const { listDir } = fakeListDir(TREE)
   const picked: string[] = []

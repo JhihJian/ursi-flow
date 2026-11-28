@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { KeyboardEvent } from 'react'
-import { filterEntries, pickCandidate, splitInput, type DirEntry } from '@ursi/location/listing'
-import type { DeviceOption, ListDirFn } from './types'
+import { filterEntries, joinDir, pickCandidate, splitInput, type DirEntry } from '@ursi/location/listing'
+import type { CreateDirFn, DeviceOption, ListDirFn } from './types'
 
 /**
  * 路径联想的全部状态与按键语义，组件只负责渲染。
@@ -35,6 +35,8 @@ export interface UsePathCompletionOptions {
   listDir: ListDirFn
   /** 可切换的设备；缺省时 `ssh://` 阶段没有可选项。 */
   devices?: CompletionDevice[]
+  /** 在当前目录下新建子目录；缺省时组件不出新建入口。 */
+  createDir?: CreateDirFn
   /** 输入框当前值（受控）。 */
   input: string
   /** 写回输入框；进入目录、清过滤、选中设备都经它。 */
@@ -58,11 +60,22 @@ export interface PathCompletion {
   /** 进入第 index 行：把它的位置写进输入框，随即列出它的子目录。 */
   onPickEntry: (index: number) => void
   onKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void
+  /** 新建目录能力是否可用（调用方注入了 createDir 且不在设备联想阶段）。 */
+  canCreate: boolean
+  /** 新建请求进行中。 */
+  creating: boolean
+  /** 新建失败的提示；由调用方通过 createDir 抛错，进入目录或重新打开表单时清除。 */
+  createError: string | null
+  /** 在当前目录下新建名为 name 的子目录；成功后进入它并刷新清单。 */
+  create: (name: string) => void
+  /** 清除新建失败提示（关闭内联表单时一并）。 */
+  clearCreateError: () => void
 }
 
 export function usePathCompletion({
   listDir,
   devices,
+  createDir,
   input,
   setInput,
   onCancel,
@@ -189,6 +202,36 @@ export function usePathCompletion({
     setInputRef.current(deviceMode ? DEVICE_SCHEME : dirWithSlash(dir))
   }, [deviceMode, dir])
 
+  // 新建目录：目标一律取服务端规范化过的位置（清单未回来时退回输入框文字），
+  // 与行点击的基底一致；`~` 的展开只发生在服务端一处。
+  const [creating, setCreating] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const createDirRef = useRef(createDir)
+  createDirRef.current = createDir
+
+  const create = useCallback(
+    (name: string) => {
+      const fn = createDirRef.current
+      const base = listing.location?.uri ?? dir
+      if (!fn || deviceMode || creating) return
+      setCreating(true)
+      setCreateError(null)
+      void fn(base, name)
+        .then(() => {
+          setCreating(false)
+          // 成功后进入新目录：输入框与清单同时换位，不依赖手动刷新。
+          setInputRef.current(joinDir(base, name))
+        })
+        .catch((error) => {
+          setCreating(false)
+          setCreateError(messageOf(error))
+        })
+    },
+    [deviceMode, creating, listing.location, dir],
+  )
+
+  const clearCreateError = useCallback(() => setCreateError(null), [])
+
   const onKeyDown = useCallback(
     (event: KeyboardEvent<HTMLInputElement>) => {
       // IME 组合期（拼音候选还没定）不抢键，否则回车会被当成「进入目录」。
@@ -242,5 +285,10 @@ export function usePathCompletion({
     uriOf,
     onPickEntry,
     onKeyDown,
+    canCreate: typeof createDir === 'function' && !deviceMode,
+    creating,
+    createError,
+    create,
+    clearCreateError,
   }
 }

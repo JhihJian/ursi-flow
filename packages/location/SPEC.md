@@ -17,7 +17,7 @@ ssh://<设备名>/abs/path    远程，设备名是 fs-web 设备表里的名字
 
 这是契约，不是服务：没有进程、没有数据库，各模块照旧独立部署。包里只有纯函数，前后端都能用。
 
-`@ursi/location/listing` 是浏览的输入联想协议，同样是纯函数：一行还没定型的输入怎么切成「要列的目录」与「过滤前缀」、候选怎么过滤、什么时候算唯一命中，都写在这里。它只定义说法，发请求归调用方。
+`@ursi/location/listing` 是浏览的输入联想协议，同样是纯函数：一行还没定型的输入怎么切成「要列的目录」与「过滤前缀」、候选怎么过滤、什么时候算唯一命中、目录怎么拼子项，都写在这里。它只定义说法，发请求归调用方。
 
 ## 关键功能与验收
 
@@ -55,7 +55,7 @@ ssh://<设备名>/abs/path    远程，设备名是 fs-web 设备表里的名字
 
 ### 浏览联想
 
-`@ursi/location/listing` 定义目录浏览的输入联想协议：`splitInput` 把输入框内容切成「要列的目录」与「过滤前缀」，`filterEntries` 按前缀过滤条目，`pickCandidate` 判断是否唯一命中，`isValidDevice` 用主出口的设备名规则做校验。`DirListing` 是列目录结果的形状，`entries` 只带名称与可选备注。
+`@ursi/location/listing` 定义目录浏览的输入联想协议：`splitInput` 把输入框内容切成「要列的目录」与「过滤前缀」，`filterEntries` 按前缀过滤条目，`pickCandidate` 判断是否唯一命中，`joinDir` 按目录拼子项（结果带尾斜杠，可直接再切分），`isValidDevice` 用主出口的设备名规则做校验。`DirListing` 是列目录结果的形状，`entries` 只带名称与可选备注。
 
 #### 验收
 

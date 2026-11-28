@@ -186,6 +186,7 @@ function HomeItem({
 /** 「浏览」弹框：宽版面的选目录器，选中的位置回填给路径输入框。 */
 function BrowseDialog({
   listDir,
+  createDir,
   devices,
   deviceCommandOf,
   initial,
@@ -193,6 +194,7 @@ function BrowseDialog({
   onClose,
 }: {
   listDir: NonNullable<ReturnType<typeof usePiHost>['listDir']>
+  createDir: ReturnType<typeof usePiHost>['createDir']
   devices: DeviceOption[]
   deviceCommandOf: (device: string) => string | undefined
   initial: string
@@ -204,6 +206,7 @@ function BrowseDialog({
       <DirCompleter
         variant="dialog"
         listDir={listDir}
+        createDir={createDir}
         devices={devices}
         deviceCommandOf={deviceCommandOf}
         initial={initial}
@@ -331,6 +334,7 @@ function CreatePanel({ onDone }: { onDone: () => void }) {
             {browsing ? (
               <BrowseDialog
                 listDir={listDir}
+                createDir={host.createDir}
                 devices={devices}
                 deviceCommandOf={(device) => commands[device]}
                 initial={path.trim() || '~'}

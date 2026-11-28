@@ -204,6 +204,17 @@ exit 0`,
       }
     },
 
+    /** 在已存在的目录下新建子目录：名称单段校验，建完远端 realpath 返回规范位置。 */
+    async createDir(target, name) {
+      assertValidSegment(name)
+      const location = await provider.realize(target)
+      const { sshArgs } = await resolve(location)
+      const absolute = joinRemote(location.path, [name])
+      await execRemote(sshArgs, `mkdir -- ${quote(absolute)}`).catch((error) => mapRemoteError(error, [name]))
+      const real = await remoteRealpath(sshArgs, absolute)
+      return build('ssh', location.device!, real)
+    },
+
     async list(workspace, segments) {
       assertValidSegments(segments)
       const { sshArgs } = await resolve(parse(workspace.root))
