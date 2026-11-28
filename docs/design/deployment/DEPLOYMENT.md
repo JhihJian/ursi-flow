@@ -164,7 +164,7 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 
 ## 构建与发布
 
-`pi-agent-trajectory-viewer` 是 `git+https://…#v0.1.0` 依赖，由根目录 `npm ci` 拉取并执行自身 `prepare`，不需要单独构建。
+`pi-agent-trajectory-viewer` 是 `git+https://…#v0.1.0` 依赖，由根目录 `npm ci` 拉取并执行自身 `prepare`，不需要单独构建。`@demand/core` 与 `@demand/react` 来自仓库根的 `vendor/dev-demand` 子模块，是根 workspace 成员，拉代码时要 `git submodule update --init`，否则 `npm ci` 静默成功但 build 失败。
 
 发布步骤全部由 `deploy/deploy.sh` 执行，任一步失败即停：
 

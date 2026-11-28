@@ -90,7 +90,7 @@ references:
 
 ### 用户需求遮罩
 
-独立页面把用户亲自声明的行为要求记在 [DEMAND.md](DEMAND.md)，按页面分区分节。分工：DEMAND 只记用户说过的要求，agent 不能自行改写；本规格记现在怎么实现与可测试的验收口径。分区用 `@demand/react` 的 `region(id)` 标在已有元素上，不增加 DOM。独立入口只在开发模式下启用遮罩。
+独立页面把用户亲自声明的行为要求记在 [DEMAND.md](DEMAND.md)，按页面分区分节。分工：DEMAND 只记用户说过的要求，agent 不能自行改写；本规格记现在怎么实现与可测试的验收口径。分区用 `@demand/react` 的 `region(id)` 标在已有元素上，不增加 DOM。SDK 来自仓库根的 `vendor/dev-demand` 子模块，是根 workspace 成员。独立入口只在开发模式下启用遮罩。
 
 #### 验收
 
