@@ -8,6 +8,10 @@ edition = "2021"
 rust-version = "1.85"
 publish = false
 
+# cargo gate            跑全部性能门禁（约 2 秒）
+# cargo gate -- split   只跑名字以 split 开头的用例，逗号分隔可多个
+[workspace.metadata]
+
 [workspace.dependencies]
 review-core = { path = "core" }
 serde = { version = "1", features = ["derive"] }
