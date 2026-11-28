@@ -7,9 +7,19 @@
 - `core/`：`todo-core` crate，任务与项目的实体、状态机与错误码，最早来自 SUMM-Todo，现在由本目录维护。
 - `server/`：Rust + axum + rusqlite，读写 `~/.ursi/todo/todo.db`，托管 `web/dist`，通过 `path = "../core"` 依赖上面的 crate。
 - `Cargo.toml`：workspace，成员为 `core` 与 `server`，构建产物在 `target/`。
-- `web/`：React 19 + TypeScript + Zustand + `@dnd-kit/core` + `react-resizable-panels`，Markdown 记录与结果用 ProseMirror 做成所见即所得编辑器。
+- `web/`：React 19 + TypeScript + Zustand + `@dnd-kit/core` + `react-resizable-panels`，Markdown 记录与结果用 ProseMirror 做成所见即所得编辑器。需求遮罩 SDK `@demand/react` 来自仓库根的 `vendor/dev-demand` 子模块。
 
 ## 本地开发
+
+首次 clone 要带子模块，已有的仓库拉代码后更新一次：
+
+```sh
+git clone --recurse-submodules <ursi-flow>
+# 已有的仓库拉代码后更新一次
+git submodule update --init
+```
+
+`deploy/deploy.sh` 的预检不拉子模块，拉代码时要自己带上。
 
 数据根目录默认是 `~/.ursi`，可用 `URSI_DATA_DIR` 指向其它位置，待办库文件为 `<数据根目录>/todo/todo.db`，也可用 `TODO_DB_PATH` 直接指定；看板只读写现有库，不建表、不迁移。整个 Rust 侧只有 workspace 内的两个 crate，不依赖外部 git 仓库。
 
