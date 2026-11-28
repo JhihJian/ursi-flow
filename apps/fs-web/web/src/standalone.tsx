@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef, type PanelSize } from 'react-resizable-panels'
 import { WorkspaceApi, keyName, keySegments } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
+import type { FsHostBindings } from './tree-store.ts'
 import { reloadParentOf } from './explorer.tsx'
 import { useGitStore } from './git-store.ts'
 import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
@@ -13,12 +14,18 @@ import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
 
 export interface FsWebStandaloneOptions {
   apiBaseUrl?: string
+  /** 宿主能力，与嵌入模式的 host 同形；不传则没有「在此打开终端」。 */
+  host?: FsHostBindings
 }
 
 const SIDEBAR_COLLAPSED_SIZE = 28
 
 export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
   const api = new WorkspaceApi(options.apiBaseUrl ?? '/api/fs-web')
+  const host = options.host
+  // host 在工厂里固定引用，FsScope 的 effect 以引用比较，不会因重渲染反复注入。
+  const stableHost = useRef(host)
+  stableHost.current = host
 
   const Standalone = () => {
     const [selectedFile, setSelectedFile] = useState<string | null>(null)
@@ -45,7 +52,7 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
     }
 
     return (
-      <FsScope api={api}>
+      <FsScope api={api} host={stableHost.current}>
         <Group orientation="horizontal" className="wsx-app">
           <Panel
             id="fs-side"
