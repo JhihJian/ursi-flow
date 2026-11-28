@@ -1,4 +1,5 @@
 import type {
+
   HomeCreateInput,
   HomeSummary,
   HomesListing,
@@ -22,6 +23,7 @@ import type {
   SkillsListing,
   SessionDisk,
   ChatInfo,
+  RunningToolInfo,
   ChatOptions,
   ChatModelOption,
   ChatCreateInput,
@@ -146,6 +148,7 @@ export interface SessionEntity {
     pid: number
     status: 'idle' | 'running'
     updatedAt: number
+    activity?: { tool?: string; toolDetail?: string | null; toolStartedAt?: number; retry?: { attempt: number; maxAttempts: number }; compacting: boolean }
   }>
   model: { provider: string; modelId: string; thinkingLevel: string } | null
   queue: number
@@ -205,7 +208,13 @@ function toChatOptions(profile: RuntimeProfileView): ChatOptions {
 export function toChatInfo(entity: SessionEntity): ChatInfo {
   const local = entity.runtimes.find((fact) => fact.origin === 'local')
   const model = entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null
+  // 实体回退没有逐工具事件，最多还原出活动里那一个工具；id 用名字占位。
+  const activity = local?.activity
+  const tools: RunningToolInfo[] = activity?.tool && local
+    ? [{ id: activity.tool, name: activity.tool, detail: activity.toolDetail ?? null, startedAt: activity.toolStartedAt ?? local.updatedAt }]
+    : []
   return {
+    tools,
     sessionId: entity.id,
     home: entity.origin.kind === 'home' ? entity.origin.homePath : '',
     cwd: entity.cwd,

@@ -45,6 +45,10 @@ export interface RuntimeFact {
 export interface RuntimeActivity {
   /** 正在执行的工具名；没有工具在跑则省略。 */
   tool?: string
+  /** 工具参数摘要（首个类路径/命令参数）；提不出来省略。 */
+  toolDetail?: string | null
+  /** 工具开始执行的时刻（epoch 毫秒）：本地运行时用事件时刻，心跳进程自己取。 */
+  toolStartedAt?: number
   /** 自动重试中：第几次、最多几次。 */
   retry?: { attempt: number; maxAttempts: number }
   /** 正在压缩上下文。 */
@@ -489,6 +493,12 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
   }
 
   const now = Date.now()
+  // 本进程的工具开始时刻就是事件时刻，已经是 epoch；跨进程只对齐一次时钟，避免逐帧加偏移。
+  const activity = snapshot.activity
+    ? snapshot.activity.toolStartedAt != null && snapshot.activity.toolStartedAt > now
+      ? { ...snapshot.activity, toolStartedAt: now }
+      : snapshot.activity
+    : undefined
   const fact: RuntimeFact = {
     instanceId: snapshot.instanceId,
     origin: 'local',
@@ -496,7 +506,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     pid: process.pid,
     status: snapshot.toState === 'running' ? 'running' : 'idle',
     updatedAt: now,
-    ...(snapshot.activity ? { activity: snapshot.activity } : {}),
+    ...(activity ? { activity } : {}),
   }
   const others = entity.runtimes.filter((item) => item.instanceId !== snapshot.instanceId)
   entity.runtimes = [fact, ...others]

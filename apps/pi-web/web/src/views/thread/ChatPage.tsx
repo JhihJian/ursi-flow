@@ -11,6 +11,7 @@ import { firstUserText, parseTranscript } from './parse'
 import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision } from './shared'
 import { useThreadScroll } from './useThreadScroll'
 import { useTranscriptStream } from './transcript-stream'
+import { useElapsed } from './useElapsed'
 
 /**
  * 对话页：当前这一条会话的流式状态与输入框。`sessionId` 为空是空对话页，
@@ -18,6 +19,16 @@ import { useTranscriptStream } from './transcript-stream'
  *
  * 轨迹内容只来自事件流里的权威 transcript；会话流首帧是完整快照，装配期间的输出不会漏。
  */
+/**
+ * 正在执行的工具的已运行时长：以服务端事件时刻为起点，每秒跳动的「已运行 Xs / Xm Ys」。
+ * 有了它，长时间的工具调用不再是一行无声的工具名：用户能看出它在动、跑了多久。
+ */
+function RunningTime({ startedAt }: { startedAt: number }) {
+  const seconds = useElapsed(startedAt)
+  const label = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
+  return <span className="pichat-tool-time">已运行 {label}</span>
+}
+
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const { cwd: navCwd } = usePiNav()
   const { home } = usePi()
@@ -198,7 +209,8 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             {chat.runningTools.map((tool) => (
               <li key={tool.id} className="pichat-tool">
                 <span className="pichat-tool-name">{tool.name}</span>
-                <span className="pichat-hint">正在执行…</span>
+                {tool.detail ? <span className="pichat-tool-detail" title={tool.detail}>{tool.detail}</span> : null}
+                <RunningTime startedAt={tool.startedAt} />
               </li>
             ))}
           </ul>
