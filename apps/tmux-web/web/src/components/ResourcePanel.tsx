@@ -1,5 +1,5 @@
-import { useSshStore } from '../ssh-context'
-import type { DeviceMetrics } from '../store/ssh-store'
+import { useTmuxStore } from '../tmux-context'
+import type { DeviceMetrics } from '../store/tmux-store'
 import type { ProcessUsage } from '../api/types'
 import {
   diskPercent,
@@ -21,11 +21,11 @@ import {
  * 关闭不影响轮询，状态栏仍要显示缩略指标。
  */
 export function ResourcePanel() {
-  const devices = useSshStore((state) => state.devices)
-  const terminals = useSshStore((state) => state.terminals)
-  const metricsByDevice = useSshStore((state) => state.metricsByDevice)
-  const refreshMetrics = useSshStore((state) => state.refreshMetrics)
-  const setResourcesOpen = useSshStore((state) => state.setResourcesOpen)
+  const devices = useTmuxStore((state) => state.devices)
+  const terminals = useTmuxStore((state) => state.terminals)
+  const metricsByDevice = useTmuxStore((state) => state.metricsByDevice)
+  const refreshMetrics = useTmuxStore((state) => state.refreshMetrics)
+  const setResourcesOpen = useTmuxStore((state) => state.setResourcesOpen)
 
   const liveDevices: string[] = []
   for (const tab of terminals) {

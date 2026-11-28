@@ -1,21 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef, type PanelSize } from 'react-resizable-panels'
-import { SshSidebar } from './SshSidebar'
-import { SshWorkspaceArea } from './SshWorkspaceArea'
-import { SshStatus } from './components/SshStatus'
-import { SshModuleProvider, type SshController } from './ssh-context'
+import { TmuxSidebar } from './TmuxSidebar'
+import { TmuxWorkspaceArea } from './TmuxWorkspaceArea'
+import { TmuxStatus } from './components/TmuxStatus'
+import { TmuxModuleProvider, type SshController } from './tmux-context'
 
 const COLLAPSED_SIZE = 32
 
 /**
  * 独立入口：左栏设备树，右栏终端，二者与嵌入外壳用的是同一批组件。
- * controller 由 main.tsx 创建；设备清单加载由 SshModuleProvider 统一负责。
+ * controller 由 main.tsx 创建；设备清单加载由 TmuxModuleProvider 统一负责。
  */
 export default function App({ controller }: { controller: SshController }) {
   return (
-    <SshModuleProvider controller={controller}>
+    <TmuxModuleProvider controller={controller}>
       <StandaloneLayout />
-    </SshModuleProvider>
+    </TmuxModuleProvider>
   )
 }
 
@@ -49,7 +49,7 @@ function StandaloneLayout() {
           groupResizeBehavior="preserve-pixel-size"
           onResize={onResize}
         >
-          <SshSidebar
+          <TmuxSidebar
             collapsed={collapsed}
             collapse={() => panelRef.current?.collapse()}
             expand={() => panelRef.current?.resize(lastExpanded.current)}
@@ -57,11 +57,11 @@ function StandaloneLayout() {
         </Panel>
         <Separator className="ssh-standalone-separator" />
         <Panel id="ssh-main" className="ssh-embed-col" minSize={320}>
-          <SshWorkspaceArea />
+          <TmuxWorkspaceArea />
         </Panel>
       </Group>
       <footer className="ssh-standalone-status">
-        <SshStatus />
+        <TmuxStatus />
       </footer>
     </div>
   )

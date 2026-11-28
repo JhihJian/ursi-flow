@@ -5,8 +5,8 @@ import type { SearchAddon } from '@xterm/addon-search'
 import { openTerminalBridge, type TerminalBridge } from '../terminal/bridge'
 import { TerminalSearch } from '../terminal/search'
 import { terminalBackground } from '../terminal/theme'
-import { useSshContainer, useSshController, useSshStore, terminalStateTo } from '../ssh-context'
-import type { TerminalTab } from '../store/ssh-store'
+import { useTmuxContainer, useTmuxController, useTmuxStore, terminalStateTo } from '../tmux-context'
+import type { TerminalTab } from '../store/tmux-store'
 
 /**
  * 一个终端标签对应的 xterm 面板。所有打开的标签常驻挂载（非激活的 visibility 隐藏，
@@ -27,14 +27,14 @@ export function TerminalPane({
   searchKey: number
   onSearchHandled: () => void
 }) {
-  const container = useSshContainer()
-  const { store, api } = useSshController()
+  const container = useTmuxContainer()
+  const { store, api } = useTmuxController()
   const hostRef = useRef<HTMLDivElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
   const bridgeRef = useRef<TerminalBridge | null>(null)
   const lastSearchKey = useRef(0)
-  const terminalLight = useSshStore((state) => state.terminalLight)
-  const openSessionForm = useSshStore((state) => state.openSessionForm)
+  const terminalLight = useTmuxStore((state) => state.terminalLight)
+  const openSessionForm = useTmuxStore((state) => state.openSessionForm)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [searchAddon, setSearchAddon] = useState<SearchAddon | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)

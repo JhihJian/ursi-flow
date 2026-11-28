@@ -50,12 +50,12 @@ npm install
 npm run dev:shell-web        # http://localhost:5191
 ```
 
-`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（`FS_WEB_API`）、`/api/ssh-web` 代理到 tmux-web（目录 `apps/ssh-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`），把 `/api/flow-web` 代理到 flow-web 服务并重写回 `/api`（`FLOW_WEB_API`，默认 `http://127.0.0.1:8094`），把 `/sbx` 代理到沙箱控制台服务（`SBX_WEB_API`）。先启动对应后端：
+`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（`FS_WEB_API`）、`/api/ssh-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`），把 `/api/flow-web` 代理到 flow-web 服务并重写回 `/api`（`FLOW_WEB_API`，默认 `http://127.0.0.1:8094`），把 `/sbx` 代理到沙箱控制台服务（`SBX_WEB_API`）。先启动对应后端：
 
 ```sh
 cd apps/todo-web/server && cargo run        # 或已有实例
 cd apps/fs-web/server && ...                # 8199
-cd apps/ssh-web/server && ...               # 8091（tmux-web）
+cd apps/tmux-web/server && ...               # 8091（tmux-web）
 cd apps/pi-web/server && npm start  # 8093（配置、对话、会话浏览）
 cd apps/flow-web/server && npm start        # 8094（先构建 apps/ursi-flow）
 ```

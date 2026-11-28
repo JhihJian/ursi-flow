@@ -123,7 +123,7 @@ pub async fn run_terminal(
 }
 
 /// 无 tmux 时的回退提示：终端内黄色两行，说明已回退与各平台安装命令。
-const NO_TMUX_NOTICE: &str = r"printf '\033[33m[ssh-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[ssh-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'";
+const NO_TMUX_NOTICE: &str = r"printf '\033[33m[tmux-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[tmux-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'";
 
 /// 拼出远端一行启动命令（经 `ssh <args> '<script>'` 交给远端登录 shell 执行）。
 ///
@@ -525,7 +525,7 @@ mod tests {
     /// 引入 cwd 之前的终端启动脚本，逐字节锁定：不带 cwd 时远端行为必须完全不变。
     fn legacy_terminal_script(name: &str) -> String {
         format!(
-            r#"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux new -A -s '{name}' || {{ printf '\033[33m[ssh-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[ssh-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'; exec $SHELL; }}"#,
+            r#"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux new -A -s '{name}' || {{ printf '\033[33m[tmux-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[tmux-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'; exec $SHELL; }}"#,
         )
     }
 

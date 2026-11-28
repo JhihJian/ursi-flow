@@ -14,7 +14,7 @@ URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
 SERVICES=(
   entry
   todo-web
-  ssh-web
+  tmux-web
   flow-web
   pi-web
   fs-web
@@ -105,7 +105,7 @@ if [ "$PURGE_BUILD" -eq 1 ]; then
   while IFS= read -r -d '' dir; do rm -rf "$dir"; done < <(
     find "$ROOT" -maxdepth 5 -type d -name node_modules -prune -print0
   )
-  rm -rf "$ROOT/apps/todo-web/target" "$ROOT/apps/ssh-web/target" "$ROOT/apps/ursi-flow/dist"
+  rm -rf "$ROOT/apps/todo-web/target" "$ROOT/apps/tmux-web/target" "$ROOT/apps/ursi-flow/dist"
   rm -rf "$ROOT/apps/shell-web/dist"
   find "$ROOT/apps" -maxdepth 3 -type d -path '*/web/dist' -prune -print0 |
     while IFS= read -r -d '' dir; do rm -rf "$dir"; done

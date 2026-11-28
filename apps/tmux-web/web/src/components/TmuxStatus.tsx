@@ -1,4 +1,4 @@
-import { useSshStore } from '../ssh-context'
+import { useTmuxStore } from '../tmux-context'
 import { latencyText, memoryPercent, percentText } from '../resource-metrics'
 import { STATE_LABEL } from '../terminal-state'
 
@@ -7,13 +7,13 @@ import { STATE_LABEL } from '../terminal-state'
  * 模块嵌入时由工作区外壳的状态栏槽位渲染，独立入口在底部自绘一条同样高度的栏；
  * 「资源」按钮开合工作区右侧的设备资源面板。
  */
-export function SshStatus() {
-  const terminals = useSshStore((state) => state.terminals)
-  const activeTerminalKey = useSshStore((state) => state.activeTerminalKey)
-  const resourcesOpen = useSshStore((state) => state.resourcesOpen)
-  const toggleResources = useSshStore((state) => state.toggleResources)
+export function TmuxStatus() {
+  const terminals = useTmuxStore((state) => state.terminals)
+  const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
+  const resourcesOpen = useTmuxStore((state) => state.resourcesOpen)
+  const toggleResources = useTmuxStore((state) => state.toggleResources)
   // 只订阅激活设备的那份采样：其他设备的采样更新不重渲染状态栏。
-  const sample = useSshStore((state) => {
+  const sample = useTmuxStore((state) => {
     const tab = state.terminals.find((item) => item.key === state.activeTerminalKey)
     return tab ? (state.metricsByDevice[tab.device]?.sample ?? null) : null
   })

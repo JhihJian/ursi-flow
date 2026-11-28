@@ -1,4 +1,4 @@
-# ssh-web server HTTP 接口
+# tmux-web server HTTP 接口
 
 基础地址：`http://<host>:8091/api`。所有请求与响应体为 JSON（WS 帧除外）。错误响应统一为：
 

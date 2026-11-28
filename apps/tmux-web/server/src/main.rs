@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use tower_http::services::{ServeDir, ServeFile};
 
 fn static_dir() -> PathBuf {
-    if let Ok(dir) = std::env::var("SSH_WEB_STATIC_DIR") {
+    if let Ok(dir) = std::env::var("TMUX_WEB_STATIC_DIR") {
         return PathBuf::from(dir);
     }
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

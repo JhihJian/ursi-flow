@@ -1,4 +1,4 @@
-import type { TerminalState } from './store/ssh-store'
+import type { TerminalState } from './store/tmux-store'
 
 /** 终端生命周期文案：折叠条与状态栏共用。 */
 export const STATE_LABEL: Record<TerminalState, string> = {

@@ -3,13 +3,13 @@ import { ProfilesEditor, createProfilesStore, useProfiles } from '@ursi/workspac
 import { createTodoModule } from '@ursi/todo-web/module'
 import { createFlowModule } from '@ursi/flow-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
-import { createSshModule } from '@ursi/ssh-web/module'
+import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
 import '@ursi/directory-picker/style.css'
 import '@ursi/sidebar/style.css'
 import '@ursi/fs-web/module.css'
-import '@ursi/ssh-web/module.css'
+import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/flow-web/styles.css'
@@ -43,7 +43,7 @@ export const STORAGE_KEY = 'ursi.workspace'
 const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
-  'ssh': '@ursi/ssh-web/module',
+  'ssh': '@ursi/tmux-web/module',
   'sandbox': '@ursi/sandbox-web/module',
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
@@ -162,10 +162,10 @@ function assertRegistry(modules: WorkspaceModule[], views: WorkspaceView[]): voi
  * 用 import 连边，删掉文件模块会直接编译失败，不留运行期才发现的悬空调用。
  */
 /**
- * ssh 先建：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
- * 设备清单归 fs-web，终端归 tmux-web（目录仍叫 ssh-web）。
+ * tmux-web 先建（模块 id 仍是 ssh，见下）：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
+ * 设备清单归 fs-web，终端归 tmux-web。
  */
-const ssh = createSshModule({ apiBaseUrl: '/api/ssh-web' })
+const ssh = createTmuxModule({ apiBaseUrl: '/api/tmux-web' })
 
 /**
  * fs 自己列设备清单（选目录器用），终端由 tmux-web 提供（目录右键用）。
@@ -216,7 +216,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     to: 'fs-web',
     capability: 'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse',
   },
-  { from: 'ssh', to: 'fs-web', capability: 'host.openTerminal → ssh.commands.openTerminal' },
+  { from: 'ssh', to: 'fs-web', capability: '服务端：经 FS_WEB_API 查设备清单与 ssh 参数（不经组合根）' },
 ]
 
 /**

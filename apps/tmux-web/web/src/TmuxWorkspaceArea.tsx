@@ -3,7 +3,7 @@ import { NewSessionForm } from './components/NewSessionForm'
 import { ResourcePanel } from './components/ResourcePanel'
 import { SessionTabBar } from './components/SessionTabBar'
 import { TerminalPane } from './components/TerminalPane'
-import { SshContainerProvider, useSshStore } from './ssh-context'
+import { SshContainerProvider, useTmuxStore } from './tmux-context'
 
 /** 一次终端搜索请求；key 为单调递增计数，激活的 TerminalPane 只响应比上次更新的 key。 */
 export interface SearchRequest {
@@ -11,12 +11,12 @@ export interface SearchRequest {
 }
 
 /** ssh 工作区：会话标签栏 + 终端栈 + 资源面板；不含模块标题区。 */
-export function SshWorkspaceArea() {
+export function TmuxWorkspaceArea() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
-  const terminals = useSshStore((state) => state.terminals)
-  const activeTerminalKey = useSshStore((state) => state.activeTerminalKey)
-  const sessionFormOpen = useSshStore((state) => state.sessionFormOpen)
-  const resourcesOpen = useSshStore((state) => state.resourcesOpen)
+  const terminals = useTmuxStore((state) => state.terminals)
+  const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
+  const sessionFormOpen = useTmuxStore((state) => state.sessionFormOpen)
+  const resourcesOpen = useTmuxStore((state) => state.resourcesOpen)
   const [searchKey, setSearchKey] = useState(0)
   const seenSearchKey = useRef(0)
 

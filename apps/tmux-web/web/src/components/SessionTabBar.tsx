@@ -1,13 +1,13 @@
-import { useSshStore } from '../ssh-context'
+import { useTmuxStore } from '../tmux-context'
 
 /** 顶部标签栏：每个打开的 tmux 会话一个标签，点击激活，中键或 × 关闭；"+" 新建会话。 */
 export function SessionTabBar() {
-  const terminals = useSshStore((state) => state.terminals)
-  const activeTerminalKey = useSshStore((state) => state.activeTerminalKey)
-  const activeDevice = useSshStore((state) => state.activeDevice)
-  const activateTerminal = useSshStore((state) => state.activateTerminal)
-  const closeTerminal = useSshStore((state) => state.closeTerminal)
-  const openSessionForm = useSshStore((state) => state.openSessionForm)
+  const terminals = useTmuxStore((state) => state.terminals)
+  const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
+  const activeDevice = useTmuxStore((state) => state.activeDevice)
+  const activateTerminal = useTmuxStore((state) => state.activateTerminal)
+  const closeTerminal = useTmuxStore((state) => state.closeTerminal)
+  const openSessionForm = useTmuxStore((state) => state.openSessionForm)
 
   const labelOf = (tmuxSession: string | null): string => tmuxSession ?? 'main'
 

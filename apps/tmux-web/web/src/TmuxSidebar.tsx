@@ -1,14 +1,14 @@
 import { useState } from 'react'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { DeviceTree } from './components/DeviceTree'
-import { SshContainerProvider, useSshStore } from './ssh-context'
+import { SshContainerProvider, useTmuxStore } from './tmux-context'
 import { STATE_LABEL } from './terminal-state'
 
 /** ssh 侧边栏：设备树 + 折叠条；容器 ref 供右键菜单换算坐标。 */
-export function SshSidebar({ collapsed, collapse, expand }: ModuleSidebarProps) {
+export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps) {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
-  const terminals = useSshStore((state) => state.terminals)
-  const activeTerminalKey = useSshStore((state) => state.activeTerminalKey)
+  const terminals = useTmuxStore((state) => state.terminals)
+  const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
   const activeTab = terminals.find((tab) => tab.key === activeTerminalKey)
 
   const items = [

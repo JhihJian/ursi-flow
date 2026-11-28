@@ -35,7 +35,7 @@ ENTRY_CONFIG="$URSI_HOME/deploy/Caddyfile"
 SERVICES=(
   entry
   todo-web
-  ssh-web
+  tmux-web
   flow-web
   pi-web
   fs-web
@@ -187,7 +187,7 @@ build() {
   fi
   (cd "$ROOT/apps/ursi-flow" && npm run build)
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/apps/ssh-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
 }
 
 # 一次性状态迁移：旧的两个状态目录并进 pi-web，已在目标位置的不覆盖。
@@ -258,7 +258,7 @@ smoke() {
   local path
   for path in \
     /api/health \
-    /api/ssh-web/health \
+    /api/tmux-web/health \
     /api/flow-web/flows \
     /api/pi/api/health \
     /api/fs-web/workspaces; do

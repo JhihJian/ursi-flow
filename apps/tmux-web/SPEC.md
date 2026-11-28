@@ -9,7 +9,7 @@ references:
 
 ## 功能意图
 
-ssh-web 为内网主机提供独立的浏览器 SSH 终端，也是 ursi-flow 工作区的一栏模块。用户以「名称 + 一条 ssh 命令」维护连接配置，点击连接即由服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，前端用 xterm.js 通过 WebSocket 操控远端 PTY。认证（密码、口令、agent）、跳板、`~/.ssh/config` 别名等全部交给 OpenSSH 自身处理，交互提示直接出现在终端里。远端有 tmux 时会话接入 `tmux new -A -s <会话名>`：浏览器断开后远端会话保活，重新连接自动恢复屏幕；无 tmux 时回退普通 shell 并提示。服务端另按需采样远端 `/proc`，得到 CPU 使用率与负载、内存构成、磁盘、网卡收发速率与 ssh 通道往返延迟，并取内存占用最高的几个进程：状态栏缩略显示 CPU、内存与延迟，工作区右侧资源面板展开完整指标与走势线。服务与页面由同一个 Rust 进程托管，数据保存在本机 SQLite，不依赖 ursi-flow 的其他模块。界面为 todo-web 的出版物风格；独立入口与工作区嵌入共用同一套组件，侧边栏与工作区在嵌入时分别落到外壳的侧栏堆叠与中间工作区，样式作用域在模块容器内，API 前缀由入口注入。
+tmux-web 为内网主机提供独立的浏览器 SSH 终端，也是 ursi-flow 工作区的一栏模块。用户以「名称 + 一条 ssh 命令」维护连接配置，点击连接即由服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，前端用 xterm.js 通过 WebSocket 操控远端 PTY。认证（密码、口令、agent）、跳板、`~/.ssh/config` 别名等全部交给 OpenSSH 自身处理，交互提示直接出现在终端里。远端有 tmux 时会话接入 `tmux new -A -s <会话名>`：浏览器断开后远端会话保活，重新连接自动恢复屏幕；无 tmux 时回退普通 shell 并提示。服务端另按需采样远端 `/proc`，得到 CPU 使用率与负载、内存构成、磁盘、网卡收发速率与 ssh 通道往返延迟，并取内存占用最高的几个进程：状态栏缩略显示 CPU、内存与延迟，工作区右侧资源面板展开完整指标与走势线。服务与页面由同一个 Rust 进程托管，数据保存在本机 SQLite，不依赖 ursi-flow 的其他模块。界面为 todo-web 的出版物风格；独立入口与工作区嵌入共用同一套组件，侧边栏与工作区在嵌入时分别落到外壳的侧栏堆叠与中间工作区，样式作用域在模块容器内，API 前缀由入口注入。
 
 ## 关键功能与验收
 
@@ -30,7 +30,7 @@ ssh-web 为内网主机提供独立的浏览器 SSH 终端，也是 ursi-flow �
 
 连接 `name` 同时是位置契约里的设备名（`ssh://<name>/path`），`GET /api/connections/by-name/{name}/ssh-args` 把连接命令拆成调用参数交给其它服务。设备清单的唯一事实源是本服务的连接表，`~/.ssh/config` 是导入来源。
 
-前端层面由 `createSshModule` 导出的 `commands` 承担同一角色（见「工作区嵌入」）：`listDevices` 给出设备清单，`openTerminal` 在指定设备的指定目录打开终端。
+前端层面由 `createTmuxModule` 导出的 `commands` 承担同一角色（见「工作区嵌入」）：`listDevices` 给出设备清单，`openTerminal` 在指定设备的指定目录打开终端。
 
 ### 终端与 tmux 会话
 
@@ -72,10 +72,10 @@ ssh-web 为内网主机提供独立的浏览器 SSH 终端，也是 ursi-flow �
 
 #### 验收
 
-- ssh-web 以 `@ursi/ssh-web/module` 接入 ursi-flow 工作区外壳：侧边栏是连接树与会话入口，工作区是标签栏加终端；`createSshModule({ apiBaseUrl })` 工厂创建独立的 store 实例，不设模块级单例；独立入口与嵌入共用同一套组件。
-- 工厂返回 `WorkspaceModule & { commands: SshCommands }`，与 fs-web 的 `FsCommands` 同一模式，由组合根注入给需要的模块。`commands.listDevices()` 走 `GET /connections` 返回 `{ device, label }[]`，`device` 与 `label` 都是连接 `name`，按名称排序；`commands.openTerminal({ device, cwd })` 按设备名找连接（找不到抛 `ssh-web 里没有名为 <device> 的连接`），store 里还没有连接列表时先 `loadConnections()`，再对默认会话（null）调 `openTerminal(connection.id, null, cwd)`。两条命令都直接走工厂闭包里的 controller（api + store），不依赖 Provider 是否已挂载：ssh 未在当前 profile 展开时，跨模块调用依然可用，打开的标签在该模块下次展开时出现。
-- 嵌入时宿主 vite 把 `/api/ssh-web/*` 代理到 8091 并重写为 `/api/*`（HTTP 与 WS 同规则），服务端路由保持 `/api` 不变；模块所有请求（含终端 WS）都走注入的前缀。
-- 样式全部作用域在 `.ssh-embed` 容器内，类名带 `ssh-` 前缀；连接树的父子结构用 `@ursi/sidebar` 的 `SidebarGroup`（折叠、缩进、参考线由它管，open 状态在本组件持有），会话行用 `SidebarRow`，右键菜单用 `ContextMenu`，以侧栏容器坐标系定位，不越栏、不吃宿主样式；亮暗主题偏好存于带模块前缀的 localStorage 键（`ssh.terminal-light`）。
+- tmux-web 以 `@ursi/tmux-web/module` 接入 ursi-flow 工作区外壳：侧边栏是连接树与会话入口，工作区是标签栏加终端；`createTmuxModule({ apiBaseUrl })` 工厂创建独立的 store 实例，不设模块级单例；独立入口与嵌入共用同一套组件。
+- 工厂返回 `WorkspaceModule & { commands: TmuxCommands }`，与 fs-web 的 `FsCommands` 同一模式，由组合根注入给需要的模块。`commands.listDevices()` 走 `GET /connections` 返回 `{ device, label }[]`，`device` 与 `label` 都是连接 `name`，按名称排序；`commands.openTerminal({ device, cwd })` 按设备名找连接（找不到抛 `tmux-web 里没有名为 <device> 的连接`），store 里还没有连接列表时先 `loadConnections()`，再对默认会话（null）调 `openTerminal(connection.id, null, cwd)`。两条命令都直接走工厂闭包里的 controller（api + store），不依赖 Provider 是否已挂载：ssh 未在当前 profile 展开时，跨模块调用依然可用，打开的标签在该模块下次展开时出现。
+- 嵌入时宿主 vite 把 `/api/tmux-web/*` 代理到 8091 并重写为 `/api/*`（HTTP 与 WS 同规则），服务端路由保持 `/api` 不变；模块所有请求（含终端 WS）都走注入的前缀。
+- 样式全部作用域在 `.tmux-embed` 容器内，类名带 `ssh-` 前缀；连接树的父子结构用 `@ursi/sidebar` 的 `SidebarGroup`（折叠、缩进、参考线由它管，open 状态在本组件持有），会话行用 `SidebarRow`，右键菜单用 `ContextMenu`，以侧栏容器坐标系定位，不越栏、不吃宿主样式；亮暗主题偏好存于带模块前缀的 localStorage 键（`tmux.terminal-light`）。
 - `Ctrl/Cmd+F` 仅在指针或焦点落在 ssh 模块内时拦截，其余场景不干扰宿主快捷键。
 
 ### 服务与接口

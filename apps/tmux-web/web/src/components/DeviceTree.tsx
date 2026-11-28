@@ -1,32 +1,32 @@
 import { useState, type MouseEvent } from 'react'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import { TmuxInstallHint } from './TmuxInstallHint'
-import { useSshContainer, useSshController, useSshStore } from '../ssh-context'
-import type { SessionsState } from '../store/ssh-store'
+import { useTmuxContainer, useTmuxController, useTmuxStore } from '../tmux-context'
+import type { SessionsState } from '../store/tmux-store'
 
 /**
  * 一级侧栏树：设备为父节点，默认全部展开并各自加载 tmux 会话子级；点会话即在标签栏打开。
  * 设备清单归 fs-web（连接的新增、编辑、删除、导入都在那边），这里只消费清单与操作远端 tmux。
  */
 export function DeviceTree() {
-  const container = useSshContainer()
-  const { store } = useSshController()
+  const container = useTmuxContainer()
+  const { store } = useTmuxController()
   const [menu, setMenu] = useState<MenuState | null>(null)
   /** 用户手动收起的设备集合：默认全部展开，只有点 chevron 才收起。 */
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
   /** 移除 tmux 会话确认：记住待移除的设备与会话，走侧栏底部内联确认。 */
   const [pendingKill, setPendingKill] = useState<{ device: string; session: string } | null>(null)
   const [killConfirmName, setKillConfirmName] = useState('')
-  const devices = useSshStore((state) => state.devices)
-  const activeDevice = useSshStore((state) => state.activeDevice)
-  const notice = useSshStore((state) => state.notice)
-  const sessionsByDevice = useSshStore((state) => state.sessionsByDevice)
-  const terminals = useSshStore((state) => state.terminals)
-  const selectDevice = useSshStore((state) => state.selectDevice)
-  const openTerminal = useSshStore((state) => state.openTerminal)
-  const openSessionForm = useSshStore((state) => state.openSessionForm)
-  const refreshDevices = useSshStore((state) => state.refreshDevices)
-  const killTmuxSession = useSshStore((state) => state.killTmuxSession)
+  const devices = useTmuxStore((state) => state.devices)
+  const activeDevice = useTmuxStore((state) => state.activeDevice)
+  const notice = useTmuxStore((state) => state.notice)
+  const sessionsByDevice = useTmuxStore((state) => state.sessionsByDevice)
+  const terminals = useTmuxStore((state) => state.terminals)
+  const selectDevice = useTmuxStore((state) => state.selectDevice)
+  const openTerminal = useTmuxStore((state) => state.openTerminal)
+  const openSessionForm = useTmuxStore((state) => state.openSessionForm)
+  const refreshDevices = useTmuxStore((state) => state.refreshDevices)
+  const killTmuxSession = useTmuxStore((state) => state.killTmuxSession)
 
   const toMenuState = (event: MouseEvent, items: MenuState['items']): MenuState | null => {
     if (!container) return null

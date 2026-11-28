@@ -2,9 +2,9 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
-import type { SshApi } from '../api/client'
+import type { TmuxApi } from '../api/client'
 import type { ControlFrame, EventFrame } from '../api/types'
-import type { TerminalTarget } from '../store/ssh-store'
+import type { TerminalTarget } from '../store/tmux-store'
 import { StableCellFitAddon, TerminalFitter, type TerminalSize } from './fit'
 import { createLinkTooltip, createTerminalLinkProvider } from './links'
 import { buildTerminalOptions, TERMINAL_FONT_FALLBACK } from './options'
@@ -31,8 +31,8 @@ export interface TerminalBridgeOptions {
   tooltip: HTMLElement
   target: TerminalTarget
   light: boolean
-  /** 由调用方注入的 API 通道，WS 地址从同一前缀推导（嵌入时是 /api/ssh-web）。 */
-  api: SshApi
+  /** 由调用方注入的 API 通道，WS 地址从同一前缀推导（嵌入时是 /api/tmux-web）。 */
+  api: TmuxApi
   /** 生命周期上报：live/ended/error（closed 事件即 ended），驱动折叠摘要。 */
   onState: (state: 'live' | 'ended' | 'error') => void
   onEvent: (event: TerminalEvent) => void
