@@ -36,3 +36,13 @@ body {
   flex-direction: column;
   overflow: hidden;
 }
+
+.pi-solo-version {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #999;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+}

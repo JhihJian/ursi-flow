@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { Workspace } from '@/components/Workspace'
 import { useDaeStore } from '@/store/dae-store'
+import { version } from '../package.json'
 
 export default function App() {
   const bootstrap = useDaeStore((state) => state.bootstrap)
@@ -31,5 +32,10 @@ export default function App() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  return <Workspace />
+  return (
+    <>
+      <Workspace />
+      <footer className="dae-version">dae-web v{version}</footer>
+    </>
+  )
 }

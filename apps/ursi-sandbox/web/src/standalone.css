@@ -40,3 +40,15 @@ body {
   min-width: 0;
   height: 100%;
 }
+
+/* 版本号：右下角常驻，不占布局。 */
+.sbx-standalone-version {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #999;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
+  z-index: 10;
+}

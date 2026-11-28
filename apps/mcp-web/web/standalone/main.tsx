@@ -7,7 +7,10 @@ import { Button } from '../src/ui/button'
 import { Icon } from '../src/ui/icon'
 import { Input } from '../src/ui/input'
 import { getSession, request, restoreSession, signIn, signOut, subscribe } from './session'
+import { version } from '../package.json'
 import './styles.css'
+
+const BRAND = `mcp-web v${version}`
 
 const serverPath = '/mcp-servers'
 
@@ -17,7 +20,7 @@ function Login({ checking, message }: { checking: boolean; message: string }) {
   const busy = checking || login.busy
   const error = login.error || message
 
-  useEffect(() => { document.title = '登录 · mcp-web' }, [])
+  useEffect(() => { document.title = `登录 · mcp-web v${version}` }, [])
 
   function submit(event: FormEvent) {
     event.preventDefault()
@@ -28,7 +31,7 @@ function Login({ checking, message }: { checking: boolean; message: string }) {
 
   return <main className="mcp-web host-login">
     <form className="panel host-login-form" method="post" autoComplete="off" onSubmit={submit}>
-      <div className="host-brand"><Icon name="connector" size={20} /> mcp-web</div>
+      <div className="host-brand"><Icon name="connector" size={20} /> {BRAND}</div>
       <h1>登录 MCP 管理台</h1>
       <label className="host-field">
         <span>访问令牌</span>
@@ -48,7 +51,7 @@ function Shell() {
     (parentTitle, match) => (match.handle as { title?: string } | undefined)?.title ?? parentTitle, undefined,
   )
   useEffect(() => {
-    if (session.token) document.title = title ? `${title} · mcp-web` : 'mcp-web'
+    if (session.token) document.title = title ? `${title} · ${BRAND}` : BRAND
   }, [session.token, title])
 
   // Keeping the original address lets login resume the exact deep link, including its query.
@@ -57,7 +60,7 @@ function Shell() {
     <a className="host-skip" href="#main-content">跳到主要内容</a>
     <header className="host-top">
       <div className="host-width host-bar">
-        <Link to={serverPath} className="host-brand"><Icon name="connector" size={20} /> mcp-web</Link>
+        <Link to={serverPath} className="host-brand"><Icon name="connector" size={20} /> {BRAND}</Link>
         <div className="mcp-web host-logout"><Button icon="logout" onClick={() => signOut()}>退出登录</Button></div>
       </div>
     </header>
