@@ -35,6 +35,7 @@ const BRANCH: &str = "core/src/branch.rs";
 const EXTRACT: &str = "core/src/extract.rs";
 const FINGERPRINT: &str = "core/src/fingerprint.rs";
 const CATALOG: &str = "server/src/catalog.rs";
+const CATALOG_CRATE: &str = "catalog/src/lib.rs";
 /// 仓库根，由 Cargo 在编译期给出：`CARGO_MANIFEST_DIR` 是 server/，往上四级。
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
 const MAIN: &str = "server/src/main.rs";
@@ -241,7 +242,7 @@ fn warm(case: &Case, ctx: &Ctx) -> Result<(), String> {
         "classify_100k" | "branch_100k" | "id_parent_100k" | "split_100k" => Some((33_334, 1)),
         "typed_10k" | "skills_10k" => Some((10_000, 0)),
         "extract_64mb_line" | "cold_mmap_64mb_line" => Some((1, 65_536)),
-        "index_refresh_1k" | "day_filter_1k" | "api_days_1k" | "api_sessions_1k" => {
+        "index_refresh_1k" | "day_filter_1k" | "api_days_1k" | "api_sessions_1k" | "catalog_scan_1k" => {
             // server 层用例要一个有 1000 个文件的会话根目录
             ensure_corpus(ctx)?;
             return Ok(());
@@ -531,6 +532,21 @@ fn cases() -> Vec<Case> {
             },
             cold: false,
             limits: Limits::new(6, 8_000),
+        },
+        // ================= catalog crate：会话清单扫描 =================
+        Case {
+            name: "catalog_scan_1k",
+            what: "清单扫描：1000 个文件",
+            files: &[CATALOG_CRATE, LINES, EXTRACT],
+            body: |ctx| {
+                ensure_corpus(ctx)?;
+                let t = Instant::now();
+                let entries = review_catalog::scan_root(&ctx.corpus).map_err(|e| e.to_string())?;
+                let ms = t.elapsed().as_millis();
+                Ok(format!("{} 个会话 {}ms", entries.len(), ms))
+            },
+            cold: false,
+            limits: Limits::new(30, 8_000),
         },
         // ================= core/fingerprint.rs：文件指纹 =================
         Case {

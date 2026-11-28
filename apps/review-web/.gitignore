@@ -1,0 +1,3 @@
+# NAPI 产物不进 git，由 cargo build 产出后复制到 pi-web/server/native/
+native/
+*.node
