@@ -7,8 +7,10 @@ pub mod branch;
 pub mod extract;
 pub mod fingerprint;
 pub mod lines;
+pub mod trajectory;
 
 pub use branch::{mainline, Node};
 pub use extract::{extract, parse_listed_skills, time_range, LlmStats, SessionExtract, SkillRef, TimeRange};
 pub use fingerprint::Fingerprint;
 pub use lines::{classify, entry_timestamp, id_and_parent, split_lines, Kind, Span};
+pub use trajectory::{index, tail_slice, LineIndex, LineKind, Slice, TrajectoryIndex, TurnIndex};

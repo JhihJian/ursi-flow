@@ -36,6 +36,7 @@ const EXTRACT: &str = "core/src/extract.rs";
 const FINGERPRINT: &str = "core/src/fingerprint.rs";
 const CATALOG: &str = "server/src/catalog.rs";
 const CATALOG_CRATE: &str = "catalog/src/lib.rs";
+const TRAJECTORY: &str = "core/src/trajectory.rs";
 /// 仓库根，由 Cargo 在编译期给出：`CARGO_MANIFEST_DIR` 是 server/，往上四级。
 const REPO_ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../..");
 const MAIN: &str = "server/src/main.rs";
@@ -551,6 +552,75 @@ fn cases() -> Vec<Case> {
             },
             cold: false,
             limits: Limits::new(20, 2_000),
+        },
+        // ================= core/trajectory.rs：轨迹索引与尾切片 =================
+        Case {
+            name: "trajectory_index_30mb",
+            what: "轨迹索引：30MB 100 个 turn",
+            files: &[TRAJECTORY, BRANCH, LINES],
+            body: |ctx| {
+                let p = synth(&ctx.dir, 100, 300)?;
+                let m = mmap(&p)?;
+                let t = Instant::now();
+                let idx = review_core::index(&m).ok_or("不是 pi 格式")?;
+                let ms = t.elapsed().as_millis();
+                if idx.turns.len() != 100 {
+                    return Err(format!("turn 数不对：{}", idx.turns.len()));
+                }
+                Ok(format!("{} 行 {} 个 turn {}ms", idx.lines.len(), idx.turns.len(), ms))
+            },
+            cold: false,
+            // 30MB 合成（100 turn × 300KB toolResult）：索引 30ms，内存 30MB 是 mmap 页。
+            // 真实语料最大文件（30MB 3 turn）是 2ms；合成数据 turn 多 30 倍，是真实上界。
+            limits: Limits::new(35, 33_000),
+        },
+        Case {
+            name: "trajectory_index_fork",
+            what: "轨迹索引：含 fork，分支外的行不进索引",
+            files: &[TRAJECTORY, BRANCH],
+            body: |_ctx| {
+                let mut f = String::from("{\"type\":\"session\",\"version\":3,\"id\":\"s\",\"timestamp\":\"2026-11-20T00:00:00.000Z\",\"cwd\":\"/p\"}\n");
+                for (i, id, parent) in [(0u32, "u1", "null"), (1, "a1", "u1"), (2, "fork", "a1"), (3, "u2", "a1"), (4, "a2", "u2")] {
+                    let role = if id.starts_with('u') || id == "fork" { "user" } else { "assistant" };
+                    let parent = if parent == "null" { "null".to_string() } else { format!("\"{parent}\"") };
+                    f.push_str(&format!("{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":{parent},\"timestamp\":\"2026-11-20T00:00:0{i}.000Z\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":\"x\"}}]}}}}\n", i = i + 1));
+                }
+                let idx = review_core::index(f.as_bytes()).ok_or("不是 pi 格式")?;
+                let off: Vec<u32> = idx.lines.iter().filter(|l| !l.on_branch).map(|l| l.line).collect();
+                if off != vec![3] {
+                    return Err(format!("分支外的行不对：{off:?}"));
+                }
+                Ok(format!("{} 行，分支外 {off:?}", idx.lines.len()))
+            },
+            cold: false,
+            limits: Limits::new(1, 300),
+        },
+        Case {
+            name: "trajectory_slice_tail",
+            what: "尾切片：30MB 按 512KB 预算切完",
+            files: &[TRAJECTORY],
+            body: |ctx| {
+                let p = synth(&ctx.dir, 100, 300)?;
+                let m = mmap(&p)?;
+                let idx = review_core::index(&m).ok_or("不是 pi 格式")?;
+                let t = Instant::now();
+                let mut before = idx.len;
+                let mut n = 0;
+                let mut first_kb = 0;
+                while let Some(s) = review_core::tail_slice(&idx, before, 512 * 1024) {
+                    if n == 0 {
+                        first_kb = (s.end - s.start) / 1024;
+                    }
+                    before = s.start;
+                    n += 1;
+                    if s.at_start {
+                        break;
+                    }
+                }
+                Ok(format!("{n} 片，首片 {first_kb}KB {}us", t.elapsed().as_micros()))
+            },
+            cold: false,
+            limits: Limits::new(6, 33_000),
         },
         // ================= core/fingerprint.rs：文件指纹 =================
         Case {

@@ -40,7 +40,7 @@
 | `GET/PUT /api/sessions/prefs` | none | 项目特别关注 |
 | `GET /api/sessions/roots?home=` | none | 该 home 的会话根 |
 | `GET /api/sessions/:id` | none | 单个实体（状态、运行态、能力、模型、队列） |
-| `GET /api/sessions/:id/trajectory` | none | 轨迹文本（canonicalize 后），支持 gzip；有本地运行时以运行时为准 |
+| `GET /api/sessions/:id/trajectory`（旧路径，保留） | none | 轨迹文本（canonicalize 后），支持 gzip；有本地运行时以运行时为准 |
 | `DELETE /api/sessions/:id` | none | 删除会话文件与实体 |
 
 ### runtime 域（活会话运行时）
@@ -65,6 +65,8 @@
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
+| `GET /api/sessions/:id/trajectory/index` | none | 轨迹索引：`{sessionId, revision, len, lines[], turns[]}`。`lines[]` 每行 `{line, start, end, kind, onBranch, turn, at}`，`turns[]` 每个 `{turn, firstLine, lastLine, start, end, id, at}`。由 `review-catalog` 原生模块 mmap 一次算出，30MB 文件 2ms。按 `(size, mtime)` 缓存 32 个 |
+| `GET /api/sessions/:id/trajectory/range?start=&end=` | none | 轨迹原始字节 `[start, end)`，`application/octet-stream`，零转换直接读文件。`end` 超过索引长度时截断，`start` 超过时 416。响应头 `X-Content-Range: bytes start-end/len` |
 | `GET /api/sessions/:id/facts` | none | 会话运行事实。有本地运行时返回实时投影（`source: runtime`），否则读会话文件重放（`source: file`） |
 
 返回体就是 `facts/types.ts` 的 `SessionFacts`（前端 `web/src/views/chat/facts-api.ts` 同构）：
