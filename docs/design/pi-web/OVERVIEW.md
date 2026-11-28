@@ -275,8 +275,11 @@ graph LR
 | `GET /api/homes/:id/runtime-profile` | `RuntimeProfile`，含服务端解析好的 `models.candidates` 与 `subagents`；`POST …/runtime-profile/catalog-refresh` 只重采集扩展 provider 目录 |
 | `GET|PUT /api/homes/:id/config/...` | 配置域子资源（general / skills / agents / mcp / models / auth / plugins），写入返回 `{ profileRevision, capabilities }` |
 | `GET /api/sessions?homeId=&root=&origin=&state=&kind=&parentFile=&q=&since=` | 会话集合。`root=` 指向外部目录时只扫该目录、不绑定 home；`since` 语义见 3.3：未变化回 `notModified`，变化回完整列表 |
-| `POST /api/sessions` | 建会话或起任务：`{ origin, kind?, cwd?, model?, thinkingLevel?, subagent?, instruct?, timeoutMs? }` |
-| `GET /api/sessions/:id` | 单个实体：状态、`runtimes`、`capabilities`、模型、队列、`execution` |
+| `GET /api/sessions/events?homeId=&root=` | 集合流（SSE）：连接即推 `snapshot`，之后 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat`；按作用域过滤。重连不做增量补发，必推快照 |
+| `POST /api/sessions` | 只新建对话：`{ home, cwd?, model?, thinkingLevel?, subagent? }` |
+| `POST /api/sessions/:id/runtime` | 续接：给已有会话装配本地运行时，`{ cwd?, model?, thinkingLevel?, subagent?, home? }` → `{ session, forked }`。幂等；被别的进程占用时 `forkFrom` 成新会话，原文件不动；原 cwd 不存在 409 `cwd_missing` 带 `details.cwd` |
+| `POST /api/session-tasks` | 一次性任务：`{ home, instruct, cwd?, model?, thinkingLevel?, subagent? }` → `{ session, task }` |
+| `GET /api/sessions/:id` | 单个实体：状态、`runtimes`（含 `activity` 进展）、`capabilities`（含 `occupied`）、模型、队列、`execution` |
 | `POST /api/sessions/:id/turn` | `{ text, mode }` → `202 { disposition }` |
 | `POST /api/sessions/:id/abort` | 中止并回传排队输入；先取消运行中的一次性任务，两者都没有则 409 `session_not_local` |
 | `POST /api/sessions/:id/interaction` | 扩展 UI 回执 `{ interactionId, value }` |
@@ -313,9 +316,9 @@ graph LR
 
 - 每帧带 `revision`，`reset: true` 的整段重发直接替换，其余帧只在 `revision` 更大时应用，乱序与重复帧可丢弃。
 - 重连带 `since`：同一 `epoch` 内服务端补发其后的状态与整段轨迹；epoch 不同返回 `resetRequired`，客户端整份重取。
-- 集合读取的 `since` 在 v1 只有两种结果：`notModified` 或完整列表。v1 不做条目级增量合并，避免 `upserted/removed/乱序` 三种合并语义在前端出现。
+- 集合走 `GET /api/sessions/events`：首帧 `snapshot` 整份替换，之后 `upserted` 按 id 合并、`removed` 按 id 删，只在 `revision` 更大时应用。重连不做增量补发：注册表只存当前值，断线期间的帧补不回来，所以每次连接必推快照。`GET /api/sessions?since=` 保留为流断开时的轮询兜底。
 - 乐观锁只在配置写入保留：`If-Match: <revision>`，冲突 409 并回传当前文件实体。会话实体的写者只有本进程状态机，不需要实体级乐观锁。
-- 语义化错误码：`session_busy`（`running` 删改）、`session_loading`（删除、evict 或换模型撞上进行中的装配）、`reset_required`（游标失效）、`session_absent`（文件已被外部删除）、`session_not_local`（该会话在本进程没有运行时）、`runtime_elsewhere`（同机另一个 pi 进程正占着这条会话）。
+- 语义化错误码：`session_busy`（`running` 删改）、`session_loading`（删除、evict 或换模型撞上进行中的装配）、`reset_required`（游标失效）、`session_absent`（文件已被外部删除）、`session_not_local`（该会话在本进程没有运行时）、`session_not_continuable` / `session_not_persisted` / `session_not_found`（续接的三种拒绝）、`cwd_missing`（原工作目录已不存在，带 `details.cwd`）。被别的进程占用的会话不再拒绝，续接接口分叉成新会话。
 
 ## 4 前端：一处侧栏，两种页面
 
@@ -359,7 +362,7 @@ PiStore {
 
 ### 4.3 同步策略
 
-1. **集合**：侧栏挂载即 5 秒一次 `since` 请求，`notModified` 则零成本，变更则整份合并；epoch 变化触发 `resetRequired` 并整份重取。侧栏列表与会话页共享这一次请求。
+1. **集合**：侧栏挂载即连 `GET /api/sessions/events`，`snapshot` 整份替换，`upserted` / `removed` 按 id 合并；流断了退回 5 秒一次 `GET /api/sessions?since=` 轮询，连上后换回。侧栏列表、状态栏与会话页共享这一份实体。
 2. **单会话**：只有存在本地运行时的会话开 SSE，且只在会话页指向它时订阅。关浏览器不改变实体状态，空闲回收归服务端状态机。
 3. **轨迹**：进入会话页按窗口拉一次，随后 SSE 的 `trajectory`/`delta` 帧按 `revision` 合并；离开页面保留缓存，回来按 `since` 续；`reset` 帧整份替换。
 4. **配置**：保存返回的 `profileRevision` 与 `capabilities` 直接写回 `homes`/`profiles`，不额外拉取。

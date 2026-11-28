@@ -32,12 +32,12 @@
 
 ### sessions 域（磁盘事实）
 
-扫描、轨迹、删除、偏好、会话根。本域不 import runtime：续聊与起任务需要装配运行时，能力由组合根（`server.ts`）注入。
+扫描、轨迹、删除、偏好、会话根。本域只持有磁盘事实，不 import runtime；装配、发消息在 runtime 域。扫描由组合根 15 秒定时驱动（单飞），读接口只读注册表。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions` | none | 会话集合；`home=` 或 `root=` 定作用域，`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动，读接口不触发），响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
-| `POST /api/sessions` | none | 建会话或起任务（`kind: chat \| task`）。新建传 `home` 与 `cwd`；续聊只传 `sessionId`，home 按实体归属取、会话文件取实体的 `filePath`，不接受 `sessionFile`。装配前先把实体迁到 `loading`（并发删改 409 `session_loading`） |
+| `GET /api/sessions` | none | 会话集合，只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`、`pendingDetails`、`truncated`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
+| `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（整条实体）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。重连不做增量补发：每次连接必推快照，客户端整份替换。同 tick 既有删除又有更新时先推 `removed` 再推 `upserted` |
 | `GET/PUT /api/sessions/prefs` | none | 项目特别关注 |
 | `GET /api/sessions/roots?home=` | none | 该 home 的会话根 |
 | `GET /api/sessions/:id` | none | 单个实体（状态、运行态、能力、模型、队列） |
@@ -46,10 +46,13 @@
 
 ### runtime 域（活会话运行时）
 
-这些接口都作用在活的运行时上，URL 不变（从 `sessions/routes.ts` 迁到 `runtime/routes.ts`）。装配能力（新会话 / resume / 一次性任务）、turn、SSE、abort/模型切换/交互应答/evict 都在本域实现；装配的入口 `POST /api/sessions` 仍挂在 sessions 域（它要先按作用域解析出实体），由组合根 `server.ts` 调用本域。动作前一律先按 `:id` 取实体。
+这些接口都作用在活的运行时上，都在 `runtime/routes.ts`。装配（新建 / 续接 / 一次性任务）、turn、SSE、abort/模型切换/交互应答/evict 都在本域。动作前一律先按 `:id` 取实体。会话域唯一需要的运行时能力是「本地运行时的权威行文本」，由组合根 `server.ts` 接上。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
+| `POST /api/sessions` | none | 只新建对话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。带 `sessionId` 或 `kind: 'task'` 返回 400，续接与任务各有地址 |
+| `POST /api/sessions/:id/runtime` | none | 续接：给已有会话装配本地运行时，返回 `{ session, forked }`。可带 `model`、`thinkingLevel`、`subagent`、`cwd`（原目录没了时重选）、`home`（外部根的会话用哪个 home 的 profile）。幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不是 409。别的进程正开着它（`capabilities.occupied`）就不续写同一个文件，`forkFrom` 成新会话再装配，`forked: true`，新会话落在源文件所在目录、cwd 同原会话。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`；派生实体 409 `session_not_continuable`；未落盘 409 `session_not_persisted`；文件已删 404 `session_not_found` |
+| `POST /api/session-tasks` | none | 一次性任务：`home`、`instruct` 必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。返回 `{ session, task }` |
 | `GET /api/sessions/:id/events` | none | SSE：`transcript`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放 |
 | `POST /api/sessions/:id/turn` | none | 发一条消息，202 返回 `disposition`；`loading` 中 409 `session_loading` |
 | `POST /api/sessions/:id/abort` | none | 先取消运行中的一次性任务，再中止对话并回传排队输入；两者都没有 409 `session_not_local` |
@@ -122,11 +125,12 @@
 | 会话正在装配 | 409 `session_loading` |
 | 集合游标过期 | 200 `notModified: false` + 新 `epoch` |
 | 会话文件已被外部删除 | 404 `session_absent` |
-| 续聊的实体不能续聊（无头老文件、外部 CLI 会话等） | 409 `session_not_continuable` |
-| 续聊的会话还没落盘 | 409 `session_not_persisted` |
+| 续接的实体不能续接（无头老文件、外部 CLI 会话等） | 409 `session_not_continuable` |
+| 续接的会话还没落盘 | 409 `session_not_persisted` |
+| 续接时会话文件已被外部删除 | 404 `session_not_found` |
+| 续接时会话原工作目录已不存在，带 `details.cwd`，重选后带 `cwd` 重试 | 409 `cwd_missing` |
 | 轨迹超过体积上限 | 413 `session_too_large` |
 | 该会话没有本地运行时 | 409 `session_not_local` |
-| 同机另一个 pi 进程正在用这条会话，本服务只读（续聊装配） | 409 `runtime_elsewhere` |
 
 ## 环境变量
 
