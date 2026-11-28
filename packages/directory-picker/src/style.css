@@ -19,6 +19,11 @@
   align-items: start;
 }
 
+/* 没有登记设备（单机场景、独立入口）：不出左栏，单栏占满。 */
+.dp-completer-body--single {
+  grid-template-columns: 1fr;
+}
+
 .dp-completer-devices {
   display: flex;
   flex-direction: column;

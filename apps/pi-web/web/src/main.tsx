@@ -2,7 +2,6 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import 'pi-agent-trajectory-viewer/style.css'
 import '@ursi/sidebar/style.css'
-import '@ursi/directory-picker/style.css'
 import './module.css'
 import './standalone.css'
 import { createPiModule } from './module'
@@ -25,6 +24,7 @@ function StandaloneApp() {
       <main className="pi-solo-workspace">
         <Workspace />
       </main>
+      <footer className="pi-solo-version">pi-web v{pi.version}</footer>
     </div>
   )
   return Provider ? <Provider>{body}</Provider> : body

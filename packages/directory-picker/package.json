@@ -5,7 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./style.css": "./src/directory-picker.css"
+    "./style.css": "./src/style.css"
   },
   "engines": {
     "node": ">=24 <25"

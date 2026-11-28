@@ -356,27 +356,14 @@
   min-height: 56px;
 }
 
-/* Path 字段下方的「浏览目录…」展开按钮与展开后的选目录器。 */
-.project-sheet-browse {
-  align-self: flex-start;
+/* Path 字段比描述更宽：里面有双栏选目录器时整行更好看。 */
+.project-sheet-path {
+  flex: 1 1 420px;
+}
+
+/* 选目录器自己带高度上限，这里只补字段内的上间距。 */
+.project-sheet .dp-completer {
   margin-top: var(--space-xs);
-  padding: 2px 6px;
-  border: 1px dashed var(--gray-400);
-  background: none;
-  font-size: 11px;
-  color: var(--gray-600);
-  cursor: pointer;
-}
-
-.project-sheet-browse:hover {
-  color: var(--gray-900);
-  border-color: var(--gray-900);
-}
-
-.project-sheet .dp {
-  margin-top: var(--space-sm);
-  max-height: 260px;
-  overflow-y: auto;
 }
 
 .project-sheet-error {
@@ -1637,4 +1624,15 @@
   display: flex;
   gap: var(--space-sm);
   margin-left: auto;
+}
+
+/* 版本号：右下角常驻，不占布局。 */
+.todo-version {
+  position: fixed;
+  right: 10px;
+  bottom: 6px;
+  font-size: 11px;
+  color: #999;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  pointer-events: none;
 }

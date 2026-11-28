@@ -70,33 +70,13 @@
   margin-top: var(--flow-space-xs);
 }
 
-/* 「浏览目录…」展开入口：虚线框，与文件模块的添加目录同形。 */
-.flow-browse-toggle {
-  display: block;
-  width: 100%;
-  margin-top: var(--flow-space-xs);
-  padding: 2px 4px;
-  border: 1px dashed var(--flow-faint);
-  background: none;
-  font-family: var(--flow-mono);
-  font-size: 11px;
-  color: var(--flow-faint);
-  cursor: pointer;
-}
-
-.flow-browse-toggle:hover {
-  color: var(--flow-ink);
-  border-color: var(--flow-ink);
-}
-
-/* 选目录器：变量接到 flow 的灰阶，嵌入外壳与独立入口都不依赖宿主的 --wsx-*。 */
-.flow-home-browse {
-  --wsx-line: var(--flow-line);
-  --wsx-dim: var(--flow-faint);
-  --wsx-mono: var(--flow-mono);
-  margin-top: var(--flow-space-xs);
-  padding: var(--flow-space-xs);
-  border: 1px solid var(--flow-line);
+/* 选目录器嵌在侧栏里：flow home 只认本机，设备栏只有「本机」一项，
+   两栏里的 168px 设备栏会挤掉路径输入，这里压成一栏并隐去设备栏。
+   变量接到 flow 的灰阶，独立入口不依赖宿主的 --ws-*。 */
+.flow-home-dir {
+  --ws-line: var(--flow-line);
+  --ws-muted: var(--flow-faint);
+  margin-top: var(--flow-space-sm);
 }
 
 .flow-input {

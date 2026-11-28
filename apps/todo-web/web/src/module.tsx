@@ -9,6 +9,7 @@ import { TodoProvider } from './providers'
 import { useTodoStore } from './store/todo-store'
 import { buildTaskMarkdown } from './lib/task-markdown'
 import { copyText } from './lib/clipboard'
+import { version } from '../package.json'
 
 /** todo 模块对外暴露的接入代码：宿主只负责调用工厂登记，不实现模块逻辑。 */
 
@@ -26,6 +27,8 @@ export interface TodoHostBindings {
   listDir?: ListDirFn
   /** 可切换的远程设备清单，通常是 fs-web 的 `commands.listDevices`。不传则选目录器只有本机。 */
   devices?: () => Promise<Array<{ device: string; label: string }>>
+  /** 设备 → ssh 命令，选目录器的左栏检索一并匹配命令；`listDevices` 只给名字，命令由宿主另接。 */
+  deviceCommandOf?: (device: string) => Promise<string | undefined> | string | undefined
   /** 在远程设备的某目录打开终端，通常是 tmux-web 的 `commands.openTerminal`。 */
   openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
 }
@@ -153,6 +156,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
   return {
     id: 'todo',
     title: 'Todo',
+    version,
     Provider,
     Sidebar: TodoSidebar,
     Workspace: TodoWorkspace,

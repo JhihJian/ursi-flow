@@ -9,6 +9,7 @@ import { reloadParentOf } from './explorer.tsx'
 import { useGitStore } from './git-store.ts'
 import { useTreeStore, type FsHostBindings } from './tree-store.ts'
 import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
+import { version } from '../package.json'
 
 export interface FsWebModuleOptions {
   apiBaseUrl?: string
@@ -35,6 +36,8 @@ export interface FsCommands {
    * 设备清单是 fs-web 自己管的事实（sqlite 里的 devices 表），不再向其它模块借。
    */
   listDevices: () => Promise<Array<{ device: string; label: string }>>
+  /** 设备名 → ssh 命令，给选目录器的设备检索一并匹配（搜端口或主机名片段也能搜到）。 */
+  deviceCommandOf: (device: string) => Promise<string | undefined>
 }
 
 const KIND = 'workspace.file'
@@ -72,6 +75,7 @@ export function createFsModule(
     browse: (target) => api.listDir(target),
     // 设备名就是位置契约里的设备名，展示名暂时同名；将来有独立备注再在这里分叉。
     listDevices: async () => (await api.devices()).map(({ name }) => ({ device: name, label: name })),
+    deviceCommandOf: async (device) => (await api.devices()).find(({ name }) => name === device)?.command,
     findRoot: async (root) => {
       const target = normalize(root)
       const list = await api.workspaces()
@@ -145,6 +149,7 @@ export function createFsModule(
     commands,
     id: 'fs-web',
     title: '文件',
+    version,
     Provider,
     Sidebar,
     Workspace,

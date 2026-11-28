@@ -6,45 +6,35 @@ parent: ../../SPEC.md
 
 ## 功能意图
 
-`@ursi/directory-picker` 给各应用的「输入服务器目录」场景一个统一的浏览组件，替代手打路径。包只含 UI 与交互，不含数据获取：数据由调用方注入一个 `listDir(target)` 函数，服务端各自的浏览路由负责位置解析、realpath 规范化、目录校验与排序。定位与 `@ursi/workspace-shell` 相同：共享 UI 包，不是业务模块。
+`@ursi/directory-picker` 给各应用的「输入服务器目录」场景一个统一的选目录器：路径输入 + 候选列表，双栏排布，左栏设备列表带检索，右栏输入即时联想。包只含 UI 与交互，不含数据获取：数据由调用方注入 `listDir` 与 `devices`，服务端各自的浏览路由负责位置解析、realpath 规范化、目录校验与排序。定位与 `@ursi/sidebar` 相同：共享 UI 包，不是业务模块。
 
-位置的身份是 URI，与 `@ursi/location` 一致：`file:///abs` 是本机，`ssh://<设备名>/abs` 是远程设备。组件只经 `@ursi/location` 从一个位置派生相邻位置（进子目录、回上级、面包屑），不自己拼路径字符串。
+位置的身份是 URI，与 `@ursi/location` 一致：`file:///abs` 是本机，`ssh://<设备名>/abs` 是远程设备。输入切分（`splitInput`）与候选过滤（`filterEntries`、`pickCandidate`）都用 `@ursi/location/listing` 的纯函数，包不自己拼路径或另立一套前缀规则。
 
-参考过 orca（stablyai/orca）的 host-path-browser；只取其交互骨架（面包屑、路径/过滤二合一、就地渲染），不搬它的防抖路径预览、win32 盘符与双击选中机制。
+包导出 `DirCompleter`、`DirCompleterProps`、`usePathCompletion`、`CompletionDevice`、`DeviceOption`、`ListDirFn`、`DirEntry`、`DirListing` 与 `style.css`（`.dp-completer*`）。`CompletionDevice` 与 `DeviceOption` 是同一个类型的两个名字：前者是 hook 里的说法，后者是调用方注入设备清单时的说法。
 
 ## 关键功能与验收
 
-### 目录浏览主体（DirBrowser）
+### 双栏选目录器（`DirCompleter`）
 
-面包屑（设备 / 上级 / 主目录 / 逐级路径）+ 路径/过滤二合一输入 + 子目录列表 + 确认按钮。只列子目录：组件面向「选目录」，不浏览文件。
-
-#### 验收
-
-- 挂载即加载初始位置，展示服务端规范化后的位置作为锚点（`~` 已展开）；底部提示与条目悬浮显示完整 URI。
-- 面包屑由 `crumbs(location)` 生成，第一级按 scheme 显示：`file` 显示「本机」（在设备根时即高亮），`ssh` 显示设备名；其后逐段可点击跳转。
-- 「~」在本机回主目录，在远程设备跳该设备根；「/」跳当前设备根；进入子目录用 `childOf`，回上一级用 `listing.parent`，三者都保留 scheme 与设备。
-- 传入 `devices` 时面包屑最左侧多一个设备下拉，本机固定第一项，切换即跳目标设备根。
-- 输入含 `://`、`/`（或 `~`、`.`、`..`）回车当路径导航；输入纯文字时实时过滤当前列表，回车进入唯一命中。
-- ↑↓ 在列表内移动高亮，回车进入高亮目录；Esc 先清过滤、再交给 onCancel。IME 组合期不抢按键；Enter/Escape stopPropagation，不抢占宿主快捷键。
-- 单击子目录进入；列表顺序由服务端决定，组件不重排（fs-web 目录优先、pi-web 会话数优先都是领域决策）。
-- 错误就地显示且不丢当前列表；加载中禁用确认按钮，避免选中未加载完的目录。
-- 并发导航只认最后一次（generation 计数），卸载后在途回包不触发 setState。
-- `note` 字段原样展示条目标注（如「3 个会话」）；`suggestions` 渲染为快捷目录。
-
-### 数据契约
-
-调用方注入 `listDir(target) => Promise<{ location, parent, entries }>`。`target` 是位置 URI；不含 `://` 的本机简写（如 `~`、`/abs`）组件不解析，原样透传给 `listDir`，由服务端展开。`location` 是服务端规范化后的位置，是组件的导航与提交锚点，`parent` 在设备根为 `null`。`onSelect` 回传的是 URI。
-
-设备切换由 `devices` 注入，组件不发现设备。组件不发请求、不缓存，样式进 `.dp` 容器作用域（无全局选择器、无 position:fixed），零第三方运行时依赖（React 为 peer），对 `@ursi/location` 只有纯函数依赖。
+左栏设备列表：本机固定第一项，下面是已登记设备，当前设备高亮；列表上方有检索框，按名称或命令子串过滤。右栏是路径输入 + 子目录列表 + 提交按钮。左右两栏共用一个键盘焦点：焦点在检索框时按键归左栏，在路径框时归右栏。
 
 #### 验收
 
-- 任意实现 `listDir` 契约的宿主都能直接使用组件，不需要适配层。
-- 组件测试覆盖竞态、卸载失效、Esc 两段语义、IME 守卫、过滤与导航、远程位置与设备切换（`npm run test:directory-picker`）。
+- **切分**：`splitInput` 把输入切成「要列的目录」与「过滤前缀」；前缀变化只在本地过滤，目录变化才发请求。过滤是前缀匹配、大小写不敏感、保持服务端顺序。
+- **防抖**：目录变化后静默 200ms 才发一次请求，连续敲路径只发最后一次；`ssh://<半截设备名>` 阶段不发请求，直接按设备清单过滤。
+- **generation 竞态**：并发请求只认最后一次回包，卸载或目录再变时在途回包作废；先发后回、后发先回都只显示最后一次请求的目录。
+- **左栏检索**：按设备名、展示名与 `deviceCommandOf` 给出的命令子串过滤；点一下右栏就切到那台设备的根（本机切到 `~/`），检索框同时清空、焦点回到路径框。
+- **键盘**：↑↓ 移高亮，回车进入高亮目录，Tab 补全唯一命中；没高亮时回车交回调用方（提交按钮或外层表单）；左栏里 ↑↓ 移高亮、Enter 选中高亮设备，两栏都要求 Enter/Escape `stopPropagation`，不抢占宿主快捷键。
+- **Esc 两段**：先清过滤文字（保留目录），没有可清的过滤了才调 `onCancel`。左栏检索框里的 Esc 清空检索、不关对话框。
+- **IME**：组合期（`isComposing` 或 `keyCode === 229`）不抢键，拼音候选未定时回车不被当成「进入目录」。
+- **单击进入、双击选取**：单击行在 220ms 后进入该目录（留出双击窗口），双击直接选中该位置并取消待执行的单击；再点一次会重新计时。
+- **提交失败就地显示**：调用方的 `error` 优先于「该目录读不出来」的错误，就地替掉列表、不关对话框；`pending` 时提交按钮禁用，空输入禁用。
+- 11 例组件测试覆盖以上行为（`npm test -w @ursi/directory-picker`）。
 
 ## 归属与边界
 
-- 父级：[ursi-flow](../../SPEC.md)。包只依赖 `@ursi/location`（位置契约纯函数），模块接入经各自的 api 封装注入 `listDir`，不产生跨模块 import。
-- 组件说 URI。`listDir` 收到的目标里，`~` 这类本机简写与位置 URI 混在一起：组件自己产生的导航（进子目录、回上级、面包屑、设备切换）都是 URI，只有本机的「~」按钮透传简写。服务端认不认 URI 由各应用自己决定。
-- 浏览路由归各应用服务端所有：fs-web 是 `GET /api/fs-web/browse`（任意本机目录），pi-web 是 `GET /api/homes/browse`（任意本机目录）与 `GET /api/sessions/browse`（带会话计数）。组件不规定服务端形态。
-- 浏览是 fs-web 的能力。todo-web 与 flow-web 不加自己的浏览路由，选目录器的 `listDir` 由组合根注入 fs-web 导出的 `browse` 命令，与它们的「在文件模块打开」是同一条边。flow-web 只选本机，不注入设备清单；todo-web 注入设备清单，远程目录可达。
+- 父级：[ursi-flow](../../SPEC.md)。只依赖 `@ursi/location`（位置契约与 listing 纯函数），React 为 peer，零其它运行时依赖。
+- 样式在 `style.css`，类名统一 `dp-completer` 前缀，无全局选择器、无 `position: fixed`；颜色直接消费外壳 `--ws-*` 变量、一层回退，不定义自己的变量体系。组件自己 `import './style.css'`，调用方不必单独引样式。
+- 数据由调用方注入 `listDir` 与 `devices`，包不发请求、不缓存、不发现设备。`listDir` 收到的目标里 `~`、`/abs` 这类本机简写与位置 URI 混在一起，原样透传，由服务端展开。
+- 位置切分与过滤来自 `@ursi/location/listing`，包不重复实现。
+- 浏览是 fs-web 的能力：todo-web 与 flow-web 不加自己的浏览路由，`listDir` 由组合根注入 fs-web 导出的命令；pi-web 用自己的浏览路由。模块之间不 import，接入经各自的 api 封装。

@@ -84,9 +84,11 @@ export function usePathCompletion({
 
   const [listing, setListing] = useState<{
     entries: DirEntry[]
+    /** 服务端规范化过的当前位置，`onPick` 以它为基底；清单未回来时为 null。 */
+    location: { uri: string } | null
     loading: boolean
     error: string | null
-  }>({ entries: [], loading: !deviceMode, error: null })
+  }>({ entries: [], location: null, loading: !deviceMode, error: null })
   // 最近一次请求的目录与请求代次：前者省掉重复请求，后者只认最后一次回包。
   const requestedRef = useRef<string | null>(null)
   const generationRef = useRef(0)
@@ -98,7 +100,7 @@ export function usePathCompletion({
       setListing((current) =>
         current.entries.length === 0 && !current.loading && current.error === null
           ? current
-          : { entries: [], loading: false, error: null },
+          : { entries: [], location: null, loading: false, error: null },
       )
       return
     }
@@ -107,16 +109,17 @@ export function usePathCompletion({
     requestedRef.current = dir
     const generation = ++generationRef.current
     let cancelled = false
-    setListing((current) => ({ entries: current.entries, loading: true, error: null }))
+    // 换目录时保留上一份清单与位置：清单回来前调用方若提交，至少拿到上一层的规范基底。
+    setListing((current) => ({ ...current, loading: true, error: null }))
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
           const result = await listDirRef.current(dir)
           if (cancelled || generation !== generationRef.current) return
-          setListing({ entries: result.entries, loading: false, error: null })
+          setListing({ entries: result.entries, location: result.location, loading: false, error: null })
         } catch (error) {
           if (cancelled || generation !== generationRef.current) return
-          setListing({ entries: [], loading: false, error: messageOf(error) })
+          setListing({ entries: [], location: null, loading: false, error: messageOf(error) })
         }
       })()
     }, DEBOUNCE_MS)
@@ -148,13 +151,20 @@ export function usePathCompletion({
   const [highlightState, setHighlightState] = useState<{ key: string; index: number }>({ key: '', index: -1 })
   const highlight = highlightState.key === entriesKey ? highlightState.index : -1
 
+  /**
+   * 第 index 行的位置。目录行以服务端规范化过的 `listing.location` 为基底拼子项，
+   * 不以输入框文字为基底：输入 `~/x` 时调用方拿到的仍是 `file:///home/me/x/` 这样的规范 URI，
+   * `~` 的展开只发生在服务端一处。清单还没回来时退回按输入框拼，与旧行为一致。
+   */
   const uriOf = useCallback(
     (index: number): string | null => {
       const entry = entries[index]
       if (!entry) return null
-      return deviceMode ? `${DEVICE_SCHEME}${entry.name}/` : `${dirWithSlash(dir)}${entry.name}/`
+      if (deviceMode) return `${DEVICE_SCHEME}${entry.name}/`
+      const base = listing.location?.uri
+      return base ? `${dirWithSlash(base)}${entry.name}/` : `${dirWithSlash(dir)}${entry.name}/`
     },
-    [entries, deviceMode, dir],
+    [entries, deviceMode, dir, listing.location],
   )
 
   const onPickEntry = useCallback(

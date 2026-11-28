@@ -154,48 +154,53 @@ export function DirCompleter({
     }
   }
 
+  // 没有登记设备就不出左栏：单机场景（flow home）与独立入口都是单栏。
+  const showDevices = (devices?.length ?? 0) > 0
+
   return (
     <div className="dp-completer">
-      <div className="dp-completer-body">
-        <aside className="dp-completer-devices" aria-label="设备">
-          <input
-            className="dp-completer-search"
-            type="text"
-            value={deviceQuery}
-            placeholder="检索设备"
-            aria-label="检索设备"
-            onChange={(event) => {
-              setDeviceQuery(event.target.value)
-              setDeviceHighlight(0)
-            }}
-            onKeyDown={onDeviceKeyDown}
-          />
-          <ul className="dp-completer-device-list">
-            {deviceOptions.length === 0 ? (
-              <li className="dp-completer-empty">没有匹配的设备</li>
-            ) : (
-              deviceOptions.map((option, index) => (
-                <li key={option.device}>
-                  <button
-                    type="button"
-                    className={
-                      currentDevice === option.device
-                        ? 'dp-completer-device is-active'
-                        : index === deviceIndex
-                          ? 'dp-completer-device is-cursor'
-                          : 'dp-completer-device'
-                    }
-                    title={option.device === LOCAL_DEVICE ? '本机' : `ssh://${option.device}/`}
-                    onMouseEnter={() => setDeviceHighlight(index)}
-                    onClick={() => commitDevice(index)}
-                  >
-                    <span className="dp-completer-name">{option.label ?? option.device}</span>
-                  </button>
-                </li>
-              ))
-            )}
-          </ul>
-        </aside>
+      <div className={showDevices ? 'dp-completer-body' : 'dp-completer-body dp-completer-body--single'}>
+        {showDevices ? (
+          <aside className="dp-completer-devices" aria-label="设备">
+            <input
+              className="dp-completer-search"
+              type="text"
+              value={deviceQuery}
+              placeholder="检索设备"
+              aria-label="检索设备"
+              onChange={(event) => {
+                setDeviceQuery(event.target.value)
+                setDeviceHighlight(0)
+              }}
+              onKeyDown={onDeviceKeyDown}
+            />
+            <ul className="dp-completer-device-list">
+              {deviceOptions.length === 0 ? (
+                <li className="dp-completer-empty">没有匹配的设备</li>
+              ) : (
+                deviceOptions.map((option, index) => (
+                  <li key={option.device}>
+                    <button
+                      type="button"
+                      className={
+                        currentDevice === option.device
+                          ? 'dp-completer-device is-active'
+                          : index === deviceIndex
+                            ? 'dp-completer-device is-cursor'
+                            : 'dp-completer-device'
+                      }
+                      title={option.device === LOCAL_DEVICE ? '本机' : `ssh://${option.device}/`}
+                      onMouseEnter={() => setDeviceHighlight(index)}
+                      onClick={() => commitDevice(index)}
+                    >
+                      <span className="dp-completer-name">{option.label ?? option.device}</span>
+                    </button>
+                  </li>
+                ))
+              )}
+            </ul>
+          </aside>
+        ) : null}
         <div className="dp-completer-main">
           <input
             ref={pathInputRef}

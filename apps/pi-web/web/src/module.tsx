@@ -7,8 +7,10 @@ import { PiSidebar } from './pi-sidebar'
 import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
 import { ManagerProvider } from './views/config/module'
+import { PiHostContext, type PiHost } from './host'
 import { SessionsProvider } from './views/sessions/sessions-context'
 import { ChatProvider } from './views/chat/chat-context'
+import { version } from '../package.json'
 
 /**
  * Pi Web：一个模块、一个侧栏、三种页面（轨迹、对话、配置）。
@@ -22,6 +24,8 @@ export interface PiModuleOptions {
   apiBaseUrl?: string
   /** localStorage 键前缀。 */
   storageKey?: string
+  /** 宿主能力：目录浏览与设备清单由组合根注入，模块自己不实现浏览。 */
+  host?: PiHost
 }
 
 /**
@@ -105,16 +109,20 @@ function SessionsLayer({
 export function createPiModule(options: PiModuleOptions = {}): WorkspaceModule {
   const apiBaseUrl = options.apiBaseUrl ?? ''
   const storageKey = options.storageKey ?? 'ursi.pi'
+  // host 在工厂里固定引用：组合根每次渲染传新对象也不会让读它的组件重渲染。
+  const host: PiHost = options.host ?? {}
 
   const Provider = ({ children }: { children: ReactNode }) => (
     <PiProvider apiBaseUrl={apiBaseUrl} onApiBase={configureApiBase}>
       <PiNavProvider>
-        <ManagerProvider storageKey={`${storageKey}.config`}>
-          <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
-            <FollowHome />
-            <ChatLayer apiBaseUrl={apiBaseUrl}>{children}</ChatLayer>
-          </SessionsLayer>
-        </ManagerProvider>
+        <PiHostContext.Provider value={host}>
+          <ManagerProvider storageKey={`${storageKey}.config`}>
+            <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
+              <FollowHome />
+              <ChatLayer apiBaseUrl={apiBaseUrl}>{children}</ChatLayer>
+            </SessionsLayer>
+          </ManagerProvider>
+        </PiHostContext.Provider>
       </PiNavProvider>
     </PiProvider>
   )
@@ -122,6 +130,7 @@ export function createPiModule(options: PiModuleOptions = {}): WorkspaceModule {
   return {
     id: 'pi',
     title: 'Pi',
+    version,
     Provider,
     Sidebar: PiSidebar,
     Workspace: PiWorkspace,

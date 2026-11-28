@@ -1,4 +1,3 @@
-export type { DirEntry, DirListing, ListDirFn, DeviceOption } from './types'
-export { DirBrowser, type DirBrowserProps } from './dir-browser'
-export { useDirectoryListing, type DirectoryListingState } from './use-directory-listing'
-export { classifyInput, filterEntries } from './path'
+export { DirCompleter, type DirCompleterProps } from './dir-completer'
+export { usePathCompletion, type CompletionDevice } from './use-path-completion'
+export type { DeviceOption, DirEntry, DirListing, ListDirFn } from './types'

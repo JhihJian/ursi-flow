@@ -95,7 +95,9 @@ function RegistryView({
           <div key={module.id} className="app-registry-item">
             <div className="app-registry-head">
               <span className="app-registry-title">{module.title}</span>
-              <span className="app-registry-id">{module.id}</span>
+              <span className="app-registry-id">
+                {module.id} · v{module.version}
+              </span>
             </div>
             <div className="app-registry-row">
               <dt>source</dt>
@@ -177,7 +179,17 @@ const files = createFsModule({
 })
 
 /** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
-const piModule = createPiModule({ apiBaseUrl: '/api/pi', storageKey: 'ursi.pi' })
+// pi 的选 home 目录也走 fs 的 browse：仓库里只有这一份浏览实现，pi 自己的路由已删。
+// pi 进程仍只在本机跑，DirCompleter 选中 ssh 位置时 pi 侧会拒绝。
+const piModule = createPiModule({
+  apiBaseUrl: '/api/pi',
+  storageKey: 'ursi.pi',
+  host: {
+    listDir: files.commands.browse,
+    devices: files.commands.listDevices,
+    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
+  },
+})
 
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
@@ -187,6 +199,7 @@ const MODULES: WorkspaceModule[] = [
     host: {
       listDir: files.commands.browse,
       devices: files.commands.listDevices,
+      deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
       openTerminal: ssh.commands.openTerminal,
     },
   }),
