@@ -71,6 +71,11 @@ export interface ChatControllerOptions {
   cwd: string | null
   /** 新对话建好后通知宿主：页面原地填上它的 id。 */
   onChatCreated: (chat: ChatInfo) => void
+  /**
+   * 组合根注入的实体查询（集合流投影）；惰性分叉据此判断会话是否被别的进程占用。
+   * chat 模块不直接读 sessions 的控制器，跨模块只走组合根。
+   */
+  rowOf?: (sessionId: string) => { capabilities: { occupied: boolean } } | null
   /** 需要用户看见的提示（宿主可接管）。 */
   onNotice?: (notice: Notice) => void
 }
@@ -89,6 +94,11 @@ export interface ChatController {
 
   /** 对话页当前这条会话的运行时事实；空对话页或还没装配时为 null。 */
   active: ChatInfo | null
+  /**
+   * 惰性分叉：进入时被别的进程占用的会话。此时不装配运行时，页面只读展示
+   * 文件轨迹；发出首条消息才装配（服务端届时分叉），分叉出的新会话接管页面。
+   */
+  pendingResume: { sessionId: string } | null
 
   transcript: string
   partial: string
@@ -127,6 +137,7 @@ export interface ChatController {
   /**
    * 续接：装配这条会话的运行时。原会话被别的进程开着时服务端会分叉一条，用 notice 告知。
    * 原目录不存在时抛 `cwd_missing`（`details.cwd` 是原路径），带上用户重选的 `cwd` 再调一次即可。
+   * 被占用而进入的对话页把装配推迟到发首条消息（惰性分叉，见 `pendingResume`），也走这里。
    */
   resume: (sessionId: string, cwd?: string) => Promise<ChatInfo | null>
   abort: () => Promise<string>
@@ -164,6 +175,8 @@ export function ChatProvider({
 
   // 只存当前这一条：别的会话的运行时事实在 SessionsLayer 的实体里，这里不重复一份。
   const [activeChat, setActiveChat] = useState<ChatInfo | null>(null)
+  /** 惰性分叉的会话：进入时被占用，装配推迟到发首条消息。 */
+  const [pendingResume, setPendingResume] = useState<{ sessionId: string } | null>(null)
 
   const [transcript, setTranscript] = useState('')
   const [partial, setPartial] = useState('')
@@ -252,11 +265,12 @@ export function ChatProvider({
     setDraftState((current) => ({ ...current, ...patch }))
   }, [])
 
-  // 离开或切换会话页：流式片段属于上一条，整份清掉。
+  // 离开或切换会话页：流式片段属于上一条，整份清掉；惰性分叉的标记同样只属于上一条。
   const lastSession = useRef(options.sessionId)
   useEffect(() => {
     if (lastSession.current === options.sessionId) return
     lastSession.current = options.sessionId
+    setPendingResume(null)
     setTranscript('')
     setPartial('')
     setThinking('')
@@ -523,18 +537,28 @@ export function ChatProvider({
   )
 
   // 进入对话页指着一条已有会话：立刻装配，不等用户发第一条消息；装配好 active 就有了，
-  // 会话流随之接上。失败（目录缺失、不能续接）就留给红条与用户下一次发送，不反复自动重试。
+  // 会话流随之接上。被别的进程占用的会话除外：装配即分叉落盘，所以推迟到发首条消息
+  // （惰性分叉），页面先只读展示文件轨迹。失败（目录缺失、不能续接）就留给红条与
+  // 用户下一次发送，不反复自动重试。
   const autoResumed = useRef<string | null>(null)
+  const { rowOf } = options
   useEffect(() => {
     const id = options.sessionId
     if (!id || !home || active?.sessionId === id) return
+    const occupied = rowOf?.(id)?.capabilities.occupied ?? false
+    if (occupied && autoResumed.current !== id) {
+      // 占用中：先不装配，等用户发首条消息。
+      setPendingResume((current) => (current?.sessionId === id ? current : { sessionId: id }))
+      return
+    }
+    setPendingResume((current) => (current === null ? current : null))
     if (autoResumed.current === id) return
     autoResumed.current = id
     void resume(id).then((chat) => {
       // 分叉后接上的是新会话，页面要跟着换到它。
       if (chat && chat.sessionId !== id) options.onChatCreated(chat)
     })
-  }, [options.sessionId, options.onChatCreated, home, active, resume])
+  }, [options.sessionId, options.onChatCreated, home, active, resume, rowOf])
 
   const submit = useCallback(
     async (text: string, mode?: 'steer' | 'followUp'): Promise<SubmitResult> => {
@@ -548,6 +572,7 @@ export function ChatProvider({
           if (options.sessionId) {
             // 对话页指向一条还没装配的会话：续聊就是在它上面装配，不新建。
             // 平时不传目录（会话落回它自己的）；只有上次因目录缺失失败、用户在侧栏重选之后才带上。
+            // 被占用而推迟装配的会话在这里才真正装配：占用中会分叉，分叉出的新会话接管页面。
             const picked = cwdRetry.current === options.sessionId ? options.cwd?.trim() : undefined
             target = await resume(options.sessionId, picked || undefined)
             if (!target) {
@@ -555,6 +580,13 @@ export function ChatProvider({
               return { ok: false, message: error ?? '装配运行时失败' }
             }
             cwdRetry.current = null
+            setPendingResume(null)
+            if (target.sessionId !== options.sessionId) {
+              // 分叉接上的是新会话：页面跟着换过去（与轨迹页「续接」同一处理）。
+              options.onChatCreated(target)
+            }
+            // 首次装配刚完成，事件流可能还没接上：等握手再发，session_start 的确认框需要订阅者。
+            await waitForStream(streamReadyRef, target.sessionId)
           } else {
             if (!home) return { ok: false, message: '先选择一份 pi home' }
             const cwd = options.cwd?.trim()
@@ -688,6 +720,7 @@ export function ChatProvider({
     optionsError,
     refreshOptions,
     active,
+    pendingResume,
     transcript,
     partial,
     thinking,

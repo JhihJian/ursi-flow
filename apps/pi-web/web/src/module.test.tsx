@@ -168,9 +168,21 @@ beforeEach(() => {
           ? { ...row, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] }
           : row,
       )
+      if (runtimeReply === 'forked') {
+        // 真实服务端分叉后返回的是新会话实体：新 id，装配运行时挂在它身上。
+        const fork: SessionEntityFixture = {
+          ...SESSION,
+          id: 'sess-new',
+          title: null,
+          state: 'ready',
+          runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }],
+        }
+        diskSessions = [...diskSessions, fork]
+        return respond({ session: fork, forked: true })
+      }
       return respond({
         session: { ...SESSION, state: 'ready', runtimes: [{ origin: 'local', status: 'idle', host: '', pid: 1, updatedAt: 1 }] },
-        forked: runtimeReply === 'forked',
+        forked: false,
       })
     }
     if (method === 'POST' && /\/api\/sessions\/[^/]+\/evict$/.test(path)) {
@@ -502,6 +514,52 @@ describe('Pi Web 模块', () => {
     expect(posts[1]?.path).toBe(`/api/sessions/${SESSION.id}/turn`)
   })
 
+  test('被占用的会话：进入不装配只读展示，发首条消息才装配并在分叉上续接', async () => {
+    // 集合流推一帧：会话被同机别的进程占用。
+    diskSessions = [
+      {
+        ...SESSION,
+        runtimes: [{ origin: 'process', status: 'running', host: 'other', pid: 999, updatedAt: NOW }],
+        capabilities: { ...SESSION.capabilities, occupied: true },
+      },
+    ]
+    runtimeReply = 'forked'
+    await act(async () => root.render(<Harness />))
+    await settle()
+    await settle()
+    // 右键「续接」进对话页（与真实入口一致）。
+    const item = await expandAndPick()
+    await act(async () =>
+      item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })),
+    )
+    await settle()
+    const resumeItem = [...container.querySelectorAll('.sb-menu-item')].find((b) =>
+      b.textContent?.includes('续接'),
+    ) as HTMLElement
+    await act(async () => resumeItem.click())
+    await settle(80)
+    await settle()
+
+    // 进入时不装配：没有 runtime 请求，也没有 turn；提示条在，输入框可用。
+    expect(posts, JSON.stringify({ posts, esOpened })).toHaveLength(0)
+    expect(visible('.pichat-banner')?.textContent).toContain('分叉上续接')
+    expect(visible('.pichat-composer')).not.toBeNull()
+
+    // 发首条消息：先装配（分叉），再对新会话发消息。
+    await waitFor(() => visible('.pichat-textarea') !== null)
+    const textarea = visible('.pichat-textarea') as HTMLTextAreaElement
+    await act(async () => {
+      nativeSetValue(textarea, '你好')
+      textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    await settle(80)
+    await settle()
+
+    expect(posts).toHaveLength(2)
+    expect(posts[0]?.path).toBe('/api/sessions/sess-1/runtime')
+    expect(posts[1]?.path).toBe('/api/sessions/sess-new/turn')
+  })
+
   test('续接：原目录没了报红条带原路径，重选目录再发就带上 cwd；被别的进程开着时分叉并提示', async () => {
     runtimeReply = 'cwd_missing'
     await act(async () => root.render(<Harness />))
@@ -541,7 +599,8 @@ describe('Pi Web 模块', () => {
     expect(posts[0]?.body).toEqual({ cwd: '/tmp/proj' })
     expect(visible('.pichat-banner.is-error')).toBeNull()
     expect(visible('.pichat-banner')?.textContent).toContain('分叉')
-    expect(posts[1]?.path).toBe('/api/sessions/sess-1/turn')
+    // 分叉接上的是新会话：消息发给新会话，页面也跟着换过去。
+    expect(posts[1]?.path).toBe('/api/sessions/sess-new/turn')
   })
 
   test('进对话页就装配、会话流接上；释放运行时后回到这条会话的轨迹页', async () => {

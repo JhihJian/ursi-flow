@@ -8,7 +8,7 @@ import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
 import { ManagerProvider } from './views/config/module'
 import { PiHostContext, type PiHost } from './host'
-import { SessionsProvider } from './views/sessions/sessions-context'
+import { SessionsProvider, useSessionsController } from './views/sessions/sessions-context'
 import { ChatProvider } from './views/chat/chat-context'
 import { version } from '../package.json'
 
@@ -50,6 +50,13 @@ function FollowHome() {
 function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: string }) {
   const { homePath } = usePi()
   const { page, cwd, toChat } = usePiNav()
+  // 惰性分叉要判断会话是否被别的进程占用：实体在 SessionsProvider 的集合流里，
+  // 这里已经在其内层，查出来传给 chat；chat 模块不直接读 sessions 的控制器。
+  const { listing } = useSessionsController()
+  const rowOf = useMemo(
+    () => (id: string) => (listing ? (listing.sessions.find((row) => row.id === id) ?? null) : null),
+    [listing],
+  )
   return (
     <ChatProvider
       options={{
@@ -60,6 +67,7 @@ function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: 
         cwd,
         // createChat 的响应就带 sessionId，页面原地填上它，不换页。
         onChatCreated: (chat) => toChat(chat.sessionId),
+        rowOf,
       }}
     >
       {children}

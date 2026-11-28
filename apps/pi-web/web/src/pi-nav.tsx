@@ -22,7 +22,7 @@ interface PiNavValue {
   toDraft: () => void
   /** 看历史：打开某条会话的轨迹页，不装配运行时。 */
   toTrajectory: (sessionId: string) => void
-  /** 续接：打开某条会话的对话页，由 ChatProvider 装配运行时。 */
+  /** 续接：打开某条会话的对话页，由 ChatProvider 装配运行时。被占用时惰性分叉：装配推迟到发首条消息。 */
   toChat: (sessionId: string) => void
   toConfig: () => void
   exitConfig: () => void
