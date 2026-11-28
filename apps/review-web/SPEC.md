@@ -1,0 +1,59 @@
+---
+parent: ../../SPEC.md
+references:
+  - README.md
+  - ../../docs/design/review-web/DAY-EXTRACT.md
+---
+
+# review-web
+
+## 功能意图
+
+按日回看 pi agent 会话记录。用户选一天，看到那天有哪些会话、每个会话的 cwd 与首末消息时间、问了什么、答了什么、用了哪些 skills、平均上下文多长、延迟多少、花了多少 token。只读：会话文件是事实，本应用不写它，索引只在进程内存里，不落盘。
+
+独立项目，Rust 实现，严格性能优先。核心判断是会话文件里约 79% 的字节是 toolResult，对这几项需求一样都用不上，所以只解码需要的行，提取耗时不随文件大小增长。设计与实测见 [DAY-EXTRACT.md](../../docs/design/review-web/DAY-EXTRACT.md)。
+
+## 关键功能与验收
+
+### 按日检索
+
+#### 验收
+
+- `GET /api/days?tz=` 返回有会话活动的日期与当天会话数，只读每个文件的首尾 4KB，不读正文。全库 1151 个文件在本机 42 毫秒。
+- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `first_message_at < day_end && last_message_at >= day_start`，半开区间。跨日的会话在每一天都出现。
+- 不按文件名日期分桶。文件名时间是 UTC 创建时刻，全库 650 个 pi 文件里 587 个跨本地日。文件名日期只用于剪枝：晚于查询日的文件一定不命中。
+- 时区由请求的 IANA 名给定，服务端不猜。默认 `Asia/Shanghai`。夏令时切换日也正确。
+- 只认首行是 `{"type":"session"` 的 pi 格式文件。同目录下的 Claude Code 风格文件不在范围。跳过 `subagents/` 子目录。
+- 首行带 `parentSession` 的 fork 会话原样输出并带上该字段，不去重。
+
+### 提取
+
+#### 验收
+
+- 首末消息时间取主线上所有 `type: "message"` 条目的条目级 `timestamp` 的最小值与最大值，不区分 role，与 pi 自己的 `buildSessionInfo` 对齐。
+- `prompts` 是 user 行的 text 块，一条消息一项，原文不截断。`replies` 是 assistant 行的 text 块，thinking 与 toolCall 不计入。
+- `skillsListed` 是重放 system 行的 `sections.skills` 并经 compaction 快照覆盖后的最终清单。`skillsRead` 是 assistant 行里 `read` 工具调用且 `path` 以 `SKILL.md` 结尾的去重列表。`bash` 里的 `cat SKILL.md` 不计入。
+- `llm.avgContextTokens` 是每次请求 `input + cacheRead + cacheWrite` 的算术平均，只在 `usage.totalTokens > 0` 的请求上算。`llm.avgDurationMs` 是 `durationMs` 在全部请求上的平均。`llm.totalTokens` 是 assistant 行 `usage.totalTokens` 之和。结果带 `requests`、`sampled`、`unsampled` 三个计数。
+- 分支选择与 pi 的 `_buildIndex` 一致：叶子是最后一个非 label 的带 id 条目，沿 `parentId` 回溯到根，带 visited 防环，没有 id 的行按原顺序保留。不在主线上的行丢弃。
+- 坏行跳过，不抛错。文件末尾的半行（pi 正在写）丢弃。
+
+### 性能
+
+#### 验收
+
+- toolResult 行不解码。`{"type":"message"` 开头且 `"message":{"role":"toolResult"` 的行只做一次 `memmem` 取 `timestamp`。
+- assistant、user、system、compaction 行用 serde 的 typed 反序列化，文本字段用 `Cow<str>` 借用 mmap，有转义时才分配。
+- 首尾读与文件大小无关：全库首尾读 42 毫秒，单个 30MB 文件 0.00 毫秒。
+- 一天的完整提取（40 个文件 40MB）56 毫秒，page cache 热。
+- `cargo test --release` 里的基准分两种梯度断言：toolResult 单行从 10KB 到 1MB 时解析成本涨不到 4 倍；行数涨 10 倍时提取耗时涨不到 15 倍。
+- `REVIEW_CORPUS` 指向真实语料时，`cargo test --test corpus` 断言 typed 提取与全量 `serde_json::Value` 解析在全部文件上逐字段一致。652 个文件 0 个不一致。
+
+### 服务
+
+#### 验收
+
+- axum 0.8 + tokio，与仓库里 todo-web、tmux-web 一致。监听 `0.0.0.0`，端口由 `PORT` 指定，默认 8097。
+- 索引是 `HashMap<路径, 指纹>`，进程内存，不落盘。指纹是 `(size, mtime_ns, ctime_ns, tail_hash)`，四项全等才视为未变。每次查询前刷新一次 stat，2 秒内复用。
+- 提取在 `spawn_blocking` 里跑。
+- 列表接口只返回摘要，正文按会话懒加载。
+- `core/` 零 IO 依赖，测试直接喂字节。
