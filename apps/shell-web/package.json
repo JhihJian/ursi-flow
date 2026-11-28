@@ -10,9 +10,12 @@
     "build": "vite build",
     "dev": "vite",
     "preview": "vite preview",
+    "test": "node --test src/demand.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@demand/core": "*",
+    "@demand/react": "*",
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-virtual": "^3.14.28",
     "@ursi/flow-web": "*",

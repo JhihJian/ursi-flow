@@ -1,3 +1,4 @@
+import { region } from '@demand/react'
 import { WorkspaceShell, useWorkspace } from '@ursi/workspace-shell'
 import { useShellRegistry, PROFILES, REGISTRY, SETTINGS, STORAGE_KEY } from './registry'
 
@@ -13,7 +14,9 @@ function HostButton({ kind, label }: { kind: { kind: string; id: string }; label
 export default function App() {
   const { modules, views, profiles } = useShellRegistry()
   return (
-    <WorkspaceShell
+    // 独立入口分区标在根上：DEMAND 里「独立入口能看到自己的版本号」指的是整个页面。
+    <div {...region('standalone')}>
+      <WorkspaceShell
       modules={modules}
       views={views}
       profiles={profiles}
@@ -28,5 +31,6 @@ export default function App() {
       status="todo · 8090"
       storageKey={STORAGE_KEY}
     />
+    </div>
   )
 }

@@ -1,5 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
+import { region } from '@demand/react'
 import type {
   ModuleSidebarProps,
   Selection,
@@ -408,7 +409,7 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
           ))}
         </div>
       </div>
-      <footer className="ws-statusbar">
+      <footer className="ws-statusbar" {...region('statusbar')}>
         <div className="ws-status-left">
           <StatusSegments modules={expandedModule ? [expandedModule] : []} selection={selection} />
         </div>

@@ -1,5 +1,6 @@
 import type { WorkspaceModule, WorkspaceProfile, WorkspaceView } from '@ursi/workspace-shell'
 import { ProfilesEditor, createProfilesStore, useProfiles } from '@ursi/workspace-shell'
+import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
 import { createFlowModule } from '@ursi/flow-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
@@ -68,7 +69,7 @@ function RegistryView({
   wires: Array<{ from: string; to: string; capability: string }>
 }) {
   return (
-    <div className="app-page">
+    <div className="app-page" {...region('registry')}>
       <h2 className="app-page-title">Registry</h2>
       <p>组合根登记的模块。profile 只决定启用哪些模块与顺序，布局由外壳固定。</p>
       {wires.map((wire) => (
