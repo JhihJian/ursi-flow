@@ -92,9 +92,12 @@ function homePaths(): string[] {
 async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
   const root = url.searchParams.get('root')
   if (root && root.trim()) {
-    const path = await requireService().resolveRoot(root)
+    const svc = requireService()
+    const path = await svc.resolveRoot(root)
     const origin = originOfRoot(path)
     if (origin.kind === 'external') touchExternalRoot(path)
+    // 第一次见到的作用域立刻扫一次：用户刚选了目录，不能等到下一个扫描节拍。
+    await svc.list(origin, { ensure: true })
     return origin
   }
   const home = url.searchParams.get('home')
@@ -103,21 +106,17 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
     // 既接受路径，也接受 homeId：前端手里通常只有实体。
     const byId = homes.list().find((entry) => entry.id === trimmed)
     const path = byId ? byId.path : await resolveRequestedHome(trimmed)
-    return homeOrigin(path)
+    const origin = homeOrigin(path)
+    await requireService().list(origin, { ensure: true })
+    return origin
   }
   return null
 }
 
+/** 只读注册表：扫描由组合根按节拍做，读请求不再触发。 */
 route('GET', '/api/sessions', 'none', async ({ url }) => {
-  const svc = requireService()
   const origin = await originFromQuery(url)
-  let pendingDetails = 0
-  let truncated = false
-  if (origin) {
-    const listing = await svc.list(origin)
-    pendingDetails = listing.pendingDetails
-    truncated = listing.truncated
-  }
+  const { pendingDetails, truncated } = requireService().scanStatus()
   const state = url.searchParams.get('state') as SessionState | 'live' | null
   const kind = url.searchParams.get('kind') as never
   const entities = listEntities({

@@ -6,9 +6,8 @@
  * 目录、指向 `~/.pi/agent`（含 `sessions/`）或指向随手导出的会话集合都能用。
  *
  * 冷启动不做全量解析。第一次列目录时每个文件只读头部行（默认 4KB）就给出名称、
- * 项目、时间，消息数与第一条用户消息交给后台补齐；列表响应里的 `pendingDetails`
- * 是还在等后台的文件数，客户端据此再拉一次。文件内容不变就不重读，指纹是
- * `size + mtimeMs`。
+ * 项目、时间，消息数与第一条用户消息交给后台补齐，补完经 `onDetail` 交给调用方
+ * 写进注册表，不必等下一次列目录。文件内容不变就不重读，指纹是 `size + mtimeMs`。
  */
 import { createReadStream } from 'node:fs'
 import { open, readdir, stat } from 'node:fs/promises'
@@ -255,6 +254,7 @@ export function createScanner({
   let active = 0
   let idleWaiters = []
   let persist = null
+  let onDetail = null
 
   const settleIdle = () => {
     if (active > 0 || queued.size > 0) return
@@ -263,22 +263,28 @@ export function createScanner({
     for (const resolve of waiters) resolve()
   }
 
-  async function describe(path, fingerprint) {
+  async function describe(root, path, fingerprint) {
     const header = await readHeaderRow(path)
     // 只留解析结果：头部原文对后续没有任何用处，留下只会让落盘的索引变大。
+    // `root` 不进缓存（它不是文件的属性），只随这一行交给后台补明细。
     const entry = { ...fingerprint, info: rowOf({ path, ...fingerprint }, header) }
     cache.set(path, entry)
-    queued.set(path, fingerprint)
+    queued.set(path, { root, ...fingerprint })
     return entry
   }
 
-  async function runDetail(path, fingerprint) {
+  async function runDetail(path, { root, ...fingerprint }) {
     const totals = await readTotals(path)
     const entry = cache.get(path)
     // 读到一半文件被改写过（大小变了）：这行明细作废，下次列目录重来。
     if (!entry || entry.size !== fingerprint.size) return
-    cache.set(path, { ...entry, info: withTotals(entry.info, totals), detailAt: Date.now() })
+    const done = withTotals(entry.info, totals)
+    cache.set(path, { ...entry, info: done, detailAt: Date.now() })
     persist?.()
+    // 明细补齐只写缓存的话，注册表要等下一次列目录才知道；定时列目录之间
+    // 新出现的会话会一直带着「消息数 0」。补完就交出去，带上它从哪个根扫出来的：
+    // 一行的归属由扫描根决定，不是文件所在目录。
+    onDetail?.({ root, row: done })
   }
 
   async function drain() {
@@ -347,7 +353,7 @@ export function createScanner({
     if (!hit) return null
     const info = await stat(hit).catch(() => null)
     if (!info) return null
-    const entry = await describe(hit, { size: info.size, mtimeMs: info.mtimeMs })
+    const entry = await describe(root, hit, { size: info.size, mtimeMs: info.mtimeMs })
     return entry.info
   }
 
@@ -393,11 +399,11 @@ export function createScanner({
             }
             cache.set(path, entry)
           } else {
-            entry = await describe(path, fingerprint)
+            entry = await describe(root, path, fingerprint)
           }
           if (entry.info.detailsPending) {
             pendingDetails += 1
-            queued.set(path, fingerprint)
+            queued.set(path, { root, ...fingerprint })
           }
           sessions.push(entry.info)
         }),
@@ -420,6 +426,11 @@ export function createScanner({
 
     onPersist(callback) {
       persist = callback
+    },
+
+    /** 后台补齐一条明细后调用，参数是补完的行。 */
+    onDetail(callback) {
+      onDetail = callback
     },
 
     toJSON() {
