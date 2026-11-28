@@ -75,23 +75,23 @@ describe('toRow 的进展字段', () => {
       toRow(
         entity({
           runtimes: [
-            { origin: 'process', status: 'running', host: 'h', pid: 1, updatedAt: 1, activity: { tools: ['Bash'], retry: null, compacting: false } },
+            { origin: 'process', status: 'running', host: 'h', pid: 1, updatedAt: 1, activity: { tool: 'Bash', compacting: false } },
           ],
         }),
       ).activity,
     ).toBeNull()
   })
 
-  test('本进程运行时的 activity 投到行上；tools 复制一份，不共享服务端数组', async () => {
+  test('本进程运行时的 activity 投到行上；省略的字段补成空值', async () => {
     const { toRow } = await import('./api')
     const r = toRow(
       entity({
         runtimes: [
-          { origin: 'local', status: 'running', host: 'h', pid: 2, updatedAt: 1, activity: { tools: ['Bash', 'Read'], retry: null, compacting: true } },
+          { origin: 'local', status: 'running', host: 'h', pid: 2, updatedAt: 1, activity: { tool: 'Bash', retry: { attempt: 2, maxAttempts: 3 }, compacting: true } },
         ],
       }),
     )
-    expect(r.activity).toEqual({ tools: ['Bash', 'Read'], retry: null, compacting: true })
+    expect(r.activity).toEqual({ tool: 'Bash', retry: { attempt: 2, maxAttempts: 3 }, compacting: true })
     expect(r.state).toBe('discovered')
     expect(r.capabilities.occupied).toBe(false)
   })

@@ -2,8 +2,8 @@ import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { useMemo, useState } from 'react'
 import { usePi } from './pi-context'
 import { usePiNav } from './pi-nav'
-import { useChatController } from './views/chat/chat-context'
 import type { SessionRow } from './views/sessions/api'
+import { useSessionsController } from './views/sessions/sessions-context'
 import { HomeList } from './views/config/components/Nav'
 import { SessionsPanel } from './views/sessions/components/SessionsPanel'
 
@@ -14,18 +14,26 @@ import { SessionsPanel } from './views/sessions/components/SessionsPanel'
  */
 export function PiSidebar({ collapsed, collapse, expand }: ModuleSidebarProps): React.ReactNode {
   const { home, loading, error } = usePi()
-  const { page, cwd, setCwd, toDraft, toSession, toConfig } = usePiNav()
+  const { page, cwd, setCwd, toDraft, toTrajectory, toChat, toConfig } = usePiNav()
+  const { listing, evictSession } = useSessionsController()
 
-  // 会话页指向的会话 id：侧栏高亮按它比对，路由键只用 sessionId。
-  const activeId = page.kind === 'session' ? page.id : null
-  // 会话页的入口只有这一个：点行。右键菜单不再重复给「打开」。
+  // 侧栏高亮按两种页面的 id 比对：轨迹页与对话页指着同一条会话时都算当前。
+  const activeId = page.kind === 'config' ? null : page.id
+  // 点行恒定进轨迹页：看历史是最高频的事，不该为看一眼就装配运行时。
   const open = (row: SessionRow) => {
     setCwd(row.cwd)
-    toSession(row.id)
+    toTrajectory(row.id)
   }
-  // 释放运行时是 chat 的动作、会话行的菜单项：组合根把两端接上，子模块不互相 import。
-  const { chats, evict } = useChatController()
-  const assembledIds = useMemo(() => new Set(chats.map((chat) => chat.sessionId)), [chats])
+  // 右键「续接」：进对话页，运行时由 ChatProvider 装配。
+  const resume = (row: SessionRow) => {
+    setCwd(row.cwd)
+    toChat(row.id)
+  }
+  // 「已装配」由实体派生：本进程装配了哪些会话，集合流说了算，不再问 ChatProvider。
+  const assembledIds = useMemo(
+    () => new Set((listing?.sessions ?? []).filter((row) => row.runtimes.some((item) => item.origin === 'local')).map((row) => row.id)),
+    [listing],
+  )
 
   const items = home ? [{ label: 'home', value: home.name }] : []
   // 右键菜单 portal 进侧栏根元素（不滚动），两段清单共用；坐标相对它换算。
@@ -53,7 +61,8 @@ export function PiSidebar({ collapsed, collapse, expand }: ModuleSidebarProps): 
             cwd={cwd}
             onPickDir={setCwd}
             onOpen={open}
-            onEvict={(id) => void evict(id)}
+            onResume={resume}
+            onEvict={(id) => void evictSession(id)}
             assembledIds={assembledIds}
             menuContainer={menuContainer}
           />

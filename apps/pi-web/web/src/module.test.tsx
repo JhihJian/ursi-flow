@@ -39,6 +39,8 @@ interface SessionEntityFixture {
   }
   runtimes: Array<{ origin: 'local' | 'process'; status: 'idle' | 'running'; host: string; pid: number; updatedAt: number }>
   model: { provider: string; modelId: string; thinkingLevel: string } | null
+  error: string | null
+  capabilities: { canLoad: boolean; canTurn: boolean; canEvict: boolean; canDelete: boolean; canContinue: boolean; occupied: boolean }
 }
 
 const HOME = {
@@ -82,6 +84,8 @@ const SESSION: SessionEntityFixture = {
   },
   runtimes: [],
   model: null,
+  error: null,
+  capabilities: { canLoad: true, canTurn: false, canEvict: false, canDelete: true, canContinue: true, occupied: false },
 }
 
 /** jsdom 没有 EventSource：给一个只够 ChatProvider 挂回调的桩。 */
@@ -252,6 +256,10 @@ function Harness({ collapsed = false }: { collapsed?: boolean }) {
   )
 }
 
+/** 当前可见工作区页面内的查询：轨迹页与对话页各一个实例，隐藏的那个不算。 */
+const visible = (selector: string): HTMLElement | null =>
+  container.querySelector<HTMLElement>(`.pi-workspace-page:not([hidden]) ${selector}`)
+
 async function settle(ms = 0): Promise<void> {
   await act(async () => {
     await Promise.resolve()
@@ -327,8 +335,8 @@ describe('Pi Web 模块', () => {
 
   test('工作区默认是空会话页，点配置进配置页，返回回到空会话页', async () => {
     await act(async () => root.render(<Harness />))
-    await waitFor(() => container.querySelector('.pichat-bar-title') !== null)
-    expect(container.querySelector('.pichat-bar-title')?.textContent).toBe('新对话')
+    await waitFor(() => visible('.pichat-bar-title') !== null)
+    expect(visible('.pichat-bar-title')?.textContent).toBe('新对话')
 
     const configButton = [...container.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === '配置')
     expect(configButton).toBeDefined()
@@ -339,18 +347,25 @@ describe('Pi Web 模块', () => {
     const back = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('返回'))
     await act(async () => back!.click())
     await settle()
-    expect(container.querySelector('.pi-workspace-page:not([hidden]) .pichat-bar-title')?.textContent).toBe('新对话')
+    expect(visible('.pichat-bar-title')?.textContent).toBe('新对话')
   })
 
-  test('会话页只有一个入口：右键菜单没有「打开」，点行就进', async () => {
+  test('点行进轨迹页：只读、没有输入框、不装配运行时；右键有续接没有打开', async () => {
     await act(async () => root.render(<Harness />))
     await settle()
     await settle()
     const item = await expandAndPick()
     await act(async () => item.click())
     await settle()
-    expect(container.querySelector('.pichat-bar-title')?.textContent).toBe('修一个 bug')
+    await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    expect(visible('.pichat-composer')).toBeNull()
     expect(container.querySelector('.session-item.is-active'), container.querySelector('.session-item')?.className).not.toBeNull()
+    // 看历史不该装配运行时：没有发过续接请求，事件流也只开了会话集合那一条。
+    expect(posts).toHaveLength(0)
+    expect(esOpened).toHaveLength(1)
+    // 测试桩的文件接口回空串，轨迹页照实报出来；「续接」在顶栏右侧。
+    expect(visible('.pichat-thread')?.textContent).toContain('解析会话内容失败')
+    expect(visible('button.pichat-button')?.textContent).toBe('续接')
 
     await act(async () =>
       item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })),
@@ -358,13 +373,14 @@ describe('Pi Web 模块', () => {
     await settle()
     const menuText = container.querySelector('.sb-menu')?.textContent ?? container.textContent ?? ''
     expect(menuText).not.toContain('打开')
+    expect(menuText).toContain('续接')
     expect(menuText).toContain('释放运行时')
     // 没有本进程运行时：释放项禁用。
     const evict = [...container.querySelectorAll('.sb-menu-item')].find((b) => b.textContent?.includes('释放运行时'))
     expect(evict?.hasAttribute('disabled')).toBe(true)
   })
 
-  test('空会话页发首条消息：原地建会话，页面不换、输入框不重挂，续聊只传 sessionId', async () => {
+  test('空对话页发首条消息：原地建会话，页面不换、输入框不重挂；轨迹页续接后发消息只传 sessionId', async () => {
     await act(async () => root.render(<Harness />))
     await settle()
     await settle()
@@ -373,9 +389,10 @@ describe('Pi Web 模块', () => {
     await act(async () => groupHead.click())
     await settle()
 
-    const textarea = container.querySelector('.pichat-textarea') as HTMLTextAreaElement
-    const composer = container.querySelector('.pichat-composer')
-    expect(textarea).not.toBeNull()
+    // 对话页是 lazy 的，首次要一轮微任务。
+    await waitFor(() => visible('.pichat-textarea') !== null)
+    const textarea = visible('.pichat-textarea') as HTMLTextAreaElement
+    const composer = visible('.pichat-composer')
     await act(async () => {
       nativeSetValue(textarea, '你好')
       textarea.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
@@ -383,27 +400,33 @@ describe('Pi Web 模块', () => {
     await settle(80)
     await settle()
 
-    expect(posts, JSON.stringify({ posts, esOpened, esFrames, title: container.querySelector('.pichat-bar-title')?.textContent })).toHaveLength(2)
+    expect(posts, JSON.stringify({ posts, esOpened, esFrames, title: visible('.pichat-bar-title')?.textContent })).toHaveLength(2)
     expect(posts[0]?.body).toMatchObject({ home: HOME.path, cwd: '/tmp/proj' })
     expect(posts[0]?.body).not.toHaveProperty('sessionId')
     expect(posts[1]?.path).toBe('/api/sessions/sess-new/turn')
     // 页面没换：还是同一个输入框 DOM 节点，标题已经从「新对话」变成会话。
-    expect(container.querySelector('.pichat-composer')).toBe(composer)
-    expect(container.querySelector('.pichat-bar-title')?.textContent).not.toBe('新对话')
+    expect(visible('.pichat-composer')).toBe(composer)
+    expect(visible('.pichat-bar-title')?.textContent).not.toBe('新对话')
+    // 刚建的对话还没落盘、集合流也还没推它：侧栏没有这一行，自然没有高亮。
     expect(container.querySelector('.session-item.is-active')).toBeNull()
 
-    // 回到空会话页再点已有会话：发消息走续聊，只传 sessionId、不传 home。
+    // 回到空对话页再点已有会话：进的是轨迹页，点「续接」才进对话页；
+    // 之后发消息走续接，只传 sessionId、不传 home。
     const newChat = [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('新对话'))!
     await act(async () => newChat.click())
     await settle()
-    await waitFor(() => container.querySelector('.pichat-bar-title')?.textContent === '新对话')
-    // 点「+ 新对话」只回空会话页：侧栏高亮清掉。组在前面点组头时已展开，用户点过的组不再按默认规则收起。
+    await waitFor(() => visible('.pichat-bar-title')?.textContent === '新对话')
+    // 点「+ 新对话」只回空对话页：侧栏高亮清掉。组在前面点组头时已展开，用户点过的组不再按默认规则收起。
     await waitFor(() => container.querySelector('.session-item') !== null)
     const item = container.querySelector('.session-item') as HTMLElement
     await act(async () => item.click())
     await settle()
+    await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    expect(visible('.pichat-composer')).toBeNull()
     posts = []
-    const again = container.querySelector('.pichat-textarea') as HTMLTextAreaElement
+    await act(async () => visible('button.pichat-button')?.click())
+    await settle()
+    const again = visible('.pichat-textarea') as HTMLTextAreaElement
     await act(async () => {
       nativeSetValue(again, '继续')
       again.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))

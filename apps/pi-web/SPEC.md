@@ -119,8 +119,9 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - 域之间的依赖方向：`sessions` 与 `runtime` 不互相 import，只共用 `sessions/registry.ts` 的实体表；`facts` 谁都不 import；两端由 `server.ts` 接线。
 - `server/src/config/builtin-plugins.ts`：内置扩展清单与安装（文件复制，临时文件 + rename 保证原子）；探测规则复用心跳的 `detectPlugin`。
 - `web/src/pi-store.ts`：pi home 清单与增删改的唯一真源。
-- `web/src/pi-context.tsx`：当前 home 及其派生的 `sessionsRoot`；`pi-nav.tsx`：当前页面与当前目录。
+- `web/src/pi-context.tsx`：当前 home 及其派生的 `sessionsRoot`；`pi-nav.tsx`：当前页面（轨迹、对话、配置三种）与当前目录。
 - `web/src/module.tsx`：组合根，Provider 嵌套与 home 变化的跟随；`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：侧栏、按页面渲染、状态栏。
-- `web/src/composer.tsx`、`session-thread.tsx`、`config-page.tsx`：两种页面与唯一的输入框。
-- `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。
+- `web/src/composer.tsx`、`config-page.tsx`：唯一的输入框与配置页。
+- `web/src/views/thread/`：轨迹页与对话页。`TrajectoryPage` 只读（读文件、解析、续接入口），`ChatPage` 只管当前这一条会话的流式状态与输入框；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
+- `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。`sessions/` 的集合流客户端在 `collection.ts` 与 `hooks/useSessions.ts`：流优先、轮询兜底；`lib/activity.ts` 是侧栏与状态栏共用的进展文案。
 - `web/src/module.css`：引入三份子模块样式与组合根布局 `pi-module.css`，供工作台引入；`standalone.css` 只服务独立入口。

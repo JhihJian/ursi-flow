@@ -45,6 +45,11 @@ export interface SessionsControllerOptions {
   onNotice?: (notice: Notice) => void
   /** 某条会话被删除后通知宿主：页面正指着它时要退回别处。 */
   onDeleted?: (sessionId: string) => void
+  /**
+   * 释放运行时：这是 runtime 域的动作，sessions 域不 import 它，由组合根注入。
+   * 释放后服务端推一帧，实体里的本进程运行时消失，「已装配」标记随之灭掉。
+   */
+  onEvict?: (sessionId: string) => Promise<void>
 }
 
 export interface SessionsController {
@@ -62,6 +67,8 @@ export interface SessionsController {
   pinnedProjects: string[]
   togglePin: (projectKey: string, pinned: boolean) => void
   deleteSession: (row: SessionRow) => void
+  /** 释放本进程装配的运行时，文件不动。没注入 `onEvict` 时什么都不做。 */
+  evictSession: (sessionId: string) => Promise<void>
   notice: Notice | null
   clearNotice: () => void
   notify: (notice: Notice) => void
@@ -175,6 +182,17 @@ export function SessionsProvider({
     [api, root, reload, notify, options.onDeleted],
   )
 
+  const evictSession = useCallback(
+    async (sessionId: string) => {
+      try {
+        await options.onEvict?.(sessionId)
+      } catch (failure) {
+        notify({ kind: 'error', message: `释放失败：${errorText(failure)}` })
+      }
+    },
+    [notify, options.onEvict],
+  )
+
   const value: SessionsController = {
     api,
     root,
@@ -185,6 +203,7 @@ export function SessionsProvider({
     pinnedProjects,
     togglePin,
     deleteSession,
+    evictSession,
     notice,
     clearNotice: () => setNotice(null),
     notify,
