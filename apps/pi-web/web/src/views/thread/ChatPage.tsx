@@ -1,4 +1,4 @@
-import { useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { TrajectoryViewer } from 'pi-agent-trajectory-viewer'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
@@ -10,6 +10,7 @@ import { useChatController } from '../chat/chat-context'
 import { firstUserText, parseTranscript } from './parse'
 import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision } from './shared'
 import { useThreadScroll } from './useThreadScroll'
+import { useTranscriptStream } from './transcript-stream'
 
 /**
  * 对话页：当前这一条会话的流式状态与输入框。`sessionId` 为空是空对话页，
@@ -20,7 +21,7 @@ import { useThreadScroll } from './useThreadScroll'
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const { cwd: navCwd } = usePiNav()
   const { home } = usePi()
-  const { listing } = useSessionsController()
+  const { root, listing, api } = useSessionsController()
   const chat = useChatController()
   const { active } = chat
 
@@ -30,9 +31,50 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   )
   const live = sessionId !== null && active?.sessionId === sessionId
 
+  // 惰性分叉：进入时被占用，还没装配。轨迹内容只读跟文件走（和轨迹页同一套），
+  // 输入框可用；发出首条消息才装配（服务端届时分叉），分叉出的新会话接管页面。
+  const lazyResume = sessionId !== null && !live && chat.pendingResume?.sessionId === sessionId
+  const lazyStreamUrl = lazyResume && row?.kind === 'chat' && row.runtimes.some((fact) => fact.origin === 'local')
+    ? chat.api.chatStreamUrl(sessionId)
+    : null
+  const { text: lazyText } = useTranscriptStream(lazyStreamUrl)
+  const [lazyLoaded, setLazyLoaded] = useState<{ text: string | null; forId: string }>({ text: null, forId: '' })
+  const lazySeq = useRef(0)
+  useEffect(() => {
+    if (!lazyResume || !root || lazyStreamUrl) return
+    const seq = ++lazySeq.current
+    void api
+      .fetchSessionText(root, sessionId!)
+      .then((text) => {
+        if (seq === lazySeq.current) setLazyLoaded({ text, forId: sessionId! })
+      })
+      .catch(() => {
+        if (seq === lazySeq.current) setLazyLoaded({ text: null, forId: sessionId! })
+      })
+  }, [lazyResume, lazyStreamUrl, root, api, sessionId])
+  // 文件在别的进程里增长：size 变了就重读，跟得上进度。
+  const lazySize = row?.size
+  const lazySizeRef = useRef(lazySize)
+  useEffect(() => {
+    if (!lazyResume || !root || lazyStreamUrl || lazySizeRef.current === lazySize) return
+    lazySizeRef.current = lazySize
+    const seq = ++lazySeq.current
+    void api
+      .fetchSessionText(root, sessionId!)
+      .then((text) => {
+        if (seq === lazySeq.current) setLazyLoaded({ text, forId: sessionId! })
+      })
+      .catch(() => undefined)
+  }, [lazySize, lazyResume, lazyStreamUrl, root, api, sessionId])
+  const lazyParsed = useMemo(() => {
+    const source = lazyStreamUrl ? lazyText : lazyLoaded.forId === sessionId ? lazyLoaded.text : null
+    return source !== null ? parseTranscript(source) : null
+  }, [lazyStreamUrl, lazyText, lazyLoaded, sessionId])
+
   const parsed = useMemo(() => (live ? parseTranscript(chat.transcript) : null), [live, chat.transcript])
-  const revision = useRevision(parsed?.ok ? parsed : null)
-  const { bodyRef } = useThreadScroll(revision, chat.transcript, parsed?.ok === true)
+  const shown = lazyResume && lazyParsed?.ok ? lazyParsed : parsed
+  const revision = useRevision(shown?.ok ? shown : null)
+  const { bodyRef } = useThreadScroll(revision, lazyResume ? lazyParsed : chat.transcript, shown?.ok === true)
 
   const composerRef = useRef<ComposerHandle | null>(null)
   async function stop() {
@@ -94,6 +136,11 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         </div>
       ) : null}
       {chat.compacting ? <div className="pichat-banner">正在压缩上下文…</div> : null}
+      {lazyResume ? (
+        <div className="pichat-banner">
+          <span>这条会话正被别的进程开着；发出消息会在它的分叉上续接，原文件不动。</span>
+        </div>
+      ) : null}
       {chat.optionsError ? <div className="pichat-banner is-error">{chat.optionsError}</div> : null}
       {chat.notice ? (
         <div className="pichat-banner">
@@ -105,16 +152,16 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       ) : null}
 
       <div className="pichat-thread" ref={bodyRef}>
-        {parsed?.ok ? (
+        {shown?.ok ? (
           <TrajectoryViewer
-            turns={parsed.value.turns}
-            rows={parsed.value.rows}
-            diagnostics={parsed.value.diagnostics}
+            turns={shown.value.turns}
+            rows={shown.value.rows}
+            diagnostics={shown.value.diagnostics}
             sessionRevision={revision}
           />
-        ) : parsed && !parsed.ok ? (
+        ) : shown && !shown.ok ? (
           <div className="pichat-center">
-            <p className="pichat-error">解析会话内容失败：{parsed.message}</p>
+            <p className="pichat-error">解析会话内容失败：{shown.message}</p>
           </div>
         ) : sessionId === null ? (
           <EmptyHint row={null} stats={null}>
@@ -123,7 +170,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           </EmptyHint>
         ) : (
           <EmptyHint row={row} stats={null}>
-            <p>{live ? '发一条消息开始这段对话。' : '正在装配运行时…'}</p>
+            <p>{live ? '发一条消息开始这段对话。' : lazyResume ? '发一条消息开始这段对话；将在原会话的分叉上继续。' : '正在装配运行时…'}</p>
           </EmptyHint>
         )}
 
