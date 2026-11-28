@@ -19,13 +19,12 @@ export interface FsWebStandaloneOptions {
 }
 
 const SIDEBAR_COLLAPSED_SIZE = 28
+const NO_HOST: FsHostBindings = {}
 
 export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
   const api = new WorkspaceApi(options.apiBaseUrl ?? '/api/fs-web')
-  const host = options.host
-  // host 在工厂里固定引用，FsScope 的 effect 以引用比较，不会因重渲染反复注入。
-  const stableHost = useRef(host)
-  stableHost.current = host
+  // host 在工厂里固定引用：FsScope 的 effect 以引用比较，重渲染不会反复注入。工厂不是组件，不能用 hook。
+  const host = options.host ?? NO_HOST
 
   const Standalone = () => {
     const [selectedFile, setSelectedFile] = useState<string | null>(null)
@@ -52,7 +51,7 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
     }
 
     return (
-      <FsScope api={api} host={stableHost.current}>
+      <FsScope api={api} host={host}>
         <Group orientation="horizontal" className="wsx-app">
           <Panel
             id="fs-side"
