@@ -4,6 +4,9 @@ import { usePathCompletion, type CompletionDevice } from './use-path-completion'
 import type { ListDirFn } from './types'
 import './style.css'
 
+/** 版面：inline 是窄栏内嵌（默认），dialog 是模态弹框里的宽版面（双栏竖排、列表更高）。 */
+export type DirCompleterVariant = 'inline' | 'dialog'
+
 /** 一行既支持单击进入又支持双击选取：单击先等一小会儿，双击时把这次单击取消掉。 */
 const CLICK_DELAY_MS = 220
 
@@ -27,6 +30,8 @@ export interface DirCompleterProps {
   error?: string | null
   /** 提交中：按钮禁用。 */
   pending?: boolean
+  /** 版面。inline 适合窄栏内嵌，dialog 适合弹框里的宽版面；默认 inline。 */
+  variant?: DirCompleterVariant
 }
 
 /**
@@ -51,6 +56,7 @@ export function DirCompleter({
   submitLabel = '选择此目录',
   error = null,
   pending = false,
+  variant = 'inline',
 }: DirCompleterProps) {
   const [input, setInput] = useState(initial)
   const completion = usePathCompletion({ listDir, devices, input, setInput, onCancel })
@@ -157,8 +163,12 @@ export function DirCompleter({
   // 没有登记设备就不出左栏：单机场景（flow home）与独立入口都是单栏。
   const showDevices = (devices?.length ?? 0) > 0
 
+  const rootClass = ['dp-completer']
+  if (showDevices) rootClass.push('dp-completer--with-devices')
+  if (variant === 'dialog') rootClass.push('dp-completer--dialog')
+
   return (
-    <div className="dp-completer">
+    <div className={rootClass.join(' ')}>
       <div className={showDevices ? 'dp-completer-body' : 'dp-completer-body dp-completer-body--single'}>
         {showDevices ? (
           <aside className="dp-completer-devices" aria-label="设备">

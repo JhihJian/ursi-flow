@@ -33,7 +33,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 
 - `GET /api/homes` 的每条记录都带 `sessionsRoot`、`profileRevision` 与 `capabilities`（skill / agent / mcp / 插件数量、默认模型、是否有可用凭据），前端不自己拼路径或统计。
 - home 清单原子落盘到 `$PI_WEB_STATE/homes.json`；条目 id 是 realpath 的 sha256 前 16 位，跨重启稳定。
-- 创建支持初始化、复制、登记三种模式，只创建最后一级目录，目标已存在且非空返回 409。路径输入框下方内嵌选目录器 `DirCompleter`（双栏带检索，数据源是组合根注入的 fs-web `browse`），选中本机位置回填路径；选中远程位置就地报「pi home 只能在本机」。独立入口没有组合根时不渲染选目录器，只保留手输。服务端没有浏览路由。
+- 创建支持初始化、复制、登记三种模式，只创建最后一级目录，目标已存在且非空返回 409。路径输入框旁的「浏览」按钮打开 `Dialog` 弹框，内嵌宽版面选目录器 `DirCompleter`（`variant=dialog`，双栏带检索，数据源是组合根注入的 fs-web `browse`），选中本机位置回填路径；选中远程位置在弹框内就地报「pi home 只能在本机」。独立入口没有组合根时不渲染「浏览」按钮，只保留手输。服务端没有浏览路由。
 - 目录入参是[位置契约](../../packages/location/SPEC.md)的 URI：接受 `file:///abs/path` 与本机简写（裸绝对路径、`~`），响应返回 realpath 后的 URI。pi 只在本机运行，`ssh://` 入参一律拒绝，选目录器不接设备切换。
 - `GET /api/homes/:id/runtime-profile` 返回服务端解析好的模型候选（`enabledModels` 范围、provider 与显示名、支持的思考档位与映射）、subagent 清单、默认 cwd 与会话根；前端不重算匹配规则。
 - 配置写入返回新的 `profileRevision`；该 home 下已加载的会话据此标记 `stale`。

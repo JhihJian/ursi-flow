@@ -11,17 +11,34 @@
   font-size: 12px;
 }
 
-/* 双栏：左栏设备（检索 + 列表），右栏路径输入 + 子目录。 */
+/* 双栏：左栏设备（检索 + 列表），右栏路径输入 + 子目录。列宽归修饰类管。 */
 .dp-completer-body {
   display: grid;
-  grid-template-columns: 168px 1fr;
   gap: 8px;
   align-items: start;
+}
+
+/* 有左栏（登记了设备）时两栏排布，默认单栏占满。 */
+.dp-completer--with-devices .dp-completer-body {
+  grid-template-columns: 168px 1fr;
 }
 
 /* 没有登记设备（单机场景、独立入口）：不出左栏，单栏占满。 */
 .dp-completer-body--single {
   grid-template-columns: 1fr;
+}
+
+/* dialog 版面（模态弹框里的宽版面）：双栏竖排，列表加高。宽度由调用方的弹框控制。 */
+.dp-completer--dialog .dp-completer-body {
+  grid-template-columns: 200px 1fr;
+}
+
+.dp-completer--dialog .dp-completer-list {
+  max-height: 320px;
+}
+
+.dp-completer--dialog .dp-completer-device-list {
+  max-height: 344px;
 }
 
 .dp-completer-devices {
@@ -162,21 +179,37 @@
   justify-content: flex-end;
 }
 
+/* 提交按钮：外壳同款实心主按钮，弹框与内嵌版面一致；调用方要强调就用 .dp-completer-submit--primary。 */
 .dp-completer-submit {
-  padding: 3px 10px;
+  padding: 5px 14px;
   border: 1px solid var(--ws-ink, #1a1a1a);
   border-radius: 3px;
-  background: none;
+  background: var(--ws-ink, #1a1a1a);
+  color: #ffffff;
   font: inherit;
+  line-height: 1.4;
   cursor: pointer;
 }
 
 .dp-completer-submit:hover:not(:disabled) {
-  background: var(--ws-line, #e5e5e5);
+  filter: brightness(1.25);
+}
+
+.dp-completer-submit:active:not(:disabled) {
+  filter: brightness(0.9);
+}
+
+.dp-completer-submit:focus-visible {
+  outline: 1px solid var(--ws-ink, #1a1a1a);
+  outline-offset: 2px;
 }
 
 .dp-completer-submit:disabled {
-  border-color: var(--ws-muted, #999999);
-  color: var(--ws-muted, #999999);
+  opacity: 0.4;
   cursor: default;
+}
+
+.dp-completer-submit--primary {
+  background: var(--ws-ink, #1a1a1a);
+  color: #ffffff;
 }
