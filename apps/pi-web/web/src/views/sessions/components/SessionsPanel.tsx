@@ -71,6 +71,7 @@ export function SessionsPanel({
     reload,
     notice,
     clearNotice,
+    notify,
     runtimeByPath,
     heartbeatDetected,
   } = useSessionsController()
@@ -95,6 +96,7 @@ export function SessionsPanel({
     evictSession: onEvict,
     localSessionIds: assembledIds,
     resumeSession: onResume,
+    notify,
     menuContainer,
   })
 

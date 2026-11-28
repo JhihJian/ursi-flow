@@ -6,7 +6,7 @@ import type { WorkspaceInfo } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
 import { DevicesDialog, deviceOfRoot } from './devices-dialog.tsx'
 import { DirCompleter, type CompletionDevice } from '@ursi/directory-picker'
-import { copyText } from './lib/clipboard.ts'
+import { copyText } from '@ursi/clipboard'
 import { useMenuContainer } from './menu-container.ts'
 
 type OpenMenu = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => void

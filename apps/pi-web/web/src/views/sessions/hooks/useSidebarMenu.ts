@@ -1,8 +1,10 @@
 import { useCallback, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react'
+import { copyText } from '@ursi/clipboard'
+import type { MenuItem, MenuState } from '@ursi/sidebar'
 import type { SessionRow } from '../api'
 import type { SessionGroup } from '../lib/format'
 import { sessionTitle } from '../lib/format'
-import type { MenuItem, MenuState } from '@ursi/sidebar'
+import { errorMessage } from '../lib/ui'
 
 interface MenuActions {
   deleteSession: (row: SessionRow) => void
@@ -13,6 +15,8 @@ interface MenuActions {
   localSessionIds: ReadonlySet<string>
   /** 续接：打开对话页，装配运行时。只有能续的行才给这一项。 */
   resumeSession: (row: SessionRow) => void
+  /** 复制失败等需要用户看见的提示，接会话域的提示条。 */
+  notify: (notice: { kind: 'info' | 'error'; message: string }) => void
 }
 
 /**
@@ -26,6 +30,7 @@ export function useSidebarMenu({
   evictSession,
   localSessionIds,
   resumeSession,
+  notify,
   menuContainer,
 }: MenuActions & { menuContainer: HTMLElement | null }) {
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -54,6 +59,16 @@ export function useSidebarMenu({
       )
     },
     [openMenu, togglePin],
+  )
+
+  /** 复制成功后提示一瞬，失败给出原因。局域网 HTTP 下剪贴板走兜底实现，仍可能被拒绝。 */
+  const copyThenNotify = useCallback(
+    (text: string, subject: string) => {
+      void copyText(text)
+        .then(() => notify({ kind: 'info', message: `已复制${subject}` }))
+        .catch((error: unknown) => notify({ kind: 'error', message: `复制失败：${errorMessage(error)}` }))
+    },
+    [notify],
   )
 
   /**
@@ -88,8 +103,8 @@ export function useSidebarMenu({
             disabled: !row.capabilities.canContinue,
             reason: '这条会话没有可续的文件',
           },
-          { label: '复制会话 ID', onSelect: () => void navigator.clipboard?.writeText(row.id) },
-          { label: '复制文件路径', onSelect: () => void navigator.clipboard?.writeText(row.path) },
+          { label: '复制会话 ID', onSelect: () => copyThenNotify(row.id, '会话 ID') },
+          { label: '复制文件路径', onSelect: () => copyThenNotify(row.path, '文件路径') },
           {
             label: '释放运行时',
             onSelect: () => evictSession(row.id),
@@ -101,7 +116,7 @@ export function useSidebarMenu({
         sessionTitle(row),
       )
     },
-    [openMenu, confirmDelete, evictSession, localSessionIds, resumeSession],
+    [openMenu, confirmDelete, copyThenNotify, evictSession, localSessionIds, resumeSession],
   )
 
   const close = useCallback(() => setMenu(null), [])
