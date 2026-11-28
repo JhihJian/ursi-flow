@@ -17,6 +17,7 @@
     "apps/flow-web/server",
     "apps/pi-web/server",
     "apps/pi-web/web",
+    "apps/review-web/web",
     "packages/directory-picker",
     "packages/sidebar",
     "packages/location",

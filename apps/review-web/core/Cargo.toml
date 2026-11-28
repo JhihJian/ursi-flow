@@ -1,0 +1,14 @@
+[package]
+name = "review-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "按日提取 pi 会话记录的纯函数：指纹、首尾读、切行、分派、分支、typed 反序列化"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+memchr.workspace = true
+chrono.workspace = true
+blake3.workspace = true
