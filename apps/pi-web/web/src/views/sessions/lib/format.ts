@@ -62,6 +62,53 @@ export function isAlive(row: SessionRow): boolean {
 }
 
 /**
+ * 组内的会话森林：把「显示更多」切片后的行按分叉链挂成树。
+ *
+ * parentFile 是父会话文件的绝对路径；parentId 取父文件名里内嵌的 uuid（pi 的
+ * 文件名就是会话头里的 id），不做路径比对：父不在切片（被日期、搜索或切片筛掉，
+ * 或在另一个项目组）时子升级为根，带着自己的子链，视觉上是一棵无头树。
+ */
+export interface SessionForestNode {
+  row: SessionRow
+  /** 渲染层级：根为 0，子节点父级 +1。 */
+  depth: number
+  children: SessionForestNode[]
+}
+
+/** 会话文件路径推会话 id：pi 的会话文件名内嵌会话 id（`<ts>_<uuid>.jsonl`）。 */
+export function sessionIdOfPath(path: string): string | null {
+  const match = path.match(/(?:^|_)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i)
+  return match ? match[1].toLowerCase() : null
+}
+
+export function buildSessionForest(rows: readonly SessionRow[]): SessionForestNode[] {
+  const idByPath = new Map(rows.filter((row) => row.path).map((row) => [row.path, row.id]))
+  const nodes = new Map<string, SessionForestNode>(
+    rows.map((row) => [row.id, { row, depth: 0, children: [] }]),
+  )
+  const roots: SessionForestNode[] = []
+  // 先把每个有父的行挂到父下，父不在切片的升级为根。
+  for (const row of rows) {
+    const node = nodes.get(row.id)
+    if (!node) continue
+    const parentId = row.parentFile ? idByPath.get(row.parentFile) ?? sessionIdOfPath(row.parentFile) : null
+    const parent = parentId ? nodes.get(parentId) : undefined
+    if (parent && parent !== node) parent.children.push(node)
+    else roots.push(node)
+  }
+  // 深度随链下沉；子行按修改时间倒序，与组内平铺时的顺序一致。
+  const order = (a: SessionForestNode, b: SessionForestNode) => b.row.modified - a.row.modified
+  const walk = (node: SessionForestNode, depth: number): void => {
+    node.depth = depth
+    node.children.sort(order)
+    for (const child of node.children) walk(child, depth + 1)
+  }
+  roots.sort(order)
+  for (const root of roots) walk(root, 0)
+  return roots
+}
+
+/**
  * 默认折叠哪些组：只有包含选中会话的组展开，其余收起。
  * 会话可能有上千条，一次全展开会让侧栏长到无法扫读；而「展开第一组」在数据上
  * 并不成立：全部项目按活动倒序，第一组可能是个几百条的一次性目录。

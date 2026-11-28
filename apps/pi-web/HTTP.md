@@ -103,7 +103,9 @@
   id, identitySource: 'minted' | 'header' | 'derived',
   origin: { kind: 'home', homeId, homePath } | { kind: 'external', rootPath },
   kind: 'chat' | 'task' | 'cli' | 'subagent',
-  persistence: 'memory' | 'file', filePath, cwd, title, parentFile,
+  persistence: 'memory' | 'file', filePath, cwd, title,
+  /** 分叉链：父会话文件的绝对路径（pi 会话头 parentSession 或心跳 hint parentSessionFile）；非分叉为 null。前端由父文件名内嵌 uuid 推导 parentId。 */
+  parentFile,
   disk: { size, mtime, format, messageCount, firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,
   state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted',
   stateSince, error: { message, phase } | null,

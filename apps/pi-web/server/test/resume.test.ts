@@ -16,6 +16,7 @@ import { HomeError } from '../src/shared/pi-home.ts'
 const disk = (id: string, cwd: string, file: string): DiskRow => ({
   id,
   path: file,
+  parentFile: null,
   projectDir: 'proj',
   projectKey: cwd,
   projectName: 'proj',

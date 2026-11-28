@@ -116,6 +116,8 @@ export interface DiskRow {
   projectKey: string
   projectName: string
   cwd: string
+  /** 会话头里的分叉链：`header.parentSession`，父会话文件的绝对路径；非分叉为 null。 */
+  parentFile: string | null
   name?: string
   firstMessage: string
   messageCount: number
@@ -133,6 +135,8 @@ export interface RuntimeSnapshot {
   filePath: string | null
   cwd: string
   title?: string | null
+  /** 分叉链：会话头里的 `parentSession`，只在实体首次创建或缺失时补写；不传表示非分叉。 */
+  parentFile?: string | null
   /** 目标状态：只声明运行时能直接到达的那几种，其余（loading / evicted）走 transition 与 detachRuntime。 */
   toState: 'ready' | 'running' | 'failed'
   model?: { provider: string; modelId: string; thinkingLevel: string } | null
@@ -318,7 +322,7 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
     projectDir: row.projectDir,
   }
   if (existing) {
-    const before = JSON.stringify([existing.disk, existing.origin])
+    const before = JSON.stringify([existing.disk, existing.origin, existing.parentFile])
     // `discovered` 包括心跳先于扫描建出的占位：扫到文件就由扫描认领，归属对齐到当前作用域。
     if (existing.state === 'discovered' || existing.state === 'evicted') {
       existing.disk = disk
@@ -327,19 +331,27 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
       existing.cwd = row.cwd || existing.cwd
       existing.filePath = row.path
       existing.persistence = 'file'
+      // 分叉链是文件头事实，文件存在期间不变；实体字段为空时无条件补写（幂等）。
+      existing.parentFile = row.parentFile ?? existing.parentFile
       existing.seenAt = Date.now()
       // 磁盘上的文件没有归属：哪个作用域扫到它，它就归哪个作用域管。
       // 同一个 sessions 目录既能按 home 访问也能按 root 访问，不对齐的话
       // 换一种访问方式列表就是空的。
       existing.origin = origin
-      if (before !== JSON.stringify([disk, origin])) bump(existing.id)
+      if (before !== JSON.stringify([disk, origin, existing.parentFile])) bump(existing.id)
       flushChanges()
       return existing
     }
     // 运行中的会话：文件是运行时输出的追加副本，只刷新大小与时间。
+    // 分叉链同样只在缺失时补写：pi-web 自己续接（占用分叉）出的新会话走到这条
+    // 路径时，实体是在装配时 mint 的，parentFile 还是 null。
     existing.disk = existing.disk
       ? { ...existing.disk, size: disk.size, mtime: disk.mtime, updatedAt: Math.max(existing.disk.updatedAt, disk.updatedAt) }
       : disk
+    if (!existing.parentFile && row.parentFile) {
+      existing.parentFile = row.parentFile
+      bump(existing.id)
+    }
     existing.seenAt = Date.now()
     return existing
   }
@@ -349,7 +361,7 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
     identitySource: row.format === 'pi' ? 'header' : 'derived',
     origin,
     kind: 'cli',
-    parentFile: null,
+    parentFile: row.parentFile,
     persistence: 'file',
     filePath: row.path,
     cwd: row.cwd,
@@ -414,7 +426,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       identitySource: 'minted',
       origin,
       kind: snapshot.kind,
-      parentFile: null,
+      parentFile: snapshot.parentFile ?? null,
       persistence: snapshot.filePath ? 'file' : 'memory',
       filePath: snapshot.filePath,
       cwd: snapshot.cwd,
@@ -449,6 +461,8 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     entity.cwd = snapshot.cwd || entity.cwd
     entity.title = snapshot.title ?? entity.title
     entity.model = snapshot.model ?? entity.model
+    // 分叉链与 cwd 同口径：缺失时补上，已有时不覆盖（文件头事实不变）。
+    if (!entity.parentFile && snapshot.parentFile) entity.parentFile = snapshot.parentFile
     entity.queue = snapshot.queue ?? 0
     entity.interactions = snapshot.interactions ?? 0
     entity.execution = snapshot.execution ?? null
@@ -509,6 +523,8 @@ export interface ProcessSessionHint {
   cwd: string
   /** 心跳里的模型引用 `provider/model`，只给侧栏显示用。 */
   model?: string | null
+  /** 心跳里的分叉链：subagent 子会话指向父会话文件；主会话为 null。 */
+  parentSessionFile?: string | null
 }
 
 /**
@@ -548,7 +564,7 @@ export function syncProcessRuntimes(
       identitySource: 'header',
       origin: filePath ? originOfSessionFile(filePath) : externalOrigin(''),
       kind: 'cli',
-      parentFile: null,
+      parentFile: hint?.parentSessionFile ?? null,
       persistence: 'file',
       filePath,
       cwd: hint?.cwd ?? '',
@@ -584,6 +600,30 @@ export function getEntity(sessionId: string): PiSession | null {
 
 export function removeEntity(sessionId: string): void {
   if (entities.delete(sessionId)) bump(sessionId)
+  flushChanges()
+}
+
+/**
+ * 心跳残留占位的扫描驱动清理：某作用域扫描完成后调用。
+ *
+ * 占位实体（其它进程心跳先于扫描建出的那种）在心跳消失后失去运行态，磁盘事实
+ * 又一直是 null，现状是永远留在表里。这里按扫描根前缀匹配（不依赖实体归属，
+ * 避开「文件在哪个 home 下」的判定顺序），只删「没有磁盘事实、没有运行态、文件
+ * 路径在这个根下、且不在本次扫描结果里」的 discovered 实体：真残留（失联心跳、
+ * 结束的 subagent）被清掉；还在扫描队列里没轮到的真实文件不受影响，下一轮补上。
+ * `evicted`、本进程运行时 mint 的实体、任何带运行态的实体与没落过盘的占位都不碰。
+ */
+export function pruneHeartbeatPlaceholders(root: string, scannedPaths: ReadonlySet<string>): void {
+  const prefix = root.endsWith('/') ? root : `${root}/`
+  for (const entity of entities.values()) {
+    if (entity.state !== 'discovered') continue
+    if (entity.disk) continue
+    if (entity.runtimes.length > 0) continue
+    if (!entity.filePath || !entity.filePath.startsWith(prefix)) continue
+    if (scannedPaths.has(entity.filePath)) continue
+    entities.delete(entity.id)
+    bump(entity.id)
+  }
   flushChanges()
 }
 

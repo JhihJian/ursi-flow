@@ -55,6 +55,8 @@ export interface SessionRow {
   projectKey: string
   projectName: string
   cwd: string
+  /** 分叉链：父会话文件的绝对路径（fork 头或心跳占位）；非分叉为 null。渲染时的 parentId 由它推导。 */
+  parentFile: string | null
   name?: string
   firstMessage: string
   messageCount: number
@@ -101,6 +103,8 @@ export interface SessionEntity {
   filePath: string | null
   cwd: string
   title: string | null
+  /** 分叉链：父会话文件的绝对路径；非分叉为 null。 */
+  parentFile: string | null
   persistence: 'memory' | 'file'
   /** 装配或回合阶段的失败信息；`failed` 状态时才有。 */
   error: { message: string; phase: string } | null
@@ -134,6 +138,7 @@ export function toRow(entity: SessionEntity): SessionRow {
     projectKey: entity.disk?.projectKey ?? entity.cwd,
     projectName: entity.disk?.projectName ?? (entity.cwd ? entity.cwd.split('/').pop() ?? entity.cwd : ''),
     cwd: entity.cwd,
+    parentFile: entity.parentFile ?? null,
     ...(entity.title ? { name: entity.title } : {}),
     firstMessage: entity.disk?.firstMessage ?? '',
     messageCount: entity.disk?.messageCount ?? 0,

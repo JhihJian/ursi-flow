@@ -508,6 +508,49 @@
 .pisess .session-item.is-live .name {
   color: var(--black);
 }
+/*
+ * 分叉链：子级容器缩进与参考线，口径与 @ursi/sidebar 的 .sb-group-children 一致
+ * （每级 12px，参考线 left: 13px 对齐 chevron 中心）。链行的语义是点行开轨迹页，
+ * 与 SidebarGroup「点父行翻转+选中」不同，所以缩进自持而不进共享包。
+ * 容器包住整棵子树（含孙子链），深度随父节点写入 --chain-depth。
+ */
+.pisess .session-children {
+  position: relative;
+  margin-left: calc(var(--chain-depth, 0) * 12px);
+}
+.pisess .session-children::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 13px;
+  width: 1px;
+  background: var(--gray-200, #e5e5e5);
+}
+.pisess .session-children > .session-item {
+  padding-left: 24px;
+}
+/* 链首行与子行同一把折叠按钮：几何对齐 sidebar 包的 .sb-chevron（宽 14px、10px 字号）。 */
+.pisess .session-chain-toggle {
+  width: 14px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--gray-400, #999999);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
+  transition: transform 120ms ease;
+}
+.pisess .session-chain-toggle:hover {
+  color: var(--gray-900, #1a1a1a);
+}
+.pisess .session-chain-toggle.is-open {
+  transform: rotate(90deg);
+}
+.pisess .session-chain-spacer {
+  width: 14px;
+}
 .pisess .sidebar-note.is-hint {
   color: var(--gray-400);
 }

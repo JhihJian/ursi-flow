@@ -76,6 +76,8 @@ export interface ChatRecord extends ChatInfo {
   instanceId: string
   /** 从哪条会话分叉来的；不是分叉的为 null。续接接口靠它做幂等：源会话再续接拿回这一份。 */
   forkedFrom: string | null
+  /** 会话头里的分叉链（父文件绝对路径）；非分叉为 null。实体靠它补 parentFile。 */
+  parentFile: string | null
   session: AgentSession
   unsubscribe: () => void
   transcript: string
@@ -142,6 +144,7 @@ function syncEntity(chat: ChatRecord): void {
     homePath: chat.home,
     filePath: chat.sessionFile,
     cwd: chat.cwd,
+    parentFile: chat.parentFile,
     title: chat.name,
     toState: chat.state === 'running' ? 'running' : chat.state === 'error' ? 'failed' : 'ready',
     model: parseModelRef(chat.model, chat.thinkingLevel),
@@ -567,6 +570,8 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     thinkingLevel: assembled.thinkingLevel,
     sessionFile: assembled.sessionFile,
     forkedFrom: options.forkFrom?.sessionId ?? null,
+    /** 分叉链：装配好的会话头里有就用，syncEntity 靠它给实体补 parentFile。 */
+    parentFile: parentFileOfSession(assembled.session),
     name: null,
     lastPrompt: '',
     state: 'idle',
@@ -606,6 +611,12 @@ export function transcriptOf(session: AgentSession): string {
   if (header) lines.push(JSON.stringify(header))
   for (const entry of entries) lines.push(JSON.stringify(entry))
   return lines.length > 0 ? `${lines.join('\n')}\n` : ''
+}
+
+/** 装配好的会话头里的分叉链；非分叉或头部还没写出时为 null。 */
+function parentFileOfSession(session: AgentSession): string | null {
+  const header = session.sessionManager.getHeader()
+  return typeof header?.parentSession === 'string' && header.parentSession ? header.parentSession : null
 }
 
 /** 会话文件路径推会话 id：pi 的会话文件名就是会话头里的 id。 */

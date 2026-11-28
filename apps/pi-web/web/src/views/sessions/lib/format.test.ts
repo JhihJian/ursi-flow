@@ -2,6 +2,7 @@ import { describe, expect, test } from 'vitest'
 import { row } from '../test-fixtures'
 import {
   DAY_BUCKET_DAYS,
+  buildSessionForest,
   dailyBuckets,
   dayKey,
   defaultFoldedGroups,
@@ -271,5 +272,53 @@ describe('groupSessions 的组头标签', () => {
       row({ id: '2', cwd: '/b/y', projectKey: '/b/y', modified: 1 }),
     ]
     expect(groupSessions(rows).map((g) => g.label)).toEqual(['/a/x', '/b/y'])
+  })
+})
+
+describe('buildSessionForest', () => {
+  const PARENT_A = '/root/proj/2026-01-01T00-00-00-000Z_01a20000-0000-7000-8000-0000000000aa.jsonl'
+  const PARENT_B = '/root/proj/2026-01-02T00-00-00-000Z_01a20000-0000-7000-8000-0000000000bb.jsonl'
+
+  test('子会话挂在父下，按文件名 uuid 推导 parentId', () => {
+    const roots = buildSessionForest([
+      row({ id: 'child', path: '/root/proj/child.jsonl', parentFile: PARENT_A, modified: 3 }),
+      row({ id: 'aa', path: PARENT_A, parentFile: null, modified: 1 }),
+    ])
+    expect(roots).toHaveLength(1)
+    expect(roots[0].row.id).toBe('aa')
+    expect(roots[0].depth).toBe(0)
+    expect(roots[0].children).toHaveLength(1)
+    expect(roots[0].children[0].row.id).toBe('child')
+    expect(roots[0].children[0].depth).toBe(1)
+  })
+
+  test('父不在切片（被筛掉或没扫到）时子升级为根', () => {
+    const roots = buildSessionForest([
+      row({ id: 'orphan', path: '/root/proj/orphan.jsonl', parentFile: PARENT_A, modified: 2 }),
+      row({ id: 'plain', path: '/root/proj/plain.jsonl', parentFile: null, modified: 1 }),
+    ])
+    expect(roots.map((node) => node.row.id)).toEqual(['orphan', 'plain'])
+    expect(roots[0].children).toHaveLength(0)
+  })
+
+  test('根与子行都按修改时间倒序，深度随链下沉', () => {
+    const roots = buildSessionForest([
+      row({ id: 'aa', path: PARENT_A, modified: 1 }),
+      row({ id: 'bb', path: PARENT_B, modified: 5 }),
+      row({ id: 'child-new', path: '/root/proj/n2.jsonl', parentFile: PARENT_A, modified: 4 }),
+      row({ id: 'child-old', path: '/root/proj/n1.jsonl', parentFile: PARENT_A, modified: 2 }),
+      row({ id: 'grandchild', path: '/root/proj/g.jsonl', parentFile: '/root/proj/n2.jsonl', modified: 3 }),
+    ])
+    expect(roots.map((node) => node.row.id)).toEqual(['bb', 'aa'])
+    const aa = roots[1]
+    expect(aa.children.map((node) => node.row.id)).toEqual(['child-new', 'child-old'])
+    expect(aa.children[0].children.map((node) => node.row.id)).toEqual(['grandchild'])
+    expect(aa.children[0].children[0].depth).toBe(2)
+  })
+
+  test('未知格式或无 uuid 的 parentFile 解析不到，按根处理', () => {
+    const roots = buildSessionForest([row({ id: 'x', path: '/root/x.jsonl', parentFile: '/root/not-a-session.txt' })])
+    expect(roots).toHaveLength(1)
+    expect(roots[0].depth).toBe(0)
   })
 })
