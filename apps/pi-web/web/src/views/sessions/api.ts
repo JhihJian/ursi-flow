@@ -290,7 +290,8 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
       return { ...toRow(entity), tooLarge: (entity.disk?.size ?? 0) > 64 * 1024 * 1024 }
     },
     sessionTextUrl,
-    collectionStreamUrl: (root) => withRoot('/api/sessions/events', root),
+    // 给 EventSource 的裸地址，fetch 里那种「发请求时才拼 base」在这里不适用，得自己拼。
+    collectionStreamUrl: (root) => `${base}${withRoot('/api/sessions/events', root)}`,
     fetchPrefs: () => readJson<Prefs>('/api/sessions/prefs'),
     updatePrefs: (change) =>
       send<Prefs>('/api/sessions/prefs', {
