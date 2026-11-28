@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { region } from '@demand/react'
 import { DirCompleter } from '@ursi/directory-picker'
 import { SidebarRow } from '@ursi/sidebar'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
@@ -45,7 +46,7 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
       })}
     >
       <div className="flow-sidebar">
-        <section className="flow-home">
+        <section className="flow-home" {...region('flow-home')}>
           <div className="flow-section-head">
             <span>flow home</span>
             <button
@@ -108,7 +109,7 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
           )}
         </section>
 
-        <section className="flow-flows">
+        <section className="flow-flows" {...region('flow-list')}>
           <div className="flow-section-head">
             <span>Flow 包</span>
             <button

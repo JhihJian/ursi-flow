@@ -14,9 +14,12 @@
     "dev": "vite",
     "build": "npm run typecheck && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
   },
   "dependencies": {
+    "@demand/core": "*",
+    "@demand/react": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",
     "@xterm/addon-fit": "^0.11.0",
@@ -34,6 +37,7 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.2.0",
     "typescript": "~5.7.3",
-    "vite": "~6.4.5"
+    "vite": "~6.4.5",
+    "vitest": "^4.1.12"
   }
 }

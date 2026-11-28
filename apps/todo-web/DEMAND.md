@@ -1,6 +1,7 @@
 # SUMM-Todo 看板
 
 整个看板不用 alert / prompt / confirm，错误就地显示。
+侧栏与选目录器用共享组件：列表行与右键菜单用 `@ursi/sidebar`，选目录用 `@ursi/directory-picker` 的 `DirCompleter`，不自造第二套。
 
 ## project-list
 - 项目操作全部从右键菜单发起，侧栏与内容栏都不提供按钮。

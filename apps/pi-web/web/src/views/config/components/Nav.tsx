@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { region } from '@demand/react'
 import { parse } from '@ursi/location'
 import { DirCompleter } from '@ursi/directory-picker'
 import { useAppStore } from '../../../pi-store'
@@ -357,7 +358,7 @@ export function HomeList({ menuContainer }: { menuContainer: HTMLElement | null 
   }
 
   return (
-    <nav className="config-sidebar config-sidebar-homes" aria-label="pi home">
+    <nav className="config-sidebar config-sidebar-homes" aria-label="pi home" {...region('home-list')}>
       <div className="config-sidebar-head">
         <span
           className="config-sidebar-heading"
