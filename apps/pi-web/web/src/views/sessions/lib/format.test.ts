@@ -285,10 +285,8 @@ describe('buildSessionForest', () => {
     ])
     expect(roots).toHaveLength(1)
     expect(roots[0].row.id).toBe('aa')
-    expect(roots[0].depth).toBe(0)
     expect(roots[0].children).toHaveLength(1)
     expect(roots[0].children[0].row.id).toBe('child')
-    expect(roots[0].children[0].depth).toBe(1)
   })
 
   test('父不在切片（被筛掉或没扫到）时子升级为根', () => {
@@ -300,7 +298,7 @@ describe('buildSessionForest', () => {
     expect(roots[0].children).toHaveLength(0)
   })
 
-  test('根与子行都按修改时间倒序，深度随链下沉', () => {
+  test('根与子行都按修改时间倒序', () => {
     const roots = buildSessionForest([
       row({ id: 'aa', path: PARENT_A, modified: 1 }),
       row({ id: 'bb', path: PARENT_B, modified: 5 }),
@@ -312,12 +310,10 @@ describe('buildSessionForest', () => {
     const aa = roots[1]
     expect(aa.children.map((node) => node.row.id)).toEqual(['child-new', 'child-old'])
     expect(aa.children[0].children.map((node) => node.row.id)).toEqual(['grandchild'])
-    expect(aa.children[0].children[0].depth).toBe(2)
   })
 
   test('未知格式或无 uuid 的 parentFile 解析不到，按根处理', () => {
     const roots = buildSessionForest([row({ id: 'x', path: '/root/x.jsonl', parentFile: '/root/not-a-session.txt' })])
     expect(roots).toHaveLength(1)
-    expect(roots[0].depth).toBe(0)
   })
 })

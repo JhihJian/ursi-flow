@@ -70,8 +70,6 @@ export function isAlive(row: SessionRow): boolean {
  */
 export interface SessionForestNode {
   row: SessionRow
-  /** 渲染层级：根为 0，子节点父级 +1。 */
-  depth: number
   children: SessionForestNode[]
 }
 
@@ -84,7 +82,7 @@ export function sessionIdOfPath(path: string): string | null {
 export function buildSessionForest(rows: readonly SessionRow[]): SessionForestNode[] {
   const idByPath = new Map(rows.filter((row) => row.path).map((row) => [row.path, row.id]))
   const nodes = new Map<string, SessionForestNode>(
-    rows.map((row) => [row.id, { row, depth: 0, children: [] }]),
+    rows.map((row) => [row.id, { row, children: [] }]),
   )
   const roots: SessionForestNode[] = []
   // 先把每个有父的行挂到父下，父不在切片的升级为根。
@@ -96,15 +94,14 @@ export function buildSessionForest(rows: readonly SessionRow[]): SessionForestNo
     if (parent && parent !== node) parent.children.push(node)
     else roots.push(node)
   }
-  // 深度随链下沉；子行按修改时间倒序，与组内平铺时的顺序一致。
+  // 子行按修改时间倒序，与组内平铺时的顺序一致；缩进由 CSS 容器嵌套表达。
   const order = (a: SessionForestNode, b: SessionForestNode) => b.row.modified - a.row.modified
-  const walk = (node: SessionForestNode, depth: number): void => {
-    node.depth = depth
+  const walk = (node: SessionForestNode): void => {
     node.children.sort(order)
-    for (const child of node.children) walk(child, depth + 1)
+    for (const child of node.children) walk(child)
   }
   roots.sort(order)
-  for (const root of roots) walk(root, 0)
+  for (const root of roots) walk(root)
   return roots
 }
 
