@@ -59,3 +59,14 @@ test('落盘后以文件的修改时间为准，注册时刻只做兜底', async
   expect(listing?.sessions[0].modified).toBe(200)
   expect(listing?.sessions[0].created).toBe(100)
 })
+
+test('给 EventSource 的流地址要带 api 前缀：fetch 是发请求时才拼，裸地址得自己拼', () => {
+  // 工作台嵌入 pi-web 时 base 是 /api/pi，漏拼会打到工作台根路径 404。
+  const api = createSessionsApi('/api/pi/')
+  expect(api.collectionStreamUrl('/home/u/.pi/agent/sessions')).toBe(
+    '/api/pi/api/sessions/events?root=%2Fhome%2Fu%2F.pi%2Fagent%2Fsessions',
+  )
+  expect(api.sessionTextUrl('/home/u/.pi/agent/sessions', 'abc')).toBe(
+    '/api/pi/api/sessions/abc/trajectory?root=%2Fhome%2Fu%2F.pi%2Fagent%2Fsessions',
+  )
+})
