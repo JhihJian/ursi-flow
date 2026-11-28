@@ -6,13 +6,13 @@ parent: ../../SPEC.md
 
 ## 功能意图
 
-`@ursi/sidebar` 收编各应用侧边栏里重复实现的三样东西：列表行 `SidebarRow`（主标签 + 说明）、可折叠分组 `SidebarGroup`（父行 + 子级树）、右键菜单 `ContextMenu`。收编前 `ContextMenu` 在 todo-web、ssh-web、fs-web、pi-web（会话与配置两处）各有一份几乎相同的拷贝，其中四份用 `position: fixed` 挂到 `document.body`，违反 [workspace-shell 契约](../workspace-shell/MODULE-CONTRACT.md) 第 6 节。今后改侧边栏行的视觉或右键菜单，只改这一个包。另一个组件 `Dialog` 是模态对话框：模态对话框 Dialog 是 workspace-shell 契约第 6 节允许的唯一 `position: fixed` 例外（遮罩要盖住整个视口、打断宿主的一切操作），其余浮层仍旧 absolute 挂模块容器。
+`@ursi/sidebar` 收编各应用侧边栏里重复实现的三样东西：列表行 `SidebarRow`（主标签 + 说明）、可折叠分组 `SidebarGroup`（父行 + 子级树）、右键菜单 `ContextMenu`。收编前 `ContextMenu` 在 todo-web、tmux-web、fs-web、pi-web（会话与配置两处）各有一份几乎相同的拷贝，其中四份用 `position: fixed` 挂到 `document.body`，违反 [workspace-shell 契约](../workspace-shell/MODULE-CONTRACT.md) 第 6 节。今后改侧边栏行的视觉或右键菜单，只改这一个包。另一个组件 `Dialog` 是模态对话框：模态对话框 Dialog 是 workspace-shell 契约第 6 节允许的唯一 `position: fixed` 例外（遮罩要盖住整个视口、打断宿主的一切操作），其余浮层仍旧 absolute 挂模块容器。
 
 包导出 `SidebarRow`、`SidebarGroup`、`ContextMenu`、`Dialog` 与 `style.css`（`.sb-row*`、`.sb-group*`、`.sb-menu*`、`.sb-dialog*`）。它与 `@ursi/directory-picker` 同类：共享 UI 包，不是业务模块，不持有数据，不含请求。
 
 设计上刻意不做的：
 
-- 不做「树」组件。八个列表里只有 ssh-web 的 `ConnectionTree` 是真正的两级树，其余都是平铺列表，「树」是伪命题。
+- 不做「树」组件。八个列表里只有 tmux-web 的 `DeviceTree` 是真正的两级树，其余都是平铺列表，「树」是伪命题。
 - `SidebarRow` 不枚举业务状态。拖放、错误、折叠这些状态由调用方拼进 `className`，拖放库的 DOM 引用走 `rowRef`，行里多出来的东西走 `leading` / `trailing` / `children`。组件只开 `onClick`、`onContextMenu`、`rowRef` 三个口子，差异再大也不用改组件。
 - 不定义自己的变量体系。颜色直接消费外壳的 `--ws-*` 变量，一层回退。
 

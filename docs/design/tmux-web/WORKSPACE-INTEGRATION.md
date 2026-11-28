@@ -1,13 +1,14 @@
 ---
 parent: ../..
 references:
-  - ../../../apps/ssh-web/SPEC.md
-  - ../../../apps/ssh-web/README.md
+  - ../../../apps/tmux-web/SPEC.md
+  - ../../../apps/tmux-web/README.md
   - ../../../packages/workspace-shell/MODULE-CONTRACT.md
 ---
 
-# SSH 终端接入工作区外壳
+# tmux 终端接入工作区外壳
 
+> 现状说明：本文记录的是终端模块首次接入外壳时的方案，当时叫 ssh-web 并持有连接表。设备注册表现已迁到 fs-web，本模块改名 tmux-web，只经 fs-web 消费设备清单与 ssh 参数，代理前缀改为 `/api/tmux-web`，模块 id 仍是 `ssh`。当前形态以 [apps/tmux-web/SPEC.md](../../../apps/tmux-web/SPEC.md) 与 [URI 契约](../location/URI-CONTRACT.md) 为准，下文保留当时的推理与改动清单。
 ## 背景与目标
 
 ssh-web 目前是 5193 端口的独立站点：自己的 Rust 服务（8091）、自己的三级面板布局、自己的全局样式。用户要在 shell-web 工作区里同时用 todo、fs、终端，就要在多个窗口间切换。

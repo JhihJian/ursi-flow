@@ -4,7 +4,7 @@
  * 工作目录的身份是一个 URI：
  *
  *   file:///abs/path           本机（工作台服务所在机器）
- *   ssh://<设备名>/abs/path    远程，设备名是 ssh-web 的连接名
+ *   ssh://<设备名>/abs/path    远程，设备名是 fs-web 设备表里的名字
  *
  * 形态借自 RFC 3986，与 git、GVfs、sshfs 一致，所以长期稳定。
  * 但不经通用 URL 解析器：OpenSSH 的 Host 别名大小写敏感（`ssh -G nm105` 与 `ssh -G NM105` 是两台机器），
@@ -17,7 +17,7 @@
 
 export type Scheme = 'file' | 'ssh'
 
-/** 设备名规则：ssh-web 的连接名。不出现 `user@`、`:port`，那些归连接命令表达。 */
+/** 设备名规则：fs-web 设备表里的名字。不出现 `user@`、`:port`，那些归连接命令表达。 */
 const DEVICE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 /** 设备名是否合法。服务端把关连接名、前端联想过滤，都用这一个规则。 */
@@ -87,7 +87,7 @@ export function parse(input: string, options: { home?: string } = {}): Location 
   if (!isValidDevice(authority)) {
     throw new LocationError(
       'bad_device',
-      `设备名非法：${authority}（只允许字母、数字、点、下划线、短横线；用户与端口由 ssh-web 的连接命令表达）`,
+      `设备名非法：${authority}（只允许字母、数字、点、下划线、短横线；用户与端口由 fs-web 设备表里的连接命令表达）`,
     )
   }
   const path = normalizePath(decodedSegments(encodedPath))

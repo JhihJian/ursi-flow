@@ -21,7 +21,6 @@ SERVICES=(
 )
 DATA_DIRS=(
   "$URSI_HOME/todo"
-  "$URSI_HOME/ssh"
   "$URSI_HOME/flow-web"
   "$URSI_HOME/fs-web"
   "$URSI_HOME/pi-web"

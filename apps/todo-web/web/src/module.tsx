@@ -24,9 +24,9 @@ const OWNED_KINDS: ReadonlySet<string> = new Set([TASK_KIND, PROJECT_KIND])
 export interface TodoHostBindings {
   /** 选目录器的数据源，通常是 fs-web 的 `commands.browse`。不传则项目编辑面板只有手输。 */
   listDir?: ListDirFn
-  /** 可切换的远程设备清单，通常是 ssh-web 的 `commands.listDevices`。不传则选目录器只有本机。 */
+  /** 可切换的远程设备清单，通常是 fs-web 的 `commands.listDevices`。不传则选目录器只有本机。 */
   devices?: () => Promise<Array<{ device: string; label: string }>>
-  /** 在远程设备的某目录打开终端，通常是 ssh-web 的 `commands.openTerminal`。 */
+  /** 在远程设备的某目录打开终端，通常是 tmux-web 的 `commands.openTerminal`。 */
   openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
 }
 

@@ -6,8 +6,8 @@
 	handle /api/fs-web/* {
 		reverse_proxy @BACKEND_HOST@:@FS_PORT@
 	}
-	handle /api/ssh-web/* {
-		uri replace /api/ssh-web /api
+	handle /api/tmux-web/* {
+		uri replace /api/tmux-web /api
 		reverse_proxy @BACKEND_HOST@:@SSH_PORT@
 	}
 	handle /api/flow-web/* {
