@@ -7,7 +7,6 @@ use tokio::process::Command;
 use tokio::select;
 use tokio::sync::mpsc;
 
-use crate::models::Connection as ConnectionConfig;
 use crate::models::{TmuxSession, TmuxWindow};
 
 /// 连接超时：不可达时 ssh 自身也会退出，这里兜底防悬挂。
@@ -73,23 +72,13 @@ pub enum ControlMessage {
     Resize { cols: u32, rows: u32 },
 }
 
-/// 用户命令里除首词 `ssh` 之外的参数（host、-p、-i、-J、config 别名等）原样保留。
-/// `-t`/`-tt` 由调用方决定：批量采集不带 PTY，否则远端输出会带 CRLF。
-/// 也是 `GET /api/connections/by-name/{name}/ssh-args` 交给其它服务的调用参数。
-pub fn command_ssh_args(command: &str) -> Vec<String> {
-    command
-        .split_whitespace()
-        .skip(1)
-        .filter(|arg| *arg != "-t" && *arg != "-tt")
-        .map(String::from)
-        .collect()
-}
-
 /// 终端用参数：`-tt` 强制分配远端 PTY。
 /// `StrictHostKeyChecking=accept-new` 首连自动接受主机密钥。
 /// 不加 `-q`：连接失败等诊断信息必须原样透传到终端。
-fn ssh_args(command: &str, remote_script: &str) -> Vec<String> {
-    let mut args = command_ssh_args(command);
+///
+/// `base` 是 fs-web 给出的设备 ssh 参数（已去掉首词 `ssh` 与 `-t`/`-tt`）。
+fn terminal_ssh_args(base: &[String], remote_script: &str) -> Vec<String> {
+    let mut args = base.to_vec();
     args.push("-tt".into());
     args.push("-o".into());
     args.push("StrictHostKeyChecking=accept-new".into());
@@ -99,8 +88,8 @@ fn ssh_args(command: &str, remote_script: &str) -> Vec<String> {
 
 /// 批量执行用参数：不分配 PTY，stdin/stdout 为普通管道。
 /// `BatchMode=yes`：批量调用没人能回答密码提示，让认证立即失败而不阻塞整个采样轮。
-pub fn batch_ssh_args(command: &str, remote_script: &str) -> Vec<String> {
-    let mut args = command_ssh_args(command);
+pub fn batch_ssh_args(base: &[String], remote_script: &str) -> Vec<String> {
+    let mut args = base.to_vec();
     args.push("-o".into());
     args.push("BatchMode=yes".into());
     args.push("-o".into());
@@ -114,7 +103,7 @@ pub fn batch_ssh_args(command: &str, remote_script: &str) -> Vec<String> {
 /// 随调用方（WS 循环）取消而结束，PTY 与子进程随之释放。
 /// `cwd` 是远端初始目录（设备内绝对路径），调用方必须先过 [`valid_cwd`]。
 pub async fn run_terminal(
-    connection: ConnectionConfig,
+    base: Vec<String>,
     tmux_session: Option<String>,
     cwd: Option<String>,
     cols: u32,
@@ -123,8 +112,7 @@ pub async fn run_terminal(
     event_tx: mpsc::Sender<WsEvent>,
 ) {
     if let Err(error) =
-        run_terminal_inner(&connection, tmux_session, cwd, cols, rows, &mut input_rx, &event_tx)
-            .await
+        run_terminal_inner(&base, tmux_session, cwd, cols, rows, &mut input_rx, &event_tx).await
     {
         let _ = event_tx
             .send(WsEvent::Error {
@@ -162,7 +150,7 @@ fn remote_terminal_script(name: &str, cwd: Option<&str>) -> String {
 }
 
 async fn run_terminal_inner(
-    connection: &ConnectionConfig,
+    base: &[String],
     tmux_session: Option<String>,
     cwd: Option<String>,
     cols: u32,
@@ -172,7 +160,7 @@ async fn run_terminal_inner(
 ) -> Result<()> {
     let name = tmux_session.unwrap_or_else(|| DEFAULT_TMUX_SESSION.to_string());
     let remote_script = remote_terminal_script(&name, cwd.as_deref());
-    let args = ssh_args(&connection.command, &remote_script);
+    let args = terminal_ssh_args(base, &remote_script);
 
     // portable-pty：分配本地 PTY（初始尺寸即终端面板尺寸）并在其中启动 ssh。
     // ssh -tt 要求 stdin 是终端，PTY 由这里提供。
@@ -298,12 +286,9 @@ async fn pump(
 
 /// 在远端执行一条命令，收集 stdout、stderr 与退出码。
 /// stderr 用于区分「ssh 自己连不上」与「远端命令退出码异常」，只报退出码会让排查走错方向。
-async fn exec_collect(
-    connection: &ConnectionConfig,
-    remote_script: &str,
-) -> Result<(String, String, i32)> {
+async fn exec_collect(base: &[String], remote_script: &str) -> Result<(String, String, i32)> {
     // tmux ls 无交互输出，不需要 PTY，直接 ssh 批量执行。
-    let args = batch_ssh_args(&connection.command, remote_script);
+    let args = batch_ssh_args(base, remote_script);
     let output = tokio::time::timeout(
         CONNECT_TIMEOUT,
         Command::new("ssh")
@@ -325,29 +310,14 @@ async fn exec_collect(
     ))
 }
 
-/// 连接自检：批量 ssh 跑一次 `hostname`，只验证传输层与认证，不碰远端 tmux。
-/// 成功返回远端主机名；失败时错误消息带 OpenSSH 自己的 stderr。
-pub async fn probe_connection(connection: &ConnectionConfig) -> Result<String> {
-    let (out, err, code) = exec_collect(connection, "hostname").await?;
-    if code == 0 {
-        return Ok(out.trim().to_string());
-    }
-    let detail = err.trim();
-    Err(anyhow!(if detail.is_empty() {
-        format!("ssh 连接失败（exit {code}）")
-    } else {
-        format!("ssh 连接失败：{detail}")
-    }))
-}
-
 /// 移除远端 tmux 会话（`tmux kill-session -t <name>`）。
 /// 名称必须先过白名单：远端脚本用单引号拼接，白名单外的字符一律拒绝。
-pub async fn kill_tmux_session(connection: &ConnectionConfig, name: &str) -> Result<()> {
+pub async fn kill_tmux_session(base: &[String], name: &str) -> Result<()> {
     if !valid_tmux_session(name) {
         return Err(anyhow!("非法 tmux 会话名：{name}"));
     }
     let script = format!("{TMUX_PATH_PREFIX}tmux kill-session -t '{name}'");
-    let (_out, err, code) = exec_collect(connection, &script).await?;
+    let (_out, err, code) = exec_collect(base, &script).await?;
     let detail = err.trim();
     match code {
         0 => Ok(()),
@@ -374,7 +344,7 @@ fn valid_tmux_window_name(name: &str) -> bool {
 /// 列出一个 tmux 会话内的 window（终端内 tmux 状态栏里的「标签」）。
 /// 远端没有 tmux 时返回 None（前端不渲染 window 条）。
 pub async fn list_tmux_windows(
-    connection: &ConnectionConfig,
+    base: &[String],
     session: &str,
 ) -> Result<Option<Vec<TmuxWindow>>> {
     if !valid_tmux_session(session) {
@@ -385,7 +355,7 @@ pub async fn list_tmux_windows(
     let script = format!(
         "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi"
     );
-    let (out, err, code) = exec_collect(connection, &script).await?;
+    let (out, err, code) = exec_collect(base, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
         return Ok(None);
     }
@@ -446,27 +416,19 @@ async fn window_op_result(code: i32, stderr: &str, action: &str) -> Result<()> {
 
 /// 切换会话的当前 window（`tmux select-window -t session:index`）。
 /// 作用于远端 tmux server：正在 attach 的终端立即收到新画面。
-pub async fn select_tmux_window(
-    connection: &ConnectionConfig,
-    session: &str,
-    index: u32,
-) -> Result<()> {
+pub async fn select_tmux_window(base: &[String], session: &str, index: u32) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
     let script = format!(
         "{TMUX_PATH_PREFIX}tmux select-window -t '{session}:{index}'"
     );
-    let (_out, err, code) = exec_collect(connection, &script).await?;
+    let (_out, err, code) = exec_collect(base, &script).await?;
     window_op_result(code, &err, "切换 window").await
 }
 
 /// 新建 window（`tmux new-window -t session:`，PWD 取会话当前路径，名称可空）。
-pub async fn new_tmux_window(
-    connection: &ConnectionConfig,
-    session: &str,
-    name: &str,
-) -> Result<()> {
+pub async fn new_tmux_window(base: &[String], session: &str, name: &str) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
@@ -481,23 +443,19 @@ pub async fn new_tmux_window(
     let script = format!(
         "{TMUX_PATH_PREFIX}tmux new-window{name_flag} -t '{session}:'"
     );
-    let (_out, err, code) = exec_collect(connection, &script).await?;
+    let (_out, err, code) = exec_collect(base, &script).await?;
     window_op_result(code, &err, "新建 window").await
 }
 
 /// 关闭 window（`tmux kill-window -t session:index`），其中窗格与进程一并结束。
-pub async fn kill_tmux_window(
-    connection: &ConnectionConfig,
-    session: &str,
-    index: u32,
-) -> Result<()> {
+pub async fn kill_tmux_window(base: &[String], session: &str, index: u32) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
     let script = format!(
         "{TMUX_PATH_PREFIX}tmux kill-window -t '{session}:{index}'"
     );
-    let (_out, err, code) = exec_collect(connection, &script).await?;
+    let (_out, err, code) = exec_collect(base, &script).await?;
     window_op_result(code, &err, "关闭 window").await
 }
 
@@ -513,16 +471,14 @@ const TMUX_PATH_PREFIX: &str = r#"PATH="/opt/homebrew/bin:/usr/local/bin:$PATH";
 
 /// 列出远端 tmux 会话。远端没有 tmux 时返回 None（前端据此展示安装指引）。
 /// tmux 无会话（exit 1）是正常空态。
-pub async fn list_tmux_sessions(
-    connection: &ConnectionConfig,
-) -> Result<Option<Vec<TmuxSession>>> {
+pub async fn list_tmux_sessions(base: &[String]) -> Result<Option<Vec<TmuxSession>>> {
     // tmux 的 -F 格式串不解析 \t 转义（输出字面反斜杠），用竖线做字段分隔。
     // 竖线不在会话名白名单里，不会冲突。tmux 缺失由 else 分支显式标记，
     // 不依赖 command -v 失败时的退出码。
     let script = format!(
         "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux ls -F '#{{session_name}}|#{{session_attached}}|#{{session_created}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi",
     );
-    let (out, err, code) = exec_collect(connection, &script).await?;
+    let (out, err, code) = exec_collect(base, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
         return Ok(None);
     }

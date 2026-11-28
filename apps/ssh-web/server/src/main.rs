@@ -1,11 +1,9 @@
 mod app;
-mod db;
-mod handlers;
-mod location;
+mod devices;
+mod fs_client;
 mod metrics;
 mod models;
 mod session;
-mod ssh_config;
 
 use axum::routing::{delete, get, post};
 use axum::Router;
@@ -24,53 +22,39 @@ fn static_dir() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let db_path = db::get_db_path();
-    let conn = db::connect()?;
-    db::ensure_database(&conn)?;
-    println!("Database connected: {}", db_path.display());
-
-    app::init_app(conn);
+    app::init_app(fs_client::FsClient::from_env());
+    match std::env::var("FS_WEB_API") {
+        Ok(base) if !base.trim().is_empty() => println!("fs-web: {base}"),
+        // 不是致命错误：设备相关接口会回 503，前端能读到明确原因。
+        _ => println!("FS_WEB_API 未配置，设备相关接口将返回 503"),
+    }
 
     let index = static_dir().join("index.html");
     let app = Router::new()
         .route("/api/health", get(|| async { "ok" }))
-        .route("/api/connections", get(handlers::get_connections))
-        .route("/api/connections", post(handlers::post_connection))
-        .route("/api/connections/test", post(handlers::test_connection))
+        .route("/api/devices", get(app::get_devices))
         .route(
-            "/api/connections/{id}",
-            get(handlers::get_connection)
-                .put(handlers::put_connection)
-                .delete(handlers::delete_connection),
-        )
-        .route(
-            "/api/connections/{id}/tmux-sessions",
+            "/api/devices/{device}/tmux-sessions",
             get(app::get_tmux_sessions),
         )
         .route(
-            "/api/connections/{id}/tmux-sessions/{name}",
+            "/api/devices/{device}/tmux-sessions/{name}",
             delete(app::delete_tmux_session),
         )
         .route(
-            "/api/connections/{id}/tmux-sessions/{name}/windows",
+            "/api/devices/{device}/tmux-sessions/{name}/windows",
             get(app::get_tmux_windows).post(app::post_tmux_window),
         )
         .route(
-            "/api/connections/{id}/tmux-sessions/{name}/windows/{index}/select",
+            "/api/devices/{device}/tmux-sessions/{name}/windows/{index}/select",
             post(app::select_tmux_window),
         )
         .route(
-            "/api/connections/{id}/tmux-sessions/{name}/windows/{index}",
+            "/api/devices/{device}/tmux-sessions/{name}/windows/{index}",
             delete(app::delete_tmux_window),
         )
-        .route(
-            "/api/connections/by-name/{name}/ssh-args",
-            get(handlers::get_ssh_args),
-        )
-        .route("/api/connections/import", post(handlers::import_connections))
-        .route("/api/ssh-config/hosts", get(handlers::discover_ssh_hosts))
-        .route("/api/connections/{id}/metrics", get(app::get_metrics))
-        .route("/api/connections/{id}/terminal", get(app::get_terminal_ws))
+        .route("/api/devices/{device}/metrics", get(app::get_metrics))
+        .route("/api/devices/{device}/terminal", get(app::get_terminal_ws))
         .fallback_service(ServeDir::new(static_dir()).fallback(ServeFile::new(index)));
 
     let port = std::env::var("PORT")

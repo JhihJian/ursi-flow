@@ -1,8 +1,9 @@
 /*
- * @ursi/sidebar：侧栏列表行与右键菜单的共用样式。
- * 只管三个视觉原子：左侧 2px 竖线、hover 灰底、文字截断；行高、字号、布局留给调用方。
+ * @ursi/sidebar：侧栏列表行、右键菜单与模态对话框的共用样式。
+ * 行只管三个视觉原子：左侧 2px 竖线、hover 灰底、文字截断；行高、字号、布局留给调用方。
  * 颜色直接消费外壳 --ws-* 变量，一层回退，不定义自己的变量体系。
- * 无全局选择器，无 position: fixed（契约见 workspace-shell/MODULE-CONTRACT.md 第 6 节）。
+ * 无全局选择器。position: fixed 只出现在 .sb-dialog-backdrop 一处：
+ * 模态对话框是 workspace-shell 契约第 6 节允许的唯一例外，其余浮层一律 absolute 挂模块容器。
  */
 
 /* ── 列表行 ─────────────────────────────────────────────── */
@@ -202,4 +203,77 @@
 .sb-menu-check {
   flex: none;
   color: var(--ws-muted, #999999);
+}
+
+/* ── 模态对话框 ─────────────────────────────────────────── */
+
+/*
+ * 遮罩固定盖住整个视口，是契约第 6 节唯一的 position: fixed 例外：
+ * 模态要打断宿主的一切操作，容器内 absolute 做不到这一点。
+ * 面板与遮罩都 portal 到 document.body，类名带 sb- 前缀，不与宿主撞名。
+ */
+.sb-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(26, 26, 26, 0.18);
+}
+
+.sb-dialog {
+  display: flex;
+  flex-direction: column;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 32px);
+  padding: 10px 12px 12px;
+  border: 1px solid var(--ws-ink, #1a1a1a);
+  background: #ffffff;
+  color: var(--ws-ink, #1a1a1a);
+  outline: none;
+}
+
+.sb-dialog-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--ws-line, #e5e5e5);
+}
+
+/* 小标题与外壳的衬线标题一致，字号压到侧栏量级。 */
+.sb-dialog-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-family: var(--ws-serif, Georgia, 'Times New Roman', serif);
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-dialog-close {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--ws-muted, #999999);
+  font-family: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.sb-dialog-close:hover,
+.sb-dialog-close:focus-visible {
+  color: var(--ws-ink, #1a1a1a);
+}
+
+.sb-dialog-body {
+  padding-top: 10px;
+  overflow: auto;
+  font-size: 12px;
 }

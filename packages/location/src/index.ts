@@ -20,6 +20,11 @@ export type Scheme = 'file' | 'ssh'
 /** 设备名规则：ssh-web 的连接名。不出现 `user@`、`:port`，那些归连接命令表达。 */
 const DEVICE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
+/** 设备名是否合法。服务端把关连接名、前端联想过滤，都用这一个规则。 */
+export function isValidDevice(name: string): boolean {
+  return DEVICE_PATTERN.test(name)
+}
+
 export type LocationErrorCode = 'invalid_uri' | 'unsupported_scheme' | 'bad_device' | 'relative_path'
 
 export class LocationError extends Error {
@@ -79,7 +84,7 @@ export function parse(input: string, options: { home?: string } = {}): Location 
   }
 
   if (!authority) throw new LocationError('bad_device', 'ssh:// 缺少设备名')
-  if (!DEVICE_PATTERN.test(authority)) {
+  if (!isValidDevice(authority)) {
     throw new LocationError(
       'bad_device',
       `设备名非法：${authority}（只允许字母、数字、点、下划线、短横线；用户与端口由 ssh-web 的连接命令表达）`,
@@ -120,7 +125,7 @@ export function build(scheme: Scheme, a: string, b?: string): Location {
   if (scheme === 'file') return makeFile(normalizePath(requireAbsolute(a).split('/')))
   const device = a
   const path = requireAbsolute(b ?? '/')
-  if (!DEVICE_PATTERN.test(device)) throw new LocationError('bad_device', `设备名非法：${device}`)
+  if (!isValidDevice(device)) throw new LocationError('bad_device', `设备名非法：${device}`)
   return makeSsh(device, normalizePath(path.split('/')))
 }
 

@@ -6,8 +6,8 @@ import { assertValidSegment, assertValidSegments, ProviderError, type WorkspaceP
 /**
  * 远程目录 provider：把 fs-web 的文件能力延伸到 ssh 设备上的目录。
  *
- * 每个操作恰好一次 `ssh <args> <远端脚本>` 调用，参数来自 ssh-web 的
- * `GET /connections/by-name/{name}/ssh-args`，fs-web 自己不存连接信息。
+ * 每个操作恰好一次 `ssh <args> <远端脚本>` 调用，参数来自本服务的设备注册表
+ * （`ssh://<设备名>` 里的设备名查 devices 表，见 `devices.ts`）。
  * 远端只用 POSIX 与 coreutils（realpath、stat、base64、find），不依赖 python。
  *
  * 越界防护与本机 provider 对等：每次先 `realpath` 再比对 root 前缀，
@@ -20,37 +20,13 @@ const TEXT_LIMIT_BYTES = 2 * 1024 * 1024
 const OP_TIMEOUT_MS = 30_000
 
 export interface SshProviderOptions {
-  /** ssh-web 的 API 基址，服务端路由是 `/api`，如 `http://127.0.0.1:8091/api`。 */
-  api: string
-  /** 设备 → ssh 参数的缓存；连接表改动后由 sshWebApi 侧重启生效。 */
-  fetchArgs?: (device: string) => Promise<string[]>
+  /** 设备名 → 调用 ssh 的参数（不含首词 ssh），由组合根接设备注册表。 */
+  fetchArgs: (device: string) => Promise<string[]>
 }
 
 /** 远端 shell 单引号字面量：内部单引号用 `'\''` 拼接。 */
 function quote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
-}
-
-/** 设备名 → 调用 ssh 的参数（不含首词 ssh）。 */
-async function fetchSshArgs(api: string, device: string): Promise<string[]> {
-  const url = `${api.replace(/\/+$/, '')}/connections/by-name/${encodeURIComponent(device)}/ssh-args`
-  let res: Response
-  try {
-    res = await fetch(url, { signal: AbortSignal.timeout(5000) })
-  } catch (error) {
-    throw new ProviderError('ssh_unavailable', 503, `连不上 ssh-web（${api}）：${error instanceof Error ? error.message : String(error)}`)
-  }
-  if (res.status === 404) {
-    throw new ProviderError('device_not_found', 404, `ssh-web 里没有名为 ${device} 的连接`)
-  }
-  if (!res.ok) {
-    throw new ProviderError('ssh_unavailable', 503, `ssh-web 返回 ${res.status}：${await res.text()}`)
-  }
-  const body = (await res.json()) as { args?: unknown }
-  if (!Array.isArray(body.args) || !body.args.every((item) => typeof item === 'string')) {
-    throw new ProviderError('ssh_unavailable', 503, `ssh-web 返回的 args 非法：${JSON.stringify(body)}`)
-  }
-  return body.args
 }
 
 /** 在远端执行一段脚本，返回 stdout；非零退出码带 stderr 报错。 */
@@ -101,7 +77,7 @@ function execRemote(sshArgs: string[], script: string): Promise<string> {
 }
 
 export function createSshProvider(options: SshProviderOptions): WorkspaceProvider {
-  const argsOf = (device: string) => (options.fetchArgs ?? ((d: string) => fetchSshArgs(options.api, d)))(device)
+  const argsOf = (device: string) => options.fetchArgs(device)
 
   /** 位置 → (ssh 参数, 设备内绝对路径)。 */
   async function resolve(target: Location): Promise<{ sshArgs: string[]; path: string }> {

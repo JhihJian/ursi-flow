@@ -17,6 +17,8 @@ ssh://<设备名>/abs/path    远程，设备名是 ssh-web 的连接名
 
 这是契约，不是服务：没有进程、没有数据库，各模块照旧独立部署。包里只有纯函数，前后端都能用。
 
+`@ursi/location/listing` 是浏览的输入联想协议，同样是纯函数：一行还没定型的输入怎么切成「要列的目录」与「过滤前缀」、候选怎么过滤、什么时候算唯一命中，都写在这里。它只定义说法，发请求归调用方。
+
 ## 关键功能与验收
 
 ### 解析与构造
@@ -52,6 +54,20 @@ ssh://<设备名>/abs/path    远程，设备名是 ssh-web 的连接名
 - 键是 16 位小写 hex。
 - 主出口 `src/index.ts` 不出现任何 `node:` 模块，有测试守住。
 
+### 浏览联想
+
+`@ursi/location/listing` 定义目录浏览的输入联想协议：`splitInput` 把输入框内容切成「要列的目录」与「过滤前缀」，`filterEntries` 按前缀过滤条目，`pickCandidate` 判断是否唯一命中，`isValidDevice` 用主出口的设备名规则做校验。`DirListing` 是列目录结果的形状，`entries` 只带名称与可选备注。
+
+#### 验收
+
+- `splitInput` 的规则只有一条：取最后一个 `/` 之前为 `dir`、之后为 `prefix`。`''`、`'~'` 都给出 `{ dir: '~', prefix: '' }`，`'~/de'` 给出 `{ dir: '~', prefix: 'de' }`。
+- `'/data/de'` → `{ dir: '/data', prefix: 'de' }`；`'/data/'` → `{ dir: '/data/', prefix: '' }`；`'/de'` → `{ dir: '/', prefix: 'de' }`；`'/'` → `{ dir: '/', prefix: '' }`。
+- `'ssh://nm105'` → `{ dir: 'ssh://nm105/', prefix: '' }`；`'ssh://nm105/srv/ap'` → `{ dir: 'ssh://nm105/srv', prefix: 'ap' }`；`'ssh://'` → `{ dir: 'ssh://', prefix: '' }`，设备联想由调用方按设备清单完成。
+- 已带尾斜杠的输入幂等：拿 `dir` 再切一次得到同一个 `dir`。
+- `filterEntries` 是前缀匹配，不是子串匹配；大小写不敏感；不重排；空串返回全部。
+- `pickCandidate` 零个或多于一个命中返回 `null`，唯一命中返回该条目名。
+- `isValidDevice` 与主出口同一规则：`nm105`、`a.b_c-1` 合法；`''`、`-a`、`a b`、`a:b`、`user@host` 非法。
+
 ### 共享测试向量
 
 `vectors.json` 是契约的权威样例。TS 实现跑全部字段。ssh-web 的 Rust 侧用 `include_str!` 读同一份文件，至少断言 `parse` 的 `scheme`、`device`、`path` 三字段。
@@ -66,11 +82,12 @@ ssh://<设备名>/abs/path    远程，设备名是 ssh-web 的连接名
 - URI 是身份，不是存储键。存储用 `keyOf`。
 - URI 不做 HTTP 传输层。fs-web 的路径传输继续用 `segments` 数组。
 - 不做设备发现。设备清单归 ssh-web，由组合根注入。
+- listing 是纯函数子出口，发请求的出口另有归属。切分类似于解析：它不知道 ssh-web 在哪，也不缓存设备清单与目录内容。
 - 不做 realpath、不探活、不发请求。这些归各模块的服务端。
 - 不做 Unicode NFC/NFD 归一化，不处理大小写不敏感文件系统的身份重复。文件系统给什么就是什么。
 
 ## 归属
 
 - 父级：[ursi-flow](../../SPEC.md)。
-- 使用方：`@ursi/directory-picker`、fs-web 服务端与前端、pi-web 服务端（本机路径规范化）、todo-web 前端（项目路径存 URI，服务端不解析）、flow-web 服务端（flow home 只认本机）与前端。ssh-web 的 Rust 侧只做最小解析。
+- 使用方：`@ursi/directory-picker`、fs-web 服务端与前端、pi-web 服务端（本机路径规范化）、todo-web 前端（项目路径存 URI，服务端不解析）、flow-web 服务端（flow home 只认本机）与前端。ssh-web 的 Rust 侧只做最小解析。`@ursi/location/listing` 供目录联想的前端与列目录的服务端共用。
 - 设计背景与取舍见 [位置契约设计](../../docs/design/location/URI-CONTRACT.md)。

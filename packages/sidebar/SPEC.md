@@ -6,9 +6,9 @@ parent: ../../SPEC.md
 
 ## 功能意图
 
-`@ursi/sidebar` 收编各应用侧边栏里重复实现的三样东西：列表行 `SidebarRow`（主标签 + 说明）、可折叠分组 `SidebarGroup`（父行 + 子级树）、右键菜单 `ContextMenu`。收编前 `ContextMenu` 在 todo-web、ssh-web、fs-web、pi-web（会话与配置两处）各有一份几乎相同的拷贝，其中四份用 `position: fixed` 挂到 `document.body`，违反 [workspace-shell 契约](../workspace-shell/MODULE-CONTRACT.md) 第 6 节。今后改侧边栏行的视觉或右键菜单，只改这一个包。
+`@ursi/sidebar` 收编各应用侧边栏里重复实现的三样东西：列表行 `SidebarRow`（主标签 + 说明）、可折叠分组 `SidebarGroup`（父行 + 子级树）、右键菜单 `ContextMenu`。收编前 `ContextMenu` 在 todo-web、ssh-web、fs-web、pi-web（会话与配置两处）各有一份几乎相同的拷贝，其中四份用 `position: fixed` 挂到 `document.body`，违反 [workspace-shell 契约](../workspace-shell/MODULE-CONTRACT.md) 第 6 节。今后改侧边栏行的视觉或右键菜单，只改这一个包。另一个组件 `Dialog` 是模态对话框：模态对话框 Dialog 是 workspace-shell 契约第 6 节允许的唯一 `position: fixed` 例外（遮罩要盖住整个视口、打断宿主的一切操作），其余浮层仍旧 absolute 挂模块容器。
 
-包导出 `SidebarRow`、`SidebarGroup`、`ContextMenu` 与 `style.css`（`.sb-row*`、`.sb-group*`、`.sb-menu*`）。它与 `@ursi/directory-picker` 同类：共享 UI 包，不是业务模块，不持有数据，不含请求。
+包导出 `SidebarRow`、`SidebarGroup`、`ContextMenu`、`Dialog` 与 `style.css`（`.sb-row*`、`.sb-group*`、`.sb-menu*`、`.sb-dialog*`）。它与 `@ursi/directory-picker` 同类：共享 UI 包，不是业务模块，不持有数据，不含请求。
 
 设计上刻意不做的：
 
@@ -56,7 +56,7 @@ parent: ../../SPEC.md
 - 接入后 ssh 子行由 26px 单行变为两行（名 + 时间），与其它列表行一致。
 - hover 灰底统一为 `--ws-line`（#e5e5e5），选中态与 hover 同色，只靠左侧竖线区分。todo 与 flow 原本就是这样；pi 会话原本 hover #f5f5f5、选中 #e5e5e5 两级，统一后降为一级，与仓库主流一致，不为此新增外壳变量。fs 目录行激活底色由 8% 墨色淡染改为同色。
 - 行有圆角时（fs 目录行 4px），`inset box-shadow` 竖线跟随圆角，视觉上无碍。
-- 无全局选择器，无 `position: fixed`。
+- 行与菜单无全局选择器。本包只有 `.sb-dialog-backdrop` 一处 `position: fixed`，见下面的「模态对话框」一节。
 
 ### 右键菜单（`ContextMenu`）
 
@@ -78,6 +78,21 @@ parent: ../../SPEC.md
 - todo、fs、pi 配置三家原来是视口坐标，已改为容器相对坐标；ssh 与 pi 会话原本就是。
 - todo 工作区（任务表格、任务图）的容器是 `.todo-workspace` 根，经 `MenuContainerProvider` 下发；关系图的三处 `setMenu` 收口到一个 `openAt`。
 - `ContextMenu` 21 例：坐标夹紧与左翻、点外关闭（拦 pointerdown 不拦 click）、Esc、resize、页面与容器内滚动、点菜单内不关、禁用项不触发、先关再选、容器为 null 不渲染、焦点进入与归还、重渲染不抢焦点、二次确认不还焦点。`SidebarRow` 7 例：根元素与类名、className 拼接、固定结构与空槽不渲染、单行、透传属性、事件与 rowRef、as=div。`SidebarGroup` 5 例：open 渲染子级与 aria、父行 div 与 chevron 不嵌套、点父行与 chevron 各触发一次、透传到父行、嵌套深度自动 +1 与显式覆盖、子级点击不冒泡（`npm run test:sidebar`）。
+
+### 模态对话框（`Dialog`）
+
+`<Dialog open title onClose width? />`。`open` 为 false 时不渲染。`open` 为 true 时 portal 到 `document.body`：遮罩（固定 `inset: 0`，半透明底）+ 居中面板（`role="dialog"`、`aria-modal="true"`、`aria-label={title}`），面板由标题行（衬线小标题 + 右上角关闭按钮）与内容区组成，`width` 默认 420px。
+
+关闭方式三种：点关闭按钮、点遮罩空白、Esc。面板内的点击不冒泡到遮罩，从面板里拖选文字松手落在遮罩上也不误关（遮罩只认 `event.target === event.currentTarget`）。
+
+焦点：每次打开都重记一次打开前的 `activeElement`，并把焦点移到面板内第一个可聚焦元素（一个都没有时落在面板本身，`tabIndex=-1`）；关闭后还给打开前的元素。Tab 循环限制在面板内：最后一项 Tab 回第一项，第一项 Shift+Tab 到最后一项。
+
+这是本包唯一的 `position: fixed`，也是[契约](../workspace-shell/MODULE-CONTRACT.md)第 6 节给出的唯一例外。非模态浮层（右键菜单、点击弹层）继续用 `ContextMenu`。
+
+#### 验收
+
+- `Dialog` 10 例：`open=false` 不渲染、portal 到 body 且 `role`/`aria-modal`/`aria-label`/宽度正确、`width` 可覆盖、点关闭按钮、Esc、点遮罩关闭而点面板内不关、关闭后监听移除、打开时焦点进第一个可聚焦元素、无可聚焦元素时落在面板、关闭后焦点归还且再次打开重记、Tab 不进不出面板（`npm run test -w @ursi/sidebar`）。
+- `style.css` 里 `position: fixed` 只出现在 `.sb-dialog-backdrop` 一处，其余类名无全局选择器、无 `fixed`。
 
 ### 菜单容器的选择
 
