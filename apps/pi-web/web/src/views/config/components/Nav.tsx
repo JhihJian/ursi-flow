@@ -1,9 +1,9 @@
-import { useCallback, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { parse } from '@ursi/location'
-import { DirBrowser } from '@ursi/directory-picker'
+import { DirCompleter } from '@ursi/directory-picker'
 import { useAppStore } from '../../../pi-store'
-import { api } from '../api/client'
-import type { ListDirFn } from '@ursi/directory-picker'
+import { usePiHost } from '../../../host'
+import type { DeviceOption } from '@ursi/directory-picker'
 import type { HomeCreateMode, HomeSummary } from '../api/types'
 import { ContextMenu, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 
@@ -192,18 +192,48 @@ function CreatePanel({ onDone }: { onDone: () => void }) {
   const [from, setFrom] = useState(homePath)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  const [browsing, setBrowsing] = useState(false)
   const sources = homes.filter((h) => h.valid && h.path !== path.trim())
 
-  const listDir = useCallback<ListDirFn>(
-    (target) =>
-      api.browseDirs(target).then((dto) => ({
-        location: parse(dto.path),
-        parent: dto.parent ? parse(dto.parent) : null,
-        entries: dto.entries,
-      })),
-    [],
-  )
+  // 浏览与设备清单由组合根注入（fs-web 的 commands）；没接时只剩手输路径，本模块不自己实现浏览。
+  const host = usePiHost()
+  const listDir = host.listDir
+  const listDevices = host.devices
+  const deviceCommandOf = host.deviceCommandOf
+  const [devices, setDevices] = useState<DeviceOption[]>([])
+  const [commands, setCommands] = useState<Record<string, string>>({})
+  useEffect(() => {
+    if (!listDevices) return
+    let cancelled = false
+    listDevices()
+      .then(async (list) => {
+        if (cancelled) return
+        setDevices(list)
+        if (!deviceCommandOf) return
+        const entries = await Promise.all(
+          list.map(async (item) => [item.device, await deviceCommandOf(item.device)] as const),
+        )
+        if (!cancelled) {
+          setCommands(Object.fromEntries(entries.filter((pair): pair is readonly [string, string] => typeof pair[1] === 'string')))
+        }
+      })
+      .catch(() => {
+        // 读不到设备清单不影响选本机目录，静默降级成「只有本机」。
+        if (!cancelled) setDevices([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [listDevices, deviceCommandOf])
+
+  /** pi home 只能在本机：远程位置直接拒绝；本机位置把路径回填给输入框。 */
+  const pick = (uri: string) => {
+    if (uri.startsWith('ssh://')) {
+      setError('pi home 只能在本机')
+      return
+    }
+    setPath(uri.startsWith('file://') ? parse(uri).path : uri)
+    setError(null)
+  }
 
   async function submit() {
     const target = path.trim()
@@ -243,44 +273,33 @@ function CreatePanel({ onDone }: { onDone: () => void }) {
           </button>
         ))}
       </div>
-      <div className="preset-create-path">
-        <input
-          className="preset-inline-input"
-          value={path}
-          placeholder={mode === 'adopt' ? '已有 pi home 的绝对路径' : '新目录绝对路径，如 ~/.pi/work'}
-          aria-label="pi home 路径"
-          onChange={(e) => {
-            setPath(e.target.value)
-            setError(null)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter') void submit()
-            if (e.key === 'Escape') onDone()
-          }}
-        />
-        <button
-          type="button"
-          className="preset-create-browse"
-          aria-expanded={browsing}
-          onClick={() => setBrowsing((current) => !current)}
-        >
-          {browsing ? '收起浏览' : '浏览目录…'}
-        </button>
-      </div>
-      {browsing ? (
-        <DirBrowser
+      {listDir ? (
+        <DirCompleter
           listDir={listDir}
-          initialPath={path.trim() || '~'}
-          onSelect={(uri) => {
-            setPath(parse(uri).path)
-            setBrowsing(false)
-            setError(null)
-          }}
-          onCancel={() => setBrowsing(false)}
-          selectLabel="用这个目录"
-          placeholder="路径回车跳转，文字过滤"
+          devices={devices}
+          deviceCommandOf={(device) => commands[device]}
+          initial={path.trim() || '~'}
+          onPick={pick}
+          submitLabel="用这个目录"
         />
-      ) : null}
+      ) : (
+        <div className="preset-create-path">
+          <input
+            className="preset-inline-input"
+            value={path}
+            placeholder={mode === 'adopt' ? '已有 pi home 的绝对路径' : '新目录绝对路径，如 ~/.pi/work'}
+            aria-label="pi home 路径"
+            onChange={(e) => {
+              setPath(e.target.value)
+              setError(null)
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void submit()
+              if (e.key === 'Escape') onDone()
+            }}
+          />
+        </div>
+      )}
       <input
         className="preset-inline-input"
         value={name}

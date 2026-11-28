@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { DirBrowser } from '@ursi/directory-picker'
+import { DirCompleter } from '@ursi/directory-picker'
 import { SidebarRow } from '@ursi/sidebar'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { useFlowHost } from '../host'
@@ -24,14 +24,12 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
   const { listDir } = useFlowHost()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
-  const [browsing, setBrowsing] = useState(false)
 
   const selected = flows.find((flow) => flow.id === flowId)
   const running = runs.filter((run) => run.status === 'running').length
 
   const stopEditing = () => {
     setEditing(false)
-    setBrowsing(false)
   }
 
   return (
@@ -90,25 +88,17 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
                 </button>
               </form>
               {/* 选目录器只有本机：flow home 必须在工作台所在机器上，不注入设备清单。 */}
-              {listDir === undefined ? null : browsing ? (
-                <div className="flow-home-browse">
-                  <DirBrowser
+              {listDir === undefined ? null : (
+                <div className="flow-home-dir">
+                  <DirCompleter
                     listDir={listDir}
-                    initialPath={config?.flowHome ?? '~'}
-                    onSelect={(uri) => void saveHome(uri).then(stopEditing)}
+                    initial={config?.flowHome ?? '~'}
+                    onPick={(uri) => void saveHome(uri).then(stopEditing)}
                     onCancel={stopEditing}
-                    selectLabel="使用此目录"
-                    placeholder="路径回车跳转，如 /data/flows"
+                    submitLabel="使用此目录"
+                    pending={busy === 'save-home'}
                   />
                 </div>
-              ) : (
-                <button
-                  type="button"
-                  className="flow-browse-toggle"
-                  onClick={() => setBrowsing(true)}
-                >
-                  浏览目录…
-                </button>
               )}
             </>
           ) : (

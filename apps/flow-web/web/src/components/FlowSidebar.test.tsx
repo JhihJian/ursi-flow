@@ -9,8 +9,8 @@ import { FlowHostContext } from '../host'
 import { FlowProvider } from '../store'
 
 /**
- * flow home 的编辑区：输入框常在，选目录器只在组合根注入了 `host.listDir` 时出现；
- * 从选目录器选中后把位置 URI 交给保存接口。
+ * flow home 的编辑区：输入框常在，选目录器只在组合根注入了 `host.listDir` 时出现，
+ * 且就嵌在输入框下方；从选目录器选中后把位置 URI 交给保存接口。
  */
 
 const config: FlowConfig = {
@@ -52,6 +52,30 @@ function fakeClient(overrides: Partial<FlowClient> = {}): FlowClient {
 const noop = () => undefined
 const sidebarProps = { collapsed: false, collapse: noop, expand: noop }
 
+/** 等选目录器的防抖窗口（200ms）过去，并让 React 把期间的状态更新刷掉。 */
+async function settle(ms = 320): Promise<void> {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, ms))
+  })
+}
+
+/** 写受控输入框的值：绕过 React 的 value 拦截，再补一次 input 事件。 */
+function typeInto(input: HTMLInputElement, value: string): void {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+  setter?.call(input, value)
+  input.dispatchEvent(new Event('input', { bubbles: true }))
+}
+
+function press(input: HTMLElement, key: string): void {
+  input.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true }))
+}
+
+/** 按位置 URI 建清单：`location` 与 `parent` 交给位置契约推导，测试不自己拼路径。 */
+function listingOf(target: string, names: string[]): DirListing {
+  const location = parse(target, { home: '/home/me' })
+  return { location, parent: build('file', '/'), entries: names.map((name) => ({ name })) }
+}
+
 describe('flow home 编辑区', () => {
   let container: HTMLDivElement
   let root: Root
@@ -69,30 +93,41 @@ describe('flow home 编辑区', () => {
   })
 
   async function render(client: FlowClient, host: { listDir?: ListDirFn } = {}): Promise<void> {
-  await act(async () => {
-    root.render(
-      <FlowHostContext.Provider value={host}>
-        <FlowProvider client={client}>
-          <FlowSidebar {...sidebarProps} />
-        </FlowProvider>
-      </FlowHostContext.Provider>,
-    )
-  })
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0))
-  })
+    await act(async () => {
+      root.render(
+        <FlowHostContext.Provider value={host}>
+          <FlowProvider client={client}>
+            <FlowSidebar {...sidebarProps} />
+          </FlowProvider>
+        </FlowHostContext.Provider>,
+      )
+    })
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+    })
   }
 
-function buttonOf(container: HTMLElement, label: string): HTMLButtonElement | undefined {
-  return Array.from(container.querySelectorAll('button')).find(
-    (button) => button.textContent === label,
-  )
-}
+  function buttonOf(target: HTMLElement, label: string): HTMLButtonElement | undefined {
+    return Array.from(target.querySelectorAll('button')).find(
+      (button) => button.textContent === label,
+    )
+  }
 
-  it('显示当前位置 URI；点「修改」出现输入框，占位是本机路径示例', async () => {
+  function pathInput(): HTMLInputElement | null {
+    return container.querySelector<HTMLInputElement>('input[aria-label="目录路径"]')
+  }
+
+  function rowOf(name: string): HTMLElement {
+    const row = Array.from(container.querySelectorAll<HTMLElement>('.dp-completer-row')).find(
+      (candidate) => candidate.querySelector('.dp-completer-name')?.textContent === name,
+    )
+    if (row === undefined) throw new Error(`没有名为 ${name} 的候选行`)
+    return row
+  }
+
+  it('显示当前位置 URI；点「修改」出现输入框，没注入 listDir 时不渲染选目录器', async () => {
     await render(fakeClient())
     expect(container.textContent).toContain('file:///home/me/.ursi/flow')
-    expect(buttonOf(container, '浏览目录…')).toBeUndefined()
 
     await act(async () => {
       buttonOf(container, '修改')!.click()
@@ -100,76 +135,61 @@ function buttonOf(container: HTMLElement, label: string): HTMLButtonElement | un
     const input = container.querySelector<HTMLInputElement>('input[aria-label="flow home 目录"]')
     expect(input?.value).toBe('file:///home/me/.ursi/flow')
     expect(input?.placeholder).toBe('路径，如 /data/flows')
+    expect(pathInput()).toBeNull()
   })
 
-  it('注入了 listDir 时出现「浏览目录…」，选中后把位置 URI 交给保存接口并收起编辑区', async () => {
+  it('注入了 listDir 时在表单下方内嵌选目录器，选中目录后把位置 URI 交给保存接口并收起编辑区', async () => {
     const setFlowHome = vi.fn(async (flowHome: string) => ({ ...config, flowHome }))
-    // 只认 URI；`~` 这类简写按 home 解析，与服务端口径一致。
-    const listDir = vi.fn<ListDirFn>(async (target) => {
-      const location = parse(target, { home: '/home/me' })
-      const listing: DirListing = { location, parent: build('file', '/'), entries: [{ name: 'flows' }] }
-      return listing
-    })
+    const listDir = vi.fn<ListDirFn>(async (target) => listingOf(target, ['flows', 'archive']))
     await render(fakeClient({ setFlowHome }), { listDir })
 
     await act(async () => {
       buttonOf(container, '修改')!.click()
     })
-    const browse = buttonOf(container, '浏览目录…')
-    expect(browse).toBeDefined()
+    const input = pathInput()
+    expect(input?.value).toBe('file:///home/me/.ursi/flow')
+
+    // 停在带尾斜杠的目录上：候选就是它的子目录，不受过滤影响。
     await act(async () => {
-      browse!.click()
+      typeInto(input!, 'file:///home/me/.ursi/flow/')
     })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    expect(listDir).toHaveBeenCalledWith('file:///home/me/.ursi/flow')
-    expect(container.querySelector('.dp')).not.toBeNull()
-    // 只列子目录，不渲染设备切换：flow home 必须本机。
-    expect(container.querySelector('.dp-device')).toBeNull()
+    await settle()
+    expect(listDir).toHaveBeenCalledWith('file:///home/me/.ursi/flow/')
     expect(container.textContent).toContain('flows')
 
-    // 进入子目录再确认。
+    // 双击候选行直接选中该位置。
     await act(async () => {
-      buttonOf(container, 'flows')!.click()
+      rowOf('flows').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))
     })
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 0))
     })
-    await act(async () => {
-      buttonOf(container, '使用此目录')!.click()
-    })
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-    })
-    expect(setFlowHome).toHaveBeenCalledWith('file:///home/me/.ursi/flow/flows')
-    expect(buttonOf(container, '浏览目录…')).toBeUndefined()
-    expect(container.textContent).toContain('file:///home/me/.ursi/flow/flows')
+    expect(setFlowHome).toHaveBeenCalledWith('file:///home/me/.ursi/flow/flows/')
+    expect(pathInput()).toBeNull()
+    expect(container.textContent).toContain('file:///home/me/.ursi/flow/flows/')
   })
 
-  it('选目录器里取消与输入框旁的取消同一语义：收起整个编辑区', async () => {
-    const listDir = vi.fn<ListDirFn>(async (target) => ({
-      location: parse(target, { home: '/home/me' }),
-      parent: null,
-      entries: [],
-    }))
+  it('选目录器里按 Esc 与输入框旁的取消同一语义：收起整个编辑区', async () => {
+    const listDir = vi.fn<ListDirFn>(async (target) => listingOf(target, []))
     await render(fakeClient(), { listDir })
     await act(async () => {
       buttonOf(container, '修改')!.click()
     })
+    const input = pathInput()!
+    await settle()
+
+    // 第一下只清掉输入里的过滤文字（`flow`），第二下才取消。
     await act(async () => {
-      buttonOf(container, '浏览目录…')!.click()
+      press(input, 'Escape')
     })
+    expect(pathInput()?.value).toBe('file:///home/me/.ursi/')
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0))
+      press(input, 'Escape')
     })
-    await act(async () => {
-      buttonOf(container, '取消')!.click()
-    })
-    expect(container.querySelector('.dp')).toBeNull()
+
+    expect(pathInput()).toBeNull()
     expect(container.querySelector('input[aria-label="flow home 目录"]')).toBeNull()
     expect(buttonOf(container, '修改')).toBeDefined()
     expect(container.textContent).toContain('file:///home/me/.ursi/flow')
-    expect(listDir).toHaveBeenCalledTimes(1)
   })
 })

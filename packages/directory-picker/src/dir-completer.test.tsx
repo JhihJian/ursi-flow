@@ -33,17 +33,18 @@ function fakeListDir(tree: Record<string, string[]>): {
 
 /** 请求目标是本机简写时换算成 URI：`~/x` 落在 home 下。 */
 function uriOfTarget(target: string): string {
-  if (target.startsWith('ssh://')) return target
+  if (target.includes('://')) return target
   if (target === '~') return 'file:///home/u'
   if (target.startsWith('~/')) return `file:///home/u${target.slice(1)}`
   return `file://${target}`
 }
 
+/** 键是请求目标；首屏用 `~` 简写，之后组件以服务端回包里的规范位置为基底，键就是 URI。 */
 const TREE: Record<string, string[]> = {
   '~': ['work', 'docs'],
-  '~/work/': ['repo'],
+  'file:///home/u/work/': ['repo'],
   '/data': ['dev', 'tmp'],
-  '/data/dev': ['api', 'web'],
+  'file:///data/dev/': ['api', 'web'],
   'ssh://nm105/': ['srv'],
 }
 
@@ -127,7 +128,8 @@ test('↑↓ 移高亮，回车进入高亮目录', async () => {
   expect(activeName(container)).toBe('work')
 
   fireEvent.keyDown(input, { key: 'Enter' })
-  expect(input.value).toBe('~/work/')
+  // 进入目录后输入框写的是服务端规范化过的位置，`~` 不再出现在输入框里。
+  expect(input.value).toBe('file:///home/u/work/')
   await waitFor(() => expect(rowNames(container)).toEqual(['repo']))
 })
 
@@ -141,7 +143,7 @@ test('Tab 补全唯一命中', async () => {
   await waitFor(() => expect(rowNames(container)).toEqual(['dev']))
 
   fireEvent.keyDown(input, { key: 'Tab' })
-  expect(input.value).toBe('/data/dev/')
+  expect(input.value).toBe('file:///data/dev/')
 })
 
 test('单击行进入目录，双击行直接选中', async () => {
@@ -155,7 +157,7 @@ test('单击行进入目录，双击行直接选中', async () => {
   // 单击先等一小会儿才进入，留出双击的窗口。
   fireEvent.click(rowOf(container, 'work'))
   await settle(300)
-  expect(input.value).toBe('~/work/')
+  expect(input.value).toBe('file:///home/u/work/')
   expect(picked).toEqual([])
 
   // 双击：单击被取消，直接选中该位置。
@@ -163,7 +165,8 @@ test('单击行进入目录，双击行直接选中', async () => {
   await waitFor(() => expect(rowNames(container)).toEqual(['work', 'docs']))
   fireEvent.click(rowOf(container, 'docs'))
   fireEvent.doubleClick(rowOf(container, 'docs'))
-  expect(picked).toEqual(['~/docs/'])
+  // 选中给的是规范 URI，调用方不用自己展开 `~`。
+  expect(picked).toEqual(['file:///home/u/docs/'])
   await settle(300)
   expect(input.value).toBe('~')
 })
@@ -259,7 +262,16 @@ test('左栏列出本机与全部设备，点一下切到那台设备的根', as
   expect(container.querySelector('.dp-completer-device.is-active .dp-completer-name')?.textContent).toBe('nm105')
 
   fireEvent.click(rowOfDevice(container, '本机'))
+  // 本机用 `~/` 简写起手，与 initial 一致；清单回来后再进入就以规范 URI 为基底。
   expect(inputOf(container).value).toBe('~/')
+})
+
+test('没有登记设备时不出左栏，单栏占满', () => {
+  const { listDir } = fakeListDir(TREE)
+  const { container } = render(<DirCompleter listDir={listDir} onPick={() => {}} />)
+  expect(container.querySelector('.dp-completer-devices')).toBeNull()
+  expect(container.querySelector('.dp-completer-body--single')).not.toBeNull()
+  expect(container.querySelector('input[aria-label="检索设备"]')).toBeNull()
 })
 
 test('左栏检索按名称或命令过滤，Enter 选中高亮项，Esc 清空检索', async () => {

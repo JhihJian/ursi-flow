@@ -6,6 +6,7 @@ import { FlowSidebar } from './components/FlowSidebar'
 import { FlowWorkspace } from './components/FlowWorkspace'
 import { FlowHostContext, type FlowHost } from './host'
 import { statusLabel } from './lib/flow'
+import { version } from '../package.json'
 import {
   FLOW_KIND,
   FLOW_SELECTION_KINDS,
@@ -90,6 +91,7 @@ function flowModule(client: FlowClient, options: FlowModuleOptions): WorkspaceMo
   return {
     id: 'flow',
     title: 'Flow',
+    version,
     Provider: ({ children }: { children: ReactNode }) => (
       <FlowHostContext.Provider value={host}>
         <FlowProvider client={client}>

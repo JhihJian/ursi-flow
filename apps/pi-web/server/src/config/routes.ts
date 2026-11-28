@@ -1,8 +1,6 @@
 import { existsSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { readdir, realpath, stat } from 'node:fs/promises'
+import { join } from 'node:path'
 import { HomeError, defaultHomeIfValid, looksLikePiHome, resolveRequestedHome } from '../shared/pi-home.ts'
-import { localPathOf, uriOf } from '../shared/locate.ts'
 import { homes, homeViewOf, requireHome } from './registry.ts'
 import { readSettings, mutateSettings } from './settings-file.ts'
 import {
@@ -61,39 +59,6 @@ route('GET', '/api/homes/check', 'none', async ({ url }) => {
   const real = await resolveRequestedHome(raw)
   return { home: real, valid: looksLikePiHome(real) }
 })
-
-/**
- * 任意目录浏览：给选目录组件用。目标是位置 URI 或本机简写，`~` 展开、realpath、目录校验都在服务端，
- * 只列子目录（选 home / 选目录场景不浏览文件），不要求是合法 pi home。
- */
-route('GET', '/api/homes/browse', 'none', async ({ url }) => {
-  const expanded = localPathOf(url.searchParams.get('path') ?? '', 'invalid_request')
-  let real: string
-  try {
-    real = await realpath(expanded)
-  } catch {
-    throw new HomeError(`目录不存在：${expanded}`, 404, 'browse_not_found')
-  }
-  const info = await stat(real).catch(() => null)
-  if (!info?.isDirectory()) {
-    throw new HomeError(`不是目录：${real}`, 400, 'invalid_request')
-  }
-  const names = await readdir(real)
-  const dirs: string[] = []
-  for (const name of names) {
-    const child = join(real, name)
-    const childInfo = await stat(child).catch(() => null)
-    if (childInfo?.isDirectory()) dirs.push(name)
-  }
-  dirs.sort((a, b) => a.localeCompare(b))
-  const parent = dirname(real)
-  return {
-    path: uriOf(real),
-    parent: parent === real ? null : uriOf(parent),
-    entries: dirs.map((name) => ({ name })),
-  }
-})
-
 
 route('GET', '/api/homes', 'none', async () => ({ homes: homes.list() }))
 

@@ -3,6 +3,7 @@ import { createFlowClient } from './api'
 import { FlowSidebar } from './components/FlowSidebar'
 import { FlowWorkspace } from './components/FlowWorkspace'
 import { FlowProvider } from './store'
+import { version } from '../package.json'
 
 /** 独立入口：不依赖外壳，按同样的侧边栏 + 工作区两块布局渲染。 */
 export default function App({ apiBaseUrl = '/api' }: { apiBaseUrl?: string }) {
@@ -16,6 +17,7 @@ export default function App({ apiBaseUrl = '/api' }: { apiBaseUrl?: string }) {
         <main className="flow-standalone-main">
           <FlowWorkspace />
         </main>
+        <footer className="flow-standalone-version">flow-web v{version}</footer>
       </div>
     </FlowProvider>
   )
