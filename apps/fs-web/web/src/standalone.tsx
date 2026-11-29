@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Group, Panel, Separator, usePanelRef, type PanelSize } from 'react-resizable-panels'
-import { WorkspaceApi, keyName, keySegments } from './api.ts'
+import { WorkspaceApi, keyName } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
 import type { FsHostBindings } from './tree-store.ts'
 import { reloadParentOf } from './explorer.tsx'
@@ -28,7 +28,7 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
   const host = options.host ?? NO_HOST
 
   const Standalone = () => {
-    const [selectedFile, setSelectedFile] = useState<string | null>(null)
+    const activeFileKey = useEditorStore((state) => state.activeFileKey)
     const panelRef = usePanelRef()
     const [collapsed, setCollapsed] = useState(false)
     const lastExpanded = useRef(420)
@@ -45,9 +45,6 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
 
     const handleWorkspaceRemoved = (workspaceId: string, wasActive: boolean): void => {
       useEditorStore.getState().closeWorkspaceFiles(workspaceId)
-      setSelectedFile((current) =>
-        current && keySegments(current).workspaceId === workspaceId ? null : current,
-      )
       if (wasActive) useGitStore.getState().reset()
     }
 
@@ -74,19 +71,17 @@ export function FsWebStandalone(options: FsWebStandaloneOptions = {}) {
               expand={() => panelRef.current?.resize(lastExpanded.current)}
               onOpenFile={(key) => {
                 void useEditorStore.getState().openFile(api, key)
-                setSelectedFile(key)
               }}
               onFileDeleted={(key) => {
                 useEditorStore.getState().closeFile(key)
                 reloadParentOf(key)
-                setSelectedFile((current) => (current === key ? null : current))
               }}
               onWorkspaceRemoved={handleWorkspaceRemoved}
             />
           </Panel>
           <Separator className="wsx-separator" title="拖动调整宽度，拖到底或点 « 折叠" />
           <Panel id="fs-main" className="wsx-app-main" minSize={280}>
-            <FsWorkspace fileKey={selectedFile} />
+            <FsWorkspace fileKey={activeFileKey} />
           </Panel>
           </Group>
           <footer className="wsx-version">fs-web v{version}</footer>

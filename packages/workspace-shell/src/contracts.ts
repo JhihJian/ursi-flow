@@ -12,6 +12,8 @@ export interface ModuleSidebarProps {
   collapsed: boolean
   collapse: () => void
   expand: () => void
+  /** 模块所处侧栏方位：左侧手风琴或右侧常驻边栏。 */
+  dock?: 'left' | 'right'
 }
 
 /**
@@ -102,6 +104,8 @@ export interface WorkspaceProfile {
 
 export interface WorkspaceShellProps {
   modules: WorkspaceModule[]
+  /** 可选的右侧常驻辅助模块（跨 profile 可用，默认折叠为右缘竖条；提供时替代右侧控制面板）。 */
+  rightModule?: WorkspaceModule
   /** 页面 profile：切换启用模块与顺序，≥2 个时标题栏出现切换器。缺省启用全部模块。 */
   profiles?: WorkspaceProfile[]
   /** 标题栏文字。 */

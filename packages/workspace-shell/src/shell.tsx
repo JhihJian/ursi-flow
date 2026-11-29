@@ -1,5 +1,5 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { Group, Panel, Separator } from 'react-resizable-panels'
+import { Group, Panel, Separator, usePanelRef } from 'react-resizable-panels'
 import { region } from '@demand/react'
 import type {
   ModuleSidebarProps,
@@ -252,15 +252,15 @@ function findView(views: WorkspaceView[], selection: Selection | null): Workspac
   return views.find((view) => view.kind === selection.kind) ?? null
 }
 
-/** 工作区：宿主页面优先；否则渲染展开模块的那一列，没有展开模块时显示占位。 */
-function WorkspaceArea({
+function MainWorkspaceContent({
   module,
   views,
+  selection,
 }: {
   module: WorkspaceModule | null
   views: WorkspaceView[]
+  selection: Selection | null
 }) {
-  const { selection } = useWorkspace()
   const view = findView(views, selection)
   if (view) {
     const View = view.Component
@@ -282,6 +282,62 @@ function WorkspaceArea({
     <div className="ws-workspace-column">
       <Slot name={workspaceSlotName(module.id)} className="ws-slot" />
     </div>
+  )
+}
+
+/** 工作区：宿主页面优先；有右侧伴随模块激活时支持并排分屏或独显，同时保活主工作区不重挂。 */
+function WorkspaceArea({
+  module,
+  views,
+  rightModule,
+}: {
+  module: WorkspaceModule | null
+  views: WorkspaceView[]
+  rightModule?: WorkspaceModule
+}) {
+  const { selection, companionOpen, companionMode } = useWorkspace()
+  const mainPanelRef = usePanelRef()
+  const view = findView(views, selection)
+  const showCompanion = Boolean(rightModule && companionOpen && !view)
+  const hideMain = showCompanion && companionMode === 'focus'
+
+  useEffect(() => {
+    const panel = mainPanelRef.current
+    if (!panel) return
+    if (hideMain) {
+      if (!panel.isCollapsed()) panel.collapse()
+    } else if (panel.isCollapsed()) {
+      panel.expand()
+    }
+  }, [hideMain, mainPanelRef])
+
+  if (!rightModule) {
+    return <MainWorkspaceContent module={module} views={views} selection={selection} />
+  }
+
+  return (
+    <Group orientation="horizontal" className="ws-workspace-split">
+      <Panel
+        id="workspace-main"
+        panelRef={mainPanelRef}
+        collapsible
+        collapsedSize={0}
+        minSize={240}
+        className={hideMain ? 'ws-workspace-main ws-workspace-main--hidden' : 'ws-workspace-main'}
+      >
+        <div className="ws-workspace-main-inner" aria-hidden={hideMain || undefined}>
+          <MainWorkspaceContent module={module} views={views} selection={selection} />
+        </div>
+      </Panel>
+      {showCompanion ? (
+        <>
+          <Separator className={hideMain ? 'ws-separator ws-separator--hidden' : 'ws-separator'} />
+          <Panel id="workspace-companion" minSize={260} defaultSize="48%" className="ws-workspace-companion">
+            <Slot name={workspaceSlotName(rightModule.id)} className="ws-slot" />
+          </Panel>
+        </>
+      ) : null}
+    </Group>
   )
 }
 
@@ -324,15 +380,26 @@ function StatusSegments({
 
 interface SurfaceProps {
   modules: WorkspaceModule[]
+  rightModule?: WorkspaceModule
   views: WorkspaceView[]
   profile: WorkspaceProfile
   storageKey: string
+  rootStorageKey: string
   status?: ReactNode
   onError: (error: unknown) => void
 }
 
-/** 一个 profile 的固定骨架：侧边栏堆叠 + 工作区 + 控制面板。profile 切换时整体重挂。 */
-function Surface({ modules, views, profile, storageKey, status, onError }: SurfaceProps) {
+/** 一个 profile 的固定骨架：侧边栏堆叠 + 工作区 + 右侧栏/控制面板。profile 切换时整体重挂。 */
+function Surface({
+  modules,
+  rightModule,
+  views,
+  profile,
+  storageKey,
+  rootStorageKey,
+  status,
+  onError,
+}: SurfaceProps) {
   const enabled = useMemo(
     () =>
       profile.modules
@@ -367,31 +434,15 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
     setExpandedId((previous) => (expanded ? moduleId : previous === moduleId ? null : previous))
   }, [])
 
-  const { selection, select } = useWorkspace()
+  const { selection, select, companionOpen } = useWorkspace()
   const view = findView(views, selection)
   const expandedModule = view ? null : (enabled.find((module) => module.id === expandedId) ?? null)
   const visibleIds = new Set(expandedModule ? [expandedModule.id] : [])
 
-  /** 交给模块操作的外壳能力：启用集合按当前 profile 计算，reveal 只做展开与视图回退。 */
-  const shell = useMemo<ShellHandle>(() => {
-    const enabledIds = new Set(enabled.map((module) => module.id))
-    const viewKinds = new Set(views.map((view) => view.kind))
-    return {
-      enabled: (moduleId) => enabledIds.has(moduleId),
-      reveal: (moduleId) => {
-        if (!enabledIds.has(moduleId)) {
-          throw new Error(`模块 ${moduleId} 未在当前 profile 中启用`)
-        }
-        setExpandedId(moduleId)
-        // 宿主页面占着工作区时先退回模块视图，否则展开后仍然看不见目标模块。
-        if (selection && viewKinds.has(selection.kind)) select(null)
-      },
-    }
-  }, [enabled, views, selection, select])
-
   const [sidebarSize, saveSidebarSize] = useStoredSize(`${storageKey}:body:sidebar`, 300)
   const [controlSize, saveControlSize] = useStoredSize(`${storageKey}:body:control`, 260)
-  // 侧边栏默认展开，可向左折叠成左缘竖条；控制面板默认向右折叠成右缘竖条，各自持久化。
+  const [rightSize, saveRightSize] = useStoredSize(`${rootStorageKey}:body:right`, 360)
+  // 侧边栏默认展开，可向左折叠成左缘竖条；控制面板与右侧辅助栏默认向右折叠成右缘竖条，各自持久化。
   const [sidebarCollapsed, setSidebarCollapsed] = useStoredCollapsed(
     `${storageKey}:sidebar:collapsed`,
     false,
@@ -400,11 +451,40 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
     `${storageKey}:control:collapsed`,
     true,
   )
+  const [rightCollapsed, setRightCollapsed] = useStoredCollapsed(
+    `${rootStorageKey}:right:collapsed`,
+    true,
+  )
+
+  /** 交给模块操作的外壳能力：启用集合按当前 profile 计算（含右侧模块），reveal 支持展开左侧或右侧模块。 */
+  const shell = useMemo<ShellHandle>(() => {
+    const enabledIds = new Set(enabled.map((module) => module.id))
+    if (rightModule) enabledIds.add(rightModule.id)
+    const viewKinds = new Set(views.map((view) => view.kind))
+    return {
+      enabled: (moduleId) => enabledIds.has(moduleId),
+      reveal: (moduleId) => {
+        if (!enabledIds.has(moduleId)) {
+          throw new Error(`模块 ${moduleId} 未在当前 profile 中启用`)
+        }
+        if (rightModule && moduleId === rightModule.id) {
+          setRightCollapsed(false)
+        } else {
+          setExpandedId(moduleId)
+        }
+        // 宿主页面占着工作区时先退回模块视图，否则展开后仍然看不见目标模块。
+        if (selection && viewKinds.has(selection.kind)) select(null)
+      },
+    }
+  }, [enabled, rightModule, views, selection, select, setRightCollapsed])
+
   // 侧栏宽度由所有启用模块共享，最小宽度取它们声明的最大值，切模块时不跳。
   const sidebarMinSize = Math.max(
     DEFAULT_SIDEBAR_MIN_SIZE,
     ...enabled.map((module) => module.minSidebarSize ?? 0),
   )
+  const rightMinSize = Math.max(DEFAULT_SIDEBAR_MIN_SIZE, rightModule?.minSidebarSize ?? 0)
+  const allActiveModules = rightModule ? [...enabled, rightModule] : enabled
 
   return (
     <>
@@ -455,10 +535,54 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             </>
           )}
           <Panel id="workspace" className="ws-workspace" minSize={320}>
-            <WorkspaceArea module={expandedModule} views={views} />
+            <WorkspaceArea module={expandedModule} views={views} rightModule={rightModule} />
           </Panel>
           <Separator className="ws-separator" />
-          {controlCollapsed ? (
+          {rightModule ? (
+            rightCollapsed ? (
+              <button
+                type="button"
+                className="ws-control-rail"
+                style={{ width: RAIL_SIZE }}
+                title={`展开${rightModule.title}`}
+                aria-label={`展开${rightModule.title}`}
+                onClick={() => setRightCollapsed(false)}
+              >
+                <span className="ws-control-rail-toggle" aria-hidden="true">
+                  ◀
+                </span>
+                <span className="ws-control-rail-title">{rightModule.title}</span>
+              </button>
+            ) : (
+              <Panel
+                id="right-sidebar"
+                className="ws-right-panel"
+                defaultSize={Math.max(rightSize, rightMinSize)}
+                minSize={rightMinSize}
+                maxSize={640}
+                groupResizeBehavior="preserve-pixel-size"
+                onResize={(size) => saveRightSize(size.inPixels)}
+              >
+                <div className="ws-right-sidebar">
+                  <div className="ws-sidebar-head">
+                    <span className="ws-sidebar-title">{rightModule.title}</span>
+                    <button
+                      type="button"
+                      className="ws-sidebar-toggle"
+                      title={`折叠${rightModule.title}`}
+                      aria-label={`折叠${rightModule.title}`}
+                      onClick={() => setRightCollapsed(true)}
+                    >
+                      ▶
+                    </button>
+                  </div>
+                  <div className="ws-right-sidebar-body">
+                    <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
+                  </div>
+                </div>
+              </Panel>
+            )
+          ) : controlCollapsed ? (
             <button
               type="button"
               className="ws-control-rail"
@@ -492,7 +616,7 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
           )}
         </Group>
         <div className="ws-hidden-hosts" aria-hidden="true">
-          {enabled.map((module) => (
+          {allActiveModules.map((module) => (
             <Slot key={module.id} name={hiddenSlotName(module.id)} />
           ))}
         </div>
@@ -503,6 +627,7 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             collapsed: !expanded,
             collapse: () => onExpandedChange(module.id, false),
             expand: () => onExpandedChange(module.id, true),
+            dock: 'left',
           }
           return (
             <ModuleHost
@@ -514,14 +639,33 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             />
           )
         })}
+        {rightModule ? (
+          <ModuleHost
+            key={rightModule.id}
+            module={rightModule}
+            sidebarProps={{
+              collapsed: rightCollapsed,
+              collapse: () => setRightCollapsed(true),
+              expand: () => setRightCollapsed(false),
+              dock: 'right',
+            }}
+            workspaceVisible={Boolean(companionOpen && !view)}
+            statusVisible
+          />
+        ) : null}
       </div>
       <footer className="ws-statusbar" {...region('statusbar')}>
         <div className="ws-status-left">
           <StatusSegments modules={expandedModule ? [expandedModule] : []} selection={selection} />
         </div>
+        {rightModule?.context.Status ? (
+          <span className="ws-status-right-module">
+            <Slot name={statusSlotName(rightModule.id)} />
+          </span>
+        ) : null}
         <span className="ws-status-extra">{status}</span>
         <span className="ws-status-versions" title="启用模块的版本号">
-          {enabled.map((module) => `${module.id} ${module.version}`).join(' · ')}
+          {allActiveModules.map((module) => `${module.id} ${module.version}`).join(' · ')}
         </span>
       </footer>
     </>
@@ -530,6 +674,7 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
 
 function Shell({
   modules,
+  rightModule,
   views = [],
   profiles,
   title = 'Workspace',
@@ -597,9 +742,11 @@ function Shell({
         <Surface
           key={`${activeProfile.id}:${storageKey}`}
           modules={modules}
+          rightModule={rightModule}
           views={views}
           profile={activeProfile}
           storageKey={`${storageKey}:${activeProfile.id}`}
+          rootStorageKey={storageKey}
           status={status}
           onError={reportError}
         />

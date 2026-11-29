@@ -1,6 +1,6 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { region } from '@demand/react'
-import { ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
+import { ChevronsLeft, ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
 import { ContextMenu, Dialog, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
@@ -283,13 +283,14 @@ function groupWorkspaces(workspaces: WorkspaceInfo[]): WorkspaceGroup[] {
 
 interface WorkspaceListProps {
   onRemove: (workspaceId: string, wasActive: boolean) => void
-  /** 折叠 rail 由宿主（standalone 可拖宽布局）控制；缺省不渲染。 */
+  /** 折叠 rail 由宿主（standalone 或窄右侧栏）控制；缺省不渲染。 */
   collapsed?: boolean
   onExpand?: () => void
+  onCollapse?: () => void
 }
 
 /** 一级侧栏：按设备分组的目录列表。头部添加目录与设备管理，行右键重命名/说明/移除。 */
-export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListProps) {
+export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: WorkspaceListProps) {
   const workspaces = useTreeStore((state) => state.workspaces)
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
   const [dialog, setDialog] = useState<'add' | 'devices' | null>(null)
@@ -355,6 +356,17 @@ export function WorkspaceList({ onRemove, collapsed, onExpand }: WorkspaceListPr
           >
             <Laptop size={12} aria-hidden="true" />
           </button>
+          {onCollapse ? (
+            <button
+              type="button"
+              className="wsx-wslist-add"
+              title="收起目录列表"
+              aria-label="收起目录列表"
+              onClick={onCollapse}
+            >
+              <ChevronsLeft size={12} aria-hidden="true" />
+            </button>
+          ) : null}
         </span>
       </div>
       <ul className="wsx-wslist-items">

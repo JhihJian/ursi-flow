@@ -8,7 +8,7 @@ import { useEditorStore } from './editor-store.ts'
 import { reloadParentOf } from './explorer.tsx'
 import { useGitStore } from './git-store.ts'
 import { useTreeStore, type FsHostBindings } from './tree-store.ts'
-import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_MIN_SIZE } from './parts.tsx'
+import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_COMPACT_MIN_SIZE } from './parts.tsx'
 import { version } from '../package.json'
 
 export interface FsWebModuleOptions {
@@ -50,10 +50,12 @@ const KIND = 'workspace.file'
 /** 状态栏：打开数、未保存数与当前文件名。 */
 function FsStatus() {
   const editors = useEditorStore((state) => state.editors)
+  const activeFileKey = useEditorStore((state) => state.activeFileKey)
   const { selection } = useWorkspace()
   const open = Object.keys(editors).length
   const dirty = Object.values(editors).filter((entry) => entry.dirty).length
-  const name = selection?.kind === KIND ? keyName(selection.id) : ''
+  const currentKey = activeFileKey ?? (selection?.kind === KIND ? selection.id : null)
+  const name = currentKey ? keyName(currentKey) : ''
   return (
     <span>
       文件 {open}
@@ -113,14 +115,17 @@ export function createFsModule(
     </FsScope>
   )
 
-  const Sidebar = ({ collapsed, collapse, expand }: ModuleSidebarProps) => {
-    const { select, selection } = useWorkspace()
+  const Sidebar = ({ collapsed, collapse, expand, dock }: ModuleSidebarProps) => {
+    const { select, selection, setCompanionOpen } = useWorkspace()
+    const isRight = dock === 'right'
 
-    // 移除 workspace 的集中善后：关闭其全部文件视图、清指向它的外壳选中；
+    // 移除 workspace 的集中善后：关闭其全部文件视图、清选中或收起伴随工作区；
     // 被移除的是激活目录时同步重置 git 快照。
     const handleWorkspaceRemoved = (workspaceId: string, wasActive: boolean): void => {
       useEditorStore.getState().closeWorkspaceFiles(workspaceId)
-      if (selection?.kind === KIND && keySegments(selection.id).workspaceId === workspaceId) {
+      if (isRight) {
+        if (!useEditorStore.getState().activeFileKey) setCompanionOpen(false)
+      } else if (selection?.kind === KIND && keySegments(selection.id).workspaceId === workspaceId) {
         select(null)
       }
       if (wasActive) useGitStore.getState().reset()
@@ -129,17 +134,26 @@ export function createFsModule(
     return (
       <FsSidebar
         api={api}
+        dock={dock}
         collapsed={collapsed}
         collapse={collapse}
         expand={expand}
         onOpenFile={(key) => {
           void useEditorStore.getState().openFile(api, key)
-          select({ kind: KIND, id: key, label: keyName(key) })
+          if (isRight) {
+            setCompanionOpen(true)
+          } else {
+            select({ kind: KIND, id: key, label: keyName(key) })
+          }
         }}
         onFileDeleted={(key) => {
           useEditorStore.getState().closeFile(key)
           reloadParentOf(key)
-          if (selection?.kind === KIND && selection.id === key) select(null)
+          if (isRight) {
+            if (!useEditorStore.getState().activeFileKey) setCompanionOpen(false)
+          } else if (selection?.kind === KIND && selection.id === key) {
+            select(null)
+          }
         }}
         onWorkspaceRemoved={handleWorkspaceRemoved}
       />
@@ -148,7 +162,9 @@ export function createFsModule(
 
   const Workspace = () => {
     const { selection } = useWorkspace()
-    return <FsWorkspace fileKey={selection?.kind === KIND ? selection.id : null} />
+    const activeFileKey = useEditorStore((state) => state.activeFileKey)
+    const fileKey = activeFileKey ?? (selection?.kind === KIND ? selection.id : null)
+    return <FsWorkspace fileKey={fileKey} />
   }
 
   return {
@@ -164,7 +180,7 @@ export function createFsModule(
       summary: (selected) => keyName(selected.id),
       Status: FsStatus,
     },
-    minSidebarSize: SIDEBAR_MIN_SIZE,
+    minSidebarSize: SIDEBAR_COMPACT_MIN_SIZE,
     actions: [],
   }
 }

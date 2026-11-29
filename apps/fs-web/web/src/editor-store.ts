@@ -15,7 +15,12 @@ export interface EditorEntry {
 
 interface EditorState {
   editors: Record<string, EditorEntry>
+  /** 已打开文件 key 顺序，供标签切换与关闭回退使用。 */
+  openOrder: string[]
+  /** 当前激活查看的文件 key（脱离外壳全局 selection，避免与主模块选中冲突）。 */
+  activeFileKey: string | null
   openFile: (api: WorkspaceApi, key: string) => Promise<void>
+  setActiveFile: (key: string | null) => void
   closeFile: (key: string) => void
   /** workspace 被移除时批量关闭它的全部文件视图。 */
   closeWorkspaceFiles: (workspaceId: string) => void
@@ -30,18 +35,26 @@ function messageOf(error: unknown): string {
 
 export const useEditorStore = create<EditorState>((set, get) => ({
   editors: {},
+  openOrder: [],
+  activeFileKey: null,
+
+  setActiveFile: (key) => set({ activeFileKey: key }),
 
   openFile: async (api, key) => {
     const existing = get().editors[key]
-    if (existing?.status === 'ready' && !existing.conflict) return
     set((current) => ({
-      editors: {
-        ...current.editors,
-        [key]: existing?.status === 'ready'
-          ? existing
-          : { status: 'loading', draft: '', mtime: 0, dirty: false },
-      },
+      activeFileKey: key,
+      openOrder: current.openOrder.includes(key) ? current.openOrder : [...current.openOrder, key],
+      editors: existing?.status === 'ready' && !existing.conflict
+        ? current.editors
+        : {
+            ...current.editors,
+            [key]: existing?.status === 'ready'
+              ? existing
+              : { status: 'loading', draft: '', mtime: 0, dirty: false },
+          },
     }))
+    if (existing?.status === 'ready' && !existing.conflict) return
     try {
       const { workspaceId, path } = keySegments(key)
       const result = await api.read(workspaceId, path)
@@ -65,7 +78,10 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((current) => {
       const editors = { ...current.editors }
       delete editors[key]
-      return { editors }
+      const openOrder = current.openOrder.filter((item) => item !== key)
+      const activeFileKey =
+        current.activeFileKey === key ? (openOrder[openOrder.length - 1] ?? null) : current.activeFileKey
+      return { editors, openOrder, activeFileKey }
     })
   },
 
@@ -75,7 +91,12 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       for (const [key, entry] of Object.entries(current.editors)) {
         if (keySegments(key).workspaceId !== workspaceId) editors[key] = entry
       }
-      return { editors }
+      const openOrder = current.openOrder.filter((key) => keySegments(key).workspaceId !== workspaceId)
+      const activeFileKey =
+        current.activeFileKey && keySegments(current.activeFileKey).workspaceId === workspaceId
+          ? (openOrder[openOrder.length - 1] ?? null)
+          : current.activeFileKey
+      return { editors, openOrder, activeFileKey }
     })
   },
 
