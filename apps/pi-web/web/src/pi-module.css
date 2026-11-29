@@ -42,8 +42,19 @@
   flex: 1;
 }
 
-/* 工作区：同一时刻只显示一页，另一页 hidden 保状态（配置返回时回到原页面）。 */
-.pi-workspace {
+/*
+ * 「从界面发起」徽标：侧栏会话行尾与会话页标题行共用一份。
+ * 图标固定 11px，不跟侧栏的 --icon-size 走：徽标比按钮图标小一号才不抢标题。
+ */
+.piorigin-badge {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--gray-500, #999);
+}
+
+/* 工作区：同一时刻只显示一页，另一页 hidden 保状态（配置返回时回到原页面）。 */.pi-workspace {
   height: 100%;
   min-height: 0;
 }

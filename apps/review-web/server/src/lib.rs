@@ -30,6 +30,8 @@ pub struct SessionSummary {
     pub last_message_at: Option<i64>,
     /// 首条 prompt 的一行摘录，截到 200 字符。列表靠它认出是哪个会话。
     pub first_prompt: Option<String>,
+    /// `prompts` 与 `replies` 的字符总数，等于详情接口的正文规模。按字节算的话中文一个字顶三个。
+    pub content_chars: usize,
     pub prompts: usize,
     pub replies: usize,
     pub llm: review_core::LlmStats,
@@ -38,6 +40,11 @@ pub struct SessionSummary {
 /// 摘要里的首条 prompt：空白压成单个空格，按字符数截到 `MAX_FIRST_PROMPT` 个字符。
 /// 截断按 `char` 边界走，避免切碎多字节字符。
 const MAX_FIRST_PROMPT: usize = 200;
+
+/// prompts 与 replies 的字符总数。提取已经建好这两个向量，这里只多扫一遍正文。
+pub fn content_chars(prompts: &[String], replies: &[String]) -> usize {
+    prompts.iter().chain(replies.iter()).map(|text| text.chars().count()).sum()
+}
 
 pub fn summarize_first_prompt(prompts: &[String]) -> Option<String> {
     let first = prompts.first()?;
@@ -77,6 +84,7 @@ pub fn list_sessions(catalog: &Catalog, day: &str, tz: chrono_tz::Tz) -> std::io
     let mut out = Vec::with_capacity(paths.len());
     for p in paths {
         let e = catalog.extract(&p)?;
+        let content_chars = content_chars(&e.prompts, &e.replies);
         out.push(SessionSummary {
             id: e.id.clone(),
             cwd: e.cwd,
@@ -86,6 +94,7 @@ pub fn list_sessions(catalog: &Catalog, day: &str, tz: chrono_tz::Tz) -> std::io
             prompts: e.prompts.len(),
             replies: e.replies.len(),
             first_prompt: summarize_first_prompt(&e.prompts),
+            content_chars,
             llm: e.llm,
         });
     }
@@ -93,8 +102,25 @@ pub fn list_sessions(catalog: &Catalog, day: &str, tz: chrono_tz::Tz) -> std::io
     Ok(out)
 }
 
-/// `GET /api/sessions/{id}?day=`：单个会话全文。不在该日返回 NotFound。
-pub fn get_session(catalog: &Catalog, id: &str, day: &str, tz: chrono_tz::Tz) -> std::io::Result<review_core::SessionExtract> {
+/// 单个会话的正文。`reply_count` 是提取到的回复条数：`only_user` 时 `replies` 被清空，
+/// 调用方只能从这里知道原本有多少轮回复。
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionDetail {
+    #[serde(flatten)]
+    pub extract: review_core::SessionExtract,
+    pub reply_count: usize,
+}
+
+/// `GET /api/sessions/{id}?day=&only=user`：单个会话正文。不在该日返回 NotFound。
+/// `only_user` 为真时丢掉回复正文，只留提问，省掉传输大头。
+pub fn get_session(
+    catalog: &Catalog,
+    id: &str,
+    day: &str,
+    tz: chrono_tz::Tz,
+    only_user: bool,
+) -> std::io::Result<SessionDetail> {
     let (start, end) = day_bounds(day, tz).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "day 要是 YYYY-MM-DD"))?;
     let _ = catalog.refresh();
     let path = catalog.find_by_id(id).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "session_not_found"))?;
@@ -103,7 +129,12 @@ pub fn get_session(catalog: &Catalog, id: &str, day: &str, tz: chrono_tz::Tz) ->
     if !in_day {
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not in day"));
     }
-    Ok(e)
+    let reply_count = e.replies.len();
+    let mut extract = e;
+    if only_user {
+        extract.replies.clear();
+    }
+    Ok(SessionDetail { extract, reply_count })
 }
 
 /// 进程状态：索引与静态目录。
@@ -115,7 +146,8 @@ pub struct AppState {
 
 #[cfg(test)]
 mod tests {
-    use super::summarize_first_prompt;
+    use super::{content_chars, get_session, list_sessions, summarize_first_prompt, Catalog};
+    use chrono_tz::Asia::Shanghai;
 
     #[test]
     fn first_prompt_flattens_and_truncates() {
@@ -128,5 +160,51 @@ mod tests {
         let long = "汉".repeat(500);
         let cut = summarize_first_prompt(&[long]).unwrap();
         assert_eq!(cut.chars().count(), 200);
+    }
+
+    #[test]
+    fn content_chars_counts_characters_not_bytes() {
+        assert_eq!(content_chars(&[], &[]), 0);
+        // 「问题一」3 个字符、9 个字节。
+        assert_eq!(content_chars(&["问题一".to_string()], &["答".to_string()]), 4);
+    }
+
+    /// 一行 pi 格式的文件，用来验证摘要里的字数与 only=user。
+    fn write_session(dir: &std::path::Path) -> std::path::PathBuf {
+        let path = dir.join("2026-11-20T00-00-00-000Z_testid.jsonl");
+        let usage = r#"{"input":10,"output":2,"cacheRead":0,"cacheWrite":0,"totalTokens":12,"cost":{"total":0.5}}"#;
+        let body = [
+            r#"{"type":"session","version":3,"id":"testid","timestamp":"2026-11-20T00:00:00.000Z","cwd":"/tmp/demo"}"#.to_string(),
+            r#"{"type":"message","id":"u1","parentId":null,"timestamp":"2026-11-20T00:00:01.000Z","message":{"role":"user","content":[{"type":"text","text":"问题一"}]}}"#.to_string(),
+            format!(r#"{{"type":"message","id":"a1","parentId":"u1","timestamp":"2026-11-20T00:00:02.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"回答一"}}],"usage":{usage},"durationMs":10}}}}"#),
+            r#"{"type":"message","id":"u2","parentId":"a1","timestamp":"2026-11-20T00:00:03.000Z","message":{"role":"user","content":[{"type":"text","text":"问题二"}]}}"#.to_string(),
+            format!(r#"{{"type":"message","id":"a2","parentId":"u2","timestamp":"2026-11-20T00:00:04.000Z","message":{{"role":"assistant","content":[{{"type":"text","text":"回答二"}}],"usage":{usage},"durationMs":10}}}}"#),
+        ];
+        std::fs::write(&path, body.join("\n") + "\n").unwrap();
+        path
+    }
+
+    #[test]
+    fn summary_carries_content_chars_and_only_user_drops_replies() {
+        let dir = std::env::temp_dir().join(format!("review-web-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        write_session(&dir);
+        let catalog = Catalog::new(&dir);
+
+        let list = list_sessions(&catalog, "2026-11-20", Shanghai).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].first_prompt.as_deref(), Some("问题一"));
+        assert_eq!(list[0].content_chars, 3 + 3 + 3 + 3);
+
+        let full = get_session(&catalog, "testid", "2026-11-20", Shanghai, false).unwrap();
+        assert_eq!(full.reply_count, 2);
+        assert_eq!(full.extract.replies.len(), 2);
+
+        let user_only = get_session(&catalog, "testid", "2026-11-20", Shanghai, true).unwrap();
+        assert_eq!(user_only.reply_count, 2);
+        assert!(user_only.extract.replies.is_empty());
+        assert_eq!(user_only.extract.prompts.len(), 2);
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

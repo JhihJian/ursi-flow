@@ -16,6 +16,8 @@ export interface SessionSummary {
   lastMessageAt: number | null
   /** 首条 user 消息原文，服务端截断到 200 字符。列表靠它认出是哪个会话。 */
   firstPrompt: string | null
+  /** prompts 与 replies 的字符总数，等于详情接口的正文规模。 */
+  contentChars: number
   prompts: number
   replies: number
   llm: LlmStats
@@ -38,6 +40,8 @@ export interface SessionExtract {
   skillsListed: SkillRef[]
   skillsRead: string[]
   llm: LlmStats
+  /** 提取到的回复条数。`only=user` 时 replies 为空，这里仍是真实条数。 */
+  replyCount: number
 }
 
 export interface DaySummary {

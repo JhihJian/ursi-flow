@@ -27,6 +27,9 @@ struct OneQuery {
     day: String,
     #[serde(default)]
     tz: Option<String>,
+    /// `only=user` 只返回提问正文；不传或 `only=all` 返回全部。
+    #[serde(default)]
+    only: Option<String>,
 }
 
 struct AppError(std::io::Error);
@@ -67,9 +70,26 @@ async fn sessions(State(state): State<AppState>, Query(q): Query<SessionsQuery>)
     Ok(Json(list))
 }
 
-async fn one(State(state): State<AppState>, PathParam(id): PathParam<String>, Query(q): Query<OneQuery>) -> Result<Json<review_core::SessionExtract>, AppError> {
+async fn one(
+    State(state): State<AppState>,
+    PathParam(id): PathParam<String>,
+    Query(q): Query<OneQuery>,
+) -> Result<Json<review_web_server::SessionDetail>, AppError> {
     let tz = tz_of(&q.tz);
-    let out = tokio::task::spawn_blocking(move || review_web_server::get_session(&state.catalog, &id, &q.day, tz)).await??;
+    let only_user = match q.only.as_deref() {
+        None | Some("all") => false,
+        Some("user") => true,
+        Some(other) => {
+            return Err(AppError(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("only 只支持 all 或 user，收到 {other}"),
+            )))
+        }
+    };
+    let out = tokio::task::spawn_blocking(move || {
+        review_web_server::get_session(&state.catalog, &id, &q.day, tz, only_user)
+    })
+    .await??;
     Ok(Json(out))
 }
 

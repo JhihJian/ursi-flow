@@ -7,6 +7,7 @@ import { createTransformer } from './canonicalize.ts'
 import { scanRoot, type CatalogEntry } from './catalog.ts'
 import { createPrefs } from './prefs.ts'
 import { deleteSessionFile } from './delete.ts'
+import { forgetWebOriginated } from './origins.ts'
 import { localPathOf } from '../shared/locate.ts'
 import {
   flushChanges,
@@ -148,6 +149,7 @@ export async function createSessionService(): Promise<SessionService> {
       }
       if (result.error) throw new HomeError(result.error[1], result.error[0], 'delete_failed')
       removeEntity(session.id)
+      forgetWebOriginated(session.id)
       return result.removed ?? []
     },
 

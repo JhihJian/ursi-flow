@@ -19,6 +19,8 @@ export interface StatePaths {
   homes: string
   catalogDir: string
   prefs: string
+  /** 界面发起的会话 id 清单：列表据此给会话行打标。 */
+  sessionOrigins: string
 }
 
 export function statePaths(): StatePaths {
@@ -28,6 +30,7 @@ export function statePaths(): StatePaths {
     homes: join(root, 'homes.json'),
     catalogDir: join(root, 'model-catalog'),
     prefs: join(root, 'sessions', 'prefs.json'),
+    sessionOrigins: join(root, 'sessions', 'origins.json'),
   }
 }
 

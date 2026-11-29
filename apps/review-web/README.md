@@ -46,10 +46,10 @@ cd .. && cargo build --release
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/days?tz=` | 有会话活动的日期与数量。只读每个文件的首尾，不读正文 |
-| `GET /api/sessions?day=YYYY-MM-DD&tz=` | 该日有活动的会话摘要，按最后活动时间降序。命中条件是首条消息早于当日结束且末条消息不早于当日开始。摘要带 `firstPrompt`，首条 prompt 压成一行后截到 200 字符 |
-| `GET /api/sessions/{id}?day=&tz=` | 单个会话的 prompt、回复、skills 全文。不在该日返回 404 |
+| `GET /api/sessions?day=YYYY-MM-DD&tz=` | 该日有活动的会话摘要，按最后活动时间降序。命中条件是首条消息早于当日结束且末条消息不早于当日开始。摘要带 `firstPrompt`（首条 prompt 压成一行后截到 200 字符）与 `contentChars`（该会话 prompts 与 replies 的字符总数） |
+| `GET /api/sessions/{id}?day=&tz=&only=` | 单个会话的 prompt、回复、skills 全文，带 `replyCount`（提取到的回复条数）。不在该日返回 404。`only=user` 丢掉回复正文只留提问，`only=all` 或不传返回全部，其它值返回 400 |
 
-`tz` 是 IANA 时区名，默认 `Asia/Shanghai`。
+`tz` 是 IANA 时区名，默认 `Asia/Shanghai`，所有接口要用同一个值，否则日期分桶对不上。
 
 ## 检查
 

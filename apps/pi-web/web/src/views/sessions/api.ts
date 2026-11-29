@@ -69,6 +69,8 @@ export interface SessionRow {
   runtimes: SessionRuntime[]
   /** 最近一次运行用的模型（会话级事实），侧栏存活会话旁显示。 */
   model: string | null
+  /** 从 pi-web 界面发起的会话；`null` 表示未知（CLI 起头或来源清单里没有）。 */
+  originated: 'web' | null
   /** 实体状态机：续接前看它，`loading` 中不发请求。 */
   state: SessionState
   capabilities: SessionCapabilities
@@ -102,6 +104,8 @@ export interface SessionEntity {
   title: string | null
   /** 分叉链：父会话文件的绝对路径；非分叉为 null。 */
   parentFile: string | null
+  /** 从 pi-web 界面发起的会话；`null` 表示未知。 */
+  originated: 'web' | null
   persistence: 'memory' | 'file'
   /** 装配或回合阶段的失败信息；`failed` 状态时才有。 */
   error: { message: string; phase: string } | null
@@ -145,6 +149,7 @@ export function toRow(entity: SessionEntity): SessionRow {
     format: entity.disk?.format ?? 'pi',
     runtimes: entity.runtimes,
     model: entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null,
+    originated: entity.originated ?? null,
     state: entity.state,
     capabilities: entity.capabilities,
     activity: runtimeActivity(entity),

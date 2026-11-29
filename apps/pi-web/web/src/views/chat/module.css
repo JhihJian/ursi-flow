@@ -404,6 +404,13 @@
   border-bottom: 1px solid var(--gray-200);
 }
 
+.pichat-bar-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
 .pichat-bar-title {
   max-width: 42ch;
   overflow: hidden;
