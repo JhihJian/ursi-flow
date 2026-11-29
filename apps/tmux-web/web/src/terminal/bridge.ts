@@ -2,6 +2,7 @@ import { SearchAddon } from '@xterm/addon-search'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { Terminal } from '@xterm/xterm'
 import '@xterm/xterm/css/xterm.css'
+import { copyText } from '@ursi/clipboard'
 import type { TmuxApi } from '../api/client'
 import type { ControlFrame, EventFrame } from '../api/types'
 import type { TerminalTarget } from '../store/tmux-store'
@@ -13,6 +14,12 @@ import type { ParsedPathLink } from './path-links'
 import { TerminalRenderer } from './renderer'
 import { sameTerminalTheme, terminalMinimumContrastRatio, terminalTheme } from './theme'
 import { activateTerminalUnicode } from './unicode'
+import { isCopyShortcut } from './copy-shortcut'
+
+export interface TerminalEvent {
+  kind: 'error' | 'closed'
+  message: string
+}
 
 /** 输入分片大小，与服务端 64KB 文本帧上限对齐并留余量。 */
 const CHUNK_SIZE = 8192
@@ -23,16 +30,13 @@ const PTY_RESIZE_DEBOUNCE_MS = 100
 /** 量不出尺寸时（面板隐藏）的兜底列行，与服务端默认值一致。 */
 const FALLBACK_SIZE: TerminalSize = { cols: 80, rows: 24 }
 
-export interface TerminalEvent {
-  kind: 'error' | 'closed'
-  message: string
-}
-
 export interface TerminalBridgeOptions {
   host: HTMLElement
   tooltip: HTMLElement
   target: TerminalTarget
   light: boolean
+  /** 复制结果回调：空串表示成功，非空是失败原因，供调用方展示提示。 */
+  onCopyResult?: (error: string) => void
   /** 由调用方注入的 API 通道，WS 地址从同一前缀推导（嵌入时是 /api/tmux-web）。 */
   api: TmuxApi
   /** 生命周期上报：live/ended/error（closed 事件即 ended），驱动折叠摘要。 */
@@ -48,6 +52,10 @@ export interface TerminalBridge {
   searchAddon: SearchAddon
   setTheme: (light: boolean) => void
   focus: () => void
+  /** 当前是否有选中内容，供右键菜单 Copy 置灰判定。 */
+  hasSelection: () => boolean
+  /** 取当前选中文本，供右键菜单 Copy 使用。 */
+  getSelection: () => string
   dispose: () => void
 }
 
@@ -96,6 +104,33 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
   // 必须在任何 write 之前激活：Unicode 6 的宽度表会把中文和 emoji 量错格。
   activateTerminalUnicode(terminal)
   terminal.registerLinkProvider(createTerminalLinkProvider(terminal, tooltip, options.onOpenPath))
+
+  // 选中即复制：应用层把默认的 Ctrl/Cmd+C（发送 ETX）改成复制当前选中。
+  terminal.attachCustomKeyEventHandler((event) => {
+    if (event.type !== 'keydown') return true
+    if (!isCopyShortcut(event)) return true
+    const text = terminal.hasSelection() ? terminal.getSelection() : ''
+    if (!text) return true
+    void copyText(text)
+      .then(() => options.onCopyResult?.(''))
+      .catch((error: unknown) => {
+        options.onCopyResult?.(error instanceof Error ? error.message : String(error))
+      })
+    return false
+  })
+
+  // 鼠标松开完成选区后自动写入系统剪贴板，与远端桌面终端的习惯一致。
+  // 这里只负责「选了什么复制什么」，远端程序自己的 OSC 52 复制天然照常工作。
+  terminal.onSelectionChange(() => {
+    const text = terminal.getSelection()
+    if (!text) return
+    void copyText(text)
+      .then(() => options.onCopyResult?.(''))
+      .catch((error: unknown) => {
+        options.onCopyResult?.(error instanceof Error ? error.message : String(error))
+      })
+  })
+
   const osc7Disposable = terminal.parser.registerOscHandler(7, (data) => {
     const cwd = parseOsc7Cwd(data)
     if (cwd) options.onCwd?.(cwd)
@@ -240,6 +275,12 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
     },
     focus() {
       terminal.focus()
+    },
+    hasSelection() {
+      return terminal.hasSelection()
+    },
+    getSelection() {
+      return terminal.getSelection()
     },
     dispose() {
       if (forwardTimer) clearTimeout(forwardTimer)

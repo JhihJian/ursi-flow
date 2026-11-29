@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { build } from '@ursi/location'
+import { copyText } from '@ursi/clipboard'
 import { useOptionalShell } from '@ursi/workspace-shell'
 import { ContextMenu, type MenuState } from '@ursi/sidebar'
 import { WindowBar } from './WindowBar'
@@ -54,6 +55,32 @@ export function TerminalPane({
   const [searchOpen, setSearchOpen] = useState(false)
   const [ended, setEnded] = useState<string | null>(null)
   const [failed, setFailed] = useState<string | null>(null)
+  const [copied, setCopied] = useState<'ok' | 'failed' | null>(null)
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimer.current) clearTimeout(copyTimer.current)
+    },
+    [],
+  )
+
+  const handleCopyResult = useCallback((error: string) => {
+    setCopied(error ? 'failed' : 'ok')
+    if (copyTimer.current) clearTimeout(copyTimer.current)
+    copyTimer.current = setTimeout(() => setCopied(null), 1600)
+  }, [])
+
+  // 右键菜单 Copy：与选中即复制、Ctrl/Cmd+C 共用同一套复制与反馈逻辑。
+  const copySelection = useCallback(() => {
+    const bridge = bridgeRef.current
+    const text = bridge?.getSelection() ?? ''
+    if (!text) return
+    void copyText(text)
+      .then(() => handleCopyResult(''))
+      .catch((error: unknown) => {
+        handleCopyResult(error instanceof Error ? error.message : String(error))
+      })
+  }, [handleCopyResult])
 
   const focusTerminal = useCallback(() => {
     if (active) bridgeRef.current?.focus()
@@ -98,6 +125,7 @@ export function TerminalPane({
           if (event.kind === 'error') setFailed(event.message)
           else setEnded(event.message)
         },
+        onCopyResult: handleCopyResult,
         onCwd: (cwd) => {
           store.getState().setTabOscCwd(tab.key, cwd)
         },
@@ -157,8 +185,10 @@ export function TerminalPane({
   const openMenu = (event: MouseEvent) => {
     event.preventDefault()
     if (!container) return
+    const hasSelection = !!bridgeRef.current?.hasSelection()
     const rect = container.getBoundingClientRect()
     const items: MenuState['items'] = [
+      { label: 'Copy', onSelect: copySelection, disabled: !hasSelection },
       { label: 'New session', onSelect: () => openSessionForm() },
       { label: 'Search in terminal', onSelect: () => setSearchOpen(true) },
       {
@@ -190,6 +220,15 @@ export function TerminalPane({
         onClose={() => setSearchOpen(false)}
         onRestoreFocus={focusTerminal}
       />
+      {copied ? (
+        <div
+          className={
+            copied === 'ok' ? 'tmux-banner tmux-banner-copied' : 'tmux-banner tmux-banner-error'
+          }
+        >
+          {copied === 'ok' ? '已复制选中内容' : '复制失败，浏览器未允许写入剪贴板'}
+        </div>
+      ) : null}
       {failed ? <div className="tmux-banner tmux-banner-error">{failed}</div> : null}
       {ended ? <div className="tmux-banner tmux-banner-ended">{ended}</div> : null}
       <ContextMenu state={menu} onClose={() => setMenu(null)} container={container} />

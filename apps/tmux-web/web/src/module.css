@@ -20,6 +20,9 @@
   --tmux-accent-deep: #334c69;
   /* 暗底上的错误色：砖红在白底够深，在 #1a1a1a 上要提亮一档才读得清。 */
   --tmux-danger-soft: #d08a8a;
+  /* 复制成功专用绿：亮色主题 green 槽位同源，暗底提亮一档。 */
+  --tmux-ok: #3d7a4a;
+  --tmux-ok-soft: #7ab88a;
 
   --tmux-font-serif: Georgia, "Times New Roman", serif;
   /* 页面与终端共用这一条字体链（xterm 从这里继承 fontFamily），回退次序决定 Linux 上落到 DejaVu。 */
@@ -723,6 +726,12 @@
   color: var(--tmux-danger);
 }
 
+/* 复制成功提示：与事件条同位，绿色角标、短暂展示后自动消失。 */
+.tmux-banner-copied {
+  border-top-color: var(--tmux-ok);
+  color: var(--tmux-ok);
+}
+
 .tmux-terminal-surface:not(.light) .tmux-banner {
   border-top-color: var(--tmux-terminal-line);
   background: var(--tmux-terminal-bg);
@@ -732,6 +741,10 @@
 .tmux-terminal-surface:not(.light) .tmux-banner-error {
   border-top-color: var(--tmux-danger);
   color: var(--tmux-danger-soft);
+}
+
+.tmux-terminal-surface:not(.light) .tmux-banner-copied {
+  color: var(--tmux-ok-soft);
 }
 
 /* 亮色终端：面板背景随主题切白，xterm 自身 theme 由 JS 设置。 */
