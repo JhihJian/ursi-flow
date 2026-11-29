@@ -48,7 +48,10 @@ export function SessionDetail({
             <Meta label="平均上下文" value={fmtNum(detail.llm.avgContextTokens)} />
             <Meta label="平均延迟" value={fmtDuration(detail.llm.avgDurationMs)} />
             <Meta label="token" value={fmtNum(detail.llm.totalTokens || null)} />
-            <Meta label="成本" value={fmtUsd(detail.llm.totalCostUsd)} />
+            <Meta
+              label="成本"
+              value={detail.llm.sampled > 0 ? fmtUsd(detail.llm.totalCostUsd) : '-'}
+            />
             <Meta label="版本" value={detail.piVersion === null ? '-' : String(detail.piVersion)} />
             <Meta
               label="id"
