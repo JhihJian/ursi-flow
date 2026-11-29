@@ -318,6 +318,55 @@
   height: 100%;
 }
 
+/* 折叠后的右缘竖条：整条可点击展开，文字自上而下排。 */
+.ws-control-rail {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  height: 100%;
+  padding: 10px 0;
+  border: 0;
+  border-left: 1px solid var(--ws-line);
+  background: transparent;
+  cursor: pointer;
+}
+
+.ws-control-rail:hover {
+  background: var(--ws-line);
+}
+
+.ws-control-rail-toggle {
+  color: var(--ws-muted);
+  font-size: 13px;
+}
+
+.ws-control-rail-title {
+  font-family: var(--ws-serif);
+  font-size: 12px;
+  letter-spacing: 2px;
+  color: var(--ws-muted);
+  writing-mode: vertical-rl;
+}
+
+.ws-control-toggle {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ws-muted);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.ws-control-toggle:hover {
+  color: var(--ws-ink);
+}
+
 .ws-control {
   display: flex;
   flex-direction: column;
