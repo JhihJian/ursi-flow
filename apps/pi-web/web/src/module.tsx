@@ -10,6 +10,7 @@ import { ManagerProvider } from './views/config/module'
 import { PiHostContext, type PiHost } from './host'
 import { SessionsProvider, useSessionsController } from './views/sessions/sessions-context'
 import { ChatProvider } from './views/chat/chat-context'
+import { getCachedTrajectory } from './views/thread/useTrajectory'
 import { version } from '../package.json'
 
 /**
@@ -68,6 +69,7 @@ function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: 
         // createChat 的响应就带 sessionId，页面原地填上它，不换页。
         onChatCreated: (chat) => toChat(chat.sessionId),
         rowOf,
+        hasLoadedTrajectory: (id) => getCachedTrajectory(id)?.done === true,
       }}
     >
       {children}

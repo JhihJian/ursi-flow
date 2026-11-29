@@ -12,7 +12,8 @@ import { parseTranscript } from './parse'
 import { EmptyHint, ThreadHeader, useRevision, type AnyParsed } from './shared'
 import { useThreadScroll } from './useThreadScroll'
 import { useTranscriptStream } from './transcript-stream'
-import { trajectoryStats, useTrajectory } from './useTrajectory'
+import { setCachedTrajectory, trajectoryStats, useTrajectory } from './useTrajectory'
+import type { Turn } from 'pi-agent-trajectory-viewer'
 
 /** viewer 要的四样东西。文件模式的 rows/diagnostics 为空：索引已经定了分支，不需要 diagnostic 视图。 */
 type ViewerData = { ok: true; value: { turns: unknown[]; rows: unknown[]; diagnostics: unknown[]; header: Record<string, unknown>; stats: { turns: number; tools: number; messages: number } } }
@@ -69,6 +70,16 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
     () => (streamText !== null ? parseTranscript(streamText) : null),
     [streamText],
   )
+  useEffect(() => {
+    if (streamMode && streamParsed?.ok) {
+      setCachedTrajectory({
+        sessionId,
+        root: root ?? '',
+        turns: streamParsed.value.turns as Turn[],
+        done: true,
+      })
+    }
+  }, [streamMode, streamParsed, sessionId, root])
 
   // 只依赖会话 id：列表轮询会换 row 对象引用，跟着重拉没有意义。
   // 流模式不拉文件；从流模式回切（运行时被释放）时 root 依赖不变，靠下面的模式判断补拉。
@@ -98,6 +109,9 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
 
   const cwd = row?.cwd ?? ''
   const stats = parsed?.ok ? parsed.value.stats : null
+  const isCurrentChat = active?.sessionId === sessionId
+  const trajectoryLoaded = streamMode ? streamParsed?.ok === true : file.status === 'done'
+  const canContinue = isCurrentChat || ((row ? row.capabilities.canContinue : true) && trajectoryLoaded)
   // e2e 读这个判断数据层是否 done。
   if (typeof window !== 'undefined') (window as unknown as { __traj?: unknown }).__traj = { file: file.status }
 
@@ -109,8 +123,14 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
         facts={<FactsPanel sessionId={sessionId} tick={streamMode ? chatFactsTick + frameTick : chatFactsTick} />}
         actions={
           <>
-            <button type="button" className="pichat-button is-sm" onClick={() => toChat(sessionId)}>
-              {active?.sessionId === sessionId ? '回到对话' : '续接'}
+            <button
+              type="button"
+              className="pichat-button is-sm"
+              disabled={!canContinue}
+              title={!trajectoryLoaded ? '等待轨迹加载完成后可继续会话' : undefined}
+              onClick={() => toChat(sessionId)}
+            >
+              {isCurrentChat ? '回到对话' : '继续会话'}
             </button>
             <button type="button" className="rail-toggle" title="重新读取会话" onClick={load}>
               <RefreshIcon />

@@ -80,6 +80,11 @@ export interface ChatControllerOptions {
    * chat 模块不直接读 sessions 的控制器，跨模块只走组合根。
    */
   rowOf?: (sessionId: string) => { capabilities: { occupied: boolean } } | null
+  /**
+   * 组合根注入：这条会话是否已经在轨迹页加载完完整历史。
+   * 为真时连接 `/events?omitTranscript=1` 跳过首帧全量文本回放，只收增量 `transcript_append`。
+   */
+  hasLoadedTrajectory?: (sessionId: string) => boolean
   /** 需要用户看见的提示（宿主可接管）。 */
   onNotice?: (notice: Notice) => void
 }
@@ -105,6 +110,8 @@ export interface ChatController {
   pendingResume: { sessionId: string } | null
 
   transcript: string
+  /** 首帧跳过全量回放时，后续每轮新增的 `transcript_append` 增量行累积在这里。 */
+  appendedTranscript: string
   partial: string
   thinking: string
   streaming: boolean
@@ -197,6 +204,7 @@ export function ChatProvider({
   const [pendingResume, setPendingResume] = useState<{ sessionId: string } | null>(null)
 
   const [transcript, setTranscript] = useState('')
+  const [appendedTranscript, setAppendedTranscript] = useState('')
   const [partial, setPartial] = useState('')
   const [thinking, setThinking] = useState('')
   const [streaming, setStreaming] = useState(false)
@@ -290,6 +298,7 @@ export function ChatProvider({
     lastSession.current = options.sessionId
     setPendingResume(null)
     setTranscript('')
+    setAppendedTranscript('')
     setPartial('')
     setThinking('')
     setStreaming(false)
@@ -303,6 +312,9 @@ export function ChatProvider({
   }, [options.sessionId])
 
   // ---- 事件流 -------------------------------------------------------------
+
+  const hasLoadedTrajectoryRef = useRef(options.hasLoadedTrajectory)
+  hasLoadedTrajectoryRef.current = options.hasLoadedTrajectory
 
   useEffect(() => {
     if (!activeId) return
@@ -331,7 +343,8 @@ export function ChatProvider({
         setFactsTick((current) => current + 1)
       }, wait)
     }
-    const source = new EventSource(api.chatStreamUrl(activeId))
+    const omitTranscript = hasLoadedTrajectoryRef.current?.(activeId) === true
+    const source = new EventSource(api.chatStreamUrl(activeId, { omitTranscript }))
 
     source.onmessage = (event) => {
       if (!alive) return
@@ -348,13 +361,17 @@ export function ChatProvider({
           // 全量帧无条件重置本地文本：连接首帧与压缩等非追加变化都走它，
           // 重连后靠它纠正，不会把重放的整段追加到旧文本上。
           setTranscript(typeof frame.jsonl === 'string' ? frame.jsonl : '')
+          setAppendedTranscript('')
           bumpFacts()
           break
-        case 'transcript_append':
-          // 追加型变化只带新增的行；漏帧由下一条全量帧兜住。
-          setTranscript((current) => current + (typeof frame.jsonl === 'string' ? frame.jsonl : ''))
+        case 'transcript_append': {
+          // 追加型变化只带新增的行；首帧跳过了全量回放时只累积进 appendedTranscript，漏帧由下一条全量帧兜住。
+          const chunk = typeof frame.jsonl === 'string' ? frame.jsonl : ''
+          setTranscript((current) => (current ? current + chunk : ''))
+          setAppendedTranscript((current) => current + chunk)
           bumpFacts()
           break
+        }
         case 'state': {
           bumpFacts()
           setStreaming(frame.isStreaming === true)
@@ -655,6 +672,7 @@ export function ChatProvider({
             })
             setActiveChat(target as ChatInfo)
             setTranscript('')
+            setAppendedTranscript('')
             if (target.fallbackMessage) notify({ kind: 'info', message: target.fallbackMessage })
             // 页面原地填上 id，事件流随之接上；首条消息等它握上手再发，
             // session_start 的确认框需要订阅者。
@@ -776,6 +794,7 @@ export function ChatProvider({
     active,
     pendingResume,
     transcript,
+    appendedTranscript,
     partial,
     thinking,
     streaming,

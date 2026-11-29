@@ -1,6 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { ReadingView } from 'pi-agent-trajectory-viewer'
+import { useEffect, useMemo, useRef } from 'react'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
 import { useSessionsController } from '../sessions/sessions-context'
@@ -9,24 +7,29 @@ import { WebOriginBadge } from '../origin-badge'
 import { Composer, type ComposerHandle } from '../../composer'
 import { FactsPanel } from '../chat/facts-panel'
 import { useChatController } from '../chat/chat-context'
+import { ChatReadingView } from './ChatReadingView'
 import { firstUserText, parseTranscript } from './parse'
 import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision, type AnyParsed } from './shared'
 import { useThreadScroll } from './useThreadScroll'
 import { useTranscriptStream } from './transcript-stream'
-import { trajectoryStats, useTrajectory } from './useTrajectory'
+import {
+  appendTurns,
+  getCachedTrajectory,
+  setCachedTrajectory,
+  trajectoryStats,
+  useTrajectory,
+} from './useTrajectory'
 import { useElapsed } from './useElapsed'
 
 /**
  * 对话页：专注实时推进对话与上下文快速回顾，与事后多维审计的轨迹页区分开。
  *
- * 视图只保留左侧 Outline 大纲树与右侧 Reading 对话流，不挂 Ledger/Trace/Diagnostic 工具栏。
- * 流式思考、正在输出的正文、运行中工具、重试与压缩进展全部内联在对话流末尾，
- * 与历史轮次共用同一个滚动容器（.view-pane），不再把历史阅读区顶扁。
+ * - 从轨迹页点击「继续会话」进入时，直接复用轨迹页已加载完的 turns 缓存，
+ *   事件流带 `omitTranscript=1` 跳过几十 MB 的首帧全量回放，只收增量 `transcript_append`；
+ * - 使用独立的 `ChatReadingView`：保留左侧 Outline 大纲树，将连续调用的 tool call 汇聚到
+ *   默认折叠的区域中，支持按需展开单次 tool call 查看参数与结果。
  */
 
-/**
- * 正在执行的工具的已运行时长：以服务端事件时刻为起点，每秒跳动的「已运行 Xs / Xm Ys」。
- */
 function RunningTime({ startedAt }: { startedAt: number }) {
   const seconds = useElapsed(startedAt)
   const label = seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : `${seconds}s`
@@ -40,11 +43,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const chat = useChatController()
   const { active } = chat
 
-  const [selectedId, setSelectedId] = useState<string | null>(null)
-  useEffect(() => {
-    setSelectedId(null)
-  }, [sessionId])
-
   const row = useMemo(
     () => (sessionId === null ? null : (listing?.sessions.find((item) => item.id === sessionId) ?? null)),
     [listing, sessionId],
@@ -52,13 +50,20 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const live = sessionId !== null && active?.sessionId === sessionId
   const lazyResume = sessionId !== null && !live && chat.pendingResume?.sessionId === sessionId
 
-  // 未接上当前对话流时（惰性分叉等待发言、或运行时仍在装配），复用轨迹流与尾端优先索引加载历史。
+  // 优先复用轨迹页已经加载完的 turns 缓存，避免进对话页后再拉一次文件或全量事件流。
+  const cached = getCachedTrajectory(sessionId)
+  const hasCached = cached?.done === true
+
   const streamMode =
-    sessionId !== null && !live && row?.kind === 'chat' && row.runtimes.some((fact) => fact.origin === 'local')
+    sessionId !== null &&
+    !hasCached &&
+    !live &&
+    row?.kind === 'chat' &&
+    row.runtimes.some((fact) => fact.origin === 'local')
   const { text: streamText } = useTranscriptStream(streamMode && sessionId ? chat.api.chatStreamUrl(sessionId) : null)
   const streamParsed = useMemo(() => (streamText !== null ? parseTranscript(streamText) : null), [streamText])
 
-  const fileEnabled = sessionId !== null && !live && !streamMode
+  const fileEnabled = sessionId !== null && !hasCached && !live && !streamMode
   const { state: file, retry: reloadFile } = useTrajectory(api, root, sessionId ?? '', fileEnabled)
   const size = row?.size
   const sizeRef = useRef(size)
@@ -69,45 +74,51 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     if (grew) reloadFile()
   }, [size, fileEnabled, reloadFile])
 
-  const parsed = useMemo(() => (live && chat.transcript ? parseTranscript(chat.transcript) : null), [live, chat.transcript])
+  // 全量 transcript 帧（新建对话、压缩重写、或未跳过首帧时）到达后以它为准。
+  const fullParsed = useMemo(
+    () => (live && chat.transcript ? parseTranscript(chat.transcript) : null),
+    [live, chat.transcript],
+  )
+
+  // 已缓存轨迹 + 增量 transcript_append：只在 cached.turns 末尾追加新增行，零全量重解析。
+  const cachedWithAppends = useMemo(() => {
+    if (!hasCached || !cached) return null
+    const turns =
+      live && chat.appendedTranscript ? appendTurns(cached.turns, chat.appendedTranscript) : cached.turns
+    return {
+      ok: true as const,
+      value: { turns, stats: trajectoryStats(turns) },
+    }
+  }, [hasCached, cached, live, chat.appendedTranscript])
+
+  useEffect(() => {
+    if (sessionId && cachedWithAppends?.ok && chat.appendedTranscript) {
+      setCachedTrajectory({
+        sessionId,
+        root: root ?? cached?.root ?? '',
+        turns: cachedWithAppends.value.turns,
+        done: true,
+      })
+    }
+  }, [sessionId, cachedWithAppends, chat.appendedTranscript, root, cached?.root])
+
   const fallbackParsed = useMemo<
     ({ ok: true; value: { turns: unknown[]; stats: { turns: number; messages: number; tools: number } } } | { ok: false; message: string }) | null
   >(() => {
+    if (cachedWithAppends) return cachedWithAppends
     if (streamMode && streamParsed) return streamParsed
     if (file.status === 'loading' || file.status === 'done') {
       return { ok: true, value: { turns: file.turns, stats: trajectoryStats(file.turns) } }
     }
     if (file.status === 'error') return { ok: false, message: file.message }
     return null
-  }, [streamMode, streamParsed, file])
+  }, [cachedWithAppends, streamMode, streamParsed, file])
 
-  const shown = live && parsed ? parsed : fallbackParsed
+  const shown = live && fullParsed ? fullParsed : fallbackParsed
   const revision = useRevision((shown?.ok ? shown : null) as AnyParsed | null)
   const hasTurns = Boolean(shown?.ok && shown.value.turns.length > 0)
-  const scrollKey = `${live ? chat.transcript.length : (shown?.ok ? shown.value.turns.length : 0)}:${chat.partial.length}:${chat.thinking.length}:${chat.runningTools.length}:${chat.pending}:${chat.compacting ? 1 : 0}:${chat.retry?.attempt ?? 0}`
+  const scrollKey = `${shown?.ok ? shown.value.turns.length : 0}:${chat.transcript.length}:${chat.appendedTranscript.length}:${chat.partial.length}:${chat.thinking.length}:${chat.runningTools.length}:${chat.pending}:${chat.compacting ? 1 : 0}:${chat.retry?.attempt ?? 0}`
   const { bodyRef } = useThreadScroll(revision, scrollKey, hasTurns)
-
-  // 把流式尾块挂进 ReadingView 的 .reading-thread 末尾，保证整页只有一个滚动容器。
-  const liveSlot = useMemo(() => {
-    if (typeof document === 'undefined') return null
-    const el = document.createElement('div')
-    el.className = 'pichat-live-slot'
-    return el
-  }, [])
-  const [portalReady, setPortalReady] = useState(false)
-  useLayoutEffect(() => {
-    const host = hasTurns ? bodyRef.current?.querySelector('.reading-thread') : null
-    if (!host || !liveSlot) {
-      if (liveSlot?.parentNode) liveSlot.remove()
-      setPortalReady(false)
-      return
-    }
-    if (host.lastElementChild !== liveSlot) {
-      host.appendChild(liveSlot)
-    }
-    setPortalReady(true)
-  }, [hasTurns, shown, bodyRef, liveSlot])
-  useEffect(() => () => { liveSlot?.remove() }, [liveSlot])
 
   const composerRef = useRef<ComposerHandle | null>(null)
   async function stop() {
@@ -119,7 +130,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   // 标题：列表行有首条消息可退；刚建的对话还没落盘，从流式 transcript 里取首条用户消息。
   const title = row
     ? sessionTitle(row)
-    : (active?.name ?? firstUserText(parsed) ?? (sessionId ? (active?.sessionId.slice(0, 12) ?? '会话') : '新对话'))
+    : (active?.name ?? firstUserText(fullParsed) ?? (sessionId ? (active?.sessionId.slice(0, 12) ?? '会话') : '新对话'))
   const cwd = row?.cwd ?? active?.cwd ?? (sessionId ? '' : (navCwd ?? ''))
 
   const hasLiveTail = Boolean(
@@ -247,14 +258,9 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       <div className="pichat-thread is-chat" ref={bodyRef}>
         {hasTurns && shown?.ok ? (
           <div className="trajectory-ledger pichat-reading-host">
-            <ReadingView
-              turns={shown.value.turns}
-              selectedId={selectedId}
-              onSelect={(cell) =>
-                setSelectedId((current) => (cell?.recordId && current !== cell.recordId ? cell.recordId : null))
-              }
-              title={cwd || title}
-            />
+            <ChatReadingView turns={shown.value.turns} title={cwd || title}>
+              {liveTail}
+            </ChatReadingView>
           </div>
         ) : shown && !shown.ok ? (
           <div className="pichat-center">
@@ -277,7 +283,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           </EmptyHint>
         )}
 
-        {hasTurns && portalReady && liveSlot ? createPortal(liveTail, liveSlot) : liveTail}
+        {!hasTurns ? liveTail : null}
       </div>
 
       {live && chat.uiRequests[0] ? <UiRequestPanel uiRequests={chat.uiRequests} answer={chat.answer} /> : null}

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { WorkspaceProvider } from '@ursi/workspace-shell'
 import { createPiModule } from './module'
+import { clearCachedTrajectory } from './views/thread/useTrajectory'
 
 /**
  * 模块装配测试：一个侧栏、一个会话页、一个配置页、一份 home。
@@ -142,6 +143,7 @@ beforeEach(() => {
   assembled = []
   runtimeReply = 'ok'
   diskSessions = [SESSION]
+  clearCachedTrajectory()
   localStorage.clear()
   ;(globalThis as { EventSource?: unknown }).EventSource = EventSourceStub
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -476,7 +478,8 @@ describe('Pi Web 模块', () => {
     await waitFor(() => visible('.pichat-thread')?.querySelector('.pichat-center') !== null)
     expect(visible('.pichat-thread')?.textContent).not.toContain('失败')
     expect(visible('.pichat-thread')?.textContent).not.toContain('读取会话')
-    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('续接')
+    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('继续会话')
+    expect(visible('.pichat-bar-actions button.pichat-button')?.hasAttribute('disabled')).toBe(false)
 
     await act(async () =>
       item.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, clientX: 10, clientY: 10 })),
@@ -484,7 +487,7 @@ describe('Pi Web 模块', () => {
     await settle()
     const menuText = container.querySelector('.sb-menu')?.textContent ?? container.textContent ?? ''
     expect(menuText).not.toContain('打开')
-    expect(menuText).toContain('续接')
+    expect(menuText).toContain('继续会话')
     expect(menuText).toContain('释放运行时')
     // 没有本进程运行时：释放项禁用。
     const evict = [...container.querySelectorAll('.sb-menu-item')].find((b) => b.textContent?.includes('释放运行时'))
@@ -533,6 +536,7 @@ describe('Pi Web 模块', () => {
     await act(async () => item.click())
     await settle()
     await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    await waitFor(() => visible('button.pichat-button:not([disabled])') !== null)
     expect(visible('.pichat-composer')).toBeNull()
     posts = []
     await act(async () => visible('button.pichat-button')?.click())
@@ -569,7 +573,7 @@ describe('Pi Web 模块', () => {
     )
     await settle()
     const resumeItem = [...container.querySelectorAll('.sb-menu-item')].find((b) =>
-      b.textContent?.includes('续接'),
+      b.textContent?.includes('继续会话'),
     ) as HTMLElement
     await act(async () => resumeItem.click())
     await settle(80)
@@ -604,6 +608,7 @@ describe('Pi Web 模块', () => {
     await act(async () => item.click())
     await settle()
     await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    await waitFor(() => visible('button.pichat-button:not([disabled])') !== null)
     await act(async () => visible('button.pichat-button')?.click())
     await waitFor(() => visible('.pichat-textarea') !== null)
     posts = []
@@ -646,21 +651,22 @@ describe('Pi Web 模块', () => {
     await act(async () => item.click())
     await settle()
     await waitFor(() => visible('.pichat-bar-title')?.textContent === '修一个 bug')
+    await waitFor(() => visible('button.pichat-button:not([disabled])') !== null)
     posts = []
     esOpened = []
-    // 点「续接」进对话页：不发消息就装配，事件流跟着这条会话开。
+    // 点「继续会话」进对话页：不发消息就装配，事件流因轨迹页已加载完而带 omitTranscript=1 跳过全量回放。
     await act(async () => visible('button.pichat-button')?.click())
     await waitFor(() => visible('.pichat-composer') !== null)
     expect(posts.map((p) => p.path)).toEqual(['/api/sessions/sess-1/runtime'])
-    expect(esOpened.some((url) => url.includes('/api/sessions/sess-1/events'))).toBe(true)
+    expect(esOpened.some((url) => url.includes('/api/sessions/sess-1/events?omitTranscript=1'))).toBe(true)
     expect(visible('.pichat-bar .pichat-state')?.textContent).toBe('空闲')
-    expect(visible('.pichat-bar-actions')?.textContent).not.toContain('续接')
+    expect(visible('.pichat-bar-actions')?.textContent).not.toContain('继续会话')
     expect(visible('.pichat-bar-actions')?.textContent).toContain('轨迹')
     expect(visible('.viewer-toolbar')).toBeNull()
 
-    // 会话流推一帧含用户与助手消息的 transcript，以及正在输出的 delta：
-    // ChatPage 应只渲染左侧 Outline + Reading 对话流（无 Ledger/Trace/Diagnostic 工具栏），
-    // 且流式尾块挂在同一个 .reading-thread 滚动容器内。
+    // 会话流推一帧含跨步骤连续 toolCall 的 transcript 以及正在输出的 delta：
+    // ChatPage 应将连续调用的 tool call 汇聚到同一个默认折叠的 .pichat-tool-group 区域中，
+    // 支持按需展开汇聚区和单次 tool call 查看详情。
     await settle(10)
     const sessionStream = EventSourceStub.all.filter((s) => s.url.includes('/api/sessions/sess-1/events')).at(-1)!
     const sampleJsonl = [
@@ -672,6 +678,47 @@ describe('Pi Web 模块', () => {
         timestamp: '2026-01-01T00:00:00.000Z',
         message: { role: 'user', content: [{ type: 'text', text: '排查问题' }] },
       }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a1',
+        parentId: 'u1',
+        timestamp: '2026-01-01T00:00:01.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'r1',
+        parentId: 'a1',
+        timestamp: '2026-01-01T00:00:02.000Z',
+        message: { role: 'toolResult', toolCallId: 'c1', toolName: 'read', content: [{ type: 'text', text: 'content-a' }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a2',
+        parentId: 'r1',
+        timestamp: '2026-01-01T00:00:03.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'npm test' } }],
+        },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'r2',
+        parentId: 'a2',
+        timestamp: '2026-01-01T00:00:04.000Z',
+        message: { role: 'toolResult', toolCallId: 'c2', toolName: 'bash', content: [{ type: 'text', text: 'all pass' }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        id: 'a3',
+        parentId: 'r2',
+        timestamp: '2026-01-01T00:00:05.000Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: '排查完毕' }] },
+      }),
     ].join('\n') + '\n'
     await act(async () => {
       sessionStream.onmessage?.({ data: JSON.stringify({ type: 'transcript', jsonl: sampleJsonl }) })
@@ -681,6 +728,30 @@ describe('Pi Web 模块', () => {
     expect(visible('.reading-outline')).not.toBeNull()
     expect(visible('.viewer-toolbar')).toBeNull()
     expect(visible('.reading-thread .pichat-live-stream')?.textContent).toContain('正在输出的分析结果')
+
+    // 两次跨步骤的连续 tool call 汇聚在同一个 .pichat-tool-group 内，且默认折叠。
+    const groups = container.querySelectorAll('.pi-workspace-page:not([hidden]) .pichat-tool-group')
+    expect(groups).toHaveLength(1)
+    const groupHeadButton = visible('.pichat-tool-group-head') as HTMLButtonElement
+    expect(groupHeadButton?.getAttribute('aria-expanded')).toBe('false')
+    expect(groupHeadButton?.textContent).toContain('工具调用 · 2 次')
+    expect(visible('.pichat-tool-group-list')).toBeNull()
+
+    // 点击汇聚区展开工具列表，每条工具调用同样默认折叠，按需点击才展开单次详情。
+    await act(async () => groupHeadButton.click())
+    await settle()
+    expect(visible('.pichat-tool-group-list')).not.toBeNull()
+    const toolItems = container.querySelectorAll<HTMLButtonElement>(
+      '.pi-workspace-page:not([hidden]) .pichat-tool-item-head',
+    )
+    expect(toolItems).toHaveLength(2)
+    expect(toolItems[0]?.getAttribute('aria-expanded')).toBe('false')
+    expect(visible('.pichat-tool-detail-panel')).toBeNull()
+
+    await act(async () => toolItems[0]!.click())
+    await settle()
+    expect(toolItems[0]?.getAttribute('aria-expanded')).toBe('true')
+    expect(visible('.pichat-tool-detail-panel')?.textContent).toContain('content-a')
 
     // 服务端装配后推一帧 upserted，侧栏行就有了本进程运行时：右键「释放运行时」可用。
     const collectionStream = EventSourceStub.collection()!
@@ -714,7 +785,7 @@ describe('Pi Web 模块', () => {
     expect(posts.map((p) => p.path)).toEqual(['/api/sessions/sess-1/evict'])
     await waitFor(() => visible('.pichat-composer') === null)
     expect(visible('.pichat-bar-title')?.textContent).toBe('修一个 bug')
-    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('续接')
+    expect(visible('.pichat-bar-actions button.pichat-button')?.textContent).toBe('继续会话')
   })
 
   test('折叠态只留一条可点击窄条，带 home 名', async () => {
