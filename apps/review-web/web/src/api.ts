@@ -14,6 +14,8 @@ export interface SessionSummary {
   parentSession: string | null
   firstMessageAt: number | null
   lastMessageAt: number | null
+  /** 首条 user 消息原文，服务端截断到 200 字符。列表靠它认出是哪个会话。 */
+  firstPrompt: string | null
   prompts: number
   replies: number
   llm: LlmStats
@@ -38,6 +40,11 @@ export interface SessionExtract {
   llm: LlmStats
 }
 
+export interface DaySummary {
+  day: string
+  sessions: number
+}
+
 const tz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
 
 async function get<T>(url: string): Promise<T> {
@@ -50,7 +57,7 @@ async function get<T>(url: string): Promise<T> {
 }
 
 export const api = {
-  days: () => get<Array<{ day: string; sessions: number }>>(`/api/days?tz=${encodeURIComponent(tz())}`),
+  days: () => get<DaySummary[]>(`/api/days?tz=${encodeURIComponent(tz())}`),
   sessions: (day: string) => get<SessionSummary[]>(`/api/sessions?day=${day}&tz=${encodeURIComponent(tz())}`),
   one: (day: string, id: string) =>
     get<SessionExtract>(`/api/sessions/${encodeURIComponent(id)}?day=${day}&tz=${encodeURIComponent(tz())}`),
@@ -63,9 +70,42 @@ export function fmtTime(ms: number | null): string {
   return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`
 }
 
+/** 列表里的时间列只到分钟，秒留给详情。 */
+export function fmtClock(ms: number | null): string {
+  if (ms === null) return '-'
+  const d = new Date(ms)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
 export function fmtNum(n: number | null): string {
   if (n === null) return '-'
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
   if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
   return n.toFixed(0)
+}
+
+export function fmtUsd(n: number | null): string {
+  if (n === null) return '-'
+  if (n === 0) return '$0'
+  if (n < 1) return `$${n.toFixed(3)}`
+  return `$${n.toFixed(2)}`
+}
+
+/** 平均延迟，毫秒转秒。 */
+export function fmtDuration(ms: number | null): string {
+  if (ms === null) return '-'
+  if (ms < 1000) return `${Math.round(ms)}ms`
+  return `${(ms / 1000).toFixed(1)}s`
+}
+
+/** cwd 的末段，作为项目名。空路径原样返回。 */
+export function projectOf(cwd: string): string {
+  const parts = cwd.split('/').filter(Boolean)
+  return parts.at(-1) ?? cwd
+}
+
+/** 日期行的短标签 `MM-DD`。 */
+export function fmtDay(day: string): string {
+  return day.slice(5)
 }

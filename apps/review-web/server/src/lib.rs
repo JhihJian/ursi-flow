@@ -28,9 +28,27 @@ pub struct SessionSummary {
     pub parent_session: Option<String>,
     pub first_message_at: Option<i64>,
     pub last_message_at: Option<i64>,
+    /// 首条 prompt 的一行摘录，截到 200 字符。列表靠它认出是哪个会话。
+    pub first_prompt: Option<String>,
     pub prompts: usize,
     pub replies: usize,
     pub llm: review_core::LlmStats,
+}
+
+/// 摘要里的首条 prompt：空白压成单个空格，按字符数截到 `MAX_FIRST_PROMPT` 个字符。
+/// 截断按 `char` 边界走，避免切碎多字节字符。
+const MAX_FIRST_PROMPT: usize = 200;
+
+pub fn summarize_first_prompt(prompts: &[String]) -> Option<String> {
+    let first = prompts.first()?;
+    let flat = first.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.is_empty() {
+        return None;
+    }
+    match flat.char_indices().nth(MAX_FIRST_PROMPT) {
+        Some((cut, _)) => Some(flat[..cut].to_string()),
+        None => Some(flat),
+    }
 }
 
 pub fn tz_of(s: &Option<String>) -> chrono_tz::Tz {
@@ -67,6 +85,7 @@ pub fn list_sessions(catalog: &Catalog, day: &str, tz: chrono_tz::Tz) -> std::io
             last_message_at: e.last_message_at,
             prompts: e.prompts.len(),
             replies: e.replies.len(),
+            first_prompt: summarize_first_prompt(&e.prompts),
             llm: e.llm,
         });
     }
@@ -92,4 +111,22 @@ pub fn get_session(catalog: &Catalog, id: &str, day: &str, tz: chrono_tz::Tz) ->
 pub struct AppState {
     pub catalog: Arc<Catalog>,
     pub static_dir: PathBuf,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::summarize_first_prompt;
+
+    #[test]
+    fn first_prompt_flattens_and_truncates() {
+        assert_eq!(summarize_first_prompt(&[]), None);
+        assert_eq!(summarize_first_prompt(&["  \n ".to_string()]), None);
+        assert_eq!(
+            summarize_first_prompt(&["第一行\n\n第二行\t缩进".to_string()]),
+            Some("第一行 第二行 缩进".to_string())
+        );
+        let long = "汉".repeat(500);
+        let cut = summarize_first_prompt(&[long]).unwrap();
+        assert_eq!(cut.chars().count(), 200);
+    }
 }

@@ -1,0 +1,130 @@
+import { fmtDuration, fmtNum, fmtTime, fmtUsd, projectOf, type SessionExtract } from '../api'
+
+function Meta({ label, value, title }: { label: string; value: string; title?: string }) {
+  return (
+    <div className="detail-meta-item" title={title}>
+      <span className="detail-meta-label">{label}</span>
+      <span className="detail-meta-value">{value}</span>
+    </div>
+  )
+}
+
+/** 会话详情。只读长文，宽度留到 500 到 700px 时才适合读，所以它独占一栏而不是贴底弹出。 */
+export function SessionDetail({
+  detail,
+  error,
+  selected,
+  onClose,
+}: {
+  detail: SessionExtract | null
+  error: string | null
+  selected: string | null
+  onClose: () => void
+}) {
+  if (!selected) {
+    return (
+      <div className="detail-empty">
+        <p className="empty-state">点一个会话看正文、skills 与用量</p>
+      </div>
+    )
+  }
+
+  return (
+    <>
+      <header className="detail-header">
+        <div className="detail-heading">
+          <h2 className="detail-title">{detail ? projectOf(detail.cwd) : '加载中…'}</h2>
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            关闭
+          </button>
+        </div>
+        {detail ? (
+          <div className="detail-meta">
+            <Meta
+              label="时间"
+              value={`${fmtTime(detail.firstMessageAt)} – ${fmtTime(detail.lastMessageAt)}`}
+            />
+            <Meta label="请求" value={String(detail.llm.requests)} />
+            <Meta label="平均上下文" value={fmtNum(detail.llm.avgContextTokens)} />
+            <Meta label="平均延迟" value={fmtDuration(detail.llm.avgDurationMs)} />
+            <Meta label="token" value={fmtNum(detail.llm.totalTokens || null)} />
+            <Meta label="成本" value={fmtUsd(detail.llm.totalCostUsd)} />
+            <Meta label="版本" value={detail.piVersion === null ? '-' : String(detail.piVersion)} />
+            <Meta
+              label="id"
+              value={detail.id.slice(0, 8)}
+              title={detail.id}
+            />
+            <Meta label="cwd" value={detail.cwd} title={detail.cwd} />
+            {detail.parentSession ? <Meta label="fork 自" value={detail.parentSession.slice(0, 8)} /> : null}
+            {detail.llm.unsampled > 0 ? (
+              <Meta label="无 usage" value={`${detail.llm.unsampled} 次`} />
+            ) : null}
+          </div>
+        ) : null}
+      </header>
+      <div className="detail-scroll">
+        {error ? <p className="notice danger">{error}</p> : null}
+        {!detail && !error ? <p className="notice">读取中…</p> : null}
+        {detail ? (
+          <>
+            <section className="skills">
+              <div>
+                <h3 className="block-title">skills 清单</h3>
+                {detail.skillsListed.length === 0 ? (
+                  <p className="notice">无记录</p>
+                ) : (
+                  <ul className="chip-list">
+                    {detail.skillsListed.map((skill) => (
+                      <li key={skill.name} title={skill.location}>
+                        {skill.name}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div>
+                <h3 className="block-title">实际读取</h3>
+                {detail.skillsRead.length === 0 ? (
+                  <p className="notice">无</p>
+                ) : (
+                  <ul className="chip-list">
+                    {detail.skillsRead.map((path) => (
+                      <li key={path} title={path}>
+                        {path.split('/').slice(-2, -1)[0] ?? path}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+            <section className="turns">
+              {detail.replies.map((reply, index) => (
+                <article key={index} className="turn">
+                  {detail.prompts[index] !== undefined ? (
+                    <div className="turn-block turn-prompt">
+                      <span className="turn-who">user</span>
+                      <pre>{detail.prompts[index]}</pre>
+                    </div>
+                  ) : null}
+                  <div className="turn-block turn-reply">
+                    <span className="turn-who">assistant</span>
+                    <pre>{reply}</pre>
+                  </div>
+                </article>
+              ))}
+              {detail.prompts.length > detail.replies.length ? (
+                <article className="turn">
+                  <div className="turn-block turn-prompt">
+                    <span className="turn-who">user</span>
+                    <pre>{detail.prompts.at(-1)}</pre>
+                  </div>
+                </article>
+              ) : null}
+            </section>
+          </>
+        ) : null}
+      </div>
+    </>
+  )
+}
