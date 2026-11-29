@@ -50,13 +50,20 @@ test('清单只记最近 5000 条，最旧的被丢掉', async (t) => {
   const root = await makeFixtureRoot()
   t.after(() => rm(root, { recursive: true, force: true }))
   const file = join(root, 'state', 'origins.json')
+  // 预置满额清单：标一条只应重写一次文件，不用真的写 5000 次。
+  await mkdir(join(root, 'state'), { recursive: true })
+  const seeded = Array.from({ length: 5000 }, (_, i) => `id-${4999 - i}`)
+  await writeFile(file, JSON.stringify({ version: 1, ids: seeded }))
+
   const origins = createOrigins({ file: () => file })
-  for (let i = 0; i < 5002; i += 1) origins.mark(`id-${i}`)
+  assert.equal(origins.all().length, 5000)
+  origins.mark('newest')
   const ids = origins.all()
   assert.equal(ids.length, 5000)
-  // 后记的在最前，最先记的两条被挤掉。
-  assert.deepEqual(ids.slice(0, 2), ['id-5001', 'id-5000'])
+  // 新记的在最前，最旧的一条被挤掉。
+  assert.equal(ids[0], 'newest')
   assert.equal(origins.has('id-0'), false)
+  assert.equal(origins.has('id-1'), true)
   assert.equal(JSON.parse(await readFile(file, 'utf8')).ids.length, 5000)
 })
 
