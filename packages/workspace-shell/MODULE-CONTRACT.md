@@ -32,7 +32,7 @@ export function createExecutorModule(): WorkspaceModule {
 
 ## 2. 侧边栏：两种形态都由模块渲染
 
-- `Sidebar` 收到 `{ collapsed, collapse, expand }`。折叠时渲染一条横向窄条，展开时渲染完整内容。
+- `Sidebar` 收到 `{ collapsed, collapse, expand, dock }`（`dock` 为 `'left'` 或 `'right'`，缺省 `'left'`）。左侧手风琴折叠时渲染一条横向窄条，展开时渲染完整内容；停靠在右侧常驻栏时，外壳头部已带标题与 `▶` 向右折叠按钮，模块可省略 `SidebarFrame` 外框直接铺满内容区，折叠时无需渲染。
 - 外壳是手风琴：同一时刻只有一节展开，展开的那节占满侧栏剩余高度；折叠这一节不会让别的节跟着变高。
 - 折叠方向是上下，不是左右。折叠按钮用 ↑，窄条上的展开提示用 ↓。
 - 窄条上给出标题与 2–3 项关键信息（状态、数量），整条可点击展开，并带 `aria-label`。

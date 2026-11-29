@@ -25,6 +25,7 @@ import 'pi-agent-trajectory-viewer/style.css'
  */
 export interface ShellRegistry {
   modules: WorkspaceModule[]
+  rightModule: WorkspaceModule
   views: WorkspaceView[]
   profiles: WorkspaceProfile[]
 }
@@ -40,9 +41,9 @@ export const REGISTRY = { kind: 'app.registry', id: 'registry' } as const
 
 /**
  * 宿主与外壳共用的存储前缀：激活的 profile、各 profile 的展开状态、自定义 profile 都在它下面。
- * v3：默认 profile 重设（工作含 pi，其余模块各一个 profile），旧配置作废。
+ * v4：fs-web 迁至右侧常驻边栏，工作 profile 左侧只留 todo / tmux-web / pi。
  */
-export const STORAGE_KEY = 'ursi.workspace.v3'
+export const STORAGE_KEY = 'ursi.workspace.v4'
 
 /** 模块来源标注：包名或仓库内路径。id 撞上未登记来源时显式报错。 */
 const SOURCES: Record<string, string> = {
@@ -67,17 +68,20 @@ function SettingsView() {
 /** 注册信息从活的 modules 数组派生，不另存一份手工清单，避免漂移。 */
 function RegistryView({
   modules,
+  rightModule,
   profiles,
   wires,
 }: {
   modules: WorkspaceModule[]
+  rightModule?: WorkspaceModule
   profiles: WorkspaceProfile[]
   wires: Array<{ from: string; to: string; capability: string }>
 }) {
+  const allModules = rightModule ? [...modules, rightModule] : modules
   return (
     <div className="app-page" {...region('registry')}>
       <h2 className="app-page-title">Registry</h2>
-      <p>组合根登记的模块。profile 只决定启用哪些模块与顺序，布局由外壳固定。</p>
+      <p>组合根登记的模块。profile 只决定左侧启用哪些模块与顺序；右侧辅助模块跨 profile 常驻可用。</p>
       {wires.map((wire) => (
         <div key={`${wire.from}:${wire.to}`} className="app-registry-item">
           <div className="app-registry-head">
@@ -92,11 +96,14 @@ function RegistryView({
           </div>
         </div>
       ))}
-      {modules.map((module) => {
-        const enabledIn = profiles
-          .filter((profile) => profile.modules.includes(module.id))
-          .map((profile) => profile.title)
-          .join('、')
+      {allModules.map((module) => {
+        const isRight = rightModule?.id === module.id
+        const enabledIn = isRight
+          ? '全部（右侧常驻）'
+          : profiles
+              .filter((profile) => profile.modules.includes(module.id))
+              .map((profile) => profile.title)
+              .join('、')
         return (
           <div key={module.id} className="app-registry-item">
             <div className="app-registry-head">
@@ -120,9 +127,10 @@ function RegistryView({
             <div className="app-registry-row">
               <dt>sidebar</dt>
               <dd>
-                折叠条 {module.collapsedSidebarSize ?? 32}px · 最小宽度 {module.minSidebarSize ?? 200}px ·
+                {isRight ? '右侧常驻 · ' : `折叠条 ${module.collapsedSidebarSize ?? 32}px · `}
+                最小宽度 {module.minSidebarSize ?? 200}px ·
                 默认{module.defaultExpanded ? '展开' : '折叠'} · 工作区
-                {module.keepMounted ? '常驻' : '折叠即卸载'}
+                {isRight ? '伴随分屏/独显' : module.keepMounted ? '常驻' : '折叠即卸载'}
               </dd>
             </div>
             <div className="app-registry-row">
@@ -217,13 +225,15 @@ const MODULES: WorkspaceModule[] = [
     openRootInFiles: files.commands.openRoot,
     host: { listDir: files.commands.browse, createDir: files.commands.createDir },
   }),
-  files,
   tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
   // 只读回看：数据全部经 /api/review 转发到 review-web 服务，shell 不持有任何会话状态。
   createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
+
+/** fs-web 作为工作台基础能力停靠在右侧边栏，使用不同 App 与 profile 时都可按需展开。 */
+const RIGHT_MODULE: WorkspaceModule = files
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
 const WIRES: Array<{ from: string; to: string; capability: string }> = [
@@ -244,14 +254,12 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
 ]
 
 /**
- * 页面 profile：只声明启用模块与顺序。
- * 工作 profile 是日常入口，装 todo、fs-web、tmux-web、pi；
- * 其余模块（沙箱、Flow、Review）不在工作流里，各留一个单模块 profile。
- * 这里的默认值在首次打开时落盘一次，之后由标题栏的 Profiles 页编辑，
- * 侧边栏展开状态、每节高度与工作区列宽按 profile 隔离持久化。
+ * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
+ * 工作 profile 是日常入口，装 todo、tmux-web、pi；
+ * 其余模块（沙箱、Flow、Review）各留一个单模块 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'fs-web', 'tmux-web', 'pi'] },
+  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
   { id: 'flow', title: 'Flow', modules: ['flow'] },
   { id: 'review', title: 'Review', modules: ['review-web'] },
@@ -267,7 +275,7 @@ function ProfilesPage() {
 /** 注册信息从活的 modules 与 profile 快照派生，不另存一份手工清单，避免漂移。 */
 function RegistryPage() {
   const profiles = useProfiles(PROFILES_STORE)
-  return <RegistryView modules={MODULES} profiles={profiles} wires={WIRES} />
+  return <RegistryView modules={MODULES} rightModule={RIGHT_MODULE} profiles={profiles} wires={WIRES} />
 }
 
 /** 宿主页面在模块级登记，组件引用稳定；改 profile 不会让当前页面被重挂。 */
@@ -280,6 +288,6 @@ const VIEWS: WorkspaceView[] = [
 /** 组合根装配：模块与页面只建一次，profile 编辑与切换由外壳负责。 */
 export function useShellRegistry(): ShellRegistry {
   const profiles = useProfiles(PROFILES_STORE)
-  if (import.meta.env.DEV) assertRegistry(MODULES, VIEWS)
-  return { modules: MODULES, views: VIEWS, profiles }
+  if (import.meta.env.DEV) assertRegistry([...MODULES, RIGHT_MODULE], VIEWS)
+  return { modules: MODULES, rightModule: RIGHT_MODULE, views: VIEWS, profiles }
 }

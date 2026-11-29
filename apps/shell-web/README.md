@@ -31,14 +31,14 @@ profile 只声明启用哪些模块与顺序，不再描述区域布局：
 
 | profile | 模块 |
 | --- | --- |
-| 工作（`work`） | todo、fs-web、tmux-web、pi |
+| 工作（`work`） | todo、tmux-web、pi |
 | 沙箱（`sandbox`） | 沙箱 |
 | Flow（`flow`） | flow |
 | Review（`review`） | review-web |
 
-上表是 `registry.tsx` 里的默认值：工作 profile 装日常模块，其余模块各留一个单模块 profile。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v3:profiles`（v3 是默认 profile 重设后的新键，旧键 `ursi.workspace.v2` 里的配置作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
+上表是 `registry.tsx` 里的默认值：工作 profile 装日常主模块，`fs-web` 停靠在右侧常驻辅助栏（跨全部 profile 默认折叠、按需展开）。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些左侧模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v4:profiles`（v4 是将 `fs-web` 迁至右侧栏后的新键，旧键 `ursi.workspace.v3` 里的配置作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
 
-默认只展开第一个模块；展开的是哪一节按 `ursi.workspace.v3:<profile>:expanded` 持久化，当前 profile 存于 `ursi.workspace.v3:profile`。切换 profile 会重挂布局表面，属可接受的低频行为。
+默认只展开第一个模块；展开的是哪一节按 `ursi.workspace.v4:<profile>:expanded` 持久化，当前 profile 存于 `ursi.workspace.v4:profile`；右侧 `fs-web` 的折叠态与宽度按 `ursi.workspace.v4:right:collapsed` 与 `ursi.workspace.v4:body:right` 跨 profile 共享持久化。切换 profile 会重挂布局表面，属可接受的低频行为。
 
 编辑 profile 不会重挂布局表面：改完模块集合后侧边栏与工作区就地刷新，被移除的模块卸载，展开项已失效时回退到第一个启用模块。删掉当前 profile 时切换器回退到第一个，不留空白选择。至少保留一个 profile，最后一个的删除按钮禁用。
 

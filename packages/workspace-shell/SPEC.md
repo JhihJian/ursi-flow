@@ -10,9 +10,9 @@ parent: ../../SPEC.md
 
 - 顶部标题栏：宿主标题、profile 切换器、宿主设置入口。
 - 左侧侧边栏：启用模块自上而下堆叠，同一时刻只有一节展开，其余压成一条 32px 横向窄条；整栏可向左折叠成左缘竖条，点竖条或顶部折叠按钮切换。
-- 中间工作区：只显示侧边栏处于展开态的那个模块的 `Workspace`，占满整个工作区。
-- 右侧控制面板：按全局选中聚合各模块声明的操作；默认向右折叠成右缘竖条，点竖条或面板头部按钮展开。
-- 底部状态栏：左侧是展开模块的上下文信息，右侧是宿主状态。
+- 中间工作区：默认渲染侧边栏处于展开态的那个模块的 `Workspace`；当传入 `rightModule` 且其伴随工作区被打开时，在中间区域分屏并排（或切换为独占）渲染伴随模块的 `Workspace`，主模块保持挂载不丢失状态。
+- 右侧区域：未传 `rightModule` 时渲染按全局选中聚合操作的控制面板；传入 `rightModule` 时渲染跨 profile 常驻的右侧辅助模块侧栏（默认向右折叠成右缘竖条，点击竖条或头部按钮展开）。
+- 底部状态栏：左侧是展开模块的上下文信息，右侧是辅助模块状态（如有）、宿主状态与启用模块版本。
 
 外壳不认识任务、文件、终端等领域概念，也不发请求。模块的侧边栏、工作区、状态栏内容由模块实现，外壳只负责布局、折叠交互、选中分派与操作渲染。
 
@@ -71,11 +71,11 @@ parent: ../../SPEC.md
 - 未在 profile 中启用的模块完全不挂载。
 - 选中 `views` 里的宿主页面（设置、注册表）时，工作区整体让给该页面；模块工作区按 `keepMounted` 规则卸载或保持隐藏。
 
-### 右侧控制面板
+### 右侧控制面板与右侧辅助栏
 
-模块通过 `actions` 声明操作项，含 `appliesTo`、`run`、可选 `disabledReason` 与 `confirm`。三个回调都收到 `ShellHandle`。
+未传 `rightModule` 时，右侧按 `actions` 渲染控制面板（`appliesTo`、`run`、`disabledReason`、`confirm`），默认向右折叠为右缘竖条，按 `${storageKey}:<profile>:control:collapsed` 记住选择。
 
-控制面板默认向右折叠：折叠后只在窗口右缘留一条竖条，整条可点击展开；面板头部提供折叠按钮。用户展开或折叠后按 `${storageKey}:<profile>:control:collapsed` 记住选择，从未设置过时按默认折叠处理。
+传入 `rightModule` 时，右侧作为跨 profile 常驻的辅助模块侧栏（默认折叠为右缘竖条，折叠态按 `${storageKey}:right:collapsed`、宽度按 `${storageKey}:body:right` 跨 profile 持久化）。折叠态仅保持 `Provider` 挂载、`Sidebar` 不渲染；`shell.enabled(id)` 对 `rightModule` 始终为真，`shell.reveal(rightModule.id)` 直接展开右侧栏而不切换左侧手风琴。伴随工作区开关由 `WorkspaceContext` 的 `companionOpen` / `companionMode`（`split` | `focus`）控制，与主工作区 `selection` 正交。
 
 #### 验收
 

@@ -31,12 +31,11 @@ export function FsScope({
 }
 
 /**
- * 侧边栏最小宽度，嵌入外壳与独立入口共用。
- * 侧栏左侧固定 144px 目录列 + 8px 间距，右侧 git 摘要条不换行：分支、变更计数、
- * ↑↓ 分段按钮加右侧 6px 留白约需 172px，整栏至少 144 + 8 + 172 = 324，取 340
- * 留出多位数的计数余量。分支名过长时自己省略号截断，不把计数与 ↑↓ 顶出可视区。
+ * 独立入口默认最小宽度：左 144px 目录列 + 8px 间距 + 约 172px git 摘要条 + 右侧留白。
+ * 嵌入右侧栏时支持一键/窄栏自适应收起目录列，最小宽度可下探到 SIDEBAR_COMPACT_MIN_SIZE。
  */
 export const SIDEBAR_MIN_SIZE = 340
+export const SIDEBAR_COMPACT_MIN_SIZE = 240
 
 export interface FsSidebarProps extends ModuleSidebarProps {
   api: WorkspaceApi
@@ -45,7 +44,7 @@ export interface FsSidebarProps extends ModuleSidebarProps {
   onWorkspaceRemoved: (workspaceId: string, wasActive: boolean) => void
 }
 
-/** fs 模块的侧边栏：目录列表 + 文件树，折叠为一条横向窄条。 */
+/** fs 模块的侧边栏：目录列表 + 文件树；左侧模式带手风琴折叠框，右侧模式直铺填满面板。 */
 export function FsSidebar({
   api,
   onOpenFile,
@@ -54,10 +53,26 @@ export function FsSidebar({
   collapsed,
   collapse,
   expand,
+  dock = 'left',
 }: FsSidebarProps) {
   const editors = useEditorStore((state) => state.editors)
   const open = Object.keys(editors).length
   const dirty = Object.values(editors).filter((entry) => entry.dirty).length
+
+  const body = (
+    <div className={dock === 'right' ? 'wsx-panel wsx-panel-fill wsx-panel-right' : 'wsx-panel wsx-panel-fill'}>
+      <FileExplorer
+        api={api}
+        onOpenFile={onOpenFile}
+        onFileDeleted={onFileDeleted}
+        onWorkspaceRemoved={onWorkspaceRemoved}
+      />
+    </div>
+  )
+
+  if (dock === 'right') {
+    return collapsed ? null : body
+  }
 
   return (
     <SidebarFrame
@@ -74,14 +89,7 @@ export function FsSidebar({
           : [{ label: '打开', value: String(open) }]
       }
     >
-      <div className="wsx-panel wsx-panel-fill">
-        <FileExplorer
-          api={api}
-          onOpenFile={onOpenFile}
-          onFileDeleted={onFileDeleted}
-          onWorkspaceRemoved={onWorkspaceRemoved}
-        />
-      </div>
+      {body}
     </SidebarFrame>
   )
 }

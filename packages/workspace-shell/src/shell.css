@@ -315,6 +315,33 @@
   overflow: hidden;
 }
 
+.ws-workspace-split {
+  height: 100%;
+  width: 100%;
+  min-width: 0;
+}
+
+.ws-workspace-main,
+.ws-workspace-companion {
+  min-width: 0;
+  height: 100%;
+}
+
+.ws-workspace-main-inner {
+  height: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.ws-workspace-main--hidden {
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.ws-separator--hidden {
+  display: none;
+}
+
 .ws-placeholder {
   display: flex;
   flex-direction: column;
@@ -338,11 +365,25 @@
   font-size: 12px;
 }
 
-/* ===== 右侧控制面板 ===== */
+/* ===== 右侧控制面板与右侧辅助边栏 ===== */
 
-.ws-control-panel {
+.ws-control-panel,
+.ws-right-panel {
   min-width: 0;
   height: 100%;
+}
+
+.ws-right-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ws-right-sidebar-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* 折叠后的左右边缘竖条：整条可点击展开，文字自上而下排。 */
@@ -551,9 +592,21 @@
   text-overflow: ellipsis;
 }
 
+.ws-status-right-module {
+  display: inline-flex;
+  align-items: center;
+  margin-left: auto;
+  white-space: nowrap;
+  color: var(--ws-dim);
+}
+
 .ws-status-extra {
   margin-left: auto;
   white-space: nowrap;
+}
+
+.ws-status-right-module + .ws-status-extra {
+  margin-left: 0;
 }
 
 /* 版本串贴状态栏最右，模块多时向内收拢。 */
@@ -566,7 +619,7 @@
 }
 
 .ws-status-extra + .ws-status-versions {
-  margin-left: auto;
+  margin-left: 0;
 }
 
 /* ===== profile 配置页 ===== */

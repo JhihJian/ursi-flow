@@ -12,12 +12,13 @@ function HostButton({ kind, label }: { kind: { kind: string; id: string }; label
 }
 
 export default function App() {
-  const { modules, views, profiles } = useShellRegistry()
+  const { modules, rightModule, views, profiles } = useShellRegistry()
   return (
     // 独立入口分区标在根上：DEMAND 里「独立入口能看到自己的版本号」指的是整个页面。
     <div className="app-standalone" {...region('standalone')}>
       <WorkspaceShell
       modules={modules}
+      rightModule={rightModule}
       views={views}
       profiles={profiles}
       title="ursi workspace"

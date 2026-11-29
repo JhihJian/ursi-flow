@@ -28,9 +28,10 @@ export interface FileExplorerProps {
   onFileDeleted: (key: string) => void
   /** 移除 workspace 后的清理：关闭编辑器、清外壳选中与 git 快照。 */
   onWorkspaceRemoved: (workspaceId: string, wasActive: boolean) => void
-  /** 一级列表折叠态（由宿主布局控制，嵌入模式不用）。 */
+  /** 一级列表折叠态；未受控时内部支持点击折叠按钮与窄栏自适应。 */
   listCollapsed?: boolean
   onExpandList?: () => void
+  onCollapseList?: () => void
 }
 
 /**
@@ -42,8 +43,9 @@ export function FileExplorer({
   onOpenFile,
   onFileDeleted,
   onWorkspaceRemoved,
-  listCollapsed,
+  listCollapsed: controlledCollapsed,
   onExpandList,
+  onCollapseList,
 }: FileExplorerProps) {
   const injectedApi = useTreeStore((state) => state.api)
   const workspaceError = useTreeStore((state) => state.workspaceError)
@@ -55,21 +57,40 @@ export function FileExplorer({
   const selectedDirKey = useTreeStore((state) => state.selectedDirKey)
   const [creating, setCreating] = useState(false)
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
+  const [innerListCollapsed, setInnerListCollapsed] = useState(false)
+
+  const listCollapsed = controlledCollapsed ?? innerListCollapsed
+  const handleExpandList = onExpandList ?? (() => setInnerListCollapsed(false))
+  const handleCollapseList = onCollapseList ?? (() => setInnerListCollapsed(true))
 
   useEffect(() => {
     setApi(api)
     void loadWorkspaces()
   }, [setApi, loadWorkspaces, api])
+  // 窄栏自适应：容器宽度低于 310px 时自动收起一级目录列，保证右侧 git 摘要条与文件树可读。
+  useEffect(() => {
+    if (!menuContainer || controlledCollapsed !== undefined) return
+    const observer = new ResizeObserver((entries) => {
+      const width = entries[0]?.contentRect.width ?? 0
+      if (width > 0 && width < 310) setInnerListCollapsed(true)
+    })
+    observer.observe(menuContainer)
+    return () => observer.disconnect()
+  }, [menuContainer, controlledCollapsed])
   // injectedApi 在首次注入后与 api 相同，仅为订阅需要保留读取。
   void injectedApi
 
   return (
-    <div className="wsx-explorer" ref={setMenuContainer}>
+    <div
+      className={listCollapsed ? 'wsx-explorer wsx-explorer--list-collapsed' : 'wsx-explorer'}
+      ref={setMenuContainer}
+    >
       <MenuContainerProvider value={menuContainer}>
         <WorkspaceList
           onRemove={onWorkspaceRemoved}
           collapsed={listCollapsed}
-          onExpand={onExpandList}
+          onExpand={handleExpandList}
+          onCollapse={handleCollapseList}
         />
         <div className="wsx-tree-pane">
           {workspaceError ? <div className="wsx-panel-error">{workspaceError}</div> : null}

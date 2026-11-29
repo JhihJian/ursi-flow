@@ -11,7 +11,7 @@ references:
 
 ## 功能意图
 
-fs-web 为工作区提供类资源管理器的文件能力。每个 workspace 是一个位置，身份是[位置契约](../../packages/location/SPEC.md)里的 URI（`file:///abs/path` 或 `ssh://<设备>/abs/path`），底层文件、Git 与命令执行统一委托给独立 Rust 资源库 [resource-engine](../../packages/resource-engine/SPEC.md)：本机走原生系统调用，SSH 远程目录通过单条多路复用 `ssh -T` 管道驱动远端 `ursi-agent --stdio`，两者共享同一套树、编辑器、Git 摘要视图与目录操作。模块按[工作区外壳契约](../../packages/workspace-shell/MODULE-CONTRACT.md)接入：侧边栏是二级结构，一级是记录的目录（workspace）列表，二级是当前目录的 git 摘要与文件树；工作区只渲染打开的文件，由 Monaco Editor 或 Markdown 编辑器呈现。设备注册表：连接表、自检、从 ssh config 导入，设备名就是位置契约里的设备名。
+fs-web 为工作区提供类资源管理器的文件能力。每个 workspace 是一个位置，身份是[位置契约](../../packages/location/SPEC.md)里的 URI（`file:///abs/path` 或 `ssh://<设备>/abs/path`），底层文件、Git 与命令执行统一委托给独立 Rust 资源库 [resource-engine](../../packages/resource-engine/SPEC.md)：本机走原生系统调用，SSH 远程目录通过单条多路复用 `ssh -T` 管道驱动远端 `ursi-agent --stdio`，两者共享同一套树、编辑器、Git 摘要视图与目录操作。模块按[工作区外壳契约](../../packages/workspace-shell/MODULE-CONTRACT.md)作为工作台的右侧常驻辅助模块接入（默认折叠，可在任意 App 与 profile 下按需展开）：侧边栏是二级结构，一级是可折叠成 28px 书脊的目录（workspace）列表，二级是当前目录的 git 摘要与文件树；点击文件后在工作区以伴随分屏（或一键独显）呈现 Monaco Editor 或 Markdown 编辑器，不打断当前左侧主 App。设备注册表：连接表、自检、从 ssh config 导入，设备名就是位置契约里的设备名。
 
 设计决策与分阶段范围见 [README](README.md)。
 
@@ -40,7 +40,8 @@ workspace 清单由服务端持有并可运行时变更：首次启动用内置�
 - 展开目录显示其子目录与文件，含名称、类型、大小与修改时间；再点击折叠。
 - 刷新按钮重新拉取当前展开目录；加载中与失败状态就地可见，失败不吞掉其他目录。
 - 路径越界（`..`、绝对路径段、NUL）被服务端拒绝并返回明确错误；workspace `root` 先经 realpath 解析，符号链接跳出的路径不可读写。
-- 点击文件发布 `workspace.file` 选中，外壳工作区区域打开编辑器；点击目录仅树内高亮。
+- 点击文件激活 `editor-store` 的 `activeFileKey` 并在工作区伴随区域打开编辑器（左侧模式保留发布 `workspace.file` 选中）；点击目录仅树内高亮。
+- 一级目录列头部提供收起按钮（容器宽度低于 310px 时也会自动收起），收起后退化为 28px 书脊式窄条，为文件树与 Git 摘要留出宽度。
 
 ### 文件编辑
 

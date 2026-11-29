@@ -2,6 +2,7 @@ export { WorkspaceShell } from './shell'
 export { SidebarFrame } from './frame'
 export { ProfilesEditor, createProfilesStore, useProfiles } from './profiles'
 export { WorkspaceProvider, useWorkspace, useOptionalWorkspace } from './context'
+export type { CompanionMode } from './context'
 export type {
   ModuleContext,
   ModuleSidebarProps,
