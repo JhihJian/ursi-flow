@@ -25,6 +25,8 @@ import './shell.css'
 const DEFAULT_COLLAPSED_SIZE = 32
 /** 侧边栏最小宽度缺省值；模块可声明更大的 `minSidebarSize`。 */
 const DEFAULT_SIDEBAR_MIN_SIZE = 200
+/** 右侧控制面板折叠后的右缘竖条宽度。 */
+const CONTROL_RAIL_SIZE = 36
 
 /** localStorage 写入按 key 合并延迟，拖动分隔线时不会每帧写盘。 */
 const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>()
@@ -87,6 +89,16 @@ function useStoredSize(key: string, fallback: number): [number, (pixels: number)
   return [size, save]
 }
 
+/** 控制面板折叠状态：读持久化的选择，从未设置过时默认折叠。 */
+function readControlCollapsed(key: string): boolean {
+  try {
+    const raw = window.localStorage.getItem(key)
+    return raw === null ? true : raw === '1'
+  } catch {
+    return true
+  }
+}
+
 /** 侧边栏堆叠：同一时刻只有一节展开，其余模块压成一条横向窄条。 */
 function SidebarStack({
   modules,
@@ -137,10 +149,12 @@ function ControlPanel({
   modules,
   shell,
   onError,
+  onCollapse,
 }: {
   modules: WorkspaceModule[]
   shell: ShellHandle
   onError: (error: unknown) => void
+  onCollapse?: () => void
 }) {
   const { selection } = useWorkspace()
   const [error, setError] = useState<string | null>(null)
@@ -171,6 +185,17 @@ function ControlPanel({
     <div className="ws-control">
       <div className="ws-control-head">
         <span className="ws-control-title">控制</span>
+        {onCollapse ? (
+          <button
+            type="button"
+            className="ws-control-toggle"
+            title="折叠控制面板"
+            aria-label="折叠控制面板"
+            onClick={onCollapse}
+          >
+            ▶
+          </button>
+        ) : null}
       </div>
       <p className="ws-control-selection">{summary}</p>
       <div className="ws-control-list">
@@ -360,6 +385,22 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
 
   const [sidebarSize, saveSidebarSize] = useStoredSize(`${storageKey}:body:sidebar`, 300)
   const [controlSize, saveControlSize] = useStoredSize(`${storageKey}:body:control`, 260)
+  // 控制面板默认折叠成右缘竖条；展开过的宽度与折叠选择分别持久化，刷新后恢复。
+  const controlCollapsedKey = `${storageKey}:control:collapsed`
+  const [controlCollapsed, setControlCollapsed] = useState(() =>
+    readControlCollapsed(controlCollapsedKey),
+  )
+  const setControlCollapsedAndSave = useCallback(
+    (collapsed: boolean) => {
+      setControlCollapsed(collapsed)
+      try {
+        window.localStorage.setItem(controlCollapsedKey, collapsed ? '1' : '0')
+      } catch (error) {
+        console.error(error)
+      }
+    },
+    [controlCollapsedKey],
+  )
   // 侧栏宽度由所有启用模块共享，最小宽度取它们声明的最大值，切模块时不跳。
   const sidebarMinSize = Math.max(
     DEFAULT_SIDEBAR_MIN_SIZE,
@@ -391,17 +432,38 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             <WorkspaceArea module={expandedModule} views={views} />
           </Panel>
           <Separator className="ws-separator" />
-          <Panel
-            id="control"
-            className="ws-control-panel"
-            defaultSize={controlSize}
-            minSize={200}
-            maxSize={420}
-            groupResizeBehavior="preserve-pixel-size"
-            onResize={(size) => saveControlSize(size.inPixels)}
-          >
-            <ControlPanel modules={enabled} shell={shell} onError={onError} />
-          </Panel>
+          {controlCollapsed ? (
+            <button
+              type="button"
+              className="ws-control-rail"
+              style={{ width: CONTROL_RAIL_SIZE }}
+              title="展开控制面板"
+              aria-label="展开控制面板"
+              onClick={() => setControlCollapsedAndSave(false)}
+            >
+              <span className="ws-control-rail-toggle" aria-hidden="true">
+                ◀
+              </span>
+              <span className="ws-control-rail-title">控制</span>
+            </button>
+          ) : (
+            <Panel
+              id="control"
+              className="ws-control-panel"
+              defaultSize={controlSize}
+              minSize={200}
+              maxSize={420}
+              groupResizeBehavior="preserve-pixel-size"
+              onResize={(size) => saveControlSize(size.inPixels)}
+            >
+              <ControlPanel
+                modules={enabled}
+                shell={shell}
+                onError={onError}
+                onCollapse={() => setControlCollapsedAndSave(true)}
+              />
+            </Panel>
+          )}
         </Group>
         <div className="ws-hidden-hosts" aria-hidden="true">
           {enabled.map((module) => (
