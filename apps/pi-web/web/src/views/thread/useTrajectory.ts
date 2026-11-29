@@ -56,6 +56,63 @@ export type TrajectoryState =
   | { status: 'error'; message: string }
 
 /**
+ * 轨迹页已加载完的 turns 缓存：点击「继续会话」进对话页时直接复用，
+ * 不再重跑 /trajectory/index + /trajectory/range，同时通知事件流跳过首帧全量 transcript 回放。
+ */
+export interface CachedTrajectory {
+  sessionId: string
+  root: string
+  turns: Turn[]
+  done: boolean
+}
+
+const trajectoryCache = new Map<string, CachedTrajectory>()
+
+export function getCachedTrajectory(sessionId: string | null): CachedTrajectory | null {
+  if (!sessionId) return null
+  return trajectoryCache.get(sessionId) ?? null
+}
+
+export function setCachedTrajectory(entry: CachedTrajectory): void {
+  trajectoryCache.set(entry.sessionId, entry)
+}
+
+export function clearCachedTrajectory(sessionId?: string): void {
+  if (sessionId) trajectoryCache.delete(sessionId)
+  else trajectoryCache.clear()
+}
+
+/**
+ * 在已有历史 turns 末尾合入事件流的增量 JSONL（transcript_append）：
+ * 只解析新增行（几百字节），不再对几十 MB 的历史全文重跑 parsePiJsonl。
+ */
+export function appendTurns(baseTurns: Turn[], appendedJsonl: string): Turn[] {
+  const lines = appendedJsonl.split(/\r?\n/).filter((line) => line.trim() !== '')
+  if (lines.length === 0) return baseTurns
+  const builder = createTurnBuilder(0)
+  for (const line of lines) {
+    let row: unknown
+    try {
+      row = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!row || typeof row !== 'object') continue
+    builder.push(row as Parameters<typeof builder.push>[0])
+  }
+  const extra = builder.finish()
+  if (extra.length === 0) return baseTurns
+  if (baseTurns.length > 0 && extra[0].groups[0]?.title !== 'User') {
+    const last = baseTurns[baseTurns.length - 1]
+    const mergedLast: Turn = { ...last, groups: [...last.groups, ...extra[0].groups] }
+    const rest = extra.slice(1).map((turn, idx) => ({ ...turn, turn: baseTurns.length + idx + 1 }))
+    return [...baseTurns.slice(0, -1), mergedLast, ...rest]
+  }
+  const offset = baseTurns.length
+  return [...baseTurns, ...extra.map((turn, idx) => ({ ...turn, turn: offset + idx + 1 }))]
+}
+
+/**
  * 文件形态的轨迹：索引先行，尾端优先分页，增量 parse。
  *
  * 打开轨迹页贴底看最新消息，所以从尾向前切。每片到达就 finish 一次给 viewer，
@@ -98,9 +155,17 @@ export function useTrajectory(api: SessionsApi, root: string | null, sessionId: 
         }
         before = slice.start
         loaded = total - before
-        setState({ status: before > 0 ? 'loading' : 'done', index, turns: builder.finish(), loaded, total })
+        const finished = builder.finish()
+        if (before === 0) {
+          setCachedTrajectory({ sessionId, root, turns: finished, done: true })
+        }
+        setState({ status: before > 0 ? 'loading' : 'done', index, turns: finished, loaded, total })
       }
-      if (my === seq.current) setState({ status: 'done', index, turns: builder.finish() })
+      if (my === seq.current) {
+        const finished = builder.finish()
+        setCachedTrajectory({ sessionId, root, turns: finished, done: true })
+        setState({ status: 'done', index, turns: finished })
+      }
     } catch (failure) {
       if (my === seq.current) setState({ status: 'error', message: failure instanceof Error ? failure.message : String(failure) })
     }

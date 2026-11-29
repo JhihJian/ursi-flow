@@ -1047,7 +1047,12 @@ function requireChat(sessionId: string): ChatRecord {
 // SSE
 // ---------------------------------------------------------------------------
 
-export function attachChatStream(sessionId: string, req: http.IncomingMessage, res: http.ServerResponse): void {
+export function attachChatStream(
+  sessionId: string,
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  options?: { omitTranscript?: boolean },
+): void {
   const chat = requireChat(sessionId)
   res.writeHead(200, {
     'Content-Type': 'text/event-stream; charset=utf-8',
@@ -1059,9 +1064,11 @@ export function attachChatStream(sessionId: string, req: http.IncomingMessage, r
   const send = (frame: Record<string, unknown>) => {
     res.write(`data: ${JSON.stringify(frame)}\n\n`)
   }
-  // 首帧回放已落盘内容，第二帧补当前状态（含流式中的半截文本与思考），
-  // 然后把仍然挂着的扩展 UI 请求重发一遍：刷新页面不应丢掉确认框。
-  send({ type: 'transcript', jsonl: chat.transcript })
+  // 首帧回放已落盘内容（客户端已从轨迹页加载完历史并带 omitTranscript=1 时跳过，避免重复传输大文件），
+  // 第二帧补当前状态（含流式中的半截文本与思考），然后把仍然挂着的扩展 UI 请求重发一遍。
+  if (!options?.omitTranscript) {
+    send({ type: 'transcript', jsonl: chat.transcript })
+  }
   send({ type: 'state', ...publicInfo(chat) })
   for (const pending of chat.uiPending.values()) send(pending.frame)
   chat.subscribers.add(res)

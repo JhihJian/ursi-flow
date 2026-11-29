@@ -98,7 +98,7 @@ export function useSidebarMenu({
         event,
         [
           {
-            label: '续接',
+            label: '继续会话',
             onSelect: () => resumeSession(row),
             disabled: !row.capabilities.canContinue,
             reason: '这条会话没有可续的文件',

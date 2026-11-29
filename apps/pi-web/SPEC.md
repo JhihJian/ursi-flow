@@ -62,7 +62,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 #### 验收
 
 - `GET /api/sessions/:id/trajectory` 返回该会话唯一的轨迹：首行补齐 `type: "session"`、老写法映射成 `message` 行、坏行丢弃并计数；这是会话页只读模式与续聊模式共用的同一份权威。有运行时的会话返回 JSON 包裹（`{ text, revision, source: 'runtime' }`），客户端按 `content-type` 识别。
-- 事件流里的轨迹帧分两型：连接首帧与压缩等非追加变化是全量 `transcript`，每轮对话的追加是 `transcript_append`（只带新增行），客户端拿全量帧无条件重置本地文本。轨迹页对本进程运行中的会话不拉 trajectory，改订阅会话事件流拿同样的两型帧（追加帧先合并，500ms 一批再解析）；一次性任务的运行时不提供事件流，这类会话仍走 trajectory。正在执行的工具在会话页展示参数摘要与已运行时长（秒级跳动）：服务端把工具名、参数摘要（首个类路径/命令参数，截 120 字）与开始时刻（epoch）随 `tool_execution_*` 事件、`state` 帧的 `tools` 快照和集合流的活动字段三路投递，前端只渲染不计时；刷新页面、断线重连后由 state 帧还原计时不丢。
+- 事件流里的轨迹帧分两型：连接首帧与压缩等非追加变化是全量 `transcript`，每轮对话的追加是 `transcript_append`（只带新增行），客户端拿全量帧无条件重置本地文本。客户端已从轨迹页加载完完整历史 turns 时，连接 `GET /api/sessions/:id/events?omitTranscript=1` 跳过首帧全量 `transcript` 回放，直接复用内存里的历史 turns 并只解析后续 `transcript_append` 增量。轨迹页对本进程运行中的会话不拉 trajectory，改订阅会话事件流拿同样的两型帧（追加帧先合并，500ms 一批再解析）；一次性任务的运行时不提供事件流，这类会话仍走 trajectory。正在执行的工具在会话页展示参数摘要与已运行时长（秒级跳动）：服务端把工具名、参数摘要（首个类路径/命令参数，截 120 字）与开始时刻（epoch）随 `tool_execution_*` 事件、`state` 帧的 `tools` 快照和集合流的活动字段三路投递，前端只渲染不计时；刷新页面、断线重连后由 state 帧还原计时不丢。
 - 文件存在本地运行时且已落盘内容时以运行时为准，其它情况以文件为准；接口形态一致。
 - 体积超过上限返回 413 与中文说明；支持 gzip 协商。
 - 事件流 `GET /api/sessions/:id/events` 只对存在本地运行时的会话开放；对话进展（正在执行的工具、重试中、压缩中）也进实体 `runtimes[].activity`，随集合流推给侧栏。
@@ -126,6 +126,6 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - `web/src/pi-context.tsx`：当前 home 及其派生的 `sessionsRoot`；`pi-nav.tsx`：当前页面（轨迹、对话、配置三种）与当前目录。
 - `web/src/module.tsx`：组合根，Provider 嵌套与 home 变化的跟随；`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：侧栏、按页面渲染、状态栏。
 - `web/src/composer.tsx`、`config-page.tsx`：唯一的输入框与配置页。
-- `web/src/views/thread/`：轨迹页与对话页按工作预期区分。`TrajectoryPage` 面向事后多维分析（只读文件/流、完整 `TrajectoryViewer` 含 `Reading / Ledger / Trace / Diagnostic` 切换栏、续接入口）；`ChatPage` 面向实时推进对话与上下文快速回顾（直接使用 `ReadingView` 保留左侧 `Outline` 大纲树与右侧阅读流，不挂 `Ledger / Trace / Diagnostic` 切换栏，流式思考、输出、工具、重试与压缩进展内联在 `.reading-thread` 末尾共用单一滚动容器）；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
+- `web/src/views/thread/`：轨迹页与对话页按工作预期区分。`TrajectoryPage` 面向事后多维分析（只读文件/流、完整 `TrajectoryViewer` 含 `Reading / Ledger / Trace / Diagnostic` 切换栏、「继续会话」入口在轨迹加载完成前禁用、加载完成后把 turns 写入内存缓存）；`ChatPage` 面向实时推进对话与上下文快速回顾（优先复用轨迹页缓存的 turns 并跳过 `/events` 首帧全量回放，使用专用 `ChatReadingView` 保留左侧 `Outline` 大纲树、将连续调用的 tool call 汇聚到默认折叠的区域并支持按需展开单次调用详情，流式思考、输出、工具、重试与压缩进展内联在 `.reading-thread` 末尾共用单一滚动容器）；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
 - `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。`sessions/` 的集合流客户端在 `collection.ts` 与 `hooks/useSessions.ts`：流优先、轮询兜底；`lib/activity.ts` 是侧栏与状态栏共用的进展文案。
 - `web/src/module.css`：引入三份子模块样式与组合根布局 `pi-module.css`，供工作台引入；`standalone.css` 只服务独立入口。

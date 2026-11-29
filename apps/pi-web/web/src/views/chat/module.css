@@ -655,14 +655,140 @@ button.pichat-facts-pill.is-open {
   overflow: hidden;
 }
 
-.pichat-reading-host .view-heading {
-  display: none;
-}
-
 .pichat-reading-host .reading-outline {
   top: 0;
   flex-basis: 196px;
   max-height: 100%;
+}
+
+/* ===== 对话页连续工具调用汇聚区（默认折叠，按需展开单次调用详情） ===== */
+
+.pichat-tool-group {
+  margin: 0 0 12px;
+  border: 1px solid var(--gray-200);
+  background: var(--white);
+}
+
+.pichat-tool-group[data-state='error'] {
+  border-color: var(--danger);
+}
+
+.pichat-tool-group-head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 0;
+  background: var(--gray-100);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pichat-tool-group-head:hover {
+  background: var(--gray-200);
+}
+
+.pichat-tool-caret {
+  flex: none;
+  color: var(--gray-600);
+  font-size: 11px;
+}
+
+.pichat-tool-group-label {
+  flex: none;
+  color: var(--gray-900);
+  font-weight: 600;
+  font-size: 11px;
+}
+
+.pichat-tool-group-summary {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--gray-600);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pichat-tool-group-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--gray-200);
+}
+
+.pichat-tool-item + .pichat-tool-item {
+  border-top: 1px solid var(--gray-200);
+}
+
+.pichat-tool-item-head {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  align-items: baseline;
+  gap: 8px;
+  padding: 5px 10px 5px 18px;
+  border: 0;
+  background: var(--white);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.pichat-tool-item-head:hover {
+  background: var(--gray-100);
+}
+
+.pichat-tool-detail-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 10px 26px;
+  border-top: 1px dashed var(--gray-200);
+  background: var(--gray-100);
+}
+
+.pichat-tool-detail-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pichat-tool-detail-label {
+  color: var(--gray-600);
+  font-family: var(--font-serif);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.6px;
+  text-transform: uppercase;
+}
+
+.pichat-tool-detail-pre {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  padding: 6px 8px;
+  border: 1px solid var(--gray-200);
+  background: var(--white);
+  color: var(--gray-900);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pichat-tool-detail-pre.is-thinking {
+  color: var(--gray-600);
+}
+
+.pichat-tool-detail-pre.is-error {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* 空态：跟会话模块的居中提示同一形状。 */

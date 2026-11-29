@@ -167,10 +167,10 @@ function notLocal(id: string): HomeError {
 }
 
 /** 事件流：只有存在本地运行时的会话有增量；其它会话由客户端轮询集合。 */
-route('GET', '/api/sessions/:id/events', 'none', async ({ params, req, res }) => {
+route('GET', '/api/sessions/:id/events', 'none', async ({ params, query, req, res }) => {
   const entity = requireEntity(params.id)
   if (!entity.runtimes.some((fact) => fact.origin === 'local')) throw notLocal(entity.id)
-  attachChatStream(entity.id, req, res)
+  attachChatStream(entity.id, req, res, { omitTranscript: query.get('omitTranscript') === '1' })
   return HANDLED
 })
 

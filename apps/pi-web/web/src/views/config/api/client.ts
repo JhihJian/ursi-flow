@@ -444,8 +444,11 @@ export function createApiClient(base: string | (() => string) = '') {
   closeChat: (sessionId: string) =>
     requestNoHome<{ ok: true }>(base, 'POST', `/api/sessions/${encodeURIComponent(sessionId)}/evict`),
   /** SSE 地址；EventSource 不能带自定义头，因此鉴权只能由部署侧负责。 */
-  chatStreamUrl: (sessionId: string) =>
-    apiUrl(base, `/api/sessions/${encodeURIComponent(sessionId)}/events`),
+  chatStreamUrl: (sessionId: string, opts?: { omitTranscript?: boolean }) =>
+    apiUrl(
+      base,
+      `/api/sessions/${encodeURIComponent(sessionId)}/events${opts?.omitTranscript ? '?omitTranscript=1' : ''}`,
+    ),
   }
 }
 
