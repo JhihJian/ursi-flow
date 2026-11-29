@@ -2,6 +2,7 @@
 parent: ../../SPEC.md
 references:
   - README.md
+  - server/HTTP.md
   - ../../docs/design/review-web/DAY-EXTRACT.md
   - ../../docs/design/review-web/PAGE-LAYOUT.md
 ---
@@ -57,7 +58,8 @@ references:
 - 日期是主导航键，有且只有一天选中。左栏是平铺日期列表，每行 `MM-DD`、当天会话数、一条按会话数占峰值比例的密度条。没有「全部」「今天」与多选。
 - 会话表按 cwd 分组，组与组内都按末次活动降序，表头在滚动时吸顶。列为时间、会话、问答、请求、上下文、token、成本；`fork` 会话在会话列带标记。内容区变窄时按容器查询先收成本、再收上下文与 token、最后收请求数。
 - 表头一行是当日汇总：请求数、平均上下文、平均延迟、总 token、总成本，平均值按 `requests` 或 `sampled` 加权。只有 `usage.totalTokens > 0` 的请求计入 token 与成本累计；会话或当天一个这样的请求都没有时，这两项显示 `-`，因为「价格为未知」与「花了 0 元」不是一回事。
-- 正文栏显示首末时间、请求、平均上下文、平均延迟、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数，然后是 skills 清单与实际读取，最后是逐轮 prompt 与回复原文，用 `pre` 保留原格式，每段回复 `content-visibility: auto`。
+- 会话表与详情都显示 `contentChars`（正文规模），详情另显示 `replyCount`。两者是判断「值不值得点开」的体量信号，排在上下文与 token 之前。
+- 正文栏显示首末时间、请求、平均上下文、平均延迟、正文规模、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数，然后是 skills 清单与实际读取，最后是逐轮 prompt 与回复原文，用 `pre` 保留原格式，每段回复 `content-visibility: auto`。
 - `day` 与 `session` 写进 URL search params，刷新后保持。已读会话的详情留在内存缓存里，切回不重复请求。三栏各自报错，不共用一个全局错误。
 - 视觉沿用 SUMM-Todo 看板：纯灰度、直角、无阴影无渐变，衬线做标题与表头，等宽做数据，白底，无暗色模式。设计取舍见 [PAGE-LAYOUT.md](../../docs/design/review-web/PAGE-LAYOUT.md)。
 
@@ -83,5 +85,5 @@ references:
 - 索引是 `HashMap<路径, 条目>`，进程内存，不落盘。条目存 `review_catalog::scan_root` 的结果：指纹、首尾时间、首条消息、cwd、项目键。指纹是 `(size, mtime_ns, ctime_ns, tail_hash)`，四项全等才视为未变。每次查询前调 `scan_root` 刷新一次，2 秒内复用。
 - 目录遍历、格式判断、首尾读只有 `catalog/` crate 这一份实现。pi-web 的侧栏列表经 `catalog-napi/` 编译出的 Node 原生模块调同一个 `scan_root`，两边口径一致。
 - 提取在 `spawn_blocking` 里跑。
-- 列表接口只返回摘要，正文按会话懒加载。
+- 列表接口只返回摘要，正文按会话懒加载。接口形状与调用约定见 [HTTP.md](server/HTTP.md)。
 - `core/` 零 IO 依赖，测试直接喂字节。`catalog/` 在 `core/` 之上，是唯一打开会话文件做首尾读的地方。

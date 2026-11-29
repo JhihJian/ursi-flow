@@ -10,7 +10,7 @@ Rust 实现，严格性能优先。会话文件是事实，本应用只读不写
 - `catalog/`：`review-catalog`，扫描会话目录的纯函数 crate。`scan_root(root)` 对每个 pi 格式文件 mmap 一次，读头 256KB 与尾 64KB，返回 id、路径、cwd、项目键、首条消息、首尾时间与指纹。不知道 HTTP。
 - `core/src/trajectory.rs`：轨迹索引。`index(mmap) -> {lines, turns, len}`：哪些行在当前分支上、每个 turn 的起止字节；`tail_slice(idx, before, budget)` 从尾向前按预算切片，优先在 turn 边界停，单 turn 超预算时按行切。只产索引不产行，pi-web 的轨迹页靠它做尾端优先分页。
 - `catalog-napi/`：`review-catalog-napi`，把 `scan_root` 包成 Node 原生模块给 pi-web 用。`scripts/build-napi.sh` 编译并复制到 `apps/pi-web/server/native/`。
-- `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、三个只读接口、静态托管。
+- `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、只读接口、静态托管。接口形状见 `server/HTTP.md`。
 - `web/`：React 页面。三栏：日期、会话表、正文。样式沿用 SUMM-Todo 看板的出版物式骨架（纯灰度、衬线标题、等宽数据），布局取舍见 `docs/design/review-web/PAGE-LAYOUT.md`。
 - `SPEC.md`：功能与验收。`docs/design/review-web/DAY-EXTRACT.md`：设计取舍与实测记录。`docs/design/review-web/PAGE-LAYOUT.md`：页面布局与依赖取舍。
 
@@ -42,6 +42,8 @@ cd .. && cargo build --release
 | `REVIEW_WEB_API` | `http://127.0.0.1:8097` | 仅 vite dev 代理用 |
 
 ## 接口
+
+完整形状见 [`server/HTTP.md`](server/HTTP.md)，下面只是索引。
 
 | 方法与路径 | 说明 |
 | --- | --- |

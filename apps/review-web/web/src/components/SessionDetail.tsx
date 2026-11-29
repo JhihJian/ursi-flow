@@ -47,6 +47,7 @@ export function SessionDetail({
             <Meta label="请求" value={String(detail.llm.requests)} />
             <Meta label="平均上下文" value={fmtNum(detail.llm.avgContextTokens)} />
             <Meta label="平均延迟" value={fmtDuration(detail.llm.avgDurationMs)} />
+            <Meta label="正文" value={`${fmtNum(detail.contentChars || null)} 字符`} />
             <Meta label="token" value={fmtNum(detail.llm.totalTokens || null)} />
             <Meta
               label="成本"
