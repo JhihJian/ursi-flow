@@ -18,6 +18,11 @@ export interface WorkspaceConfig {
   root: string
 }
 
+export interface WorkspaceCapabilities {
+  git: boolean
+  exec: boolean
+}
+
 export interface WorkspaceInfo {
   id: string
   label: string
@@ -29,6 +34,21 @@ export interface WorkspaceInfo {
   /** root 不存在或不可读时为 false，该 workspace 只读出错信息。 */
   ready: boolean
   error?: string
+  /** 当前 workspace 支持的扩展能力（由后端下发，前后端不再按 scheme 硬编码猜测）。 */
+  capabilities?: WorkspaceCapabilities
+}
+
+export interface GitDiffDto {
+  supported: boolean
+  status: string
+  patch: string
+}
+
+export interface ExecOutput {
+  exitCode: number
+  stdout: string
+  stderr: string
+  timedOut: boolean
 }
 
 /** 单条变更；index/worktree 为 porcelain v1 原始码，未涉及一侧为 ' '。 */

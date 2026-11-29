@@ -11,7 +11,7 @@ references:
 
 ## 功能意图
 
-fs-web 为工作区提供类资源管理器的文件能力。每个 workspace 是一个位置，身份是[位置契约](../../packages/location/SPEC.md)里的 URI（`file:///abs/path` 或 `ssh://<设备>/abs/path`），来源由 provider 按 scheme 选择：本机目录（file）与 SSH 远程目录（ssh）。两者共用同一套树、编辑器与目录操作，差别只在能力：远程目录没有 git 视图。模块按[工作区外壳契约](../../packages/workspace-shell/MODULE-CONTRACT.md)接入：侧边栏是二级结构，一级是记录的目录（workspace）列表，二级是当前目录的 git 摘要与文件树；工作区只渲染打开的文件，由 Monaco Editor 或 Markdown 编辑器呈现。设备注册表：连接表、自检、从 ssh config 导入，设备名就是位置契约里的设备名。
+fs-web 为工作区提供类资源管理器的文件能力。每个 workspace 是一个位置，身份是[位置契约](../../packages/location/SPEC.md)里的 URI（`file:///abs/path` 或 `ssh://<设备>/abs/path`），底层文件、Git 与命令执行统一委托给独立 Rust 资源库 [resource-engine](../../packages/resource-engine/SPEC.md)：本机走原生系统调用，SSH 远程目录通过单条多路复用 `ssh -T` 管道驱动远端 `ursi-agent --stdio`，两者共享同一套树、编辑器、Git 摘要视图与目录操作。模块按[工作区外壳契约](../../packages/workspace-shell/MODULE-CONTRACT.md)接入：侧边栏是二级结构，一级是记录的目录（workspace）列表，二级是当前目录的 git 摘要与文件树；工作区只渲染打开的文件，由 Monaco Editor 或 Markdown 编辑器呈现。设备注册表：连接表、自检、从 ssh config 导入，设备名就是位置契约里的设备名。
 
 设计决策与分阶段范围见 [README](README.md)。
 
@@ -88,14 +88,14 @@ workspace 清单由服务端持有并可运行时变更：首次启动用内置�
 
 ### SSH 远程目录
 
-远程目录与本地目录共用全部文件操作，差别只在执行位置：每个操作是一次 `ssh` 调用，远端用 POSIX shell 加 coreutils（`realpath`、`stat`、`base64`）完成，不依赖远端有 Node、Python 或 SFTP 子系统。设备名就是本服务设备表里的名字，连接参数直接查库；设备表存的是 ssh 调用命令，凭据仍由 `~/.ssh/config` 与 ssh-agent 提供，fs-web 不存密码与密钥。
+远程目录与本地目录共用全部文件、Git 与命令执行操作，底层由 `@ursi/resource-engine` 通过长连接 SSH `--stdio` 复用通道驱动远端单文件代理 `ursi-agent` 完成（远端首次连接自动探测与原子自举上传，无需手动部署或开启额外 TCP 端口）。设备名就是本服务设备表里的名字，连接参数直接查库；设备表存的是 ssh 调用命令，凭据仍由 `~/.ssh/config` 与 ssh-agent 提供，fs-web 不存密码与密钥。
 
 #### 验收
 
-- 添加 `ssh://设备/路径` 后树、读取、保存、新建、重命名、删除与本机行为一致；文件内容以 base64 经 stdout 传输，二进制与含控制字符的内容不损坏。
-- 远端路径先 `realpath` 再做前缀校验，与本机的越界防护对等：符号链接跳出 root 的读写一律拒绝。
+- 添加 `ssh://设备/路径` 后树、读取、保存、新建、重命名、删除与本机行为一致；文件内容以二进制帧直传，二进制与含控制字符的内容不损坏。
+- 远端路径先 `canonicalize`（`realpath`）再做前缀校验，与本机的越界防护对等：符号链接跳出 root 的读写一律拒绝。
 - 设备不在本服务设备表里返回 404 `device_not_found`；ssh 自身连接失败返回 503 `ssh_unavailable`；远端路径不存在返回 404 `not_found`；三者错误码互不混用。
-- 远程目录不显示 git 摘要条，git 接口返回 501 `git_unavailable`。
+- 远程目录按 `WorkspaceInfo.capabilities` 声明同样具备 `git` 与 `exec` 能力（若服务端未启用 git 能力则返回 501 `git_unavailable`，前端静默不显示 git 摘要条）。
 - 保存携带 mtime 的乐观锁在远端同样生效，文件被外部修改时返回 409。
 - 组合根注入了 tmux-web 的 `openTerminal` 时，远程目录的右键菜单多一项「在此打开终端」，在 tmux-web 里对该设备的该目录开终端；本机目录不显示此项。
 

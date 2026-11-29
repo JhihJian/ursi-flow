@@ -3,7 +3,7 @@ import { keyToParent } from './api.ts'
 import { MenuContainerProvider } from './menu-container.ts'
 import type { WorkspaceApi } from './api.ts'
 import { injectEditorApi, useEditorStore, registerGitSaveListener } from './editor-store.ts'
-import { registerEditorApiInjector, useTreeStore, registerGitRefresh } from './tree-store.ts'
+import { registerEditorApiInjector, scheduleGitRefresh, useTreeStore, registerGitRefresh } from './tree-store.ts'
 import { useGitStore } from './git-store.ts'
 import { GitBar } from './git-bar.tsx'
 import { GitSyncStatus } from './git-sync-status.tsx'
@@ -15,7 +15,8 @@ import { WorkspaceList } from './workspace-list.tsx'
 registerEditorApiInjector(injectEditorApi)
 registerGitRefresh(useGitStore.getState())
 registerGitSaveListener((workspaceId) => {
-  void useGitStore.getState().refresh(useTreeStore.getState().api, workspaceId)
+  const { api, workspaces } = useTreeStore.getState()
+  scheduleGitRefresh(api, workspaces, workspaceId)
 })
 
 export interface FileExplorerProps {

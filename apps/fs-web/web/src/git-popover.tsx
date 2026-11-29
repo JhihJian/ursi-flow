@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import type { GitBranchNodeDto } from '../../server/src/types.ts'
 import { useMenuContainer } from './menu-container.ts'
@@ -6,6 +6,12 @@ import { useMenuContainer } from './menu-container.ts'
 /** git 摘要 chip 的弹出层：定位在锚点元素下方，点外部/Esc/滚动关闭。
  *  内容是一棵展开的树（分支树或变更文件树），行渲染由调用方给。
  *  和右键菜单一样 portal 进侧栏根（不滚动），坐标相对它，不用全局 position: fixed。 */
+
+export interface PopoverRowAction {
+  label: string
+  title?: string
+  onClick: () => void
+}
 
 export interface PopoverTreeRow {
   key: string
@@ -21,6 +27,7 @@ export interface PopoverTreeRow {
   /** 悬停提示（变更文件行放全路径）。 */
   title?: string
   onClick?: () => void
+  actions?: PopoverRowAction[]
 }
 
 interface PopoverState {
@@ -30,6 +37,7 @@ interface PopoverState {
   rows: PopoverTreeRow[]
   /** 可展开的目录行初始折叠集（key 集合）。 */
   loading?: boolean
+  footer?: ReactNode
 }
 
 export type { PopoverState as GitPopoverState }
@@ -223,39 +231,59 @@ export function GitPopover({
           <div className="wsx-git-popover-empty">（空）</div>
         ) : (
           state.rows.map((row) => (
-            <button
-              key={row.key}
-              type="button"
-              className={
-                'wsx-git-popover-row' +
-                (row.current ? ' wsx-git-popover-row--current' : '') +
-                (row.onClick ? '' : ' wsx-git-popover-row--static')
-              }
-              style={{ paddingLeft: 6 + row.depth * 12 }}
-              title={row.title ?? row.key}
-              onClick={() => {
-                // 叶子动作行（打开文件）点击后收起；目录展开行保持弹层打开
-                const isLeaf = row.kind === 'branch' || row.kind === 'change-file'
-                row.onClick?.()
-                if (isLeaf && row.onClick) close()
-              }}
-            >
-              <span className="wsx-git-popover-caret">
-                {row.kind === 'dir' || row.kind === 'change-dir' ? (row.open ? '▾' : '▸') : ''}
-              </span>
-              <span
+            <div key={row.key} className="wsx-git-popover-row-wrap">
+              <button
+                type="button"
                 className={
-                  'wsx-git-popover-name' +
-                  (row.kind === 'branch' && !row.current ? ' wsx-git-popover-name--dim' : '')
+                  'wsx-git-popover-row' +
+                  (row.current ? ' wsx-git-popover-row--current' : '') +
+                  (row.onClick ? '' : ' wsx-git-popover-row--static')
                 }
+                style={{ paddingLeft: 6 + row.depth * 12 }}
+                title={row.title ?? row.key}
+                onClick={() => {
+                  // 叶子动作行（打开文件）点击后收起；目录展开行保持弹层打开
+                  const isLeaf = row.kind === 'branch' || row.kind === 'change-file'
+                  row.onClick?.()
+                  if (isLeaf && row.onClick) close()
+                }}
               >
-                {row.name}
-              </span>
-              {row.meta ? <span className="wsx-git-popover-meta">{row.meta}</span> : null}
-            </button>
+                <span className="wsx-git-popover-caret">
+                  {row.kind === 'dir' || row.kind === 'change-dir' ? (row.open ? '▾' : '▸') : ''}
+                </span>
+                <span
+                  className={
+                    'wsx-git-popover-name' +
+                    (row.kind === 'branch' && !row.current ? ' wsx-git-popover-name--dim' : '')
+                  }
+                >
+                  {row.name}
+                </span>
+                {row.meta ? <span className="wsx-git-popover-meta">{row.meta}</span> : null}
+              </button>
+              {row.actions && row.actions.length > 0 ? (
+                <span className="wsx-git-popover-actions">
+                  {row.actions.map((action) => (
+                    <button
+                      key={action.label}
+                      type="button"
+                      className="wsx-git-popover-act"
+                      title={action.title ?? action.label}
+                      onClick={(event) => {
+                        event.stopPropagation()
+                        action.onClick()
+                      }}
+                    >
+                      {action.label}
+                    </button>
+                  ))}
+                </span>
+              ) : null}
+            </div>
           ))
         )}
       </div>
+      {state.footer ? <div className="wsx-git-popover-footer">{state.footer}</div> : null}
     </div>,
     container,
   )

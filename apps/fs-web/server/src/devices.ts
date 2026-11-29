@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { isValidDevice } from '@ursi/location/listing'
-import { ProviderError } from './local-provider.ts'
+import { ProviderError } from './resource-provider.ts'
 
 /**
  * 设备注册表：位置契约里的 `ssh://<设备名>` 到此查实际连机器的 ssh 参数。
