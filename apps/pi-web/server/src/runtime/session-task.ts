@@ -251,9 +251,10 @@ export async function cancelSessionTask(sessionId: string): Promise<void> {
   if (task.state !== 'running') {
     throw new HomeError(`会话任务已结束（${task.state}）`, 409, 'task_finished')
   }
+  // 先取运行句柄再落终态：finish 会从 live 删除该条目，先落态再取会拿不到 abort。
+  const handle = live.get(sessionId)
   // 先落终态：调用方立刻能查到 cancelled，随后 abort 触发的收尾不会覆盖它。
   finish(task, 'cancelled', '调用方取消了会话')
-  const handle = live.get(sessionId)
   if (handle) await handle.abort()
 }
 
@@ -266,8 +267,9 @@ export async function cancelSessionTask(sessionId: string): Promise<void> {
 export function abortSessionTask(sessionId: string): boolean {
   const task = tasks.get(sessionId)
   if (!task || task.state !== 'running') return false
+  const handle = live.get(sessionId)
   finish(task, 'cancelled', '调用方取消了会话')
-  void live.get(sessionId)?.abort().catch(() => undefined)
+  void handle?.abort().catch(() => undefined)
   return true
 }
 

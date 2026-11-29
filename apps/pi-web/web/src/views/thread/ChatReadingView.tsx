@@ -637,19 +637,36 @@ const LazyChatTurn = memo(function LazyChatTurn({
   return <ChatTurn readingTurn={readingTurn} anchorPrefix={anchorPrefix} />
 })
 
+/**
+ * 投影对话轮次并校准运行态：只有会话仍在运行且是最后一轮时才保留 `running`；
+ * 会话已停止或已进入后续轮次时，停在 `toolUse` / 未返回结果的轮次改为 `aborted`。
+ */
+export function projectChatReadingTurns(turns: unknown[], isRunning = false): ProjectedReadingTurn[] {
+  const projected = projectReadingTurns(turns) as ProjectedReadingTurn[]
+  return projected.map((turn, index) => {
+    const isLast = index === projected.length - 1
+    if (turn.status === 'running' && (!isRunning || !isLast)) {
+      return { ...turn, status: 'aborted' }
+    }
+    return turn
+  })
+}
+
 export function ChatReadingView({
   turns,
   title = 'Session',
+  isRunning = false,
   children,
 }: {
   turns: unknown[]
   title?: string
+  isRunning?: boolean
   /** 挂在对话流末尾（.reading-thread 内部底部）的流式实时内容，共用同一个 .view-pane 滚动层。 */
   children?: ReactNode
 }) {
   const readingTurns = useMemo(
-    () => projectReadingTurns(turns) as ProjectedReadingTurn[],
-    [turns],
+    () => projectChatReadingTurns(turns, isRunning),
+    [turns, isRunning],
   )
   const outline = useMemo(() => buildOutline(readingTurns, title), [readingTurns, title])
   const anchorPrefix = useId().replace(/[^a-zA-Z0-9-]/g, '')

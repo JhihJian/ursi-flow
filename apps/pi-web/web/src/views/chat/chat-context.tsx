@@ -753,18 +753,22 @@ export function ChatProvider({
     if (!activeId) return ''
     try {
       const cleared = await api.abortChat(activeId)
+      setStreaming(false)
       setPending(0)
       setPartial('')
       setThinking('')
       setToolCallText('')
       setStreamMessageKey(null)
       setRunningTools([])
+      setRetry(null)
+      setCompacting(false)
+      patchChat(activeId, { state: 'idle' })
       return [...cleared.steering, ...cleared.followUp].join('\n')
     } catch (failure) {
       setError(errorText(failure))
       return ''
     }
-  }, [activeId, api])
+  }, [activeId, api, patchChat])
 
   const switchModel = useCallback(
     async (provider: string, modelId: string, thinkingLevel?: string) => {
