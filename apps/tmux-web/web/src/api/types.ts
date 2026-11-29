@@ -25,6 +25,7 @@ export interface TmuxWindow {
   name: string
   active: boolean
   panes: number
+  cwd?: string
 }
 
 /** tmux windows 响应：windows 为 null 表示远端没有 tmux。 */

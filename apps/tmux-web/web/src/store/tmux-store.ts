@@ -90,6 +90,8 @@ export interface TmuxStoreState {
   sessionsByDevice: Record<string, SessionsState>
   /** 打开中标签的 window 列表：键为终端标签 key。仅远端有 tmux 的标签有列表。 */
   windowsByTab: Record<string, { loading: boolean; windows: TmuxWindow[]; error: string | null }>
+  /** 终端经 OSC 7 上报的最新 cwd：键为终端标签 key（tmux 不可用时的补充来源）。 */
+  oscCwdByTab: Record<string, string>
   /** 连接中设备的最近一次采样与走势；键为设备名。 */
   metricsByDevice: Record<string, DeviceMetrics>
   /** 资源面板是否展开；状态栏指标不受它影响。 */
@@ -129,6 +131,8 @@ export interface TmuxStoreState {
   killTmuxWindow: (tabKey: string, device: string, session: string, index: number) => Promise<boolean>
   /** 标签关闭时清掉它的 window 状态。 */
   dropTmuxWindows: (tabKey: string) => void
+  /** 记录终端经 OSC 7 上报的当前工作目录。 */
+  setTabOscCwd: (tabKey: string, cwd: string) => void
   /** 移除远端 tmux 会话：kill-session 后刷新列表，打开中的标签一并关闭（其中进程随会话结束）。 */
   killTmuxSession: (device: string, session: string) => Promise<void>
   /** 采样指定设备的资源；同一设备同一时间只跑一轮。 */
@@ -216,6 +220,7 @@ export function createTmuxStore(
     sessionFormOpen: false,
     sessionsByDevice: {},
     windowsByTab: {},
+    oscCwdByTab: {},
     metricsByDevice: {},
     resourcesOpen: false,
     notice: null,
@@ -387,10 +392,21 @@ export function createTmuxStore(
 
     dropTmuxWindows: (tabKey) => {
       set((state) => {
-        if (!(tabKey in state.windowsByTab)) return state
-        const next = { ...state.windowsByTab }
-        delete next[tabKey]
-        return { windowsByTab: next }
+        const hasWin = tabKey in state.windowsByTab
+        const hasOsc = tabKey in state.oscCwdByTab
+        if (!hasWin && !hasOsc) return state
+        const nextWindows = hasWin ? { ...state.windowsByTab } : state.windowsByTab
+        const nextOsc = hasOsc ? { ...state.oscCwdByTab } : state.oscCwdByTab
+        if (hasWin) delete nextWindows[tabKey]
+        if (hasOsc) delete nextOsc[tabKey]
+        return { windowsByTab: nextWindows, oscCwdByTab: nextOsc }
+      })
+    },
+
+    setTabOscCwd: (tabKey, cwd) => {
+      set((state) => {
+        if (state.oscCwdByTab[tabKey] === cwd) return state
+        return { oscCwdByTab: { ...state.oscCwdByTab, [tabKey]: cwd } }
       })
     },
 
@@ -485,4 +501,17 @@ export function createTmuxStore(
         return { terminalLight }
       }),
   }))
+}
+
+/** 解析某个终端标签当前的远端工作目录：tmux active window 的 pane_current_path > OSC 7 > 初始 cwd。 */
+export function resolveTabCwd(
+  tab: TerminalTab,
+  windows: TmuxWindow[] | undefined,
+  oscCwd: string | undefined,
+): string | null {
+  if (windows && windows.length > 0) {
+    const active = windows.find((window) => window.active)
+    if (active?.cwd) return active.cwd
+  }
+  return oscCwd ?? tab.cwd ?? null
 }

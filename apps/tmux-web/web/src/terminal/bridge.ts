@@ -8,6 +8,8 @@ import type { TerminalTarget } from '../store/tmux-store'
 import { StableCellFitAddon, TerminalFitter, type TerminalSize } from './fit'
 import { createLinkTooltip, createTerminalLinkProvider } from './links'
 import { buildTerminalOptions, TERMINAL_FONT_FALLBACK } from './options'
+import { parseOsc7Cwd } from './osc7'
+import type { ParsedPathLink } from './path-links'
 import { TerminalRenderer } from './renderer'
 import { sameTerminalTheme, terminalMinimumContrastRatio, terminalTheme } from './theme'
 import { activateTerminalUnicode } from './unicode'
@@ -36,6 +38,10 @@ export interface TerminalBridgeOptions {
   /** 生命周期上报：live/ended/error（closed 事件即 ended），驱动折叠摘要。 */
   onState: (state: 'live' | 'ended' | 'error') => void
   onEvent: (event: TerminalEvent) => void
+  /** 终端发出 OSC 7 工作目录通知时回调。 */
+  onCwd?: (cwd: string) => void
+  /** 用户 ⌘/Ctrl+点击终端输出中的文件路径时回调。 */
+  onOpenPath?: (link: ParsedPathLink) => void
 }
 
 export interface TerminalBridge {
@@ -89,7 +95,12 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
   terminal.loadAddon(unicodeAddon)
   // 必须在任何 write 之前激活：Unicode 6 的宽度表会把中文和 emoji 量错格。
   activateTerminalUnicode(terminal)
-  terminal.registerLinkProvider(createTerminalLinkProvider(terminal, tooltip))
+  terminal.registerLinkProvider(createTerminalLinkProvider(terminal, tooltip, options.onOpenPath))
+  const osc7Disposable = terminal.parser.registerOscHandler(7, (data) => {
+    const cwd = parseOsc7Cwd(data)
+    if (cwd) options.onCwd?.(cwd)
+    return true
+  })
 
   let socket: WebSocket | null = null
   let renderer: TerminalRenderer | null = null
@@ -247,6 +258,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
         socket.close()
         socket = null
       }
+      osc7Disposable.dispose()
       tooltip.hide()
       terminal.dispose()
     },

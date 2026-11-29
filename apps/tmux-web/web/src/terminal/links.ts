@@ -1,5 +1,6 @@
 import type { IBufferLine, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
 import { extractTerminalHttpLinks } from './http-url'
+import { extractTerminalPathLinks, type ParsedPathLink } from './path-links'
 
 /**
  * 链接层移植自 orca 的 terminal-pane/links：
@@ -129,10 +130,14 @@ function lastColumn(row: LogicalRow): number {
 }
 
 /**
- * 终端链接提供者：单行与跨行 URL 走同一条解析路径。
+ * 终端链接提供者：同时覆盖 HTTP URL 与文件路径（单行与跨行）。
  * 对每条被查询的行只返回落在该行内的那一段，xterm 才能正确做命中高亮。
  */
-export function createTerminalLinkProvider(terminal: Terminal, tooltip: LinkTooltip): ILinkProvider {
+export function createTerminalLinkProvider(
+  terminal: Terminal,
+  tooltip: LinkTooltip,
+  onOpenPath?: (link: ParsedPathLink) => void,
+): ILinkProvider {
   return {
     provideLinks(bufferLineNumber, callback) {
       const rows = buildLogicalLine(terminal, bufferLineNumber)
@@ -141,7 +146,9 @@ export function createTerminalLinkProvider(terminal: Terminal, tooltip: LinkTool
         return
       }
       const text = rows.map((row) => row.text).join('')
-      if (!/https?:\/\//i.test(text)) {
+      const hasHttp = /https?:\/\//i.test(text)
+      const hasSlash = onOpenPath !== undefined && text.includes('/')
+      if (!hasHttp && !hasSlash) {
         callback(undefined)
         return
       }
@@ -151,27 +158,43 @@ export function createTerminalLinkProvider(terminal: Terminal, tooltip: LinkTool
         return
       }
       const links: ILink[] = []
-      for (const parsed of extractTerminalHttpLinks(text)) {
-        const start = toPosition(rows, parsed.startIndex)
-        const end = toPosition(rows, parsed.endIndex - 1)
-        if (!start || !end) continue
+      const httpLinks = hasHttp ? extractTerminalHttpLinks(text) : []
+      const addSpanLink = (
+        startIndex: number,
+        endIndex: number,
+        linkText: string,
+        tooltipText: string,
+        onActivate: (uri: string) => void,
+      ): void => {
+        const start = toPosition(rows, startIndex)
+        const end = toPosition(rows, endIndex - 1)
+        if (!start || !end) return
         // 只保留落在当前行的那一段：起点之前的行不留链接，终点之后的行同样。
-        if (bufferLineNumber < start.row.y || bufferLineNumber > end.row.y) continue
+        if (bufferLineNumber < start.row.y || bufferLineNumber > end.row.y) return
         const x1 = bufferLineNumber === start.row.y ? start.x : 1
         const x2 = bufferLineNumber === end.row.y ? end.x : lastColumn(current)
-        if (x2 < x1) continue
+        if (x2 < x1) return
         links.push({
-          text: parsed.url,
+          text: linkText,
           range: { start: { x: x1, y: bufferLineNumber }, end: { x: x2, y: bufferLineNumber } },
           activate: (event, uri) => {
             // 终端习惯：⌘/Ctrl+点击才打开，普通点击留给选择文本。
             if (!event.metaKey && !event.ctrlKey) return
             event.preventDefault()
-            openExternalUrl(uri)
+            onActivate(uri)
           },
-          hover: (_event, uri) => tooltip.show(uri),
+          hover: () => tooltip.show(tooltipText),
           leave: () => tooltip.hide(),
         })
+      }
+
+      for (const parsed of httpLinks) {
+        addSpanLink(parsed.startIndex, parsed.endIndex, parsed.url, parsed.url, openExternalUrl)
+      }
+      if (hasSlash && onOpenPath) {
+        for (const parsed of extractTerminalPathLinks(text, httpLinks)) {
+          addSpanLink(parsed.startIndex, parsed.endIndex, parsed.path, parsed.path, () => onOpenPath(parsed))
+        }
       }
       callback(links.length > 0 ? links : undefined)
     },

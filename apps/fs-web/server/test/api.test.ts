@@ -986,3 +986,62 @@ test('git-stage / git-unstage / git-diff / git-commit 与 exec 全流程', wrap(
   assert.equal(pingMissing.status, 404)
   expectError(pingMissing.json, 'device_not_found')
 }))
+
+test('workspaces-follow 仅驻留内存可替换，且可直接固定为持久化目录', async () => {
+  const dirA = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-follow-a-'))
+  const dirB = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-follow-b-'))
+  const stateRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-state-'))
+  const stateFile = path.join(stateRoot, 'workspaces.json')
+  const server = await createServer([{ id: 't', label: 'test', provider: 'file', root: dirA }], { stateFile })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const address = server.address() as { port: number }
+  const baseUrl = `http://127.0.0.1:${address.port}/api/fs-web`
+  const call = async (route: string, body: unknown) => {
+    const res = await fetch(`${baseUrl}/${route}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    })
+    return { status: res.status, json: (await res.json()) as Record<string, unknown> }
+  }
+  try {
+    await fs.writeFile(path.join(dirB, 'hello.txt'), 'world')
+    // 跟随已在固定清单里的目录直接复用，不标记 ephemeral
+    const reuse = await call('workspaces-follow', { root: dirA })
+    assert.equal(reuse.status, 200)
+    assert.equal(reuse.json.id, 't')
+    assert.equal(reuse.json.ephemeral, undefined)
+
+    // 跟随未登记目录创建临时条目，可正常 list / read，但不写盘
+    const followB = await call('workspaces-follow', { root: dirB })
+    assert.equal(followB.status, 200)
+    assert.equal(followB.json.ephemeral, true)
+    const idB = followB.json.id as string
+
+    const readB = await call('read', { workspaceId: idB, path: ['hello.txt'] })
+    assert.equal(readB.status, 200)
+    assert.equal(readB.json.content, 'world')
+
+    const persistedBeforePin = JSON.parse(await fs.readFile(stateFile, 'utf8')) as Array<{ id: string }>
+    assert.deepEqual(
+      persistedBeforePin.map((item) => item.id),
+      ['t'],
+    )
+
+    // 固定后保留同一 id 且写入状态文件
+    const pinned = await call('workspaces-add', { root: dirB })
+    assert.equal(pinned.status, 200)
+    assert.equal(pinned.json.id, idB)
+    assert.equal(pinned.json.ephemeral, undefined)
+    const persistedAfterPin = JSON.parse(await fs.readFile(stateFile, 'utf8')) as Array<{ id: string }>
+    assert.deepEqual(
+      persistedAfterPin.map((item) => item.id),
+      ['t', idB],
+    )
+  } finally {
+    server.close()
+    await fs.rm(dirA, { recursive: true, force: true })
+    await fs.rm(dirB, { recursive: true, force: true })
+    await fs.rm(stateRoot, { recursive: true, force: true })
+  }
+})

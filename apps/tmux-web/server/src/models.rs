@@ -43,6 +43,9 @@ pub struct TmuxWindow {
     pub active: bool,
     /// 该 window 的窗格数（tmux 可再分屏）。
     pub panes: u32,
+    /// 该 window 当前活动窗格的工作目录（`#{pane_current_path}`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 #[derive(Debug, Serialize)]

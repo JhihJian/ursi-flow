@@ -1356,3 +1356,63 @@ button.wsx-git-sync-status {
   color: var(--wsx-dim, var(--ws-dim, #666666));
   background: rgba(0, 0, 0, 0.03);
 }
+
+/* ---- 跟随上下文状态条 ---- */
+
+.wsx-follow-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  min-width: 0;
+  margin-bottom: 6px;
+  padding: 0 6px 6px 0;
+  border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  font-size: 11px;
+}
+
+.wsx-follow-toggle,
+.wsx-follow-pin {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 3px;
+  background: none;
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.wsx-follow-toggle.is-active {
+  border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-follow-toggle:hover,
+.wsx-follow-pin:hover {
+  border-color: var(--wsx-dim, var(--ws-muted, #999999));
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-follow-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+}
+
+.wsx-follow-text--muted {
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+}
+
+.wsx-follow-error {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #a00;
+}

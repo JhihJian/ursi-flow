@@ -382,6 +382,22 @@
   cursor: default;
 }
 
+.tmux-tabbar-files {
+  flex: none;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid var(--tmux-gray-200);
+  background: none;
+  color: var(--tmux-gray-600);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.tmux-tabbar-files:hover {
+  color: var(--tmux-gray-900);
+  background: var(--tmux-gray-200);
+}
+
 /* ── 终端栈：所有标签常驻堆叠，激活的可见 ─────────────── */
 
 .tmux-main {

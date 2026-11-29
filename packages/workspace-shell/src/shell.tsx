@@ -10,7 +10,7 @@ import type {
   WorkspaceShellProps,
   WorkspaceView,
 } from './contracts'
-import { useWorkspace, WorkspaceProvider } from './context'
+import { ShellProvider, useWorkspace, WorkspaceProvider } from './context'
 import {
   ModuleHost,
   Slot,
@@ -487,7 +487,7 @@ function Surface({
   const allActiveModules = rightModule ? [...enabled, rightModule] : enabled
 
   return (
-    <>
+    <ShellProvider shell={shell}>
       <div className="ws-body">
         <Group orientation="horizontal" className="ws-body-group">
           {sidebarCollapsed ? (
@@ -668,7 +668,7 @@ function Surface({
           {allActiveModules.map((module) => `${module.id} ${module.version}`).join(' · ')}
         </span>
       </footer>
-    </>
+    </ShellProvider>
   )
 }
 

@@ -36,6 +36,8 @@ export interface WorkspaceInfo {
   error?: string
   /** 当前 workspace 支持的扩展能力（由后端下发，前后端不再按 scheme 硬编码猜测）。 */
   capabilities?: WorkspaceCapabilities
+  /** 仅驻留内存的临时跟随目录（不落盘），固定后转为普通目录。 */
+  ephemeral?: boolean
 }
 
 export interface GitDiffDto {

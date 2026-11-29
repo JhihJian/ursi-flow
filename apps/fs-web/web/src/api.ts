@@ -208,6 +208,11 @@ export class WorkspaceApi {
     return this.post('workspaces-add', { root })
   }
 
+  /** 临时跟随目录：仅驻留服务端内存，不落盘；已在固定清单里则直接返回对应条目。 */
+  followWorkspace(root: string, label?: string): Promise<WorkspaceInfo> {
+    return this.post('workspaces-follow', label ? { root, label } : { root })
+  }
+
   /** label 与 description 至少一项；都传则同时更新。 */
   renameWorkspace(
     workspaceId: string,

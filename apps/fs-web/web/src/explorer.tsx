@@ -3,7 +3,13 @@ import { keyToParent } from './api.ts'
 import { MenuContainerProvider } from './menu-container.ts'
 import type { WorkspaceApi } from './api.ts'
 import { injectEditorApi, useEditorStore, registerGitSaveListener } from './editor-store.ts'
-import { registerEditorApiInjector, scheduleGitRefresh, useTreeStore, registerGitRefresh } from './tree-store.ts'
+import {
+  registerEditorApiInjector,
+  registerEphemeralWorkspaceCloseListener,
+  scheduleGitRefresh,
+  useTreeStore,
+  registerGitRefresh,
+} from './tree-store.ts'
 import { useGitStore } from './git-store.ts'
 import { GitBar } from './git-bar.tsx'
 import { GitSyncStatus } from './git-sync-status.tsx'
@@ -18,6 +24,71 @@ registerGitSaveListener((workspaceId) => {
   const { api, workspaces } = useTreeStore.getState()
   scheduleGitRefresh(api, workspaces, workspaceId)
 })
+registerEphemeralWorkspaceCloseListener((workspaceId) => {
+  useEditorStore.getState().closeWorkspaceFiles(workspaceId)
+})
+
+function FollowBar() {
+  const dock = useTreeStore((state) => state.dock)
+  const followEnabled = useTreeStore((state) => state.followEnabled)
+  const setFollowEnabled = useTreeStore((state) => state.setFollowEnabled)
+  const followTarget = useTreeStore((state) => state.followTarget)
+  const followLoading = useTreeStore((state) => state.followLoading)
+  const followError = useTreeStore((state) => state.followError)
+  const workspaces = useTreeStore((state) => state.workspaces)
+  const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
+  const pinWorkspace = useTreeStore((state) => state.pinWorkspace)
+
+  const activeWorkspace = workspaces.find((item) => item.id === activeWorkspaceId)
+  const isEphemeral = Boolean(activeWorkspace?.ephemeral)
+  const showBar = dock === 'right' || followTarget !== null || isEphemeral || !followEnabled || followError !== null
+  if (!showBar) return null
+
+  const sourceLabel = followTarget?.source
+    ? `${followTarget.source}${followTarget.label ? ` · ${followTarget.label}` : ''}`
+    : (followTarget?.label ?? '')
+  const pathText = activeWorkspace?.root ?? followTarget?.uri ?? ''
+
+  return (
+    <div className="wsx-follow-bar">
+      <button
+        type="button"
+        className={'wsx-follow-toggle' + (followEnabled ? ' is-active' : '')}
+        aria-pressed={followEnabled}
+        title={followEnabled ? '已开启自动跟随当前模块目录（点击暂停）' : '已暂停自动跟随（点击开启）'}
+        onClick={() => setFollowEnabled(!followEnabled)}
+      >
+        跟随
+      </button>
+      {followLoading ? (
+        <span className="wsx-follow-text">同步中…</span>
+      ) : followError ? (
+        <span className="wsx-follow-error" title={followError}>
+          {followError}
+        </span>
+      ) : followTarget || isEphemeral ? (
+        <span className="wsx-follow-text" title={sourceLabel ? `${sourceLabel} · ${pathText}` : pathText}>
+          {sourceLabel ? `${sourceLabel} · ` : ''}
+          {pathText}
+        </span>
+      ) : (
+        <span className="wsx-follow-text wsx-follow-text--muted">
+          {followEnabled ? '等待活动模块路径' : '已暂停'}
+        </span>
+      )}
+      {isEphemeral && activeWorkspace ? (
+        <button
+          type="button"
+          className="wsx-follow-pin"
+          title={`将 ${activeWorkspace.root} 固定到目录列表`}
+          onClick={() => void pinWorkspace(activeWorkspace.root)}
+        >
+          固定
+        </button>
+      ) : null}
+    </div>
+  )
+}
 
 export interface FileExplorerProps {
   /** 宿主构造的 API 客户端（含注入的 apiBaseUrl）。 */
@@ -93,6 +164,7 @@ export function FileExplorer({
           onCollapse={handleCollapseList}
         />
         <div className="wsx-tree-pane">
+          <FollowBar />
           {workspaceError ? <div className="wsx-panel-error">{workspaceError}</div> : null}
           {lastError ? (
             <button type="button" className="wsx-panel-error" onClick={clearError}>

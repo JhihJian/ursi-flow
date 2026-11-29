@@ -75,10 +75,10 @@
 
 ### `GET /devices/{device}/tmux-sessions/{name}/windows`
 
-列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：远端执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}'`。返回：
+列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：远端执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}|{pane_current_path}'`。返回：
 
 ```json
-{"windows": [{"index": 0, "name": "bash", "active": true, "panes": 1}]}
+{"windows": [{"index": 0, "name": "bash", "active": true, "panes": 1, "cwd": "/srv/app"}]}
 ```
 
 - 远端无 tmux：`{"windows": null}`，前端不渲染 window 条。

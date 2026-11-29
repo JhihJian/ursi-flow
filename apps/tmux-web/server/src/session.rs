@@ -341,6 +341,26 @@ fn valid_tmux_window_name(name: &str) -> bool {
     name.is_empty() || valid_tmux_session(name)
 }
 
+/// 解析 `tmux list-windows -F '#{window_index}|#{window_name}|#{window_active}|#{window_panes}|#{pane_current_path}'` 输出。
+fn parse_tmux_windows(out: &str) -> Vec<TmuxWindow> {
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(5, '|');
+            Some(TmuxWindow {
+                index: parts.next()?.parse().ok()?,
+                name: parts.next()?.to_string(),
+                active: parts.next()? == "1",
+                panes: parts.next()?.parse().unwrap_or(1),
+                cwd: parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|path| path.starts_with('/'))
+                    .map(str::to_string),
+            })
+        })
+        .collect()
+}
+
 /// 列出一个 tmux 会话内的 window（终端内 tmux 状态栏里的「标签」）。
 /// 远端没有 tmux 时返回 None（前端不渲染 window 条）。
 pub async fn list_tmux_windows(
@@ -353,28 +373,14 @@ pub async fn list_tmux_windows(
     // 竖线分隔字段；window 名可能含空格但不含竖线。window_active 输出 0 或 1。
     // tmux 缺失由显式标记区分，会话不存在（exit 1）是空态，都不是错误。
     let script = format!(
-        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi"
+        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}|#{{pane_current_path}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi"
     );
     let (out, err, code) = exec_collect(base, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
         return Ok(None);
     }
     match code {
-        0 => {
-            let windows = out
-                .lines()
-                .filter_map(|line| {
-                    let mut parts = line.splitn(4, '|');
-                    Some(TmuxWindow {
-                        index: parts.next()?.parse().ok()?,
-                        name: parts.next()?.to_string(),
-                        active: parts.next()? == "1",
-                        panes: parts.next()?.parse().unwrap_or(1),
-                    })
-                })
-                .collect();
-            Ok(Some(windows))
-        }
+        0 => Ok(Some(parse_tmux_windows(&out))),
         // 会话不存在、远端无 tmux server：视为无 window 可展示，不报错。
         1 => Ok(Some(Vec::new())),
         255 => {
@@ -603,5 +609,19 @@ mod tests {
             assert!(!quoted.contains("'\\''"), "{cwd:?} 不应含转义序列");
             assert_eq!(&quoted[1..quoted.len() - 1], cwd);
         }
+    }
+
+    #[test]
+    fn parse_tmux_windows_extracts_pane_current_path() {
+        let out = "0|zsh|1|2|/srv/my app\n1|vim|0|1|\n2|old|0|1\n";
+        let windows = parse_tmux_windows(out);
+        assert_eq!(windows.len(), 3);
+        assert_eq!(windows[0].index, 0);
+        assert_eq!(windows[0].name, "zsh");
+        assert!(windows[0].active);
+        assert_eq!(windows[0].panes, 2);
+        assert_eq!(windows[0].cwd.as_deref(), Some("/srv/my app"));
+        assert_eq!(windows[1].cwd, None);
+        assert_eq!(windows[2].cwd, None);
     }
 }
