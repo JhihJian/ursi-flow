@@ -1,6 +1,6 @@
 # 工作区入口
 
-把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。当前接入 todo、flow、fs、ssh、沙箱、pi 会话、pi 对话与 pi 配置八个模块。
+把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。当前接入 todo、flow、fs、tmux、沙箱、pi 与 review 七个模块（pi 内含配置、对话与会话浏览三块）。
 
 ## 页面结构
 
@@ -36,6 +36,7 @@ profile 只声明启用哪些模块与顺序，不再描述区域布局：
 | 沙箱（`sandbox`） | 沙箱、ssh |
 | Flow（`flow`） | flow、fs-web |
 | Pi（`pi`） | pi、fs-web |
+| Review（`review`） | review-web |
 
 上表是 `registry.tsx` 里的默认值。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v2:profiles`（v2 是 tmux-web 模块 id 由 `ssh` 改名后的新键，旧键 `ursi.workspace` 里的布局作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
 
@@ -50,7 +51,7 @@ npm install
 npm run dev:shell-web        # http://localhost:5191
 ```
 
-`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（`FS_WEB_API`）、`/api/tmux-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`），把 `/api/flow-web` 代理到 flow-web 服务并重写回 `/api`（`FLOW_WEB_API`，默认 `http://127.0.0.1:8094`），把 `/sbx` 代理到沙箱控制台服务（`SBX_WEB_API`）。先启动对应后端：
+`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（`FS_WEB_API`）、`/api/tmux-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`），把 `/api/flow-web` 代理到 flow-web 服务并重写回 `/api`（`FLOW_WEB_API`，默认 `http://127.0.0.1:8094`），把 `/sbx` 代理到沙箱控制台服务（`SBX_WEB_API`），把 `/api/review` 代理到 review-web 服务并重写回 `/api`（`REVIEW_WEB_API`，默认 `http://127.0.0.1:8097`）。先启动对应后端：
 
 ```sh
 cd apps/todo-web/server && cargo run        # 或已有实例
@@ -58,6 +59,7 @@ cd apps/fs-web/server && ...                # 8199
 cd apps/tmux-web/server && ...               # 8091（tmux-web）
 cd apps/pi-web/server && npm start  # 8093（配置、对话、会话浏览）
 cd apps/flow-web/server && npm start        # 8094（先构建 apps/ursi-flow）
+cd apps/review-web && cargo run -p review-web-server --release   # 8097（只读回看）
 ```
 
 ## 模块怎么加

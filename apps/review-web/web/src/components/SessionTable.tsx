@@ -117,11 +117,11 @@ export function SessionTable({
   }, [])
   // 正文规模决定「值不值得点开」，所以比上下文与 token 更早出现。
   const show = {
-    requests: width >= 400,
-    content: width >= 440,
-    ctx: width >= 500,
-    tokens: width >= 560,
-    cost: width >= 640,
+    requests: width >= 380,
+    content: width >= 420,
+    ctx: width >= 480,
+    tokens: width >= 540,
+    cost: width >= 620,
   }
   const columns = 3 + Object.values(show).filter(Boolean).length
 

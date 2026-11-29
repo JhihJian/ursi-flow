@@ -61,6 +61,7 @@ references:
 - 会话表与详情都显示 `contentChars`（正文规模），详情另显示 `replyCount`。两者是判断「值不值得点开」的体量信号，排在上下文与 token 之前。
 - 正文栏显示首末时间、请求、平均上下文、平均延迟、正文规模、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数，然后是 skills 清单与实际读取，最后是逐轮 prompt 与回复原文，用 `pre` 保留原格式，每段回复 `content-visibility: auto`。
 - `day` 与 `session` 写进 URL search params，刷新后保持。已读会话的详情留在内存缓存里，切回不重复请求。三栏各自报错，不共用一个全局错误。
+- 接入工作区外壳：导出 `@ursi/review-web/module` 与 `@ursi/review-web/module.css`。`createReviewModule({ apiBaseUrl })` 由组合根注入接口前缀（外壳里是 `/api/review`，转发到同一个服务）。日期留在模块内部状态，选中的会话发到外壳的全局选中（`review.session`），换日期时先清选中。侧栏用 `SidebarFrame`，工作区是列表与正文两栏，样式全部挂在 `.review-module` 下，html/body 复位只在独立入口的 `standalone.css` 里。
 - 视觉沿用 SUMM-Todo 看板：纯灰度、直角、无阴影无渐变，衬线做标题与表头，等宽做数据，白底，无暗色模式。设计取舍见 [PAGE-LAYOUT.md](../../docs/design/review-web/PAGE-LAYOUT.md)。
 
 ### 性能

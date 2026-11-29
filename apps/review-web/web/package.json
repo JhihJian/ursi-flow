@@ -13,6 +13,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@ursi/workspace-shell": "*",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -22,5 +23,9 @@
     "@vitejs/plugin-react": "^5.2.0",
     "typescript": "~5.7.3",
     "vite": "~6.4.5"
+  },
+  "exports": {
+    "./module": "./src/module.tsx",
+    "./module.css": "./src/module.css"
   }
 }

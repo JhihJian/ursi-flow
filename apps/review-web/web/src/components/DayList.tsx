@@ -3,8 +3,9 @@ import { fmtDay, type DaySummary } from '../api'
 import { cx } from '../lib/ui'
 
 /**
- * 日期栏。review-web 的日期是主导航键：有且只有一天选中，不做「全部」或多选。
+ * 日期栏。review 的日期是主导航键：有且只有一天选中，不做「全部」或多选。
  * 每行右侧的细条按当天会话数占最大值的比例画，给出密度感而不必读数字。
+ * 标题行由外层给：独立入口自己画，接进工作区外壳时用 SidebarFrame 的标题。
  */
 export function DayList({
   days,
@@ -22,10 +23,7 @@ export function DayList({
   const total = useMemo(() => (days ?? []).reduce((sum, d) => sum + d.sessions, 0), [days])
 
   return (
-    <div className="sidebar">
-      <header className="sidebar-head">
-        <h1 className="sidebar-title">review</h1>
-      </header>
+    <div className="day-panel">
       {error ? <p className="notice danger">{error}</p> : null}
       {rows === null && !error ? <p className="notice">读取日期…</p> : null}
       <ul className="day-list">

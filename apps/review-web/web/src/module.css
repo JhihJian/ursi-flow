@@ -1,4 +1,7 @@
-:root {
+/* review 模块样式：全部挂在 .review-module 下，变量挂该容器。
+   独立入口另有 standalone.css 负责 html/body 复位与整页网格。 */
+
+.review-module {
   --black: #000000;
   --gray-900: #1a1a1a;
   --gray-600: #666666;
@@ -7,45 +10,16 @@
   --white: #ffffff;
   --danger: #b43c3c;
 
-  --font-serif: Georgia, "Times New Roman", serif;
-  --font-mono: "SF Mono", "Menlo", "Monaco", "Courier New", monospace;
+  /* 外壳在时用它的字体，独立入口回落到自带字体。 */
+  --font-serif: var(--ws-serif, Georgia, "Times New Roman", serif);
+  --font-mono: var(--ws-mono, "SF Mono", "Menlo", "Monaco", "Courier New", monospace);
 
   --space-xs: 4px;
   --space-sm: 8px;
   --space-md: 16px;
   --space-lg: 24px;
   --space-xl: 32px;
-}
 
-*,
-*::before,
-*::after {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-}
-
-html {
-  overflow: hidden;
-}
-
-* {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-*::-webkit-scrollbar {
-  display: none;
-}
-
-html,
-body,
-#root {
-  height: 100%;
-}
-
-body {
-  height: 100dvh;
   font-family: var(--font-mono);
   font-size: 13px;
   line-height: 1.5;
@@ -53,35 +27,61 @@ body {
   background: var(--white);
 }
 
-button,
-input,
-select {
-  font-family: inherit;
-  font-size: inherit;
-  color: inherit;
-}
-
-/* 三栏：日期、会话表、正文。选中会话前正文栏不占位，列表用满宽度。 */
-.app {
+/* 工作区：没选中会话时列表用满宽度，选中后并排正文栏。 */
+.review-module.review-workspace {
   display: grid;
-  grid-template-columns: 240px minmax(0, 1fr);
-  height: 100dvh;
+  grid-template-columns: minmax(0, 1fr);
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
 }
 
-.app.has-selection {
-  grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1.15fr);
+.review-module.review-workspace.has-selection {
+  /* 外壳里旁边还有控制面板，列表比正文多分一点，正文仍够 450px 以上的行宽。 */
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
 }
 
-.panel-sidebar {
+/* 侧栏：撑满外壳给的那一节，日期列表自己滚，底部统计贴底。 */
+.review-module.review-sidebar {
   display: flex;
   flex-direction: column;
+  height: 100%;
   min-height: 0;
-  padding: var(--space-md);
+}
+
+.review-module.review-sidebar > .ws-section {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 侧栏内容：日期列表自己滚，底部统计贴底。 */
+.review-module .day-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: var(--space-sm);
+}
+
+.review-module .day-panel .day-list {
+  flex: 1;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior-y: contain;
 }
 
-.panel-list {
+/* 三栏：日期、会话表、正文。选中会话前正文栏不占位，列表用满宽度。 */
+
+.review-module .panel-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  padding: var(--space-md);
+  overflow-y: hidden;
+  overscroll-behavior-y: contain;
+}
+
+.review-module .panel-list {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -90,7 +90,7 @@ select {
   overflow: hidden;
 }
 
-.panel-detail {
+.review-module .panel-detail {
   display: flex;
   flex-direction: column;
   min-width: 0;
@@ -99,25 +99,22 @@ select {
   overflow: hidden;
 }
 
-.app:not(.has-selection) .panel-detail {
-  display: none;
-}
-
 /* 日期栏 */
-.sidebar {
+
+.review-module .sidebar {
   display: flex;
   flex-direction: column;
   min-height: 100%;
 }
 
-.sidebar-head {
+.review-module .sidebar-head {
   display: flex;
   align-items: baseline;
   gap: var(--space-sm);
   margin-bottom: var(--space-md);
 }
 
-.sidebar-title {
+.review-module .sidebar-title {
   font-family: var(--font-serif);
   font-size: 14px;
   font-weight: 600;
@@ -126,11 +123,11 @@ select {
   letter-spacing: 0.5px;
 }
 
-.day-list {
+.review-module .day-list {
   list-style: none;
 }
 
-.day-row {
+.review-module .day-row {
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: baseline;
@@ -144,32 +141,33 @@ select {
   cursor: pointer;
 }
 
-.day-row:hover {
+.review-module .day-row:hover {
   background: var(--gray-200);
 }
 
-.day-row.is-active {
+.review-module .day-row.is-active {
   border-left-color: var(--gray-900);
   background: rgba(26, 26, 26, 0.06);
 }
 
-.day-label {
+.review-module .day-label {
   color: var(--gray-900);
   font-variant-numeric: tabular-nums;
 }
 
-.day-count {
+.review-module .day-count {
   font-size: 11px;
   color: var(--gray-400);
   font-variant-numeric: tabular-nums;
 }
 
-.day-row.is-active .day-count {
+.review-module .day-row.is-active .day-count {
   color: var(--gray-600);
 }
 
 /* 天数密度的细条：宽度按当天会话数占峰值的比例。 */
-.day-meter {
+
+.review-module .day-meter {
   grid-column: 1 / -1;
   display: block;
   height: 1px;
@@ -177,29 +175,29 @@ select {
   background: var(--gray-200);
 }
 
-.day-row.is-active .day-meter {
+.review-module .day-row.is-active .day-meter {
   background: var(--gray-400);
 }
 
-.day-meter-fill {
+.review-module .day-meter-fill {
   display: block;
   height: 100%;
   min-width: 2px;
   background: var(--gray-400);
 }
 
-.day-row.is-active .day-meter-fill {
+.review-module .day-row.is-active .day-meter-fill {
   background: var(--gray-900);
 }
 
-.sidebar-status {
+.review-module .sidebar-status {
   margin-top: auto;
   padding-top: var(--space-sm);
   border-top: 1px solid var(--gray-200);
   font-size: 11px;
 }
 
-.sidebar-status > div {
+.review-module .sidebar-status > div {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
@@ -207,17 +205,18 @@ select {
   padding: 2px 0;
 }
 
-.sidebar-status dt {
+.review-module .sidebar-status dt {
   color: var(--gray-400);
 }
 
-.sidebar-status dd {
+.review-module .sidebar-status dd {
   color: var(--gray-600);
   font-variant-numeric: tabular-nums;
 }
 
 /* 会话表顶栏 */
-.list-header {
+
+.review-module .list-header {
   display: flex;
   flex: none;
   flex-wrap: wrap;
@@ -228,11 +227,11 @@ select {
   background: var(--white);
 }
 
-.list-heading {
+.review-module .list-heading {
   min-width: 0;
 }
 
-.list-title {
+.review-module .list-title {
   font-family: var(--font-serif);
   font-size: 18px;
   font-weight: 600;
@@ -240,28 +239,28 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-.list-meta {
+.review-module .list-meta {
   margin-top: 2px;
   font-size: 11px;
   color: var(--gray-400);
   font-variant-numeric: tabular-nums;
 }
 
-.kpi-row {
+.review-module .kpi-row {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xs) var(--space-md);
   margin-left: auto;
 }
 
-.kpi {
+.review-module .kpi {
   display: flex;
   flex-direction: column;
   gap: 1px;
   min-width: 56px;
 }
 
-.kpi-label {
+.review-module .kpi-label {
   font-family: var(--font-serif);
   font-size: 10px;
   font-weight: 600;
@@ -270,13 +269,13 @@ select {
   letter-spacing: 0.5px;
 }
 
-.kpi-value {
+.review-module .kpi-value {
   font-size: 13px;
   color: var(--gray-900);
   font-variant-numeric: tabular-nums;
 }
 
-.list-scroll {
+.review-module .list-scroll {
   flex: 1;
   min-height: 0;
   padding: 0 var(--space-lg) var(--space-lg);
@@ -285,14 +284,15 @@ select {
 }
 
 /* 会话表 */
-.session-table {
+
+.review-module .session-table {
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
   font-size: 13px;
 }
 
-.session-table thead th {
+.review-module .session-table thead th {
   position: sticky;
   top: 0;
   z-index: 1;
@@ -308,33 +308,33 @@ select {
   letter-spacing: 0.5px;
 }
 
-.session-table th.col-num,
-.session-table td.col-num {
+.review-module .session-table th.col-num, .review-module .session-table td.col-num {
   text-align: right;
 }
 
-.session-table td {
+.review-module .session-table td {
   padding: 6px var(--space-sm);
   border-bottom: 1px solid var(--gray-200);
   vertical-align: baseline;
   color: var(--gray-900);
 }
 
-.group-row > td {
+.review-module .group-row > td {
   padding: var(--space-md) var(--space-sm) var(--space-xs);
   border-bottom: 1px solid var(--gray-200);
   background: var(--white);
 }
 
 /* 组头用内层 flex，td 仍是表格单元，列宽不受影响。 */
-.group-cell {
+
+.review-module .group-cell {
   display: flex;
   align-items: baseline;
   gap: var(--space-sm);
   min-width: 0;
 }
 
-.group-name {
+.review-module .group-name {
   flex: none;
   max-width: 60%;
   overflow: hidden;
@@ -349,7 +349,8 @@ select {
 }
 
 /* 项目的完整 cwd 只作参考，宽度不够时先截断它。 */
-.group-path {
+
+.review-module .group-path {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -359,7 +360,7 @@ select {
   text-overflow: ellipsis;
 }
 
-.group-count {
+.review-module .group-count {
   flex: none;
   margin-left: auto;
   font-size: 11px;
@@ -367,62 +368,60 @@ select {
   font-variant-numeric: tabular-nums;
 }
 
-.session-row {
+.review-module .session-row {
   cursor: pointer;
 }
 
-.session-row:hover > td {
+.review-module .session-row:hover > td {
   background: rgba(26, 26, 26, 0.05);
 }
 
-.session-row.is-selected > td {
+.review-module .session-row.is-selected > td {
   background: rgba(26, 26, 26, 0.08);
 }
 
-.session-row.is-selected > td:first-child {
+.review-module .session-row.is-selected > td:first-child {
   box-shadow: inset 2px 0 0 var(--gray-900);
 }
 
-.session-row.is-selected:hover > td {
+.review-module .session-row.is-selected:hover > td {
   background: rgba(26, 26, 26, 0.12);
 }
 
-.col-time {
+.review-module .col-time {
   width: 48px;
   color: var(--gray-600);
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
 
-.col-num {
+.review-module .col-num {
   font-variant-numeric: tabular-nums;
   color: var(--gray-600);
   white-space: nowrap;
 }
 
-.col-requests {
+.review-module .col-requests {
   width: 48px;
 }
 
-.col-num {
+.review-module .col-num {
   width: 60px;
 }
 
-.col-content,
-.col-ctx,
-.col-tokens {
+.review-module .col-content, .review-module .col-ctx, .review-module .col-tokens {
   width: 68px;
 }
 
-.col-cost {
+.review-module .col-cost {
   width: 62px;
 }
 
-.col-session {
+.review-module .col-session {
   width: auto;
 }
 
-.session-cell {
+.review-module .session-cell {
   display: flex;
   align-items: baseline;
   gap: var(--space-xs);
@@ -430,7 +429,8 @@ select {
 }
 
 /* 单行截断：一项 prompt 可能几千字，列表只留一眼能认出的开头。 */
-.session-prompt {
+
+.review-module .session-prompt {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
@@ -438,7 +438,7 @@ select {
   text-overflow: ellipsis;
 }
 
-.tag {
+.review-module .tag {
   flex: none;
   padding: 0 4px;
   border: 1px solid var(--gray-200);
@@ -449,21 +449,22 @@ select {
 }
 
 /* 正文栏 */
-.detail-header {
+
+.review-module .detail-header {
   flex: none;
   padding: var(--space-md) var(--space-lg) var(--space-sm);
   border-bottom: 1px solid var(--gray-200);
   background: var(--white);
 }
 
-.detail-heading {
+.review-module .detail-heading {
   display: flex;
   align-items: baseline;
   gap: var(--space-sm);
   margin-bottom: var(--space-xs);
 }
 
-.detail-title {
+.review-module .detail-title {
   min-width: 0;
   overflow: hidden;
   font-family: var(--font-serif);
@@ -474,17 +475,17 @@ select {
   text-overflow: ellipsis;
 }
 
-.detail-heading .btn {
+.review-module .detail-heading .btn {
   margin-left: auto;
 }
 
-.detail-meta {
+.review-module .detail-meta {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xs) var(--space-md);
 }
 
-.detail-meta-item {
+.review-module .detail-meta-item {
   display: flex;
   align-items: baseline;
   gap: var(--space-xs);
@@ -492,7 +493,7 @@ select {
   max-width: 100%;
 }
 
-.detail-meta-label {
+.review-module .detail-meta-label {
   flex: none;
   font-family: var(--font-serif);
   font-size: 10px;
@@ -502,7 +503,7 @@ select {
   letter-spacing: 0.5px;
 }
 
-.detail-meta-value {
+.review-module .detail-meta-value {
   overflow: hidden;
   font-size: 11px;
   color: var(--gray-600);
@@ -511,7 +512,7 @@ select {
   text-overflow: ellipsis;
 }
 
-.detail-scroll {
+.review-module .detail-scroll {
   flex: 1;
   min-height: 0;
   padding: var(--space-md) var(--space-lg) var(--space-xl);
@@ -519,14 +520,14 @@ select {
   overscroll-behavior-y: contain;
 }
 
-.detail-empty {
+.review-module .detail-empty {
   display: flex;
   flex: 1;
   align-items: center;
   justify-content: center;
 }
 
-.skills {
+.review-module .skills {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
   gap: var(--space-md);
@@ -535,7 +536,7 @@ select {
   border-bottom: 1px solid var(--gray-200);
 }
 
-.block-title {
+.review-module .block-title {
   font-family: var(--font-serif);
   font-size: 11px;
   font-weight: 600;
@@ -545,37 +546,37 @@ select {
   margin-bottom: var(--space-xs);
 }
 
-.chip-list {
+.review-module .chip-list {
   display: flex;
   flex-wrap: wrap;
   gap: var(--space-xs);
   list-style: none;
 }
 
-.chip-list li {
+.review-module .chip-list li {
   padding: 0 var(--space-xs);
   border: 1px solid var(--gray-200);
   font-size: 11px;
   color: var(--gray-600);
 }
 
-.turns {
+.review-module .turns {
   display: flex;
   flex-direction: column;
   gap: var(--space-lg);
 }
 
-.turn-block {
+.review-module .turn-block {
   padding-left: var(--space-sm);
   border-left: 2px solid var(--gray-200);
 }
 
-.turn-prompt {
+.review-module .turn-prompt {
   border-left-color: var(--gray-900);
   margin-bottom: var(--space-sm);
 }
 
-.turn-who {
+.review-module .turn-who {
   display: block;
   margin-bottom: 2px;
   font-family: var(--font-serif);
@@ -586,24 +587,26 @@ select {
   letter-spacing: 0.5px;
 }
 
-.turn pre {
+.review-module .turn pre {
   overflow-wrap: anywhere;
   font: inherit;
   white-space: pre-wrap;
 }
 
-.turn-reply pre {
+.review-module .turn-reply pre {
   color: var(--gray-600);
 }
 
 /* 一段回复可能有几十万字符，让视口外的部分不参与布局。 */
-.turn {
+
+.review-module .turn {
   content-visibility: auto;
   contain-intrinsic-size: auto 320px;
 }
 
 /* 通用 */
-.btn {
+
+.review-module .btn {
   padding: var(--space-xs) var(--space-sm);
   border: 1px solid var(--gray-200);
   background: var(--white);
@@ -612,29 +615,28 @@ select {
   cursor: pointer;
 }
 
-.btn:hover {
+.review-module .btn:hover {
   border-color: var(--gray-900);
   color: var(--gray-900);
 }
 
-.btn-sm {
+.review-module .btn-sm {
   padding: 2px var(--space-sm);
 }
 
-.notice {
+.review-module .notice {
   padding: var(--space-md) 0;
   font-size: 11px;
   color: var(--gray-400);
 }
 
-.danger {
+.review-module .danger {
   color: var(--danger);
 }
 
-.empty-state {
+.review-module .empty-state {
   padding: var(--space-xl);
   font-size: 12px;
   color: var(--gray-400);
   text-align: center;
 }
-
