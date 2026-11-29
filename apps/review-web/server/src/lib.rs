@@ -110,6 +110,8 @@ pub struct SessionDetail {
     #[serde(flatten)]
     pub extract: review_core::SessionExtract,
     pub reply_count: usize,
+    /// 与摘要里的 `contentChars` 同一个口径，`only=user` 时也不变。
+    pub content_chars: usize,
 }
 
 /// `GET /api/sessions/{id}?day=&only=user`：单个会话正文。不在该日返回 NotFound。
@@ -130,11 +132,12 @@ pub fn get_session(
         return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "not in day"));
     }
     let reply_count = e.replies.len();
+    let content_chars = content_chars(&e.prompts, &e.replies);
     let mut extract = e;
     if only_user {
         extract.replies.clear();
     }
-    Ok(SessionDetail { extract, reply_count })
+    Ok(SessionDetail { extract, reply_count, content_chars })
 }
 
 /// 进程状态：索引与静态目录。
@@ -200,8 +203,11 @@ mod tests {
         assert_eq!(full.reply_count, 2);
         assert_eq!(full.extract.replies.len(), 2);
 
+        assert_eq!(full.content_chars, list[0].content_chars);
+
         let user_only = get_session(&catalog, "testid", "2026-11-20", Shanghai, true).unwrap();
         assert_eq!(user_only.reply_count, 2);
+        assert_eq!(user_only.content_chars, full.content_chars);
         assert!(user_only.extract.replies.is_empty());
         assert_eq!(user_only.extract.prompts.len(), 2);
 

@@ -115,9 +115,11 @@ export function SessionTable({
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
+  // 正文规模决定「值不值得点开」，所以比上下文与 token 更早出现。
   const show = {
-    requests: width >= 420,
-    ctx: width >= 480,
+    requests: width >= 400,
+    content: width >= 440,
+    ctx: width >= 500,
     tokens: width >= 560,
     cost: width >= 640,
   }
@@ -156,6 +158,7 @@ export function SessionTable({
                 <th>会话</th>
                 <th className="col-num">问答</th>
                 {show.requests ? <th className="col-num col-requests">请求</th> : null}
+                {show.content ? <th className="col-num col-content">正文</th> : null}
                 {show.ctx ? <th className="col-num col-ctx">上下文</th> : null}
                 {show.tokens ? <th className="col-num col-tokens">token</th> : null}
                 {show.cost ? <th className="col-num col-cost">成本</th> : null}
@@ -192,6 +195,9 @@ export function SessionTable({
                       {s.prompts}/{s.replies}
                     </td>
                     {show.requests ? <td className="col-num col-requests">{s.llm.requests}</td> : null}
+                    {show.content ? (
+                      <td className="col-num col-content">{fmtNum(s.contentChars || null)}</td>
+                    ) : null}
                     {show.ctx ? <td className="col-num col-ctx">{fmtNum(s.llm.avgContextTokens)}</td> : null}
                     {show.tokens ? (
                       <td className="col-num col-tokens">{fmtNum(s.llm.totalTokens || null)}</td>

@@ -42,6 +42,8 @@ export interface SessionExtract {
   llm: LlmStats
   /** 提取到的回复条数。`only=user` 时 replies 为空，这里仍是真实条数。 */
   replyCount: number
+  /** 与列表里的 `contentChars` 同一口径，`only=user` 时也不变。 */
+  contentChars: number
 }
 
 export interface DaySummary {
