@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig } from 'vitest/config'
 import react from '@vitejs/plugin-react'
 
 /** 合并后的 pi-web：页面与接口同源，独立开发时把 /api 代理到 8093。 */
@@ -9,6 +9,14 @@ export default defineConfig({
   resolve: {
     // 轨迹组件库把 react 写在 dependencies 里，不去重会出现两份运行时。
     dedupe: ['react', 'react-dom'],
+  },
+  test: {
+    server: {
+      deps: {
+        // 让 vitest 也走上面的 resolve.dedupe，避免组件库内嵌的 react 与宿主双实例。
+        inline: ['pi-agent-trajectory-viewer'],
+      },
+    },
   },
   server: {
     host: '0.0.0.0',

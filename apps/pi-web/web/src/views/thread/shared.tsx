@@ -22,11 +22,12 @@ export function useRevision<T extends AnyParsed>(parsed: T | null): number {
   return revision
 }
 
-/** 页面顶栏：标题（可带徽标）、工作目录、右侧动作。 */
+/** 页面顶栏：标题（可带徽标）、工作目录、运行态、运行事实与右侧动作。 */
 export function ThreadHeader({
   title,
   badge,
   cwd,
+  facts,
   actions,
   state,
 }: {
@@ -34,6 +35,8 @@ export function ThreadHeader({
   /** 紧贴在标题右侧的小标记，例如来源徽标。长标题先省略，徽标不会被截掉。 */
   badge?: ReactNode
   cwd: string
+  /** 单行内嵌的「本次运行」胶囊与浮层，不额外占第二行。 */
+  facts?: ReactNode
   actions?: ReactNode
   state?: ReactNode
 }) {
@@ -47,7 +50,10 @@ export function ThreadHeader({
         {cwd}
       </span>
       {state}
-      <span className="pichat-bar-actions">{actions}</span>
+      <span className="pichat-bar-actions">
+        {facts}
+        {actions}
+      </span>
     </header>
   )
 }

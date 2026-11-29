@@ -106,6 +106,7 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
       <ThreadHeader
         title={row ? sessionTitle(row) : '会话'}
         cwd={cwd}
+        facts={<FactsPanel sessionId={sessionId} tick={streamMode ? chatFactsTick + frameTick : chatFactsTick} />}
         actions={
           <>
             <button type="button" className="pichat-button is-sm" onClick={() => toChat(sessionId)}>
@@ -117,7 +118,6 @@ export function TrajectoryPage({ sessionId }: { sessionId: string }) {
           </>
         }
       />
-      <FactsPanel sessionId={sessionId} tick={streamMode ? chatFactsTick + frameTick : chatFactsTick} />
       <div className="pichat-thread" ref={bodyRef}>
         {parsed?.ok && (parsed.value.turns.length > 0 || file.status === 'loading') ? (
           <TrajectoryViewer

@@ -655,6 +655,32 @@ describe('Pi Web 模块', () => {
     expect(esOpened.some((url) => url.includes('/api/sessions/sess-1/events'))).toBe(true)
     expect(visible('.pichat-bar .pichat-state')?.textContent).toBe('空闲')
     expect(visible('.pichat-bar-actions')?.textContent).not.toContain('续接')
+    expect(visible('.pichat-bar-actions')?.textContent).toContain('轨迹')
+    expect(visible('.viewer-toolbar')).toBeNull()
+
+    // 会话流推一帧含用户与助手消息的 transcript，以及正在输出的 delta：
+    // ChatPage 应只渲染左侧 Outline + Reading 对话流（无 Ledger/Trace/Diagnostic 工具栏），
+    // 且流式尾块挂在同一个 .reading-thread 滚动容器内。
+    await settle(10)
+    const sessionStream = EventSourceStub.all.filter((s) => s.url.includes('/api/sessions/sess-1/events')).at(-1)!
+    const sampleJsonl = [
+      JSON.stringify({ type: 'session', version: 3, id: 'sess-1', cwd: '/tmp/proj' }),
+      JSON.stringify({
+        type: 'message',
+        id: 'u1',
+        parentId: 'sess-1',
+        timestamp: '2026-01-01T00:00:00.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '排查问题' }] },
+      }),
+    ].join('\n') + '\n'
+    await act(async () => {
+      sessionStream.onmessage?.({ data: JSON.stringify({ type: 'transcript', jsonl: sampleJsonl }) })
+      sessionStream.onmessage?.({ data: JSON.stringify({ type: 'delta', text: '正在输出的分析结果' }) })
+    })
+    await settle()
+    expect(visible('.reading-outline')).not.toBeNull()
+    expect(visible('.viewer-toolbar')).toBeNull()
+    expect(visible('.reading-thread .pichat-live-stream')?.textContent).toContain('正在输出的分析结果')
 
     // 服务端装配后推一帧 upserted，侧栏行就有了本进程运行时：右键「释放运行时」可用。
     const collectionStream = EventSourceStub.collection()!
