@@ -123,8 +123,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const modelValue = model ? refOf(model) : ''
   const modelChoices = options?.models ?? []
+  const hasCwd = Boolean(cwd || options?.defaultCwd)
   // 空会话页要有目录才能建会话；已打开的会话目录在会话头里。
-  const canSend = !sending && text.trim().length > 0 && (sessionId !== null || cwd !== null)
+  const canSend = !sending && text.trim().length > 0 && (sessionId !== null || hasCwd)
   const scopedHint = options?.isScoped ? '（候选模型按该 home 的 enabledModels 限定）' : ''
   const modelTitle = model
     ? `${refOf(model)}${model.name !== model.id ? ` · ${model.name}` : ''}${scopedHint}`
@@ -141,9 +142,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
             ? '运行中：Enter 排队，Shift+Enter 换行，Esc 停止'
             : sessionId !== null
               ? '输入消息，Enter 发送，Shift+Enter 换行'
-              : cwd
+              : hasCwd
                 ? '发出第一条消息即建立对话，Enter 发送'
-                : '先在左侧点选一个目录'
+                : '先选择工作目录'
         }
         onChange={(event) => setText(event.target.value)}
         onKeyDown={onKeyDown}

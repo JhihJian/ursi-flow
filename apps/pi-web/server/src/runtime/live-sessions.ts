@@ -18,10 +18,13 @@ export const HEARTBEAT_STALE_MS = 60_000
 const HOST = hostname()
 
 export interface LiveSession {
+  home: string
   sessionId: string
   sessionFile: string | null
   /** subagent 子会话指向父会话文件。 */
   parentSessionFile: string | null
+  /** 若该会话运行在 tmux 窗格内，记录对应的 pane id（如 `%3`）。 */
+  tmuxPane: string | null
   cwd: string
   name: string | null
   mode: string
@@ -76,7 +79,7 @@ function asTime(value: unknown): number | null {
 }
 
 /** 只接受心跳扩展写出的形状；坏文件计入 stale 警告，不阻塞其余条目。 */
-function parseBeat(path: string, text: string): LiveSession {
+function parseBeat(home: string, path: string, text: string): LiveSession {
   const raw = JSON.parse(text) as Record<string, unknown>
   const sessionId = asString(raw.sessionId)
   const updatedAt = asTime(raw.updatedAt)
@@ -87,9 +90,11 @@ function parseBeat(path: string, text: string): LiveSession {
   const host = asString(raw.host) ?? ''
   const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) ? raw.pid : 0
   return {
+    home,
     sessionId,
     sessionFile: asString(raw.sessionFile),
     parentSessionFile: asString(raw.parentSessionFile),
+    tmuxPane: asString(raw.tmuxPane),
     cwd: asString(raw.cwd) ?? '',
     name: asString(raw.name),
     mode: asString(raw.mode) ?? 'unknown',
@@ -138,9 +143,13 @@ export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
     listing.sessions.map((session) => ({
       sessionId: session.sessionId,
       hint: {
+        homePath: session.home,
         sessionFile: session.sessionFile,
         cwd: session.cwd,
+        name: session.name,
         model: session.model,
+        startedAt: session.startedAt,
+        updatedAt: session.updatedAt,
         parentSessionFile: session.parentSessionFile,
       },
       fact: {
@@ -224,7 +233,7 @@ function readOneHome(home: string): LiveSessionsListing {
     const path = join(heartbeatDir, name)
     let beat: LiveSession
     try {
-      beat = parseBeat(path, readFileSync(path, 'utf8'))
+      beat = parseBeat(home, path, readFileSync(path, 'utf8'))
     } catch (error) {
       stale += 1
       if (warnings.length < 20) {

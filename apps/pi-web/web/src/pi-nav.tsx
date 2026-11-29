@@ -3,16 +3,13 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 /**
  * 工作区当前显示什么、新对话落在哪个目录。
  *
- * 两种会话页面：轨迹页只读看历史，对话页才装配运行时。点侧栏恒定进轨迹页：
- * 看历史是最高频的事，不该为看一眼就装配运行时。对话页的入口只有轨迹页的「续接」
- * 与「新对话」。对话页的 `id` 为空是空对话页（发首条消息才建会话）。
+ * 两种页面：对话页（chat）与配置页（config）。对话页 `id` 为空是空对话页
+ * （发首条消息才建会话）；点侧栏会话行直接进入对话页。
  *
- * 页面不持久化：刷新回到空对话页，上次的会话就在侧栏里，点一下就回来。
- * cwd 在换 home 时由组合根清空：别的 home 下的目录对这里没有意义。
+ * 页面不持久化：刷新回到空对话页。cwd 在换 home 时由组合根清空。
  */
 
 export type PiPage =
-  | { kind: 'trajectory'; id: string }
   | { kind: 'chat'; id: string | null }
   | { kind: 'config' }
 
@@ -20,13 +17,11 @@ interface PiNavValue {
   page: PiPage
   /** 回到空对话页。 */
   toDraft: () => void
-  /** 看历史：打开某条会话的轨迹页，不装配运行时。 */
-  toTrajectory: (sessionId: string) => void
-  /** 续接：打开某条会话的对话页，由 ChatProvider 装配运行时。被占用时惰性分叉：装配推迟到发首条消息。 */
+  /** 打开某条会话的对话页，由 ChatProvider 装配运行时。被占用时惰性分叉。 */
   toChat: (sessionId: string) => void
   toConfig: () => void
   exitConfig: () => void
-  /** 新对话的工作目录：侧栏点选的目录或会话；没选就是 null，发送禁用。 */
+  /** 新对话的工作目录：来自目录选择器或侧栏点选；未选时可回落到 home 默认目录。 */
   cwd: string | null
   setCwd: (cwd: string | null) => void
 }
@@ -41,14 +36,6 @@ export function PiNavProvider({ children }: { children: ReactNode }) {
   const [cwd, setCwd] = useState<string | null>(null)
 
   const toDraft = useCallback(() => setPage(DRAFT), [])
-  // 同一页重复点选不动：动了会重连事件流、清轨迹。
-  const toTrajectory = useCallback(
-    (sessionId: string) =>
-      setPage((current) =>
-        current.kind === 'trajectory' && current.id === sessionId ? current : { kind: 'trajectory', id: sessionId },
-      ),
-    [],
-  )
   const toChat = useCallback(
     (sessionId: string) =>
       setPage((current) =>
@@ -68,8 +55,8 @@ export function PiNavProvider({ children }: { children: ReactNode }) {
   const exitConfig = useCallback(() => setPage(previous), [previous])
 
   const value = useMemo<PiNavValue>(
-    () => ({ page, toDraft, toTrajectory, toChat, toConfig, exitConfig, cwd, setCwd }),
-    [page, toDraft, toTrajectory, toChat, toConfig, exitConfig, cwd],
+    () => ({ page, toDraft, toChat, toConfig, exitConfig, cwd, setCwd }),
+    [page, toDraft, toChat, toConfig, exitConfig, cwd],
   )
   return <PiNavContext.Provider value={value}>{children}</PiNavContext.Provider>
 }

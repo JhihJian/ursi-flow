@@ -80,11 +80,6 @@ export interface ChatControllerOptions {
    * chat 模块不直接读 sessions 的控制器，跨模块只走组合根。
    */
   rowOf?: (sessionId: string) => { capabilities: { occupied: boolean } } | null
-  /**
-   * 组合根注入：这条会话是否已经在轨迹页加载完完整历史。
-   * 为真时连接 `/events?omitTranscript=1` 跳过首帧全量文本回放，只收增量 `transcript_append`。
-   */
-  hasLoadedTrajectory?: (sessionId: string) => boolean
   /** 需要用户看见的提示（宿主可接管）。 */
   onNotice?: (notice: Notice) => void
 }
@@ -110,8 +105,6 @@ export interface ChatController {
   pendingResume: { sessionId: string } | null
 
   transcript: string
-  /** 首帧跳过全量回放时，后续每轮新增的 `transcript_append` 增量行累积在这里。 */
-  appendedTranscript: string
   partial: string
   thinking: string
   /** 流式工具调用参数增量文本，用于估算输出 token 与速率。 */
@@ -208,7 +201,6 @@ export function ChatProvider({
   const [pendingResume, setPendingResume] = useState<{ sessionId: string } | null>(null)
 
   const [transcript, setTranscript] = useState('')
-  const [appendedTranscript, setAppendedTranscript] = useState('')
   const [partial, setPartial] = useState('')
   const [thinking, setThinking] = useState('')
   const [toolCallText, setToolCallText] = useState('')
@@ -300,13 +292,14 @@ export function ChatProvider({
   }, [])
 
   // 离开或切换会话页：流式片段属于上一条，整份清掉；惰性分叉的标记同样只属于上一条。
+  const autoResumed = useRef<string | null>(null)
   const lastSession = useRef(options.sessionId)
   useEffect(() => {
     if (lastSession.current === options.sessionId) return
     lastSession.current = options.sessionId
+    autoResumed.current = null
     setPendingResume(null)
     setTranscript('')
-    setAppendedTranscript('')
     setPartial('')
     setThinking('')
     setToolCallText('')
@@ -323,9 +316,6 @@ export function ChatProvider({
 
   // ---- 事件流 -------------------------------------------------------------
 
-  const hasLoadedTrajectoryRef = useRef(options.hasLoadedTrajectory)
-  hasLoadedTrajectoryRef.current = options.hasLoadedTrajectory
-
   useEffect(() => {
     if (!activeId) return
     let alive = true
@@ -337,8 +327,6 @@ export function ChatProvider({
     setRetry(null)
     setCompacting(false)
     let goneCheck: number | undefined
-    // 运行事实面板的重取节流：一帧里可能连来几个 transcript/state，本进程不为每一帧
-    // 都打一次 /facts。窗口内只补一次尾触发，切走会话时清掉。
     let factsAt = 0
     let factsTimer: number | undefined
     const bumpFacts = () => {
@@ -355,8 +343,7 @@ export function ChatProvider({
         setFactsTick((current) => current + 1)
       }, wait)
     }
-    const omitTranscript = hasLoadedTrajectoryRef.current?.(activeId) === true
-    const source = new EventSource(api.chatStreamUrl(activeId, { omitTranscript }))
+    const source = new EventSource(api.chatStreamUrl(activeId))
 
     source.onmessage = (event) => {
       if (!alive) return
@@ -370,19 +357,12 @@ export function ChatProvider({
       setConnectionLost(false)
       switch (frame.type) {
         case 'transcript':
-          // 全量帧无条件重置本地文本：连接首帧与压缩等非追加变化都走它，
-          // 重连后靠它纠正，不会把重放的整段追加到旧文本上。
           setTranscript(typeof frame.jsonl === 'string' ? frame.jsonl : '')
-          setAppendedTranscript('')
           bumpFacts()
           break
         case 'transcript_append': {
-          // 追加型变化只带新增的行；首帧跳过了全量回放时只累积进 appendedTranscript，漏帧由下一条全量帧兜住。
           const chunk = typeof frame.jsonl === 'string' ? frame.jsonl : ''
-          if (!omitTranscript) {
-            setTranscript((current) => current + chunk)
-          }
-          setAppendedTranscript((current) => current + chunk)
+          setTranscript((current) => current + chunk)
           bumpFacts()
           break
         }
@@ -662,7 +642,6 @@ export function ChatProvider({
   // 会话流随之接上。被别的进程占用的会话除外：装配即分叉落盘，所以推迟到发首条消息
   // （惰性分叉），页面先只读展示文件轨迹。失败（目录缺失、不能续接）就留给红条与
   // 用户下一次发送，不反复自动重试。
-  const autoResumed = useRef<string | null>(null)
   const { rowOf } = options
   useEffect(() => {
     const id = options.sessionId
@@ -711,8 +690,8 @@ export function ChatProvider({
             await waitForStream(streamReadyRef, target.sessionId)
           } else {
             if (!home) return { ok: false, message: '先选择一份 pi home' }
-            const cwd = options.cwd?.trim()
-            if (!cwd) return { ok: false, message: '先在左侧点选一个目录' }
+            const cwd = (options.cwd?.trim() || chatOptions?.defaultCwd?.trim()) ?? ''
+            if (!cwd) return { ok: false, message: '先选择工作目录' }
             const model = pickModel(chatOptions, draft.model)
             const thinkingLevel = pickThinking(chatOptions, model, draft.thinkingLevel)
             target = await api.createChat({
@@ -723,7 +702,6 @@ export function ChatProvider({
             })
             setActiveChat(target as ChatInfo)
             setTranscript('')
-            setAppendedTranscript('')
             if (target.fallbackMessage) notify({ kind: 'info', message: target.fallbackMessage })
             // 页面原地填上 id，事件流随之接上；首条消息等它握上手再发，
             // session_start 的确认框需要订阅者。
@@ -853,7 +831,6 @@ export function ChatProvider({
     active,
     pendingResume,
     transcript,
-    appendedTranscript,
     partial,
     thinking,
     toolCallText,

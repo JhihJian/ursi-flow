@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { parse } from '@ursi/location'
+import { Dialog } from '@ursi/sidebar'
+import { DirCompleter, type DeviceOption } from '@ursi/directory-picker'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
+import { usePiHost } from '../../host'
 import { useSessionsController } from '../sessions/sessions-context'
 import { sessionTitle } from '../sessions/lib/format'
 import { WebOriginBadge } from '../origin-badge'
@@ -12,23 +16,15 @@ import { ChatReadingView } from './ChatReadingView'
 import { firstUserText, parseTranscript } from './parse'
 import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision, type AnyParsed } from './shared'
 import { useThreadScroll } from './useThreadScroll'
-import { useTranscriptStream } from './transcript-stream'
-import {
-  appendTurns,
-  getCachedTrajectory,
-  setCachedTrajectory,
-  trajectoryStats,
-  useTrajectory,
-} from './useTrajectory'
 import { useElapsed } from './useElapsed'
 
 /**
- * 对话页：专注实时推进对话与上下文快速回顾，与事后多维审计的轨迹页区分开。
+ * 对话页：专注实时推进对话与上下文回顾。
  *
- * - 从轨迹页点击「继续会话」进入时，直接复用轨迹页已加载完的 turns 缓存，
- *   事件流带 `omitTranscript=1` 跳过几十 MB 的首帧全量回放，只收增量 `transcript_append`；
- * - 使用独立的 `ChatReadingView`：保留左侧 Outline 大纲树，将连续调用的 tool call 汇聚到
- *   默认折叠的区域中，支持按需展开单次 tool call 查看参数与结果。
+ * - 顶栏保留「本次运行」事实胶囊（FactsPanel）；
+ * - 主区使用 `ChatReadingView`（左侧 Outline 大纲树 + 折叠汇聚的 tool call），
+ *   流式思考、输出、工具、重试与压缩进展内联在末尾；
+ * - 空对话页支持选目录（工作台接入 fs-web 时弹框浏览，独立入口行内输入）。
  */
 
 function RunningTime({ startedAt }: { startedAt: number }) {
@@ -37,12 +33,83 @@ function RunningTime({ startedAt }: { startedAt: number }) {
   return <span className="pichat-tool-time">已运行 {label}</span>
 }
 
+function CwdDialog({
+  initial,
+  onPick,
+  onClose,
+}: {
+  initial: string
+  onPick: (path: string) => void
+  onClose: () => void
+}) {
+  const host = usePiHost()
+  const [devices, setDevices] = useState<DeviceOption[]>([])
+  const [commands, setCommands] = useState<Record<string, string>>({})
+  const [error, setError] = useState<string | null>(null)
+  const listDevices = host.devices
+  const deviceCommandOf = host.deviceCommandOf
+  useEffect(() => {
+    if (!listDevices) return
+    let cancelled = false
+    listDevices()
+      .then(async (list) => {
+        if (cancelled) return
+        setDevices(list)
+        if (!deviceCommandOf) return
+        const entries = await Promise.all(
+          list.map(async (item) => [item.device, await deviceCommandOf(item.device)] as const),
+        )
+        if (!cancelled) {
+          setCommands(
+            Object.fromEntries(entries.filter((pair): pair is readonly [string, string] => typeof pair[1] === 'string')),
+          )
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDevices([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [listDevices, deviceCommandOf])
+
+  if (!host.listDir) return null
+  return (
+    <Dialog open title="选择工作目录" onClose={onClose} width={620}>
+      {error ? <p className="pichat-banner is-error">{error}</p> : null}
+      <DirCompleter
+        variant="dialog"
+        listDir={host.listDir}
+        createDir={host.createDir}
+        devices={devices}
+        deviceCommandOf={(device) => commands[device]}
+        initial={initial}
+        submitLabel="用这个目录"
+        onCancel={onClose}
+        onPick={(uri) => {
+          if (uri.startsWith('ssh://')) {
+            setError('pi 只能在本机目录运行')
+            return
+          }
+          setError(null)
+          onPick(uri.startsWith('file://') ? parse(uri).path : uri)
+          onClose()
+        }}
+      />
+    </Dialog>
+  )
+}
+
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
-  const { cwd: navCwd, toTrajectory } = usePiNav()
+  const { cwd: navCwd, setCwd } = usePiNav()
   const { home } = usePi()
+  const host = usePiHost()
   const { root, listing, api } = useSessionsController()
   const chat = useChatController()
   const { active } = chat
+
+  const [pickingDir, setPickingDir] = useState(false)
+  const [manualDir, setManualDir] = useState<string | null>(null)
 
   const row = useMemo(
     () => (sessionId === null ? null : (listing?.sessions.find((item) => item.id === sessionId) ?? null)),
@@ -51,78 +118,44 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   const live = sessionId !== null && active?.sessionId === sessionId
   const lazyResume = sessionId !== null && !live && chat.pendingResume?.sessionId === sessionId
 
-  // 优先复用轨迹页已经加载完的 turns 缓存，避免进对话页后再拉一次文件或全量事件流。
-  const cached = getCachedTrajectory(sessionId)
-  const hasCached = cached?.done === true
-
-  const streamMode =
-    sessionId !== null &&
-    !hasCached &&
-    !live &&
-    row?.kind === 'chat' &&
-    row.runtimes.some((fact) => fact.origin === 'local')
-  const { text: streamText } = useTranscriptStream(streamMode && sessionId ? chat.api.chatStreamUrl(sessionId) : null)
-  const streamParsed = useMemo(() => (streamText !== null ? parseTranscript(streamText) : null), [streamText])
-
-  const fileEnabled = sessionId !== null && !hasCached && !live && !streamMode
-  const { state: file, retry: reloadFile } = useTrajectory(api, root, sessionId ?? '', fileEnabled)
-  const size = row?.size
-  const sizeRef = useRef(size)
+  // 惰性分叉或装配期间的只读前文预览：拉一次文本，live 事件流接上后立即切到 chat.transcript。
+  const [preview, setPreview] = useState<{ forId: string; text: string } | null>(null)
+  const needPreview = sessionId !== null && (!live || !chat.transcript)
   useEffect(() => {
-    if (!fileEnabled) return
-    const grew = sizeRef.current !== undefined && sizeRef.current !== size
-    sizeRef.current = size
-    if (grew) reloadFile()
-  }, [size, fileEnabled, reloadFile])
+    if (!needPreview || !sessionId) return
+    let cancelled = false
+    void api
+      .fetchSessionText(root ?? '', sessionId)
+      .then((text) => {
+        if (!cancelled) setPreview({ forId: sessionId, text })
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [needPreview, sessionId, root, api])
 
-  // 全量 transcript 帧（新建对话、压缩重写、或未跳过首帧时）到达后以它为准。
+  const previewText = preview && preview.forId === sessionId ? preview.text : null
+  const previewParsed = useMemo(
+    () => (previewText !== null ? parseTranscript(previewText) : null),
+    [previewText],
+  )
+
   const fullParsed = useMemo(
     () => (live && chat.transcript ? parseTranscript(chat.transcript) : null),
     [live, chat.transcript],
   )
 
-  // 已缓存轨迹 + 增量 transcript_append：只在 cached.turns 末尾追加新增行，零全量重解析。
-  const cachedWithAppends = useMemo(() => {
-    if (!hasCached || !cached) return null
-    const turns =
-      live && chat.appendedTranscript ? appendTurns(cached.turns, chat.appendedTranscript) : cached.turns
-    return {
-      ok: true as const,
-      value: { turns, stats: trajectoryStats(turns) },
-    }
-  }, [hasCached, cached, live, chat.appendedTranscript])
-
-  useEffect(() => {
-    if (sessionId && cachedWithAppends?.ok && chat.appendedTranscript) {
-      setCachedTrajectory({
-        sessionId,
-        root: root ?? cached?.root ?? '',
-        turns: cachedWithAppends.value.turns,
-        done: true,
-      })
-    }
-  }, [sessionId, cachedWithAppends, chat.appendedTranscript, root, cached?.root])
-
-  const fallbackParsed = useMemo<
-    ({ ok: true; value: { turns: unknown[]; stats: { turns: number; messages: number; tools: number } } } | { ok: false; message: string }) | null
-  >(() => {
-    if (cachedWithAppends) return cachedWithAppends
-    if (streamMode && streamParsed) return streamParsed
-    if (file.status === 'loading' || file.status === 'done') {
-      return { ok: true, value: { turns: file.turns, stats: trajectoryStats(file.turns) } }
-    }
-    if (file.status === 'error') return { ok: false, message: file.message }
-    return null
-  }, [cachedWithAppends, streamMode, streamParsed, file])
-
   const sessionRunning = live
     ? Boolean(chat.streaming || active?.state === 'running')
     : Boolean(row?.runtimes.some((item) => item.status === 'running'))
 
-  const shown = live && fullParsed ? fullParsed : fallbackParsed
+  const shown = live && fullParsed ? fullParsed : previewParsed
   const revision = useRevision((shown?.ok ? shown : null) as AnyParsed | null)
   const hasTurns = Boolean(shown?.ok && shown.value.turns.length > 0)
-  const scrollKey = `${shown?.ok ? shown.value.turns.length : 0}:${chat.transcript.length}:${chat.appendedTranscript.length}:${chat.partial.length}:${chat.thinking.length}:${chat.runningTools.length}:${chat.pending}:${chat.compacting ? 1 : 0}:${chat.retry?.attempt ?? 0}`
+  const scrollKey = `${shown?.ok ? shown.value.turns.length : 0}:${chat.transcript.length}:${chat.partial.length}:${chat.thinking.length}:${chat.runningTools.length}:${chat.pending}:${chat.compacting ? 1 : 0}:${chat.retry?.attempt ?? 0}`
   const { bodyRef } = useThreadScroll(revision, scrollKey, hasTurns)
 
   const composerRef = useRef<ComposerHandle | null>(null)
@@ -132,11 +165,11 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     composerRef.current?.putBack(recalled)
   }
 
-  // 标题：列表行有首条消息可退；刚建的对话还没落盘，从流式 transcript 里取首条用户消息。
   const title = row
     ? sessionTitle(row)
     : (active?.name ?? firstUserText(fullParsed) ?? (sessionId ? (active?.sessionId.slice(0, 12) ?? '会话') : '新对话'))
-  const cwd = row?.cwd ?? active?.cwd ?? (sessionId ? '' : (navCwd ?? ''))
+  const defaultCwd = chat.options?.defaultCwd ?? ''
+  const cwd = row?.cwd ?? active?.cwd ?? (sessionId ? '' : (navCwd ?? defaultCwd))
 
   const isStreamingActive = Boolean(chat.streaming || chat.partial || chat.thinking || chat.toolCallText)
   const streamRateKey = chat.streamMessageKey ?? (sessionId ? `${sessionId}:stream` : null)
@@ -227,7 +260,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         cwd={
           sessionId === null && !cwd
             ? home
-              ? `${home.name} · 点左侧一个目录`
+              ? `${home.name} · 选择工作目录`
               : '未选 pi home'
             : cwd
         }
@@ -241,24 +274,64 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         facts={sessionId !== null ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
         actions={
           <>
+            {sessionId === null ? (
+              host.listDir ? (
+                <button
+                  type="button"
+                  className="pichat-button is-sm"
+                  onClick={() => setPickingDir(true)}
+                >
+                  选择目录
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  className="pichat-button is-sm"
+                  onClick={() => setManualDir((cur) => (cur === null ? cwd : null))}
+                >
+                  {manualDir === null ? '目录' : '取消'}
+                </button>
+              )
+            ) : null}
             {chat.streaming ? (
               <button type="button" className="pichat-button is-sm" onClick={() => void stop()}>
                 停止
               </button>
             ) : null}
-            {sessionId !== null ? (
-              <button
-                type="button"
-                className="pichat-button is-sm"
-                title="切换到轨迹页进行多维查看与检索"
-                onClick={() => toTrajectory(sessionId)}
-              >
-                轨迹
-              </button>
-            ) : null}
           </>
         }
       />
+
+      {sessionId === null && manualDir !== null && !host.listDir ? (
+        <form
+          className="pichat-banner"
+          onSubmit={(event) => {
+            event.preventDefault()
+            const trimmed = manualDir.trim()
+            if (trimmed) setCwd(trimmed)
+            setManualDir(null)
+          }}
+        >
+          <input
+            className="pichat-input"
+            value={manualDir}
+            placeholder="输入本机工作目录绝对路径"
+            autoFocus
+            onChange={(event) => setManualDir(event.target.value)}
+          />
+          <button type="submit" className="pichat-button is-sm is-primary">
+            确定
+          </button>
+        </form>
+      ) : null}
+
+      {pickingDir ? (
+        <CwdDialog
+          initial={cwd}
+          onPick={(path) => setCwd(path)}
+          onClose={() => setPickingDir(false)}
+        />
+      ) : null}
 
       {chat.error ? (
         <div className="pichat-banner is-error" onClick={chat.clearError} title="点击关闭">
@@ -298,7 +371,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           </div>
         ) : sessionId === null ? (
           <EmptyHint row={null} stats={null}>
-            <p>{cwd ? `工作目录 ${cwd}` : '在左侧点一个目录，或者点一条会话。'}</p>
+            <p>{cwd ? `工作目录 ${cwd}` : '在顶栏选择工作目录，或者点击左侧活跃会话。'}</p>
             <p className="pichat-hint">模型与思考级别在输入框下方选择，发出第一条消息即建会话。</p>
           </EmptyHint>
         ) : (

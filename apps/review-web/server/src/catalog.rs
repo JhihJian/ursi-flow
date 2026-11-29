@@ -6,16 +6,18 @@
 //! pi-web 经 Node 原生模块用的是同一个 crate。
 
 use std::collections::{HashMap, HashSet};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use review_catalog::{scan_root, SessionEntry};
-use review_core::{extract, Fingerprint, SessionExtract};
+use review_core::{extract, index as index_trajectory, Fingerprint, SessionExtract, TrajectoryIndex};
 
 /// 索引里的一条。`scan_root` 的结果原样存，不另做 IO。
 #[derive(Clone, Debug)]
 pub struct Entry {
+    pub id: String,
     pub path: PathBuf,
     pub fingerprint: Fingerprint,
     /// 会话头 `timestamp`，毫秒。pi 会话头的 timestamp 是 UTC 创建时刻，与文件名日期一致。
@@ -33,14 +35,33 @@ struct Index {
     refreshed_at: Option<Instant>,
 }
 
+const TRAJ_CACHE_MAX: usize = 32;
+
+struct CachedTrajectory {
+    path: PathBuf,
+    key: String,
+    revision: String,
+    index: Arc<TrajectoryIndex>,
+}
+
+pub enum RangeRead {
+    Bytes { data: Vec<u8>, start: u64, end: u64, total: u64 },
+    OutOfRange { total: u64 },
+}
+
 pub struct Catalog {
     root: PathBuf,
     index: Mutex<Index>,
+    traj_cache: Mutex<Vec<CachedTrajectory>>,
 }
 
 impl Catalog {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Catalog { root: root.into(), index: Mutex::new(Index::default()) }
+        Catalog {
+            root: root.into(),
+            index: Mutex::new(Index::default()),
+            traj_cache: Mutex::new(Vec::new()),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -63,6 +84,7 @@ impl Catalog {
             let path = PathBuf::from(&e.path);
             seen.insert(path.clone());
             let entry = Entry {
+                id: e.id,
                 path: path.clone(),
                 fingerprint: e.fingerprint,
                 created: e.created,
@@ -112,9 +134,97 @@ impl Catalog {
         Ok(days)
     }
 
-    /// 按 id 找文件。id 是文件名 `<时间>_<id>.jsonl` 的一部分，也是首行 `id`。
+    /// 按 id 找文件。优先匹配会话头 id，其次回落文件名包含 id。
     pub fn find_by_id(&self, id: &str) -> Option<PathBuf> {
-        self.index.lock().unwrap().by_path.values().find(|e| e.path.file_name().and_then(|n| n.to_str()).map(|n| n.contains(id)).unwrap_or(false)).map(|e| e.path.clone())
+        let guard = self.index.lock().unwrap();
+        if let Some(hit) = guard.by_path.values().find(|e| e.id == id) {
+            return Some(hit.path.clone());
+        }
+        guard
+            .by_path
+            .values()
+            .find(|e| e.path.file_name().and_then(|n| n.to_str()).map(|n| n.contains(id)).unwrap_or(false))
+            .map(|e| e.path.clone())
+    }
+
+    fn resolve_path(&self, id: &str) -> std::io::Result<PathBuf> {
+        if let Some(p) = self.find_by_id(id) {
+            return Ok(p);
+        }
+        let _ = self.refresh()?;
+        self.find_by_id(id)
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "session_not_found"))
+    }
+
+    fn trajectory_for_path(&self, path: &Path) -> std::io::Result<(String, Arc<TrajectoryIndex>)> {
+        let meta = std::fs::metadata(path)?;
+        let size = meta.len();
+        let mtime_ns = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let key = format!("{size}:{mtime_ns}");
+        {
+            let cache = self.traj_cache.lock().unwrap();
+            if let Some(hit) = cache.iter().find(|c| c.path == path && c.key == key) {
+                return Ok((hit.revision.clone(), Arc::clone(&hit.index)));
+            }
+        }
+        let file = std::fs::File::open(path)?;
+        let mapped = unsafe { memmap2::Mmap::map(&file)? };
+        let idx = index_trajectory(&mapped).ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, "不是 pi 会话文件")
+        })?;
+        let mtime_ms = mtime_ns / 1_000_000;
+        let revision = format!("{mtime_ms}.{size}");
+        let arc = Arc::new(idx);
+        let mut cache = self.traj_cache.lock().unwrap();
+        if let Some(pos) = cache.iter().position(|c| c.path == path) {
+            cache.remove(pos);
+        }
+        if cache.len() >= TRAJ_CACHE_MAX {
+            cache.remove(0);
+        }
+        cache.push(CachedTrajectory {
+            path: path.to_path_buf(),
+            key,
+            revision: revision.clone(),
+            index: Arc::clone(&arc),
+        });
+        Ok((revision, arc))
+    }
+
+    /// 轨迹索引：按 `(size, mtime)` 缓存 32 条。
+    pub fn trajectory_index(&self, id: &str) -> std::io::Result<(String, Arc<TrajectoryIndex>)> {
+        let path = self.resolve_path(id)?;
+        self.trajectory_for_path(&path)
+    }
+
+    /// 轨迹原始字节 `[start, end)`。`end` 超过文件索引长度时截断；`start` 超过时返回 `OutOfRange`。
+    pub fn trajectory_range(&self, id: &str, start: u64, end: u64) -> std::io::Result<RangeRead> {
+        let path = self.resolve_path(id)?;
+        let (_, idx) = self.trajectory_for_path(&path)?;
+        if start >= idx.len {
+            return Ok(RangeRead::OutOfRange { total: idx.len });
+        }
+        let to = end.min(idx.len);
+        let len = usize::try_from(to.saturating_sub(start))
+            .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "range too large"))?;
+        let mut file = std::fs::File::open(&path)?;
+        file.seek(SeekFrom::Start(start))?;
+        let mut buf = vec![0u8; len];
+        let mut read = 0usize;
+        while read < len {
+            let n = file.read(&mut buf[read..])?;
+            if n == 0 {
+                break;
+            }
+            read += n;
+        }
+        buf.truncate(read);
+        Ok(RangeRead::Bytes { data: buf, start, end: start + read as u64, total: idx.len })
     }
 
     /// 精读一个文件。mmap 不拷贝：1GB 文件峰值 RSS 只涨 112KB，`std::fs::read` 要涨 1GB。

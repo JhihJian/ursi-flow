@@ -11,19 +11,19 @@ references:
 
 ## 功能意图
 
-pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作同一套领域模型。
+pi coding agent 的浏览器端对话与配置工作台：专注实时对话推进与 pi home 配置管理；历史会话回看、按日筛选、分叉链树与多维轨迹分析由 `review-web` 承担。
 
-一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），因此 home 是全应用唯一的上下文轴：配置写它的注册表字段，对话用它装配运行时，会话浏览的默认根是 `<home>/sessions`。
+一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），因此 home 是全应用唯一的上下文轴：配置写它的注册表字段，对话用它装配运行时，会话列表仅依据跨进程心跳与本进程运行时展示当前活跃会话（不扫描历史 `sessions/` 目录）。
 
-会话只有一个身份 `sessionId`（会话头 `SessionHeader.id`）。磁盘上的历史文件、内存里加载的会话、正在收发的对话、一次性任务、子会话，都是同一个 `PiSession` 实体的不同状态投影；运行态（本进程与其它进程的心跳）挂在实体的 `runtimes` 上，不再有独立的运行态接口。
+会话只有一个身份 `sessionId`（会话头 `SessionHeader.id`）。内存里加载的会话、正在收发的对话、其它进程正在运行的心跳会话、一次性任务，都是同一个 `PiSession` 实体的不同状态投影；运行态（本进程与其它进程的心跳）挂在实体的 `runtimes` 上，不再有独立的运行态接口。
 
 交付形态：
 
 - `server/`：一个零依赖 Node 24 进程，托管 `/api/*` 与独立页面；pi SDK 按需加载。
-- `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、目录与会话列表、底部按钮排）与两种页面（会话、配置）。设计见 `docs/design/pi-web/SINGLE-SIDEBAR.md`。
-- 数据与状态：`$URSI_HOME/pi-web`（home 清单、特别关注、模型目录缓存）；会话文件仍写在各自 pi home 的 `sessions/`。没有扫描索引：全库扫一遍 45ms，比读索引还快。
+- `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、基于心跳的活跃会话列表、底部按钮排）与两种页面（对话、配置）。
+- 数据与状态：`$URSI_HOME/pi-web`（home 清单、特别关注、模型目录缓存、界面发起记录）。
 
-边界：不做多用户与鉴权（部署在可信局域网，入口防护由前置层承担）；不做终端、文件浏览、附件与图片输入；不改写别人的会话内容（写操作只有三处：删除会话文件、记录特别关注、在自己的状态目录记下界面发起过的会话）。
+边界：不做多用户与鉴权（部署在可信局域网，入口防护由前置层承担）；不做终端、文件浏览、附件与图片输入；不扫描历史 `sessions/` 目录，也不提供独立的历史轨迹多维回看页（均在 `review-web`）。
 
 ## 关键功能与验收
 
@@ -43,29 +43,27 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 #### 验收
 
 - 会话 id 取会话头 `id`；服务端创建时用 uuidv7 铸造并经 `SessionManager.create(cwd, dir, { id })` 写入文件头，内存态与磁盘态同键。
-- `GET /api/sessions` 支持 `home`（home 路径或 id）与 `root`（任意绝对目录）两种作用域，返回同一份实体：实体归属跟随最近一次扫到它的作用域（运行中的除外），换一种访问方式列表不变空；带 `since` 时未变化回 `notModified`，变化回完整列表（epoch 不匹配时要求整份重取）。
-- 扫描调 `review-catalog` 原生模块（Rust，源码在 `apps/review-web/catalog`，由 `scripts/build-napi.sh` 编译到 `server/native/`），只收首行是 `{"type":"session"}` 的 pi 格式：同目录下别的工具落的文件（本机是 Claude Code 的任务队列转储，502 个）不是会话，不收。跳过名为 `subagents` 的子目录：pi 把子代理对话记在 `<会话id>/subagents/` 下，文件头只有父会话 id，它们不是独立会话。只读文件头 256KB 与尾 64KB，窗口外的字节不碰；`firstMessage` 是首条 user 行前 200 字，`modified` 是尾窗口内最后一条 user 或 assistant 行的时间，不数消息数。扫描读会话头的 `parentSession`（父会话文件绝对路径）写进实体的 `parentFile`；三条写入口径一致：扫描认领缺失时补写、运行中实体缺失时补写（已填不覆盖，先到者优先）、本进程铸造新会话从 `SessionManager` 头部取，心跳占位实体带 `parentSessionFile`。扫描完成时清理失联的心跳占位：只删「discovered、无磁盘事实、无运行态、文件在本扫描根下且不在本次扫描结果里」的实体，真实会话不闪。
-- 侧栏分叉链由前端从 `parentFile` 构建：父 id 取父文件名内嵌的 uuid（pi 会话文件名含会话 id），不做路径比对；父不在切片（被日期、搜索、「显示更多」或项目分组筛掉）时子升级为根，不出现悬空引用。链在组内先切片后建森林，默认折叠；链内含会话页正指向的会话或任一行有运行态时强制展开，压过用户手动折叠；运行中的 subagent 子会话以占位行挂父会话下，心跳结束后占位行随下一轮扫描的占位清理消失。
-- 外部目录按 LRU 维护（默认 4 个）并带空闲 TTL（默认 30 分钟），过期即移出扫描目标，其下 `discovered` 实体被移除，文件不动。
-- 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）；`evicted` 另由下次扫描回落 `discovered`，`deleted` 由删除摘实体、不是迁移。续聊与起任务在装配前先显式 transition 到 `loading`，所以 `loading` 与 `running` 的删改分别返回 409 `session_loading` / `session_busy` 两个分支都真实可达。
-- 扫描有自己的节拍：组合根启动时先扫一遍再监听（首帧不会是空列表），之后 15 秒定时重扫所有已登记 home 与还留着的外部根（单飞）；`GET /api/sessions` 只读注册表，读请求不触发扫描。一轮扫描的写入只登记不通知，扫完合并成一帧推给订阅者。扫完一个根目录顺带摘掉两类实体：失联的心跳占位、文件被外部删掉的。稳定状态下注册表不推帧：心跳续写 `updatedAt` 不算语义变化。
-- 轨迹页（文件形态）索引先行、尾端优先分页：`GET /trajectory/index` 拿行号与 turn 边界（Rust 索引器，30MB 文件 2ms），前端从尾向前按 512KB 预算切片请求 `GET /trajectory/range`，每片增量 parse 进 viewer。打开轨迹页贴底看最新，首屏只要尾片（30MB 文件 30KB），数据路径 36ms。viewer 的 `ReadingView` 两级懒渲染（turn 级 + card 级），目录条目点击跳到 turn 结尾（落在下一 turn 开头前，短暂重瞄抗懒渲染漂移）。旧的整份 `GET /trajectory` 保留给流模式回切与导出。设计见 `docs/design/review-web/TRAJECTORY-STREAM.md`。
-- 集合流与列表接口用瘦投影 `projectRow`，只带侧栏读的字段（1164 条 1.38MB 降到 654 条 540KB）；单实体接口仍用 `project` 展开整个实体，对话页要读 `error`、`queue`、`origin`。
-- 实体带 `originated`：`'web'` 表示从 pi-web 界面发起，`null` 表示未知。事实归 `sessions/origins.ts` 的清单（`$URSI_HOME/pi-web/sessions/origins.json`，最多 5000 条，临时文件加 rename 落盘，读不动就当空清单）：`createChat` 只有在这次真开新会话文件时记一笔（新建与占用分叉都算），续聊已有文件不记，一次性任务不记；删除会话成功时一起清掉。不写进会话文件：多一行会跟着进 transcript 与轨迹页，还要改 Rust 扫描器才能读出来，而「谁发起的」是 pi-web 自己的行为记录。清单丢了退回未知，不会把 CLI 会话误标成界面发起。
+- 服务端不再扫描历史 `sessions/` 目录：会话实体仅由本进程对话/任务运行时与跨进程心跳合流（`<home>/state/running-sessions/*.json`，12 秒同步一次）驱动。其它进程的心跳消失且没有本地运行时时，实体从注册表摘除；本进程释放运行时且没有其它心跳时，实体同样从注册表摘除。
+- `GET /api/sessions` 支持 `home`（home 路径或 id）与 `root`（兼容 `<home>/sessions` 查询）两种作用域，只读注册表。
+- 侧栏活跃会话按项目（`cwd`）平铺分组，默认展开立即可见；不再提供按日筛选条形（`DayFilter`）与分叉链树（均已迁至 `review-web`）。
+- 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）。
+- `GET /api/sessions/:id/trajectory` 保留单路径只读正文（canonicalize 后文本，或本地运行时的权威文本），专供 `ChatPage` 在惰性分叉（`occupied`）预览阶段拉取前文；`/trajectory/index` 与 `/trajectory/range` 索引分页路由已迁至 `review-web`。
+- 集合流与列表接口用瘦投影 `projectRow`，只带侧栏读的字段；单实体接口仍用 `project` 展开整个实体，对话页要读 `error`、`queue`、`origin`。
+- 实体带 `originated`：`'web'` 表示从 pi-web 界面发起，`null` 表示未知。事实归 `sessions/origins.ts` 的清单（`$URSI_HOME/pi-web/sessions/origins.json`，最多 5000 条）。
 - 集合流 `GET /api/sessions/events`：连接即推 `snapshot`（订阅时刻的完整集合，带 `epoch` 与 `revision`），之后推 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat` 保活；按 `home=` 或 `root=` 只收该作用域。重连不做增量补发，每次连接必推快照。
-- 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。能否续接由 `capabilities.canContinue` 给出，不能返回 409 `session_not_continuable`；未落盘 409 `session_not_persisted`，文件已删 404 `session_not_found`。
-- 续接的 cwd 以会话头为准，调用方可带 `cwd` 覆盖。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`，前端让用户重选后重试。
-- 被别的进程占用时（`capabilities.occupied`：同机另一个 pi 进程的心跳挂在这条会话上）不续写同一个文件：SDK 没有文件锁，两个进程各自追加会互相覆盖。续接接口用 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，新会话头带 `parentSession`、落在源文件所在目录、cwd 同原会话，原文件一个字节不动。占用只认「同机且 pid 不是本进程」的心跳：跨机心跳不算（那边写的是它自己机器上的副本），本进程自己的心跳也不算（pi-web 装配的会话同样加载了心跳扩展，实体上同时挂着 local 与 process 两条事实是常态，释放运行时后的心跳残留窗口内续接不误分叉）。`abort` 先取消运行中的一次性任务再走对话中止，两者都没有时返回 409 `session_not_local`。
+- 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。被别的进程占用时（`capabilities.occupied`）走 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，原文件不动。
 
-### 轨迹
+### 侧栏与页面
 
 #### 验收
 
-- `GET /api/sessions/:id/trajectory` 返回该会话唯一的轨迹：首行补齐 `type: "session"`、老写法映射成 `message` 行、坏行丢弃并计数；这是会话页只读模式与续聊模式共用的同一份权威。有运行时的会话返回 JSON 包裹（`{ text, revision, source: 'runtime' }`），客户端按 `content-type` 识别。
-- 事件流里的轨迹帧分两型：连接首帧与压缩等非追加变化是全量 `transcript`，每轮对话的追加是 `transcript_append`（只带新增行），客户端拿全量帧无条件重置本地文本。客户端已从轨迹页加载完完整历史 turns 时，连接 `GET /api/sessions/:id/events?omitTranscript=1` 跳过首帧全量 `transcript` 回放，直接复用内存里的历史 turns 并只解析后续 `transcript_append` 增量。轨迹页对本进程运行中的会话不拉 trajectory，改订阅会话事件流拿同样的两型帧（追加帧先合并，500ms 一批再解析）；一次性任务的运行时不提供事件流，这类会话仍走 trajectory。正在执行的工具在会话页展示参数摘要与已运行时长（秒级跳动）：服务端把工具名、参数摘要（首个类路径/命令参数，截 120 字）与开始时刻（epoch）随 `tool_execution_*` 事件、`state` 帧的 `tools` 快照和集合流的活动字段三路投递，前端只渲染不计时；刷新页面、断线重连后由 state 帧还原计时不丢。
-- 文件存在本地运行时且已落盘内容时以运行时为准，其它情况以文件为准；接口形态一致。
-- 体积超过上限返回 413 与中文说明；支持 gzip 协商。
-- 事件流 `GET /api/sessions/:id/events` 只对存在本地运行时的会话开放；对话进展（正在执行的工具、重试中、压缩中）也进实体 `runtimes[].activity`，随集合流推给侧栏。
+- 侧栏只有一个，从上到下：pi home 管理区（列表，点一行切换，右键重命名/移除，「+」展开新增面板）、活跃会话列表（按项目分组，搜索框，无按日筛选与分叉树）、底部按钮排（新对话、配置）。折叠成 32px 窄条时只显示 home 名。
+- 工作区两种页面：对话页（`ChatPage`）、配置页（`ConfigPage`）。页面不持久化，刷新回到空对话页。
+- 点侧栏活跃会话行直接进入 `ChatPage`：普通会话立即装配运行时并接通 `/events` 事件流；被其它进程占用的会话做惰性分叉，先只读预览前文，发送首条消息时才分叉装配。
+- 空对话页的 `cwd` 默认回落到 `runtime-profile` 的 `defaultCwd`，也可在顶栏通过「选择目录」（工作台接入 `DirCompleter` 弹框，独立入口行内输入）或点侧栏项目组切换；选中远程 `ssh://` 位置时就地拒绝「pi 只能在本机目录运行」。
+- `ChatPage` 顶栏保留「本次运行」事实胶囊（`FactsPanel`），主区使用 `ChatReadingView`（保留左侧 `Outline` 大纲树与连续 tool call 汇聚折叠），去掉独立的「轨迹」切换按钮与 `TrajectoryViewer`（已迁至 `review-web`）。
+- 会话行右键菜单给复制会话 ID、复制文件路径、释放运行时（仅本进程装配过的会话可用，释放当前会话后回到空对话页）、删除会话，不再重复给「继续会话」或「打开」。
+- 状态栏给出 home 与当前页面的摘要。
 
 ### 运行事实
 
@@ -112,20 +110,16 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 
 ## 模块结构
 
-- `server/src/server.ts`：入口与组合根（配置 → 路由 → 静态 → 信号）：把「本地运行时的权威行文本」接到会话域，启动定时重扫、心跳合流定时器与外部根回收。
+- `server/src/server.ts`：入口与组合根（配置 → 路由 → 静态 → 信号）：把「本地运行时的权威行文本」接到会话域，启动心跳合流定时器。
 - `server/src/config.ts`、`state.ts`：唯一读环境变量与状态目录布局的地方。
 - `server/src/http/`：路由表（段匹配 + 每条路由声明 home 策略）、响应原语、静态托管。
 - `server/src/shared/`：pi home 校验、SDK 按需加载、原子写与乐观锁、JSONC、frontmatter。
 - `server/src/config/`：home 注册表、settings / skills / agents / mcp / models / plugins 的文件级读写与路由。
-- `server/src/sessions/`：纯磁盘事实：扫描（`catalog.ts` 是原生模块的唯一 JS 入口）、轨迹、删除、偏好、界面发起来源清单（`origins.ts`，读方向产出实体上的 `originated`，写方向由 `registry.ts` 的 `markWebOriginated` 收敛成一个入口）、外部根、会话实体注册表（`registry.ts`，带变更订阅）、集合流与路由。不 import runtime。
+- `server/src/sessions/`：会话实体注册表（`registry.ts`，由本地运行时与跨进程心跳驱动，带变更订阅）、删除、偏好、界面发起来源清单（`origins.ts`）、单路径轨迹预览（`canonicalize.ts`）、集合流与路由。不 import runtime。
 - `server/src/runtime/`：活会话运行时域：装配（新建 / 续接含分叉 / 一次性任务）、turn、SSE 事件流、abort / 模型切换 / 交互应答 / evict、跨进程心跳读取与合流、运行时事实投影。
 - `server/src/facts/`：纯提取域：`types.ts` 是 `SessionFacts` 契约，`replay.ts` 把会话 JSONL 重放成事实（零 IO 零依赖，不 import `config`）。
-- 域之间的依赖方向：`sessions` 与 `runtime` 不互相 import，只共用 `sessions/registry.ts` 的实体表；`facts` 谁都不 import；两端由 `server.ts` 接线。
-- `server/src/config/builtin-plugins.ts`：内置扩展清单与安装（文件复制，临时文件 + rename 保证原子）；探测规则复用心跳的 `detectPlugin`。
-- `web/src/pi-store.ts`：pi home 清单与增删改的唯一真源。
-- `web/src/pi-context.tsx`：当前 home 及其派生的 `sessionsRoot`；`pi-nav.tsx`：当前页面（轨迹、对话、配置三种）与当前目录。
-- `web/src/module.tsx`：组合根，Provider 嵌套与 home 变化的跟随；`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：侧栏、按页面渲染、状态栏。
-- `web/src/composer.tsx`、`config-page.tsx`：唯一的输入框与配置页。
-- `web/src/views/thread/`：轨迹页与对话页按工作预期区分。`TrajectoryPage` 面向事后多维分析（只读文件/流、完整 `TrajectoryViewer` 含 `Reading / Ledger / Trace / Diagnostic` 切换栏、「继续会话」入口在轨迹加载完成前禁用、加载完成后把 turns 写入内存缓存）；`ChatPage` 面向实时推进对话与上下文快速回顾（优先复用轨迹页缓存的 turns 并跳过 `/events` 首帧全量回放，使用专用 `ChatReadingView` 保留左侧 `Outline` 大纲树、将连续调用的 tool call 汇聚到默认折叠的区域并支持按需展开单次调用详情，流式思考、输出、工具、重试与压缩进展内联在 `.reading-thread` 末尾共用单一滚动容器）；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
-- `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。`sessions/` 的集合流客户端在 `collection.ts` 与 `hooks/useSessions.ts`：流优先、轮询兜底；`lib/activity.ts` 是侧栏与状态栏共用的进展文案。
-- `web/src/module.css`：引入三份子模块样式与组合根布局 `pi-module.css`，供工作台引入；`standalone.css` 只服务独立入口。
+- `web/src/pi-store.ts`、`pi-context.tsx`、`pi-nav.tsx`：pi home 清单与当前 home、当前页面（`chat` / `config`）与目录。
+- `web/src/module.tsx`、`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：组合根、侧栏、按页面渲染、状态栏。
+- `web/src/composer.tsx`、`config-page.tsx`：输入框与配置页。
+- `web/src/views/thread/`：`ChatPage` 与 `ChatReadingView`（左侧 `Outline` 大纲树 + 折叠汇聚的 tool call + 内联流式输出）及滚动跟随 `useThreadScroll`。
+- `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。

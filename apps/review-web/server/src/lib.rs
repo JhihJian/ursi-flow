@@ -8,7 +8,7 @@ pub mod catalog;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-pub use catalog::Catalog;
+pub use catalog::{Catalog, RangeRead};
 use serde::Serialize;
 
 use chrono::TimeZone;
@@ -140,6 +140,39 @@ pub fn get_session(
     Ok(SessionDetail { extract, reply_count, content_chars })
 }
 
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrajectoryIndexResponse {
+    pub session_id: String,
+    pub revision: String,
+    pub len: u64,
+    pub lines: Vec<review_core::LineIndex>,
+    pub turns: Vec<review_core::TurnIndex>,
+}
+
+/// `GET /api/sessions/{id}/trajectory/index`：轨迹索引。
+pub fn trajectory_index(catalog: &Catalog, id: &str) -> std::io::Result<TrajectoryIndexResponse> {
+    let (revision, idx) = catalog.trajectory_index(id)?;
+    Ok(TrajectoryIndexResponse {
+        session_id: id.to_string(),
+        revision,
+        len: idx.len,
+        lines: idx.lines.clone(),
+        turns: idx.turns.clone(),
+    })
+}
+
+/// `GET /api/sessions/{id}/trajectory/range?start=&end=`：轨迹原始字节 `[start, end)`。
+pub fn trajectory_range(catalog: &Catalog, id: &str, start: u64, end: u64) -> std::io::Result<RangeRead> {
+    if end <= start {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "start 与 end 要是非负整数且 end > start",
+        ));
+    }
+    catalog.trajectory_range(id, start, end)
+}
+
 /// 进程状态：索引与静态目录。
 #[derive(Clone)]
 pub struct AppState {
@@ -210,6 +243,28 @@ mod tests {
         assert_eq!(user_only.content_chars, full.content_chars);
         assert!(user_only.extract.replies.is_empty());
         assert_eq!(user_only.extract.prompts.len(), 2);
+
+        let idx = super::trajectory_index(&catalog, "testid").unwrap();
+        assert_eq!(idx.session_id, "testid");
+        assert_eq!(idx.turns.len(), 2);
+        assert!(idx.len > 0);
+
+        let super::RangeRead::Bytes { data, start, end, total } =
+            super::trajectory_range(&catalog, "testid", idx.turns[1].start as u64, idx.len).unwrap()
+        else {
+            panic!("expected bytes");
+        };
+        assert_eq!(total, idx.len);
+        assert_eq!(start, idx.turns[1].start as u64);
+        assert_eq!(end, idx.len);
+        assert!(std::str::from_utf8(&data).unwrap().contains("问题二"));
+
+        let super::RangeRead::OutOfRange { total: oob_total } =
+            super::trajectory_range(&catalog, "testid", idx.len, idx.len + 10).unwrap()
+        else {
+            panic!("expected out of range");
+        };
+        assert_eq!(oob_total, idx.len);
 
         std::fs::remove_dir_all(&dir).ok();
     }

@@ -68,6 +68,70 @@ interface Group {
   latest: number
 }
 
+interface ForestNode {
+  session: SessionSummary
+  children: ForestNode[]
+}
+
+interface FlatRow {
+  session: SessionSummary
+  depth: number
+  childCount: number
+  open: boolean
+}
+
+function sessionIdOfParent(parent: string): string | null {
+  const match = parent.match(/(?:^|_)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i)
+  if (match) return match[1].toLowerCase()
+  return parent.trim() || null
+}
+
+function buildGroupForest(rows: SessionSummary[]): ForestNode[] {
+  const nodes = new Map<string, ForestNode>(rows.map((s) => [s.id.toLowerCase(), { session: s, children: [] }]))
+  const roots: ForestNode[] = []
+  for (const s of rows) {
+    const node = nodes.get(s.id.toLowerCase())!
+    const parentId = s.parentSession ? sessionIdOfParent(s.parentSession) : null
+    const parent = parentId ? nodes.get(parentId) : undefined
+    if (parent && parent !== node) parent.children.push(node)
+    else roots.push(node)
+  }
+  const byLatest = (a: ForestNode, b: ForestNode) =>
+    (b.session.lastMessageAt ?? 0) - (a.session.lastMessageAt ?? 0)
+  const sortTree = (node: ForestNode) => {
+    node.children.sort(byLatest)
+    node.children.forEach(sortTree)
+  }
+  roots.sort(byLatest)
+  roots.forEach(sortTree)
+  return roots
+}
+
+function subtreeHasSelected(node: ForestNode, selected: string | null): boolean {
+  if (!selected) return false
+  if (node.session.id === selected) return true
+  return node.children.some((c) => subtreeHasSelected(c, selected))
+}
+
+function flattenForest(
+  roots: ForestNode[],
+  collapsed: ReadonlySet<string>,
+  selected: string | null,
+): FlatRow[] {
+  const out: FlatRow[] = []
+  const visit = (node: ForestNode, depth: number) => {
+    const childCount = node.children.length
+    const forceOpen = childCount > 0 && subtreeHasSelected(node, selected)
+    const open = childCount > 0 && (forceOpen || !collapsed.has(node.session.id))
+    out.push({ session: node.session, depth, childCount, open })
+    if (open) {
+      for (const child of node.children) visit(child, depth + 1)
+    }
+  }
+  for (const root of roots) visit(root, 0)
+  return out
+}
+
 /** 按 cwd 分组。组按该组最近一次活动排，组内按末次活动降序，与服务端的排序口径一致。 */
 function groupOf(sessions: SessionSummary[]): Group[] {
   const byCwd = new Map<string, SessionSummary[]>()
@@ -103,6 +167,15 @@ export function SessionTable({
 }) {
   const groups = useMemo(() => (sessions ? groupOf(sessions) : null), [sessions])
   const totals = useMemo(() => (sessions ? totalsOf(sessions) : null), [sessions])
+  const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
+  const toggleFork = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   // 列数随宽度收缩。表用 table-layout: fixed 才能稳定单行截断，而固定布局下
   // display: none 的单元格仍会占列宽，所以按实测宽度决定要不要渲染整列。
@@ -177,16 +250,32 @@ export function SessionTable({
                     </div>
                   </td>
                 </tr>
-                {group.rows.map((s) => (
+                {flattenForest(buildGroupForest(group.rows), collapsed, selected).map(({ session: s, depth, childCount, open }) => (
                   <tr
                     key={s.id}
-                    className={cx('session-row', s.id === selected && 'is-selected')}
+                    className={cx('session-row', s.id === selected && 'is-selected', depth > 0 && 'is-fork-child')}
                     onClick={() => onSelect(s.id)}
                     title={s.firstPrompt ?? s.id}
                   >
                     <td className="col-time">{fmtClock(s.lastMessageAt)}</td>
                     <td className="col-session">
-                      <div className="session-cell">
+                      <div className="session-cell" style={depth > 0 ? { paddingLeft: `${depth * 16}px` } : undefined}>
+                        {childCount > 0 ? (
+                          <button
+                            type="button"
+                            className="fork-toggle"
+                            aria-label={open ? '收起分叉子会话' : '展开分叉子会话'}
+                            aria-expanded={open}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              toggleFork(s.id)
+                            }}
+                          >
+                            {open ? '▾' : '▸'}
+                          </button>
+                        ) : depth > 0 ? (
+                          <span className="fork-branch" aria-hidden="true">└</span>
+                        ) : null}
                         {s.parentSession ? <span className="tag">fork</span> : null}
                         <span className="session-prompt">{s.firstPrompt ?? s.id.slice(0, 8)}</span>
                       </div>

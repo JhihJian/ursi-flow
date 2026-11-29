@@ -459,7 +459,7 @@
 
 .review-module .detail-heading {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-sm);
   margin-bottom: var(--space-xs);
 }
@@ -475,8 +475,59 @@
   text-overflow: ellipsis;
 }
 
-.review-module .detail-heading .btn {
+.review-module .detail-tabs {
+  display: inline-flex;
+  gap: 2px;
   margin-left: auto;
+}
+
+.review-module .detail-tab.is-active {
+  border-color: var(--gray-900);
+  background: var(--gray-900);
+  color: var(--white);
+}
+
+.review-module .fork-toggle {
+  flex: none;
+  padding: 0 2px;
+  border: 0;
+  background: none;
+  color: var(--gray-400);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.review-module .fork-toggle:hover {
+  color: var(--gray-900);
+}
+
+.review-module .fork-branch {
+  flex: none;
+  color: var(--gray-400);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.review-module .detail-trajectory {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.review-module .review-trajectory-host {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.review-module .detail-notice {
+  padding: var(--space-md) var(--space-lg);
 }
 
 .review-module .detail-meta {
@@ -639,4 +690,33 @@
   font-size: 12px;
   color: var(--gray-400);
   text-align: center;
+}
+
+/* 轨迹组件库灰度令牌映射 */
+.review-module {
+  --dsw-radius-xs: 0px;
+  --dsw-radius-sm: 0px;
+  --dsw-radius-md: 0px;
+  --dsw-radius-lg: 0px;
+  --dsw-radius-xl: 0px;
+  --dsw-radius-panel: 0px;
+  --dsw-font-family: var(--font-mono);
+  --ds-font-family-code: var(--font-mono);
+  --dsw-alias-label-primary: var(--gray-900);
+  --dsw-alias-label-primary-foreground: var(--white);
+  --dsw-alias-label-secondary: var(--gray-600);
+  --dsw-alias-label-tertiary: var(--gray-400);
+  --dsw-alias-text-primary: var(--gray-900);
+  --dsw-alias-text-secondary: var(--gray-600);
+  --dsw-alias-text-tertiary: var(--gray-400);
+  --dsw-alias-bg-base: var(--white);
+  --dsw-alias-bg-layer-1: var(--white);
+  --dsw-alias-bg-layer-2: #f5f5f5;
+  --dsw-alias-bg-layer-3: var(--gray-200);
+  --dsw-alias-border-l1: var(--gray-200);
+  --dsw-alias-border-l2: var(--gray-200);
+  --dsw-alias-border-l3: var(--gray-400);
+  --dsw-alias-brand-primary: var(--gray-900);
+  --dsw-alias-button-primary-fill: var(--gray-900);
+  --dsw-alias-state-error-primary: var(--danger);
 }

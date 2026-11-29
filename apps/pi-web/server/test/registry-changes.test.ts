@@ -2,17 +2,15 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
   collectionCursor,
-  externalOrigin,
+  detachRuntime,
   flushChanges,
-  homeOrigin,
+  getEntity,
   noteHeartbeatSync,
   onChange,
   removeEntity,
   syncProcessRuntimes,
   syncRuntime,
   transition,
-  upsertDisk,
-  type DiskRow,
   type RegistryChange,
   type RuntimeSnapshot,
 } from '../src/sessions/registry.ts'
@@ -21,21 +19,6 @@ import {
  * 注册表的变化通知：写入口登记受影响的会话，离开前合并成一帧。
  * 集合流靠它推增量，所以「同一轮多次写只通知一次」与「删除与更新分流」都要成立。
  */
-
-const disk = (id: string): DiskRow => ({
-  id,
-  path: `/pi/sessions/${id}.jsonl`,
-  projectDir: 'alpha',
-  projectKey: '/demo/alpha',
-  projectName: 'alpha',
-  cwd: '/demo/alpha',
-  parentFile: null,
-  firstMessage: '你好',
-  created: 1,
-  modified: 1,
-  size: 100,
-  format: 'pi',
-})
 
 const snap = (sessionId: string, over: Partial<RuntimeSnapshot> = {}): RuntimeSnapshot => ({
   sessionId,
@@ -48,7 +31,6 @@ const snap = (sessionId: string, over: Partial<RuntimeSnapshot> = {}): RuntimeSn
   ...over,
 })
 
-/** 订阅并收集，直到谓词满足或轮次用尽；返回期间收到的全部帧。 */
 function collect(until: (frames: RegistryChange[]) => boolean, run: () => void): RegistryChange[] {
   const frames: RegistryChange[] = []
   const stop = onChange((change) => frames.push(change))
@@ -66,7 +48,14 @@ function collect(until: (frames: RegistryChange[]) => boolean, run: () => void):
 }
 
 test('每个写入口离开时通知一次，同一会话的多帧都指向它且不会被误判成 removed', () => {
-  const entity = upsertDisk(homeOrigin('/pi'), disk('merge-one-tick'))
+  syncProcessRuntimes([
+    {
+      sessionId: 'merge-one-tick',
+      fact: { instanceId: 'process:h:1:m', origin: 'process', host: 'h', pid: 1, status: 'idle', updatedAt: 1 },
+      hint: { homePath: '/pi', sessionFile: '/pi/sessions/merge-one-tick.jsonl', cwd: '/demo/alpha' },
+    },
+  ])
+  const entity = getEntity('merge-one-tick')!
   const before = collectionCursor().revision
   const frames = collect(
     (list) => list.length > 0,
@@ -75,14 +64,14 @@ test('每个写入口离开时通知一次，同一会话的多帧都指向它�
       syncRuntime(snap(entity.id))
     },
   )
-  // 过渡态（loading）也会被订阅者看到，这是有意的：侧栏要能显示「装配中」。
-  // 关键是每一帧都指向这条会话，且没有任何一帧把它误判成 removed。
   assert.ok(collectionCursor().revision >= before + 2)
   assert.ok(frames.length >= 2)
   for (const frame of frames) {
     assert.deepEqual(frame.removed, [])
     assert.ok(frame.upserted.every((id) => id === entity.id))
   }
+  detachRuntime(entity.id, 'inst-merge-one-tick')
+  syncProcessRuntimes([])
 })
 
 test('没变化时 flush 不发；心跳插件的开关变化走 meta，不带 id', () => {
@@ -95,7 +84,6 @@ test('没变化时 flush 不发；心跳插件的开关变化走 meta，不带 i
   assert.equal(frames.length, 1)
   assert.equal(frames[0].meta, true)
   assert.deepEqual(frames[0].upserted, [])
-  // 已经是 true，再同步一次没有变化
   const again = collect(
     () => true,
     () => {
@@ -109,19 +97,18 @@ test('removeEntity 与 detachRuntime 之后，通知把它分到 removed', () =>
   const frames = collect(
     (list) => list.some((frame) => frame.removed.length > 0),
     () => {
-      const entity = upsertDisk(homeOrigin('/pi'), disk('vanishing'))
+      const entity = syncRuntime(snap('vanishing'))
       removeEntity(entity.id)
     },
   )
   const removedAt = frames.findIndex((frame) => frame.removed.length > 0)
   assert.ok(removedAt >= 0)
   assert.deepEqual(frames[removedAt].removed, ['vanishing'])
-  // 删除之后它不该再以 upserted 的样子出现
   assert.ok(frames.slice(removedAt + 1).every((frame) => !frame.upserted.includes('vanishing')))
 })
 
-test('心跳合流逐实体通知：新建占位与已有实体的运行态变化都带上 id', () => {
-  const existing = upsertDisk(homeOrigin('/pi'), disk('beat-existing'))
+test('心跳合流逐实体通知：新建、变更推送 upserted，心跳消失推送 removed', () => {
+  const existing = syncRuntime(snap('beat-existing'))
   const before = collectionCursor().revision
   const frames = collect(
     (list) => list.length > 0,
@@ -148,7 +135,7 @@ test('心跳合流逐实体通知：新建占位与已有实体的运行态变�
             status: 'idle',
             updatedAt: 1,
           },
-          hint: { sessionFile: '/pi/sessions/beat-fresh.jsonl', cwd: '/demo/x' },
+          hint: { homePath: '/pi', sessionFile: '/pi/sessions/beat-fresh.jsonl', cwd: '/demo/x' },
         },
       ])
     },
@@ -158,6 +145,7 @@ test('心跳合流逐实体通知：新建占位与已有实体的运行态变�
   assert.ok(ids.includes('beat-existing'))
   assert.ok(ids.includes('beat-fresh'))
   assert.equal(existing.runtimes.filter((item) => item.origin === 'process').length, 1)
+
   const beat = (sessionId: string, status: 'running' | 'idle', updatedAt: number) => ({
     sessionId,
     fact: {
@@ -168,10 +156,10 @@ test('心跳合流逐实体通知：新建占位与已有实体的运行态变�
       status: status as 'running' | 'idle',
       updatedAt,
     },
-    ...(sessionId === 'beat-fresh' ? { hint: { sessionFile: '/pi/sessions/beat-fresh.jsonl', cwd: '/demo/x' } } : {}),
+    ...(sessionId === 'beat-fresh' ? { hint: { homePath: '/pi', sessionFile: '/pi/sessions/beat-fresh.jsonl', cwd: '/demo/x' } } : {}),
   })
 
-  // 心跳续写 updatedAt 不是语义变化：同一批心跳换了个时刻再来，什么都不推
+  // 心跳续写 updatedAt 不是语义变化：什么都不推
   const quiet = collect(
     () => true,
     () => syncProcessRuntimes([beat('beat-existing', 'running', 999), beat('beat-fresh', 'idle', 999)]),
@@ -185,13 +173,16 @@ test('心跳合流逐实体通知：新建占位与已有实体的运行态变�
   )
   assert.deepEqual(flipped.flatMap((frame) => frame.upserted), ['beat-existing'])
 
-  // 心跳消失（进程退出）：运行态被摘掉，也算变化
+  // 心跳消失：本地运行时还在的推 upserted（process 运行态被摘），纯外部心跳实体推 removed 并摘除
   const gone = collect(
     (list) => list.length > 0,
     () => syncProcessRuntimes([]),
   )
-  assert.deepEqual(gone.flatMap((frame) => frame.upserted), ['beat-existing', 'beat-fresh'])
-  assert.equal(existing.runtimes.length, 0)
+  assert.deepEqual(gone.flatMap((frame) => frame.upserted), ['beat-existing'])
+  assert.deepEqual(gone.flatMap((frame) => frame.removed), ['beat-fresh'])
+  assert.equal(getEntity('beat-fresh'), null)
+  detachRuntime('beat-existing', 'inst-beat-existing')
+  assert.equal(getEntity('beat-existing'), null)
 })
 
 test('运行态的 activity 变化算实质变化：会通知并刷 seenAt', () => {
@@ -208,4 +199,5 @@ test('运行态的 activity 变化算实质变化：会通知并刷 seenAt', () 
   assert.ok(frames.length >= 1)
   assert.equal(entity.runtimes[0].activity?.tool, 'bash')
   assert.ok(entity.seenAt >= born)
+  detachRuntime('activity-track', 'inst-activity-track')
 })
