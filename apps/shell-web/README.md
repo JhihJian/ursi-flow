@@ -31,16 +31,14 @@ profile 只声明启用哪些模块与顺序，不再描述区域布局：
 
 | profile | 模块 |
 | --- | --- |
-| 工作（`work`） | todo、fs-web、ssh |
-| 终端（`terminal`） | ssh、fs-web |
-| 沙箱（`sandbox`） | 沙箱、ssh |
-| Flow（`flow`） | flow、fs-web |
-| Pi（`pi`） | pi、fs-web |
+| 工作（`work`） | todo、fs-web、tmux-web、pi |
+| 沙箱（`sandbox`） | 沙箱 |
+| Flow（`flow`） | flow |
 | Review（`review`） | review-web |
 
-上表是 `registry.tsx` 里的默认值。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v2:profiles`（v2 是 tmux-web 模块 id 由 `ssh` 改名后的新键，旧键 `ursi.workspace` 里的布局作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
+上表是 `registry.tsx` 里的默认值：工作 profile 装日常模块，其余模块各留一个单模块 profile。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v3:profiles`（v3 是默认 profile 重设后的新键，旧键 `ursi.workspace.v2` 里的配置作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
 
-默认只展开第一个模块；展开的是哪一节按 `ursi.workspace.v2:<profile>:expanded` 持久化，当前 profile 存于 `ursi.workspace.v2:profile`。切换 profile 会重挂布局表面，属可接受的低频行为。
+默认只展开第一个模块；展开的是哪一节按 `ursi.workspace.v3:<profile>:expanded` 持久化，当前 profile 存于 `ursi.workspace.v3:profile`。切换 profile 会重挂布局表面，属可接受的低频行为。
 
 编辑 profile 不会重挂布局表面：改完模块集合后侧边栏与工作区就地刷新，被移除的模块卸载，展开项已失效时回退到第一个启用模块。删掉当前 profile 时切换器回退到第一个，不留空白选择。至少保留一个 profile，最后一个的删除按钮禁用。
 
@@ -98,7 +96,7 @@ cd apps/review-web && cargo run -p review-web-server --release   # 8097（只读
   title="ursi workspace"
   settings={<SettingsButtons />}
   status="todo · 8090"
-  storageKey="ursi.workspace.v2"
+  storageKey="ursi.workspace.v3"
 />
 ```
 
