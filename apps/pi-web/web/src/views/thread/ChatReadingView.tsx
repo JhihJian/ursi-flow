@@ -7,6 +7,7 @@ import {
   ReadingOutline,
   useActiveReadingTurn,
 } from 'pi-agent-trajectory-viewer'
+import { tpsTone } from '../chat/stream-rate'
 
 /**
  * 对话页专用的阅读流组件（与轨迹页的 ReadingView 分离）：
@@ -229,7 +230,7 @@ function Thinking({ value }: { value?: string }) {
   )
 }
 
-function Usage({ usage }: { usage?: Record<string, number> }) {
+function Usage({ usage, timeSeconds }: { usage?: Record<string, number>; timeSeconds?: number | null }) {
   const pairs: Array<[string, string]> = [
     ['input', 'in'],
     ['output', 'out'],
@@ -237,7 +238,14 @@ function Usage({ usage }: { usage?: Record<string, number> }) {
     ['think', 'reasoning'],
   ]
   const active = pairs.filter(([key]) => Number.isFinite(usage?.[key]))
-  if (active.length === 0) return null
+  const avgTps =
+    Number.isFinite(usage?.output) &&
+    usage!.output > 0 &&
+    Number.isFinite(timeSeconds) &&
+    timeSeconds! > 0
+      ? usage!.output / timeSeconds!
+      : null
+  if (active.length === 0 && avgTps === null) return null
   return (
     <span className="reading-usage">
       {active.map(([key, label]) => (
@@ -245,6 +253,11 @@ function Usage({ usage }: { usage?: Record<string, number> }) {
           {label} {usage![key]}
         </span>
       ))}
+      {avgTps !== null ? (
+        <span className="reading-usage-tps" data-tone={tpsTone(avgTps)} title="平均输出速率">
+          {avgTps.toFixed(1)} t/s
+        </span>
+      ) : null}
     </span>
   )
 }
@@ -268,7 +281,7 @@ function AssistantCard({ card }: { card: ReadingCard }) {
     <section className="reading-card" data-role="assistant" role="listitem" data-record-id={card.cell.recordId}>
       <div className="reading-card-label">
         <span className="reading-card-role">Assistant</span>
-        <Usage usage={card.usage} />
+        <Usage usage={card.usage} timeSeconds={card.cell.timeSeconds} />
         {Number.isFinite(card.cell.timeSeconds) ? <em>{formatDuration(card.cell.timeSeconds)}</em> : null}
         <em>{formatTime(card.cell.startedAt)}</em>
       </div>

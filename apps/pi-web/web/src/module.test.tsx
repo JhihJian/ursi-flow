@@ -717,7 +717,12 @@ describe('Pi Web 模块', () => {
         id: 'a3',
         parentId: 'r2',
         timestamp: '2026-01-01T00:00:05.000Z',
-        message: { role: 'assistant', content: [{ type: 'text', text: '排查完毕' }] },
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '排查完毕' }],
+          usage: { input: 120, output: 80 },
+          durationMs: 3000,
+        },
       }),
     ].join('\n') + '\n'
     await act(async () => {
@@ -728,6 +733,8 @@ describe('Pi Web 模块', () => {
     expect(visible('.reading-outline')).not.toBeNull()
     expect(visible('.viewer-toolbar')).toBeNull()
     expect(visible('.reading-thread .pichat-live-stream')?.textContent).toContain('正在输出的分析结果')
+    expect(visible('.reading-thread .pichat-stream-tokens')?.textContent).toBe('↓ 9')
+    expect(visible('.reading-usage-tps')?.textContent).toBe('26.7 t/s')
 
     // 两次跨步骤的连续 tool call 汇聚在同一个 .pichat-tool-group 内，且默认折叠。
     const groups = container.querySelectorAll('.pi-workspace-page:not([hidden]) .pichat-tool-group')
