@@ -41,6 +41,7 @@ interface Heartbeat {
   sessionId: string
   sessionFile: string | null
   parentSessionFile: string | null
+  tmuxPane: string | null
   cwd: string
   name: string | null
   mode: string
@@ -211,6 +212,7 @@ export default function sessionHeartbeat(pi: ExtensionAPI) {
       sessionId,
       sessionFile,
       parentSessionFile: header?.parentSession ?? null,
+      tmuxPane: process.env.TMUX_PANE || null,
       cwd: ctx.cwd,
       name: ctx.sessionManager.getSessionName() ?? null,
       mode: ctx.mode,

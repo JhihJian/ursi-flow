@@ -936,7 +936,7 @@ test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程�
   const dir = makeHome()
   const now = Date.now()
   const base = { version: 1, host: hostname(), pid: process.pid, cwd: '/tmp/p', mode: 'tui', model: 'p/m' }
-  writeBeat(dir, { ...base, sessionId: 'idle', status: 'idle', updatedAt: now })
+  writeBeat(dir, { ...base, sessionId: 'idle', status: 'idle', updatedAt: now, tmuxPane: '%2' })
   writeBeat(dir, { ...base, sessionId: 'running', status: 'running', updatedAt: now - 1000 })
   writeBeat(dir, { ...base, sessionId: 'expired', status: 'running', updatedAt: now - 120_000 })
   writeBeat(dir, { ...base, sessionId: 'dead', pid: 2147483647, status: 'running', updatedAt: now })
@@ -948,6 +948,8 @@ test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程�
   assert.deepEqual(listing.sessions.map((s) => s.sessionId), ['running', 'idle'])
   assert.equal(listing.stale, 2)
   assert.equal(listing.sessions[0].sessionFile, null)
+  assert.equal(listing.sessions[0].tmuxPane, null)
+  assert.equal(listing.sessions[1].tmuxPane, '%2')
 })
 
 test('live sessions：跨机条目只按 updatedAt 判活，坏 JSON 不阻塞其余条目', () => {
