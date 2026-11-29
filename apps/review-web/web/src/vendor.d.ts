@@ -1,12 +1,4 @@
 declare module 'pi-agent-trajectory-viewer' {
-  export interface TrajectoryStats {
-    lines: number
-    activeLines: number
-    messages: number
-    turns: number
-    tools: number
-  }
-
   export interface Turn {
     turn: number
     groups: Array<{ title: string; cells: unknown[] }>
