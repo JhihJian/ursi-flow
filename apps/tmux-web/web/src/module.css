@@ -75,6 +75,15 @@
   user-select: none;
 }
 
+/* demand 分区包裹层在 SidebarFrame 的 flex 列内占满剩余高度，避免设备列表把底部删除确认区顶出裁剪边界。 */
+.tmux-tree-region {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
 .tmux-tree {
   display: flex;
   flex-direction: column;

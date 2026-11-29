@@ -28,7 +28,7 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
           expand={expand}
           items={items}
         >
-          <div {...region('device-tree')}>
+          <div className="tmux-tree-region" {...region('device-tree')}>
             <DeviceTree />
           </div>
         </SidebarFrame>

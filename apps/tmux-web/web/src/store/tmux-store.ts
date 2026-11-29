@@ -417,10 +417,11 @@ export function createTmuxStore(
       const { terminals, activeTerminalKey } = get()
       const closed = new Set(
         terminals
-          .filter((tab) => tab.device === device && (tab.tmuxSession ?? 'main') === session)
+          .filter((tab) => tab.device === device && (tab.tmuxSession ?? 'ssh-main') === session)
           .map((tab) => tab.key),
       )
       if (closed.size > 0) {
+        for (const key of closed) get().dropTmuxWindows(key)
         set({
           terminals: terminals.filter((tab) => !closed.has(tab.key)),
           activeTerminalKey: nextActiveKey(terminals, closed, activeTerminalKey),

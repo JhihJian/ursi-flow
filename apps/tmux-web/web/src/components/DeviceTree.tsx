@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react'
+import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import { TmuxInstallHint } from './TmuxInstallHint'
 import { useTmuxContainer, useTmuxController, useTmuxStore } from '../tmux-context'
@@ -17,6 +17,12 @@ export function DeviceTree() {
   /** 移除 tmux 会话确认：记住待移除的设备与会话，走侧栏底部内联确认。 */
   const [pendingKill, setPendingKill] = useState<{ device: string; session: string } | null>(null)
   const [killConfirmName, setKillConfirmName] = useState('')
+  const confirmInputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    // ContextMenu 关闭时会在 effect 里把焦点还给触发行；父级 effect 在其后执行，把焦点交回确认框。
+    if (pendingKill) confirmInputRef.current?.focus()
+  }, [pendingKill])
   const devices = useTmuxStore((state) => state.devices)
   const activeDevice = useTmuxStore((state) => state.activeDevice)
   const notice = useTmuxStore((state) => state.notice)
@@ -63,6 +69,7 @@ export function DeviceTree() {
           label: 'Remove session',
           danger: true,
           onSelect: () => {
+            store.getState().setNotice(null)
             setPendingKill({ device, session })
             setKillConfirmName('')
           },
@@ -82,16 +89,25 @@ export function DeviceTree() {
 
   const isOpen = (device: string, tmuxSession: string | null): boolean =>
     terminals.some(
-      (tab) => tab.device === device && (tab.tmuxSession ?? 'main') === (tmuxSession ?? 'main'),
+      (tab) =>
+        tab.device === device && (tab.tmuxSession ?? 'ssh-main') === (tmuxSession ?? 'ssh-main'),
     )
+
+  const cancelKill = () => {
+    setPendingKill(null)
+    setKillConfirmName('')
+    store.getState().setNotice(null)
+  }
 
   const submitKill = () => {
     if (!pendingKill) return
     if (killConfirmName !== pendingKill.session) {
       store.getState().setNotice('名称不匹配，未移除。')
+      confirmInputRef.current?.focus()
       return
     }
     const { device, session } = pendingKill
+    store.getState().setNotice(null)
     setPendingKill(null)
     setKillConfirmName('')
     killTmuxSession(device, session).catch((error: unknown) => {
@@ -172,37 +188,31 @@ export function DeviceTree() {
           <div className="tmux-empty">设备清单为空，连接在「文件」模块里维护</div>
         ) : null}
       </div>
-      {notice && !pendingKill ? <div className="tmux-tree-note tmux-error-note">{notice}</div> : null}
+      {notice ? <div className="tmux-tree-note tmux-error-note">{notice}</div> : null}
       {pendingKill ? (
         <div className="tmux-confirm">
           <div className="tmux-confirm-text">
             移除 tmux 会话 <b>{pendingKill.session}</b>（其中进程一并结束）。输入会话名确认：
           </div>
           <input
+            ref={confirmInputRef}
             className="tmux-input"
             autoFocus
             value={killConfirmName}
-            onChange={(event) => setKillConfirmName(event.target.value)}
+            onChange={(event) => {
+              setKillConfirmName(event.target.value)
+              if (notice) store.getState().setNotice(null)
+            }}
             onKeyDown={(event) => {
-              if (event.key === 'Enter') submitKill()
-              if (event.key === 'Escape') {
-                setPendingKill(null)
-                setKillConfirmName('')
-              }
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing) submitKill()
+              if (event.key === 'Escape') cancelKill()
             }}
           />
           <div className="tmux-confirm-actions">
             <button type="button" className="tmux-btn tmux-btn-danger" onClick={submitKill}>
               移除
             </button>
-            <button
-              type="button"
-              className="tmux-btn"
-              onClick={() => {
-                setPendingKill(null)
-                setKillConfirmName('')
-              }}
-            >
+            <button type="button" className="tmux-btn" onClick={cancelKill}>
               取消
             </button>
           </div>
