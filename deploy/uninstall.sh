@@ -18,6 +18,7 @@ SERVICES=(
   flow-web
   pi-web
   fs-web
+  review-web
 )
 DATA_DIRS=(
   "$URSI_HOME/todo"
@@ -104,7 +105,7 @@ if [ "$PURGE_BUILD" -eq 1 ]; then
   while IFS= read -r -d '' dir; do rm -rf "$dir"; done < <(
     find "$ROOT" -maxdepth 5 -type d -name node_modules -prune -print0
   )
-  rm -rf "$ROOT/apps/todo-web/target" "$ROOT/apps/tmux-web/target" "$ROOT/apps/ursi-flow/dist"
+  rm -rf "$ROOT/apps/todo-web/target" "$ROOT/apps/tmux-web/target" "$ROOT/apps/review-web/target" "$ROOT/apps/ursi-flow/dist"
   rm -rf "$ROOT/apps/shell-web/dist"
   find "$ROOT/apps" -maxdepth 3 -type d -path '*/web/dist' -prune -print0 |
     while IFS= read -r -d '' dir; do rm -rf "$dir"; done

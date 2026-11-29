@@ -28,6 +28,7 @@ SSH_PORT="${SSH_PORT:-8091}"
 FLOW_PORT="${FLOW_PORT:-8094}"
 PI_WEB_PORT="${PI_WEB_PORT:-8093}"
 FS_PORT="${FS_PORT:-8199}"
+REVIEW_PORT="${REVIEW_PORT:-8097}"
 # launchd 单元里的 PATH：后台代理不继承登录 shell 的环境。
 SERVICE_PATH="${SERVICE_PATH:-/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
 
@@ -39,8 +40,9 @@ SERVICES=(
   flow-web
   pi-web
   fs-web
+  review-web
 )
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$FS_PORT")
+BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$FS_PORT" "$REVIEW_PORT")
 
 NO_BUILD=0
 FORCE=0
@@ -115,6 +117,7 @@ render() {
     -e "s|@FLOW_PORT@|$FLOW_PORT|g" \
     -e "s|@PI_WEB_PORT@|$PI_WEB_PORT|g" \
     -e "s|@FS_PORT@|$FS_PORT|g" \
+    -e "s|@REVIEW_PORT@|$REVIEW_PORT|g" \
     "$src" >"$dst"
 }
 
@@ -188,6 +191,7 @@ build() {
   (cd "$ROOT/apps/ursi-flow" && npm run build)
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/apps/review-web/Cargo.toml"
 }
 
 # 一次性状态迁移：旧的两个状态目录并进 pi-web，已在目标位置的不覆盖。
@@ -261,6 +265,7 @@ smoke() {
     /api/tmux-web/health \
     /api/flow-web/flows \
     /api/pi/api/health \
+    /api/review/health \
     /api/fs-web/workspaces; do
     wait_http "$base$path"
     echo "ok $path"

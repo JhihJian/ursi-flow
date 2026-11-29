@@ -87,6 +87,10 @@ async function get<T>(url: string): Promise<T> {
     const body = await res.json().catch(() => ({ error: res.statusText }))
     throw new Error(body.error ?? res.statusText)
   }
+  const contentType = res.headers.get('content-type') ?? ''
+  if (!contentType.includes('application/json')) {
+    throw new Error(`接口 ${url} 返回了非 JSON 响应（${contentType || 'unknown'}），请检查后端服务与代理配置`)
+  }
   return res.json() as Promise<T>
 }
 

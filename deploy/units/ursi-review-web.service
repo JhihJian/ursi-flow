@@ -1,0 +1,16 @@
+[Unit]
+Description=ursi-flow review-web
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/apps/review-web
+Environment=PORT=@REVIEW_PORT@
+Environment=HOST=@BACKEND_HOST@
+Environment=REVIEW_WEB_STATIC_DIR=@ROOT@/apps/review-web/web/dist
+ExecStart=@ROOT@/apps/review-web/target/release/review-web-server
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

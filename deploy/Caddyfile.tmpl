@@ -21,6 +21,10 @@
 			flush_interval -1
 		}
 	}
+	handle /api/review/* {
+		uri replace /api/review /api
+		reverse_proxy @BACKEND_HOST@:@REVIEW_PORT@
+	}
 	handle /api/* {
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}
