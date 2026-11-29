@@ -115,6 +115,10 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     return null
   }, [cachedWithAppends, streamMode, streamParsed, file])
 
+  const sessionRunning = live
+    ? Boolean(chat.streaming || active?.state === 'running')
+    : Boolean(row?.runtimes.some((item) => item.status === 'running'))
+
   const shown = live && fullParsed ? fullParsed : fallbackParsed
   const revision = useRevision((shown?.ok ? shown : null) as AnyParsed | null)
   const hasTurns = Boolean(shown?.ok && shown.value.turns.length > 0)
@@ -284,7 +288,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       <div className="pichat-thread is-chat" ref={bodyRef}>
         {hasTurns && shown?.ok ? (
           <div className="trajectory-ledger pichat-reading-host">
-            <ChatReadingView turns={shown.value.turns} title={cwd || title}>
+            <ChatReadingView turns={shown.value.turns} title={cwd || title} isRunning={sessionRunning}>
               {liveTail}
             </ChatReadingView>
           </div>

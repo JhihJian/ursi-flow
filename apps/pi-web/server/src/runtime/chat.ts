@@ -984,6 +984,19 @@ export async function abortChat(sessionId: string): Promise<{ steering: string[]
   const cleared = chat.session.clearQueue()
   await chat.session.abort()
   chat.pendingCount = 0
+  if (!chat.session.isStreaming && chat.state === 'running') {
+    // 兜底：若底层会话已结束流式但状态仍停在 running（如异常中断未触发 agent_settled），立即收敛到 idle。
+    flushDelta(chat)
+    setChatState(chat, 'idle')
+    chat.partial = ''
+    chat.partialThinking = ''
+    chat.streamMessageKey = null
+    chat.activity.tools.clear()
+    chat.activity.retry = null
+    chat.activity.compacting = false
+    refreshTranscript(chat)
+    broadcast(chat, { type: 'agent_settled', aborted: true })
+  }
   syncEntity(chat)
   broadcast(chat, { type: 'queue_update', steering: [], followUp: [] })
   return { steering: [...(cleared.steering ?? [])], followUp: [...(cleared.followUp ?? [])] }
