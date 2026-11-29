@@ -3,7 +3,9 @@ import { useDndContext, useDroppable } from '@dnd-kit/core'
 import type { ProjectStats } from '@/api/types'
 import { formatTime } from '@/lib/format'
 import { basename, parse } from '@ursi/location'
+import { useOptionalShell } from '@ursi/workspace-shell'
 import { cx, errorMessage, readTaskDrag } from '@/lib/ui'
+import { useTodoHost } from '@/module'
 import { useTodoStore } from '@/store/todo-store'
 import { ContextMenu, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
 
@@ -38,6 +40,8 @@ function ProjectItem({
   const startEditProject = useTodoStore((state) => state.startEditProject)
   const startCreateProject = useTodoStore((state) => state.startCreateProject)
   const removeProject = useTodoStore((state) => state.removeProject)
+  const host = useTodoHost()
+  const shell = useOptionalShell()
   const { active: drag } = useDndContext()
   const dragging = readTaskDrag(drag?.data.current) !== null
   const { setNodeRef, isOver } = useDroppable({
@@ -48,6 +52,17 @@ function ProjectItem({
   const dirLabel = projectLocationLabel(project.path)
 
   const menuItems: MenuItem[] = [
+    ...(project.path && host.openInFiles
+      ? [
+          {
+            label: 'open in files',
+            onSelect: () => {
+              void host.openInFiles?.({ uri: project.path!, source: 'todo', label: project.name })
+              if (shell?.enabled('fs-web')) shell.reveal('fs-web')
+            },
+          },
+        ]
+      : []),
     { label: 'new project', onSelect: startCreateProject },
     { label: 'edit project', onSelect: () => startEditProject(project.id) },
     {

@@ -30,6 +30,8 @@ interface WorkspaceRecord extends WorkspaceConfig {
   error?: string
   /** root 规范化后的位置（本机经过 realpath）；root 不可达时为 null。 */
   realRoot: Location | null
+  /** 仅驻留内存的跟随目录，不写入 workspaces.json。 */
+  ephemeral?: boolean
 }
 
 export interface ServerOptions {
@@ -200,6 +202,7 @@ export async function createServer(
         git: typeof provider.gitStatus === 'function',
         exec: typeof provider.exec === 'function',
       },
+      ...(workspace.ephemeral ? { ephemeral: true } : {}),
     }
   }
 
@@ -248,9 +251,13 @@ export async function createServer(
     return { location: location.uri }
   }
 
-  /** 运行时添加目录：位置 URI → provider 规范化（本机 realpath / 远程 realpath）→ 必须是目录 → 位置键 id → 落盘 → 入清单。 */
-  async function addWorkspace(body: Record<string, unknown>): Promise<WorkspaceInfo> {
-    const root = body.root
+  /** 仅抽取需要落盘的固定目录（跳过临时跟随条目）。 */
+  function persistedConfigs(): WorkspaceConfig[] {
+    return [...workspaces.values()].filter((item) => !item.ephemeral).map(cleanConfig)
+  }
+
+  /** 解析并规范化目录根：共用 addWorkspace 与 followWorkspace 的校验逻辑。 */
+  async function realizeRoot(root: unknown): Promise<Location> {
     if (typeof root !== 'string' || root.length === 0) {
       throw new ProviderError('bad_request', 400, `root 必须是位置 URI：${JSON.stringify(root)}`)
     }
@@ -260,20 +267,58 @@ export async function createServer(
     } catch (error) {
       throw new ProviderError('bad_request', 400, error instanceof Error ? error.message : String(error))
     }
-    const realRoot = await providers[scheme].realize(root)
+    return providers[scheme].realize(root)
+  }
+
+  /** 运行时添加目录：位置 URI → provider 规范化（本机 realpath / 远程 realpath）→ 必须是目录 → 位置键 id → 落盘 → 入清单。 */
+  async function addWorkspace(body: Record<string, unknown>): Promise<WorkspaceInfo> {
+    const realRoot = await realizeRoot(body.root)
     const id = await workspaceIdOf(realRoot)
+    let promote: WorkspaceRecord | null = null
     for (const workspace of workspaces.values()) {
       if (workspace.realRoot?.uri === realRoot.uri) {
+        if (workspace.ephemeral) {
+          promote = workspace
+          continue
+        }
         throw new ProviderError('exists', 409, `目录已在清单中：${workspace.label}（${realRoot.uri}）`)
       }
-      if (workspace.id === id) {
+      if (workspace.id === id && !workspace.ephemeral) {
         throw new ProviderError('exists', 409, `workspace id 冲突：${id}`)
       }
     }
+    const label =
+      typeof body.label === 'string' && body.label.trim()
+        ? body.label.trim()
+        : promote?.label ?? labelFromRoot(realRoot)
+    const config: WorkspaceConfig = { id, label, provider: realRoot.scheme, root: realRoot.uri }
+    const record: WorkspaceRecord = promote
+      ? { ...promote, ...config, ephemeral: undefined }
+      : await probeWorkspace(config, providers)
+    await persistNow(persistedConfigs().filter((item) => item.id !== id).concat(config))
+    workspaces.set(id, record)
+    return infoOf(record)
+  }
+
+  /** 临时跟随目录：若已在固定清单里则直接复用；否则只替换内存里的临时槽位，不写入 workspaces.json。 */
+  async function followWorkspace(body: Record<string, unknown>): Promise<WorkspaceInfo> {
+    const realRoot = await realizeRoot(body.root)
+    const id = await workspaceIdOf(realRoot)
+    for (const workspace of workspaces.values()) {
+      if (!workspace.ephemeral && (workspace.realRoot?.uri === realRoot.uri || workspace.id === id)) {
+        return infoOf(workspace)
+      }
+    }
+    const existing = workspaces.get(id)
+    if (existing?.ephemeral && existing.realRoot?.uri === realRoot.uri) {
+      return infoOf(existing)
+    }
+    for (const [key, item] of workspaces.entries()) {
+      if (item.ephemeral) workspaces.delete(key)
+    }
     const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim() : labelFromRoot(realRoot)
     const config: WorkspaceConfig = { id, label, provider: realRoot.scheme, root: realRoot.uri }
-    const record = await probeWorkspace(config, providers)
-    await persistNow([...workspaces.values()].map(cleanConfig).concat(config))
+    const record: WorkspaceRecord = { ...(await probeWorkspace(config, providers)), ephemeral: true }
     workspaces.set(id, record)
     return infoOf(record)
   }
@@ -281,6 +326,9 @@ export async function createServer(
   /** 重命名只改显示名；id 与 root 不变，前端 FileKey 与草稿无需迁移。 */
   async function renameWorkspace(body: Record<string, unknown>): Promise<WorkspaceInfo> {
     const workspace = getWorkspace(body.workspaceId)
+    if (workspace.ephemeral) {
+      throw new ProviderError('bad_request', 400, '临时跟随目录不支持重命名，请先固定到目录列表')
+    }
     // 按键存在判断：传空字符串 description 表示清除说明；label 不允许空。
     const hasLabel = typeof body.label === 'string'
     const hasDescription = typeof body.description === 'string'
@@ -301,7 +349,7 @@ export async function createServer(
       description: hasDescription ? description || undefined : workspace.description,
     }
     await persistNow(
-      [...workspaces.values()].map((item) => cleanConfig(item.id === workspace.id ? renamed : item)),
+      persistedConfigs().map((item) => (item.id === workspace.id ? cleanConfig({ ...renamed, realRoot: null }) : item)),
     )
     workspaces.set(workspace.id, renamed)
     return infoOf(renamed)
@@ -311,10 +359,11 @@ export async function createServer(
   async function removeWorkspace(body: Record<string, unknown>): Promise<{ ok: true }> {
     const id = body.workspaceId
     if (typeof id !== 'string') throw new ProviderError('bad_request', 400, 'workspaceId 缺失')
-    if (!workspaces.has(id)) throw new ProviderError('workspace_not_found', 404, `workspace 不存在：${id}`)
-    await persistNow(
-      [...workspaces.values()].filter((item) => item.id !== id).map(cleanConfig),
-    )
+    const target = workspaces.get(id)
+    if (!target) throw new ProviderError('workspace_not_found', 404, `workspace 不存在：${id}`)
+    if (!target.ephemeral) {
+      await persistNow(persistedConfigs().filter((item) => item.id !== id))
+    }
     workspaces.delete(id)
     return { ok: true }
   }
@@ -574,10 +623,17 @@ export async function createServer(
     }
 
     // workspace 清单管理路由：自己解析 workspaceId（remove 允许处理未就绪条目，不走 ready 守卫）。
-    if (route === 'workspaces-add' || route === 'workspaces-rename' || route === 'workspaces-remove') {
+    if (
+      route === 'workspaces-add' ||
+      route === 'workspaces-follow' ||
+      route === 'workspaces-rename' ||
+      route === 'workspaces-remove'
+    ) {
       const body = await readJsonBody(req)
       if (route === 'workspaces-add') {
         send(res, 200, await addWorkspace(body))
+      } else if (route === 'workspaces-follow') {
+        send(res, 200, await followWorkspace(body))
       } else if (route === 'workspaces-rename') {
         send(res, 200, await renameWorkspace(body))
       } else {

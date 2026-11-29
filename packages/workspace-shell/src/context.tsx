@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
-import type { Selection } from './contracts'
+import type { Selection, ShellHandle } from './contracts'
 
 export type CompanionMode = 'split' | 'focus'
 
@@ -39,4 +39,16 @@ export function useWorkspace(): WorkspaceContextValue {
 /** 同一份选中，供模块在独立入口里做可选读取。 */
 export function useOptionalWorkspace(): WorkspaceContextValue | null {
   return useContext(WorkspaceContext)
+}
+
+const ShellContext = createContext<ShellHandle | null>(null)
+
+/** 在 Surface 内向已挂载模块提供当前 profile 的外壳导航能力（enabled / reveal）。 */
+export function ShellProvider({ shell, children }: { shell: ShellHandle; children: ReactNode }) {
+  return <ShellContext.Provider value={shell}>{children}</ShellContext.Provider>
+}
+
+/** 读取外壳导航能力；独立入口（未挂在 WorkspaceShell 内）返回 null。 */
+export function useOptionalShell(): ShellHandle | null {
+  return useContext(ShellContext)
 }

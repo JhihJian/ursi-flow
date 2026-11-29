@@ -238,3 +238,33 @@ describe('选中桥接', () => {
     expect(seen.at(-1)).toEqual({ kind: 'workspace.file', id: 'f1' })
   })
 })
+
+describe('TodoWorkspace 路径同步', () => {
+  it('选中带路径的项目时同步位置 URI 给文件栏，无路径项目传 null', async () => {
+    const syncFilesLocation = vi.fn()
+    useTodoStore.setState({
+      projects: [project('local', 'file:///data/dev/x'), project('empty', null)],
+      tasks: [],
+      selectedProjectId: 'local',
+      detail: null,
+    })
+    const mod = createTodoModule({ host: { syncFilesLocation } })
+    const Provider = mod.Provider!
+    const Workspace = mod.Workspace
+    render(
+      <WorkspaceProvider>
+        <Provider>
+          <Workspace />
+        </Provider>
+      </WorkspaceProvider>,
+    )
+    expect(syncFilesLocation).toHaveBeenLastCalledWith({
+      uri: 'file:///data/dev/x',
+      source: 'todo',
+      label: 'Project local',
+    })
+
+    act(() => useTodoStore.setState({ selectedProjectId: 'empty' }))
+    expect(syncFilesLocation).toHaveBeenLastCalledWith(null)
+  })
+})

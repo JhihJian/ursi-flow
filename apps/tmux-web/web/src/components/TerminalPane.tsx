@@ -1,12 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { build } from '@ursi/location'
+import { useOptionalShell } from '@ursi/workspace-shell'
 import { ContextMenu, type MenuState } from '@ursi/sidebar'
 import { WindowBar } from './WindowBar'
 import type { SearchAddon } from '@xterm/addon-search'
 import { openTerminalBridge, type TerminalBridge } from '../terminal/bridge'
 import { TerminalSearch } from '../terminal/search'
 import { terminalBackground } from '../terminal/theme'
-import { useTmuxContainer, useTmuxController, useTmuxStore, terminalStateTo } from '../tmux-context'
-import type { TerminalTab } from '../store/tmux-store'
+import {
+  useTmuxContainer,
+  useTmuxController,
+  useTmuxHost,
+  useTmuxStore,
+  terminalStateTo,
+} from '../tmux-context'
+import { resolveTabCwd, type TerminalTab } from '../store/tmux-store'
 
 /**
  * 一个终端标签对应的 xterm 面板。所有打开的标签常驻挂载（非激活的 visibility 隐藏，
@@ -29,6 +37,12 @@ export function TerminalPane({
 }) {
   const container = useTmuxContainer()
   const { store, api } = useTmuxController()
+  const host = useTmuxHost()
+  const shell = useOptionalShell()
+  const hostRefValue = useRef(host)
+  hostRefValue.current = host
+  const shellRef = useRef(shell)
+  shellRef.current = shell
   const hostRef = useRef<HTMLDivElement>(null)
   const tooltipRef = useRef<HTMLDivElement>(null)
   const bridgeRef = useRef<TerminalBridge | null>(null)
@@ -84,6 +98,33 @@ export function TerminalPane({
           if (event.kind === 'error') setFailed(event.message)
           else setEnded(event.message)
         },
+        onCwd: (cwd) => {
+          store.getState().setTabOscCwd(tab.key, cwd)
+        },
+        onOpenPath: hostRefValue.current.openInFiles
+          ? (link) => {
+              const opener = hostRefValue.current.openInFiles
+              if (!opener) return
+              const state = store.getState()
+              const currentTab = state.terminals.find((item) => item.key === tab.key) ?? tab
+              const cwd = resolveTabCwd(
+                currentTab,
+                state.windowsByTab[tab.key]?.windows,
+                state.oscCwdByTab[tab.key],
+              )
+              const uri = build('ssh', tab.device, cwd ?? '/').uri
+              void opener({
+                uri,
+                source: 'tmux',
+                label: `${tab.device}:${tab.tmuxSession ?? 'main'}`,
+                filePath: link.path,
+              })
+              const currentShell = shellRef.current
+              if (currentShell?.enabled('fs-web')) {
+                currentShell.reveal('fs-web')
+              }
+            }
+          : undefined,
       })
     } catch (error) {
       // 建桥失败（WS URL 非法、WebGL 初始化异常等）不拖垮整棵 React 树。

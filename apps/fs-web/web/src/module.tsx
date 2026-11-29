@@ -3,13 +3,21 @@ import { parse } from '@ursi/location'
 import type { CreateDirFn, DirListing, ListDirFn } from '@ursi/directory-picker'
 import { useWorkspace } from '@ursi/workspace-shell'
 import type { ModuleSidebarProps, WorkspaceModule } from '@ursi/workspace-shell'
-import { WorkspaceApi, keyName, keySegments } from './api.ts'
+import { WorkspaceApi, keyName, keySegments, makeKey } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
 import { reloadParentOf } from './explorer.tsx'
+import { resolveFollowTargetAndFile } from './follow-path.ts'
 import { useGitStore } from './git-store.ts'
-import { useTreeStore, type FsHostBindings } from './tree-store.ts'
+import { useTreeStore, type FollowTarget, type FsHostBindings } from './tree-store.ts'
 import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_COMPACT_MIN_SIZE } from './parts.tsx'
 import { version } from '../package.json'
+
+export type { FollowTarget }
+
+export interface OpenLocationTarget extends FollowTarget {
+  /** 可选文件路径（绝对路径或相对 `uri` 的路径）；传入时会展开目录并在工作区打开预览。 */
+  filePath?: string
+}
 
 export interface FsWebModuleOptions {
   apiBaseUrl?: string
@@ -43,9 +51,24 @@ export interface FsCommands {
   listDevices: () => Promise<Array<{ device: string; label: string }>>
   /** 设备名 → ssh 命令，给选目录器的设备检索一并匹配（搜端口或主机名片段也能搜到）。 */
   deviceCommandOf: (device: string) => Promise<string | undefined>
+  /**
+   * 被动同步当前活动模块的工作目录：仅当跟随开启且文件面板展开时才加载（临时槽位，不落盘）。
+   * 传 null 表示清空当前跟随目标。
+   */
+  syncLocation: (target: FollowTarget | null) => void
+  /**
+   * 主动打开指定目录或文件（例如点击终端里的文件路径链接）：使用临时跟随槽位（不污染固定目录列表），
+   * 传入 filePath 时自动展开路径并在工作区打开文件视图。
+   */
+  openLocation: (target: OpenLocationTarget) => Promise<void>
 }
 
 const KIND = 'workspace.file'
+
+let fileUiOpener: ((key: string) => void) | null = null
+export function registerFileUiOpener(fn: ((key: string) => void) | null): void {
+  fileUiOpener = fn
+}
 
 /** 状态栏：打开数、未保存数与当前文件名。 */
 function FsStatus() {
@@ -104,6 +127,23 @@ export function createFsModule(
       await useTreeStore.getState().loadWorkspaces()
       useTreeStore.getState().selectWorkspace(created.id)
       return { id: created.id, label: created.label, root: created.root }
+    },
+    syncLocation: (target) => {
+      useTreeStore.getState().setApi(api)
+      useTreeStore.getState().syncLocation(target)
+    },
+    openLocation: async ({ uri, source, label, filePath }) => {
+      const store = useTreeStore.getState()
+      store.setApi(api)
+      const { dirUri, segments } = resolveFollowTargetAndFile(uri, filePath)
+      const target: FollowTarget = { uri: dirUri, source, label }
+      useTreeStore.setState({ followTarget: target, followError: null })
+      const workspace = await store.followTargetNow(target)
+      if (!workspace || !segments || segments.length === 0) return
+      const fileKey = makeKey(workspace.id, segments)
+      void store.revealPath(workspace.id, segments)
+      await useEditorStore.getState().openFile(api, fileKey)
+      fileUiOpener?.(fileKey)
     },
   }
 

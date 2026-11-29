@@ -2,11 +2,22 @@ import { create } from 'zustand'
 import { childOf, parse, type Location } from '@ursi/location'
 import { ApiClientError, WorkspaceApi, keyAppend, keyName, keySegments, keyToParent, makeKey } from './api.ts'
 import type { EntryDto, WorkspaceInfo } from './api.ts'
+import { readFollowEnabled, saveFollowEnabled } from './follow-path.ts'
 
 /** 宿主注入的能力：组合根决定接哪些模块，fs-web 自己不 import 任何兄弟模块。 */
 export interface FsHostBindings {
   /** 在某位置的目录打开终端；只对 ssh 位置有意义，本机位置不显示此项。 */
   openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
+}
+
+/** 外部模块同步过来的目标位置。 */
+export interface FollowTarget {
+  /** 目标目录（位置 URI 或本机路径简写）。 */
+  uri: string
+  /** 来源模块标识（例如 'tmux' | 'todo'）。 */
+  source?: string
+  /** 来源摘要（例如项目名或设备:会话）。 */
+  label?: string
 }
 
 export interface DirState {
@@ -33,11 +44,23 @@ interface TreeState {
   openDirs: OpenDir[]
   selectedDirKey: string | null
   lastError: string | null
+  /** 面板当前是否展开可见（右侧常驻栏折叠时为 false，不主动发跟随请求）。 */
+  panelVisible: boolean
+  /** 当前停靠方位（影响跨模块打开文件时激活伴随面板还是全局选中）。 */
+  dock: 'left' | 'right'
+  /** 是否开启自动跟随当前活动模块的路径。 */
+  followEnabled: boolean
+  /** 外部模块最近一次同步过来的目标。 */
+  followTarget: FollowTarget | null
+  followLoading: boolean
+  followError: string | null
 
   loadWorkspaces: () => Promise<void>
   selectWorkspace: (id: string | null) => void
   /** 运行时添加目录；成功后刷新清单并选中新 workspace。 */
   addWorkspace: (root: string) => Promise<string | null>
+  /** 将当前临时跟随目录固定进持久化清单。 */
+  pinWorkspace: (root: string) => Promise<void>
   /** 改显示名/说明；id 与 root 不变，FileKey 与展开状态无需迁移。 */
   renameWorkspace: (id: string, fields: { label?: string; description?: string }) => Promise<void>
   /** 从清单移除；返回被移除时是否是当前激活项（调用方负责清理编辑器与外壳选中）。 */
@@ -46,6 +69,8 @@ interface TreeState {
   reloadDir: (key: string) => Promise<void>
   refreshAll: () => Promise<void>
   selectDir: (key: string | null) => void
+  /** 展开并选中指定路径（用于从外部链接跳转定位文件）。 */
+  revealPath: (workspaceId: string, segments: string[]) => Promise<void>
   createDir: (parentKey: string, name: string) => Promise<void>
   renameEntry: (key: string, newName: string) => Promise<void>
   removeEntry: (key: string) => Promise<void>
@@ -53,6 +78,13 @@ interface TreeState {
   clearError: () => void
   setApi: (api: WorkspaceApi) => void
   setHost: (host: FsHostBindings) => void
+  setPanelVisible: (visible: boolean) => void
+  setDock: (dock: 'left' | 'right') => void
+  setFollowEnabled: (enabled: boolean) => void
+  /** 外部模块被动同步目录；仅当面板可见且开启跟随时才请求服务端。 */
+  syncLocation: (target: FollowTarget | null) => void
+  /** 立即按临时跟随槽位打开目标目录（不写入 workspaces.json）。 */
+  followTargetNow: (target: FollowTarget) => Promise<WorkspaceInfo | null>
   /** 把一次操作失败报到侧栏错误条（点击可关闭）。 */
   reportError: (message: string) => void
   /** 一个目录 FileKey 对应的位置：workspace root 位置 + 相对路径段。 */
@@ -135,6 +167,16 @@ export function flattenOpen(openDirs: OpenDir[], dirs: Record<string, DirState>)
   return rows
 }
 
+function normalizedUriOf(root: string): string {
+  try {
+    return parse(root).uri
+  } catch {
+    return root
+  }
+}
+
+let followSeq = 0
+
 export const useTreeStore = create<TreeState>((set, get) => ({
   api: new WorkspaceApi('/api/fs-web'),
   host: {},
@@ -144,6 +186,12 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   openDirs: [],
   selectedDirKey: null,
   lastError: null,
+  panelVisible: true,
+  dock: 'left',
+  followEnabled: readFollowEnabled(),
+  followTarget: null,
+  followLoading: false,
+  followError: null,
 
   loadWorkspaces: async () => {
     try {
@@ -181,7 +229,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     try {
       const workspace = await get().api.addWorkspace(root)
       set((current) => ({
-        // 同名条目可能已在其他页面添加过：按 id 去重后重建列表。
+        // 同名条目可能已在其他页面添加过（或刚从临时跟随目录转正）：按 id 去重后重建列表。
         workspaces: [...current.workspaces.filter((item) => item.id !== workspace.id), workspace],
         workspaceError: undefined,
       }))
@@ -190,6 +238,13 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     } catch (error) {
       set({ workspaceError: messageOf(error) })
       return null
+    }
+  },
+
+  pinWorkspace: async (root) => {
+    const id = await get().addWorkspace(root)
+    if (id !== null) {
+      set({ followError: null })
     }
   },
 
@@ -260,6 +315,30 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 
   selectDir: (key) => set({ selectedDirKey: key }),
+
+  revealPath: async (workspaceId, segments) => {
+    if (segments.length === 0) return
+    const ancestors = segments.slice(0, -1)
+    let currentKey = makeKey(workspaceId, [])
+    const toEnsure: OpenDir[] = [{ key: currentKey, depth: 0 }]
+    for (let index = 0; index < ancestors.length; index += 1) {
+      currentKey = keyAppend(currentKey, ancestors[index]!)
+      toEnsure.push({ key: currentKey, depth: index + 1 })
+    }
+    set((state) => {
+      const existing = new Set(state.openDirs.map((dir) => dir.key))
+      const added = toEnsure.filter((dir) => !existing.has(dir.key))
+      return {
+        openDirs: added.length > 0 ? [...state.openDirs, ...added] : state.openDirs,
+        selectedDirKey: makeKey(workspaceId, segments),
+      }
+    })
+    for (const dir of toEnsure) {
+      if (get().dirs[dir.key]?.status !== 'ready') {
+        await get().reloadDir(dir.key)
+      }
+    }
+  },
 
   createDir: async (parentKey, name) => {
     try {
@@ -335,6 +414,85 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
   setHost: (host) => set({ host }),
 
+  setPanelVisible: (visible) => {
+    const previous = get().panelVisible
+    if (previous === visible) return
+    set({ panelVisible: visible })
+    if (visible && get().followEnabled && get().followTarget) {
+      void get().followTargetNow(get().followTarget!)
+    }
+  },
+
+  setDock: (dock) => {
+    if (get().dock !== dock) set({ dock })
+  },
+
+  setFollowEnabled: (enabled) => {
+    saveFollowEnabled(enabled)
+    set({ followEnabled: enabled, followError: null })
+    if (enabled && get().panelVisible && get().followTarget) {
+      void get().followTargetNow(get().followTarget!)
+    }
+  },
+
+  syncLocation: (target) => {
+    const prev = get().followTarget
+    if (
+      prev?.uri === target?.uri &&
+      prev?.source === target?.source &&
+      prev?.label === target?.label
+    ) {
+      return
+    }
+    set({ followTarget: target, followError: null })
+    if (!target || !get().followEnabled || !get().panelVisible) return
+    void get().followTargetNow(target)
+  },
+
+  followTargetNow: async (target) => {
+    const seq = ++followSeq
+    const targetUri = normalizedUriOf(target.uri)
+    const active = get().workspaces.find((item) => item.id === get().activeWorkspaceId)
+    if (active && normalizedUriOf(active.root) === targetUri) {
+      set({ followError: null, followLoading: false })
+      return active
+    }
+    const localMatch = get().workspaces.find(
+      (item) => !item.ephemeral && normalizedUriOf(item.root) === targetUri,
+    )
+    if (localMatch) {
+      set({ followError: null, followLoading: false })
+      get().selectWorkspace(localMatch.id)
+      return localMatch
+    }
+
+    set({ followLoading: true, followError: null })
+    try {
+      const workspace = await get().api.followWorkspace(target.uri, target.label)
+      if (seq !== followSeq) return null
+      const replacedEphemerals = get().workspaces.filter(
+        (item) => item.ephemeral && item.id !== workspace.id,
+      )
+      for (const old of replacedEphemerals) {
+        ephemeralCloseListener?.(old.id)
+      }
+      set((current) => ({
+        workspaces: [
+          ...current.workspaces.filter((item) => !item.ephemeral && item.id !== workspace.id),
+          workspace,
+        ],
+        followLoading: false,
+        followError: null,
+      }))
+      get().selectWorkspace(workspace.id)
+      return workspace
+    } catch (error) {
+      if (seq !== followSeq) return null
+      set({ followLoading: false, followError: messageOf(error) })
+      return null
+    }
+  },
+
   reportError: (message) => set({ lastError: message }),
 
   locationOf: (key) => {
@@ -368,4 +526,9 @@ export function registerGitRefresh(fn: GitRefreshLike): void {
 function useGitRefreshOf(): GitRefreshLike {
   if (!gitRefresh) throw new Error('git refresh 未注入')
   return gitRefresh
+}
+
+let ephemeralCloseListener: ((workspaceId: string) => void) | null = null
+export function registerEphemeralWorkspaceCloseListener(fn: (workspaceId: string) => void): void {
+  ephemeralCloseListener = fn
 }

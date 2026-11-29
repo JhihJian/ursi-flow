@@ -3,9 +3,15 @@ import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { TmuxSidebar } from './TmuxSidebar'
 import { TmuxWorkspaceArea } from './TmuxWorkspaceArea'
 import { TmuxStatus } from './components/TmuxStatus'
-import { createTmuxController, TmuxModuleProvider, type TmuxControllerOptions } from './tmux-context'
+import {
+  createTmuxController,
+  TmuxModuleProvider,
+  type TmuxControllerOptions,
+  type TmuxHostBindings,
+} from './tmux-context'
 import { version } from '../package.json'
 
+export type { TmuxHostBindings }
 export interface TmuxWebModuleOptions extends TmuxControllerOptions {}
 
 /**
@@ -43,8 +49,9 @@ export function createTmuxModule(
     },
   }
 
+  const host: TmuxHostBindings = options.host ?? {}
   const Provider = ({ children }: { children: ReactNode }) => (
-    <TmuxModuleProvider controller={controller}>{children}</TmuxModuleProvider>
+    <TmuxModuleProvider controller={controller} host={host}>{children}</TmuxModuleProvider>
   )
 
   return {

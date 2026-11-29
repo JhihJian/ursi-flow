@@ -1,9 +1,10 @@
 import { useEffect, type ReactNode } from 'react'
-import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
-import type { WorkspaceApi } from './api.ts'
+import { SidebarFrame, useOptionalWorkspace, type ModuleSidebarProps } from '@ursi/workspace-shell'
+import { keyName, type WorkspaceApi } from './api.ts'
 import { FileExplorer } from './explorer.tsx'
 import { FileView } from './file-view.tsx'
 import { useEditorStore } from './editor-store.ts'
+import { registerFileUiOpener } from './module.tsx'
 import { useTreeStore, type FsHostBindings } from './tree-store.ts'
 
 /** 模块级注入：api 与宿主能力，侧边栏与工作区共用同一份，折叠侧边栏时工作区仍能保存。 */
@@ -19,6 +20,7 @@ export function FsScope({
   host?: FsHostBindings
   children: ReactNode
 }) {
+  const workspace = useOptionalWorkspace()
   const setApi = useTreeStore((state) => state.setApi)
   const setHost = useTreeStore((state) => state.setHost)
   useEffect(() => {
@@ -27,6 +29,16 @@ export function FsScope({
   useEffect(() => {
     setHost(host)
   }, [setHost, host])
+  useEffect(() => {
+    registerFileUiOpener((fileKey) => {
+      if (useTreeStore.getState().dock === 'right') {
+        workspace?.setCompanionOpen(true)
+      } else {
+        workspace?.select({ kind: 'workspace.file', id: fileKey, label: keyName(fileKey) })
+      }
+    })
+    return () => registerFileUiOpener(null)
+  }, [workspace])
   return <>{children}</>
 }
 
@@ -58,6 +70,16 @@ export function FsSidebar({
   const editors = useEditorStore((state) => state.editors)
   const open = Object.keys(editors).length
   const dirty = Object.values(editors).filter((entry) => entry.dirty).length
+  const setPanelVisible = useTreeStore((state) => state.setPanelVisible)
+  const setDock = useTreeStore((state) => state.setDock)
+
+  useEffect(() => {
+    setDock(dock)
+  }, [setDock, dock])
+
+  useEffect(() => {
+    setPanelVisible(!collapsed)
+  }, [setPanelVisible, collapsed])
 
   const body = (
     <div className={dock === 'right' ? 'wsx-panel wsx-panel-fill wsx-panel-right' : 'wsx-panel wsx-panel-fill'}>

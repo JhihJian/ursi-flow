@@ -4,6 +4,21 @@ import { TmuxApi } from './api/client'
 import type { TerminalEvent } from './terminal/bridge'
 import { createTmuxStore, type TmuxStoreState, type TerminalState } from './store/tmux-store'
 
+/** 宿主注入给 tmux-web 的跨模块能力：文件栏联动（不 import fs-web）。 */
+export interface TmuxHostBindings {
+  /** 被动同步当前激活终端的远端工作目录（位置 URI）。 */
+  syncFilesLocation?: (target: { uri: string; source?: string; label?: string } | null) => void
+  /** 主动在文件栏打开指定目录或终端输出里的文件路径。 */
+  openInFiles?: (target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>
+}
+
+const NO_HOST: TmuxHostBindings = {}
+const HostContext = createContext<TmuxHostBindings>(NO_HOST)
+
+export function useTmuxHost(): TmuxHostBindings {
+  return useContext(HostContext)
+}
+
 /** tmux-web 的一条运行实例：API 通道 + store。工厂创建，一页一个实例。 */
 export interface TmuxController {
   api: TmuxApi
@@ -15,6 +30,8 @@ export interface TmuxControllerOptions {
   apiBaseUrl?: string
   /** 亮暗主题 localStorage 键。缺省 `tmux.terminal-light`。 */
   storageKey?: string
+  /** 宿主注入的跨模块能力。 */
+  host?: TmuxHostBindings
 }
 
 export function createTmuxController(options: TmuxControllerOptions = {}): TmuxController {
@@ -53,15 +70,19 @@ export function useTmuxStore<T>(selector: (state: TmuxStoreState) => T): T {
  */
 export function TmuxModuleProvider({
   controller,
+  host = NO_HOST,
   children,
 }: {
   controller: TmuxController
+  host?: TmuxHostBindings
   children?: ReactNode
 }) {
   return (
-    <TmuxControllerProvider controller={controller}>
-      <TmuxBootstrap>{children}</TmuxBootstrap>
-    </TmuxControllerProvider>
+    <HostContext.Provider value={host}>
+      <TmuxControllerProvider controller={controller}>
+        <TmuxBootstrap>{children}</TmuxBootstrap>
+      </TmuxControllerProvider>
+    </HostContext.Provider>
   )
 }
 

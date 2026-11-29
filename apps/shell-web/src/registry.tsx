@@ -178,10 +178,25 @@ function assertRegistry(modules: WorkspaceModule[], views: WorkspaceView[]): voi
  * 用 import 连边，删掉文件模块会直接编译失败，不留运行期才发现的悬空调用。
  */
 /**
- * tmux-web 先建：它的 openTerminal 要注入给 fs，所以顺序上必须在 files 之前。
+ * tmux-web 与 fs-web 双向注入：
+ * - fs-web 的「在此打开终端」调 tmux.commands.openTerminal
+ * - tmux-web 的终端 cwd 同步与路径链接跳转调 files.commands.syncLocation / openLocation
  * 设备清单归 fs-web，终端归 tmux-web。
  */
-const tmux = createTmuxModule({ apiBaseUrl: '/api/tmux-web' })
+let syncFilesLocation:
+  | ((target: { uri: string; source?: string; label?: string } | null) => void)
+  | undefined
+let openInFiles:
+  | ((target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>)
+  | undefined
+
+const tmux = createTmuxModule({
+  apiBaseUrl: '/api/tmux-web',
+  host: {
+    syncFilesLocation: (target) => syncFilesLocation?.(target),
+    openInFiles: (target) => openInFiles?.(target) ?? Promise.resolve(),
+  },
+})
 
 /**
  * fs 自己列设备清单（选目录器用），终端由 tmux-web 提供（目录右键用）。
@@ -191,6 +206,9 @@ const files = createFsModule({
   apiBaseUrl: '/api/fs-web',
   host: { openTerminal: tmux.commands.openTerminal },
 })
+
+syncFilesLocation = files.commands.syncLocation
+openInFiles = files.commands.openLocation
 
 /** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
 // pi 的选 home 目录也走 fs 的 browse：仓库里只有这一份浏览实现，pi 自己的路由已删。
@@ -217,6 +235,8 @@ const MODULES: WorkspaceModule[] = [
       devices: files.commands.listDevices,
       deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
       openTerminal: tmux.commands.openTerminal,
+      syncFilesLocation: files.commands.syncLocation,
+      openInFiles: files.commands.openLocation,
     },
   }),
   // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
@@ -241,7 +261,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'todo',
     to: 'fs-web',
     capability:
-      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices',
+      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices；host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation',
   },
   { from: 'todo', to: 'tmux-web', capability: 'host.openTerminal → tmux.commands.openTerminal' },
   {
@@ -250,7 +270,12 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     capability:
       'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir',
   },
-  { from: 'tmux-web', to: 'fs-web', capability: '服务端：经 FS_WEB_API 查设备清单与 ssh 参数（不经组合根）' },
+  {
+    from: 'tmux-web',
+    to: 'fs-web',
+    capability:
+      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；服务端：经 FS_WEB_API 查设备清单与 ssh 参数',
+  },
 ]
 
 /**

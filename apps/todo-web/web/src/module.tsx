@@ -33,6 +33,10 @@ export interface TodoHostBindings {
   deviceCommandOf?: (device: string) => Promise<string | undefined> | string | undefined
   /** 在远程设备的某目录打开终端，通常是 tmux-web 的 `commands.openTerminal`。 */
   openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
+  /** 被动同步当前选中项目的目录位置给文件栏，通常是 fs-web 的 `commands.syncLocation`。 */
+  syncFilesLocation?: (target: { uri: string; source?: string; label?: string } | null) => void
+  /** 主动在文件栏打开指定项目目录，通常是 fs-web 的 `commands.openLocation`。 */
+  openInFiles?: (target: { uri: string; source?: string; label?: string }) => Promise<void>
 }
 
 /**

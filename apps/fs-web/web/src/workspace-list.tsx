@@ -292,6 +292,7 @@ interface WorkspaceListProps {
 /** 一级侧栏：按设备分组的目录列表。头部添加目录与设备管理，行右键重命名/说明/移除。 */
 export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: WorkspaceListProps) {
   const workspaces = useTreeStore((state) => state.workspaces)
+  const pinnedWorkspaces = useMemo(() => workspaces.filter((workspace) => !workspace.ephemeral), [workspaces])
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
   const [dialog, setDialog] = useState<'add' | 'devices' | null>(null)
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -302,8 +303,8 @@ export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: Wor
     const rect = menuContainer.getBoundingClientRect()
     setMenu({ x: clientX - rect.left, y: clientY - rect.top, items, heading })
   }
-  const active = workspaces.find((workspace) => workspace.id === activeWorkspaceId)
-  const groups = groupWorkspaces(workspaces)
+  const active = pinnedWorkspaces.find((workspace) => workspace.id === activeWorkspaceId)
+  const groups = groupWorkspaces(pinnedWorkspaces)
 
   if (collapsed) {
     // 折叠 rail：书脊式竖排选中目录名（todo-web 同款），点击展开。
