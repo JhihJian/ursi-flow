@@ -3,6 +3,7 @@ parent: ../../SPEC.md
 references:
   - README.md
   - ../../docs/design/review-web/DAY-EXTRACT.md
+  - ../../docs/design/review-web/PAGE-LAYOUT.md
 ---
 
 # review-web
@@ -20,7 +21,7 @@ references:
 #### 验收
 
 - `GET /api/days?tz=` 返回有会话活动的日期与当天会话数。每个文件只 mmap 后读头 256KB 与尾 64KB，不读正文，与文件大小无关。全库 653 个 pi 文件在本机 43 毫秒。
-- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `created < day_end && modified >= day_start`，半开区间。`created` 是会话头 `timestamp`，`modified` 是尾窗口内最后一条带时间戳的消息行（user、assistant、system、toolResult 都算，漏掉 toolResult 会把末尾正在跑工具的会话判成那天没活动）。跨日的会话在每一天都出现。
+- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `created < day_end && modified >= day_start`，半开区间。`created` 是会话头 `timestamp`，`modified` 是尾窗口内最后一条带时间戳的消息行（user、assistant、system、toolResult 都算，漏掉 toolResult 会把末尾正在跑工具的会话判成那天没活动）。跨日的会话在每一天都出现。摘要带 `firstPrompt`：首条 prompt 的空白压成单个空格后按字符截到 200 个字符，让列表一眼能认出是哪个会话。这是「列表不返回正文」的唯一例外。
 - 不按文件名日期分桶。文件名时间是 UTC 创建时刻，全库 650 个 pi 文件里 587 个跨本地日。文件名日期只用于剪枝：晚于查询日的文件一定不命中。
 - 时区由请求的 IANA 名给定，服务端不猜。默认 `Asia/Shanghai`。夏令时切换日也正确。
 - 只认首行是 `{"type":"session"` 的 pi 格式文件。同目录下的 Claude Code 风格文件不在范围。跳过 `subagents/` 子目录。
@@ -46,6 +47,18 @@ references:
 - `llm.avgContextTokens` 是每次请求 `input + cacheRead + cacheWrite` 的算术平均，只在 `usage.totalTokens > 0` 的请求上算。`llm.avgDurationMs` 是 `durationMs` 在全部请求上的平均。`llm.totalTokens` 是 assistant 行 `usage.totalTokens` 之和。结果带 `requests`、`sampled`、`unsampled` 三个计数。
 - 分支选择与 pi 的 `_buildIndex` 一致：叶子是最后一个非 label 的带 id 条目，沿 `parentId` 回溯到根，带 visited 防环，没有 id 的行按原顺序保留。不在主线上的行丢弃。
 - 坏行跳过，不抛错。文件末尾的半行（pi 正在写）丢弃。
+
+### 页面
+
+#### 验收
+
+- 三栏：日期 240px、会话表、正文。没选中会话时正文栏不占位，列表用满宽度。布局用 CSS grid，不引入拖拽或折叠依赖。
+- 日期是主导航键，有且只有一天选中。左栏是平铺日期列表，每行 `MM-DD`、当天会话数、一条按会话数占峰值比例的密度条。没有「全部」「今天」与多选。
+- 会话表按 cwd 分组，组与组内都按末次活动降序，表头在滚动时吸顶。列为时间、会话、问答、请求、上下文、token、成本；`fork` 会话在会话列带标记。内容区变窄时按容器查询先收成本、再收上下文与 token、最后收请求数。
+- 表头一行是当日汇总：请求数、平均上下文、平均延迟、总 token、总成本，平均值按 `requests` 或 `sampled` 加权。
+- 正文栏显示首末时间、请求、平均上下文、平均延迟、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数，然后是 skills 清单与实际读取，最后是逐轮 prompt 与回复原文，用 `pre` 保留原格式，每段回复 `content-visibility: auto`。
+- `day` 与 `session` 写进 URL search params，刷新后保持。已读会话的详情留在内存缓存里，切回不重复请求。三栏各自报错，不共用一个全局错误。
+- 视觉沿用 SUMM-Todo 看板：纯灰度、直角、无阴影无渐变，衬线做标题与表头，等宽做数据，白底，无暗色模式。设计取舍见 [PAGE-LAYOUT.md](../../docs/design/review-web/PAGE-LAYOUT.md)。
 
 ### 性能
 

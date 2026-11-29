@@ -14,7 +14,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [fs-web 文件管理器](apps/fs-web/SPEC.md) | 工作区的文件资源管理器：目录树、文件编辑、目录操作与 git 状态视图，持有设备注册表（连接表）。每个 workspace 是一个位置 URI，本机目录与 SSH 远程目录共用同一套界面与操作，远程目录查自己的设备表取连接参数、一次操作一次 ssh 调用，没有 git 视图。 |
 | [SUMM-Todo 看板](apps/todo-web/SPEC.md) | 独立的待办 Web 看板，读写 SUMM-Todo 本机 SQLite 库，展示项目、任务和周期统计。 |
 | [tmux 终端](apps/tmux-web/SPEC.md) | 独立的浏览器远端终端，服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，WebSocket 桥接 xterm.js 与远端 PTY。不持有连接表，经 fs-web 的 HTTP 路由消费设备清单与 ssh 参数，可按 [工作区接入设计](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) 作为一栏接入 shell-web。 |
-| [review-web](apps/review-web/SPEC.md) | 按日回看 pi 会话记录的独立 Rust 应用。只读：会话文件是事实，索引只在进程内存里。先在首尾 4KB 里取每个文件的首末消息时间筛出当天有活动的会话，再只对命中文件做一次 mmap 精读，toolResult 行不解码，提取耗时不随文件大小增长。输出 cwd、首末时间、prompt 原文、回复正文、skills 清单与读取列表、平均上下文长度、延迟与总 token。 |
+| [review-web](apps/review-web/SPEC.md) | 按日回看 pi 会话记录的独立 Rust 应用。只读：会话文件是事实，索引只在进程内存里。先在首尾窗口里取每个文件的首末消息时间筛出当天有活动的会话，再只对命中文件做一次 mmap 精读，toolResult 行不解码，提取耗时不随文件大小增长。输出 cwd、首末时间、prompt 原文、回复正文、skills 清单与读取列表、平均上下文长度、延迟与总 token。 |
 | [dae 路由观察台](apps/dae-web/SPEC.md) | 本机 dae 的观察与配置界面。零依赖 Node 服务托管 React 页面，把 `/api` 转发到 dae native API 并注入 Bearer token（dae 只监听 loopback、拒绝外部 Origin、启用 api.secret），展示运行态、连接、流历史、规则、DNS 与日志，回放连接的路由判决，并按配置源编排校验与写入。 |
 | [Flow 工作台](apps/flow-web/SPEC.md) | 浏览器里的 Flow 工作台。Node 服务用 `apps/ursi-flow` 推进流程、把运行写入自己的状态目录，并托管 React 页面；页面可独立打开，也作为 `flow` 模块接入工作区外壳。 |
 | [Pi Web](apps/pi-web/SPEC.md) | 浏览器里的 pi 工作台：配置、对话、会话浏览共用一个进程与一套领域模型。一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），会话只有一个身份 `sessionId`，磁盘历史、内存加载、流式对话、一次性任务与子进程心跳都是同一个实体会话的不同投影。零依赖 Node 服务同时提供文件级配置读写、常驻对话运行时（SSE 与扩展 UI 桥接）、任意根目录的会话扫描与轨迹，并以 `pi` 模块接入工作区外壳，一个侧栏（home、会话列表）配两种页面（会话、配置），建立、发起、继续会话只有会话页一个入口，路由键只用 sessionId。 |
@@ -50,7 +50,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
-| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) |
+| review-web | [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) · [页面：三栏、单选日期与摘要里的首条 prompt](docs/design/review-web/PAGE-LAYOUT.md) |
 | dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |
 | Pi Web 架构 | [领域模型、状态机与实体契约](docs/design/pi-web/OVERVIEW.md) |
 | Flow Core | [Flow Core SDK 设计](docs/design/flow-runtime/FLOW-CORE.md) |

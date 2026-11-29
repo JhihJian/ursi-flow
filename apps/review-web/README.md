@@ -11,8 +11,8 @@ Rust 实现，严格性能优先。会话文件是事实，本应用只读不写
 - `core/src/trajectory.rs`：轨迹索引。`index(mmap) -> {lines, turns, len}`：哪些行在当前分支上、每个 turn 的起止字节；`tail_slice(idx, before, budget)` 从尾向前按预算切片，优先在 turn 边界停，单 turn 超预算时按行切。只产索引不产行，pi-web 的轨迹页靠它做尾端优先分页。
 - `catalog-napi/`：`review-catalog-napi`，把 `scan_root` 包成 Node 原生模块给 pi-web 用。`scripts/build-napi.sh` 编译并复制到 `apps/pi-web/server/native/`。
 - `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、三个只读接口、静态托管。
-- `web/`：React 页面。三栏：日期、会话列表、详情。
-- `SPEC.md`：功能与验收。`docs/design/review-web/DAY-EXTRACT.md`：设计取舍与实测记录。
+- `web/`：React 页面。三栏：日期、会话表、正文。样式沿用 SUMM-Todo 看板的出版物式骨架（纯灰度、衬线标题、等宽数据），布局取舍见 `docs/design/review-web/PAGE-LAYOUT.md`。
+- `SPEC.md`：功能与验收。`docs/design/review-web/DAY-EXTRACT.md`：设计取舍与实测记录。`docs/design/review-web/PAGE-LAYOUT.md`：页面布局与依赖取舍。
 
 ## 本地开发
 
@@ -46,7 +46,7 @@ cd .. && cargo build --release
 | 方法与路径 | 说明 |
 | --- | --- |
 | `GET /api/days?tz=` | 有会话活动的日期与数量。只读每个文件的首尾，不读正文 |
-| `GET /api/sessions?day=YYYY-MM-DD&tz=` | 该日有活动的会话摘要，按最后活动时间降序。命中条件是首条消息早于当日结束且末条消息不早于当日开始 |
+| `GET /api/sessions?day=YYYY-MM-DD&tz=` | 该日有活动的会话摘要，按最后活动时间降序。命中条件是首条消息早于当日结束且末条消息不早于当日开始。摘要带 `firstPrompt`，首条 prompt 压成一行后截到 200 字符 |
 | `GET /api/sessions/{id}?day=&tz=` | 单个会话的 prompt、回复、skills 全文。不在该日返回 404 |
 
 `tz` 是 IANA 时区名，默认 `Asia/Shanghai`。

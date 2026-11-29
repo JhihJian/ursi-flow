@@ -1,198 +1,127 @@
-import { useEffect, useMemo, useState } from 'react'
-import { api, fmtNum, fmtTime, type SessionExtract, type SessionSummary } from './api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, type DaySummary, type SessionExtract, type SessionSummary } from './api'
+import { DayList } from './components/DayList'
+import { SessionDetail } from './components/SessionDetail'
+import { SessionTable } from './components/SessionTable'
+import { cx } from './lib/ui'
 
-type Day = { day: string; sessions: number }
+/** 从地址栏读初始状态，刷新与分享链接都靠它。 */
+function readQuery(): { day: string | null; session: string | null } {
+  const params = new URLSearchParams(window.location.search)
+  return { day: params.get('day'), session: params.get('session') }
+}
+
+function writeQuery(day: string | null, session: string | null) {
+  const params = new URLSearchParams()
+  if (day) params.set('day', day)
+  if (session) params.set('session', session)
+  const search = params.toString()
+  window.history.replaceState(null, '', search ? `?${search}` : window.location.pathname)
+}
 
 export function App() {
-  const [days, setDays] = useState<Day[]>([])
-  const [day, setDay] = useState<string | null>(null)
+  const initial = useRef(readQuery())
+  const [days, setDays] = useState<DaySummary[] | null>(null)
+  const [daysError, setDaysError] = useState<string | null>(null)
+  const [day, setDay] = useState<string | null>(initial.current.day)
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
-  const [selected, setSelected] = useState<string | null>(null)
+  const [sessionsError, setSessionsError] = useState<string | null>(null)
+  const [selected, setSelected] = useState<string | null>(initial.current.session)
   const [detail, setDetail] = useState<SessionExtract | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
+  // 已读过的会话不重复拉：来回点同一天里的几个会话不该每次等一次 mmap 精读。
+  const cache = useRef(new Map<string, SessionExtract>())
 
   useEffect(() => {
     api
       .days()
-      .then((d) => {
-        setDays(d)
-        setDay((cur) => cur ?? d.at(-1)?.day ?? null)
+      .then((list) => {
+        setDays(list)
+        setDay((cur) => cur ?? list.at(-1)?.day ?? null)
       })
-      .catch((e) => setError(String(e)))
+      .catch((error: unknown) => setDaysError(error instanceof Error ? error.message : String(error)))
   }, [])
 
   useEffect(() => {
     if (!day) return
     setSessions(null)
-    setSelected(null)
-    setDetail(null)
+    setSessionsError(null)
     api
       .sessions(day)
       .then(setSessions)
-      .catch((e) => setError(String(e)))
+      .catch((error: unknown) => setSessionsError(error instanceof Error ? error.message : String(error)))
   }, [day])
 
+  // 切日时丢掉不属于该日的选中项，但保留缓存：回到原日期仍命中。
   useEffect(() => {
-    if (!day || !selected) return
-    setDetail(null)
+    if (!sessions) return
+    if (selected && !sessions.some((s) => s.id === selected)) {
+      setSelected(null)
+      setDetail(null)
+      setDetailError(null)
+    }
+  }, [sessions, selected])
+
+  useEffect(() => {
+    if (!day || !selected) {
+      setDetail(null)
+      setDetailError(null)
+      return
+    }
+    const hit = cache.current.get(selected)
+    if (hit) {
+      setDetail(hit)
+      setDetailError(null)
+      return
+    }
+    setDetailError(null)
+    let cancelled = false
     api
       .one(day, selected)
-      .then(setDetail)
-      .catch((e) => setError(String(e)))
+      .then((full) => {
+        cache.current.set(full.id, full)
+        if (!cancelled) setDetail(full)
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) setDetailError(error instanceof Error ? error.message : String(error))
+      })
+    return () => {
+      cancelled = true
+    }
   }, [day, selected])
 
-  const grouped = useMemo(() => {
-    if (!sessions) return null
-    const byCwd = new Map<string, SessionSummary[]>()
-    for (const s of sessions) {
-      const list = byCwd.get(s.cwd) ?? []
-      list.push(s)
-      byCwd.set(s.cwd, list)
-    }
-    return [...byCwd.entries()].sort((a, b) => b[1].length - a[1].length)
-  }, [sessions])
+  useEffect(() => {
+    writeQuery(day, selected)
+  }, [day, selected])
 
-  const totals = useMemo(() => {
-    if (!sessions) return null
-    let requests = 0
-    let tokens = 0
-    let ctxSum = 0
-    let ctxN = 0
-    let durSum = 0
-    let durN = 0
-    for (const s of sessions) {
-      requests += s.llm.requests
-      tokens += s.llm.totalTokens
-      if (s.llm.avgContextTokens !== null) {
-        ctxSum += s.llm.avgContextTokens * s.llm.sampled
-        ctxN += s.llm.sampled
-      }
-      if (s.llm.avgDurationMs !== null) {
-        durSum += s.llm.avgDurationMs * s.llm.requests
-        durN += s.llm.requests
-      }
-    }
-    return { requests, tokens, ctx: ctxN ? ctxSum / ctxN : null, dur: durN ? durSum / durN : null }
+  const groupCounts = useMemo(() => {
+    const byCwd = new Map<string, number>()
+    for (const s of sessions ?? []) byCwd.set(s.cwd, (byCwd.get(s.cwd) ?? 0) + 1)
+    return byCwd
   }, [sessions])
 
   return (
-    <div className="layout">
-      <aside className="days">
-        <h1>review-web</h1>
-        {error && <p className="error">{error}</p>}
-        <ul>
-          {days
-            .slice()
-            .reverse()
-            .map((d) => (
-              <li key={d.day} className={d.day === day ? 'active' : ''} onClick={() => setDay(d.day)}>
-                <span className="day">{d.day}</span>
-                <span className="n">{d.sessions}</span>
-              </li>
-            ))}
-        </ul>
+    <div className={cx('app', selected && 'has-selection')}>
+      <aside className="panel-sidebar">
+        <DayList days={days} day={day} error={daysError} onPick={setDay} />
       </aside>
-      <section className="list">
-        {day && (
-          <>
-            <header>
-              <strong>{day}</strong>
-              {sessions && (
-                <span className="muted">
-                  {sessions.length} 个会话 · {totals?.requests} 次请求 · {fmtNum(totals?.tokens ?? null)} tokens · 平均上下文{' '}
-                  {fmtNum(totals?.ctx ?? null)} · 平均延迟 {totals?.dur != null ? `${(totals.dur / 1000).toFixed(1)}s` : '-'}
-                </span>
-              )}
-            </header>
-            {sessions === null && <p className="muted">提取中…</p>}
-            {grouped?.map(([cwd, list]) => (
-              <div key={cwd} className="group">
-                <div className="cwd">{cwd}</div>
-                {list.map((s) => (
-                  <div
-                    key={s.id}
-                    className={`row ${s.id === selected ? 'active' : ''}`}
-                    onClick={() => setSelected(s.id)}
-                  >
-                    <span className="time">{fmtTime(s.firstMessageAt)}</span>
-                    <span className="time">{fmtTime(s.lastMessageAt)}</span>
-                    <span className="id">{s.id.slice(0, 8)}</span>
-                    {s.parentSession && <span className="tag">fork</span>}
-                    <span className="muted">
-                      {s.prompts} 问 {s.replies} 答
-                    </span>
-                    <span className="muted">{s.llm.requests} 次</span>
-                    <span className="muted">{fmtNum(s.llm.totalTokens || null)} tok</span>
-                  </div>
-                ))}
-              </div>
-            ))}
-          </>
-        )}
+      <section className="panel-list">
+        <SessionTable
+          day={day}
+          sessions={sessions}
+          error={sessionsError}
+          selected={selected}
+          onSelect={setSelected}
+          groupCounts={groupCounts}
+        />
       </section>
-      <section className="detail">
-        {selected && !detail && <p className="muted">加载中…</p>}
-        {detail && (
-          <>
-            <header>
-              <div className="cwd">{detail.cwd}</div>
-              <div className="muted">
-                {fmtTime(detail.firstMessageAt)} 到 {fmtTime(detail.lastMessageAt)} · {detail.llm.requests} 次请求 · 平均上下文{' '}
-                {fmtNum(detail.llm.avgContextTokens)} · 平均延迟{' '}
-                {detail.llm.avgDurationMs != null ? `${(detail.llm.avgDurationMs / 1000).toFixed(1)}s` : '-'} ·{' '}
-                {fmtNum(detail.llm.totalTokens || null)} tokens
-                {detail.llm.unsampled > 0 && <span className="tag"> {detail.llm.unsampled} 次无 usage</span>}
-              </div>
-            </header>
-            <div className="skills">
-              <div>
-                <strong>skills 清单</strong>
-                <ul>
-                  {detail.skillsListed.length === 0 && <li className="muted">无记录</li>}
-                  {detail.skillsListed.map((s) => (
-                    <li key={s.name} title={s.location}>
-                      {s.name}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-              <div>
-                <strong>实际读取</strong>
-                <ul>
-                  {detail.skillsRead.length === 0 && <li className="muted">无</li>}
-                  {detail.skillsRead.map((p) => (
-                    <li key={p} title={p}>
-                      {p.split('/').slice(-2, -1)[0] ?? p}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            </div>
-            <div className="turns">
-              {detail.replies.map((r, i) => (
-                <div key={i} className="turn">
-                  {detail.prompts[i] !== undefined && (
-                    <div className="prompt">
-                      <span className="who">user</span>
-                      <pre>{detail.prompts[i]}</pre>
-                    </div>
-                  )}
-                  <div className="reply">
-                    <span className="who">assistant</span>
-                    <pre>{r}</pre>
-                  </div>
-                </div>
-              ))}
-              {detail.prompts.length > detail.replies.length && (
-                <div className="prompt">
-                  <span className="who">user</span>
-                  <pre>{detail.prompts.at(-1)}</pre>
-                </div>
-              )}
-            </div>
-          </>
-        )}
-        {!selected && <p className="muted">点一个会话看详情</p>}
+      <section className="panel-detail">
+        <SessionDetail
+          detail={detail}
+          error={detailError}
+          selected={selected}
+          onClose={() => setSelected(null)}
+        />
       </section>
     </div>
   )
