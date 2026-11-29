@@ -40,9 +40,9 @@ export const REGISTRY = { kind: 'app.registry', id: 'registry' } as const
 
 /**
  * 宿主与外壳共用的存储前缀：激活的 profile、各 profile 的展开状态、自定义 profile 都在它下面。
- * v2：tmux-web 模块 id 由 ssh 改名，旧布局作废。
+ * v3：默认 profile 重设（工作含 pi，其余模块各一个 profile），旧配置作废。
  */
-export const STORAGE_KEY = 'ursi.workspace.v2'
+export const STORAGE_KEY = 'ursi.workspace.v3'
 
 /** 模块来源标注：包名或仓库内路径。id 撞上未登记来源时显式报错。 */
 const SOURCES: Record<string, string> = {
@@ -245,15 +245,15 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
 
 /**
  * 页面 profile：只声明启用模块与顺序。
+ * 工作 profile 是日常入口，装 todo、fs-web、tmux-web、pi；
+ * 其余模块（沙箱、Flow、Review）不在工作流里，各留一个单模块 profile。
  * 这里的默认值在首次打开时落盘一次，之后由标题栏的 Profiles 页编辑，
  * 侧边栏展开状态、每节高度与工作区列宽按 profile 隔离持久化。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'fs-web', 'tmux-web'] },
-  { id: 'terminal', title: '终端', modules: ['tmux-web', 'fs-web'] },
-  { id: 'sandbox', title: '沙箱', modules: ['sandbox', 'tmux-web'] },
-  { id: 'flow', title: 'Flow', modules: ['flow', 'fs-web'] },
-  { id: 'pi', title: 'Pi', modules: ['pi', 'fs-web'] },
+  { id: 'work', title: '工作', modules: ['todo', 'fs-web', 'tmux-web', 'pi'] },
+  { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
+  { id: 'flow', title: 'Flow', modules: ['flow'] },
   { id: 'review', title: 'Review', modules: ['review-web'] },
 ]
 
