@@ -17,11 +17,11 @@
 
 Node 24 原生运行 TypeScript（`--experimental-strip-types` 已默认，仅做类型剥离）。服务不引入 Web 框架，用 `node:http` 直写路由，无依赖。
 
-### 统一目录抽象：能力声明式 Provider
+### 统一目录抽象：能力声明式 Provider（委托 `@ursi/resource-engine`）
 
 ```
-WorkspaceProvider = { realize, browse, createDir, list, read, write, stat, mkdir, rename, delete }
-gitStatus / gitPush / gitPull / gitBranches 是可选能力，仅 file 实现
+WorkspaceProvider = { realize, browse, createDir, list, read, write, stat, mkdir, rename, delete, gitStatus?, gitBranches?, gitPush?, gitPull?, gitDiff?, gitStage?, gitUnstage?, gitCommit?, exec? }
+fs-web 服务端只保留该抽象接口与设备/目录清单，本机 syscall 与 SSH 多路复用通道均由 @ursi/resource-engine（Rust + N-API + ursi-agent）实现
 ```
 
 workspace 的 `root` 是[位置契约](../../packages/location/SPEC.md)里的 URI：`file:///abs/path` 或 `ssh://<设备>/abs/path`，provider 按 scheme 选择。URI 只做身份：标清「哪台机器的哪个目录」，让选目录器、清单、其它模块说同一个东西。进入传输层后 URI 退场，文件接口仍用 `workspaceId + path segments 数组`，规避文件名 `#`/空格/中文的编解码问题。虚拟目录后续实现为挂载点表聚合：最长前缀优先遮蔽、挂载点自身不可 rename/delete、跨挂载点移动拒绝。
@@ -102,12 +102,10 @@ git diff --numstat HEAD
 
 ```
 fs-web/
-├── server/            # 服务端（无第三方依赖，Node 24 直跑 TS）
+├── server/            # 服务端（设备表、目录清单、HTTP 路由，资源底层委托 @ursi/resource-engine）
 │   ├── src/types.ts         # ApiError / EntryDto / WorkspaceInfo 等共享类型
-│   ├── src/local-provider.ts # Provider 接口 + 本机文件系统实现
-│   ├── src/ssh-provider.ts   # SSH 远程目录实现（一次操作一次 ssh 调用）
+│   ├── src/resource-provider.ts # 统一资源抽象接口适配（调用 @ursi/resource-engine）
 │   ├── src/devices.ts        # 设备注册表（node:sqlite）：表、校验、自检、ssh config 发现
-│   ├── src/git-provider.ts   # git 只读命令封装与 porcelain 解析（仅 file）
 │   ├── src/server.ts         # node:http 路由 + workspace 清单 + 状态文件 + 启动入口
 │   ├── HTTP.md               # HTTP 契约
 │   └── test/api.test.ts      # 真实 HTTP 链路测试（node:test）

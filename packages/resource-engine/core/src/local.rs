@@ -1,0 +1,954 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::process::Command;
+use tokio::time::timeout;
+
+use crate::error::{ResourceError, Result};
+use crate::path_guard::{
+    assert_valid_segment, assert_valid_segments, expand_tilde, map_io_error, path_to_utf8,
+    resolve_inside_root,
+};
+use crate::protocol::{Request, Response};
+use crate::types::{
+    BrowseOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto, GitBranchNodeKind,
+    GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto, ReadOutput,
+    WriteOptions, WriteOutput,
+};
+
+const TEXT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+const GIT_TIMEOUT: Duration = Duration::from_secs(5);
+const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
+const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_EXEC_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+
+fn mtime_ms(meta: &fs::Metadata) -> f64 {
+    meta.modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as f64)
+        .unwrap_or(0.0)
+}
+
+fn entry_from_meta(name: String, meta: &fs::Metadata) -> EntryDto {
+    let is_dir = meta.is_dir();
+    EntryDto {
+        name,
+        entry_type: if is_dir { EntryType::Dir } else { EntryType::File },
+        size: if is_dir { 0 } else { meta.len() },
+        mtime: mtime_ms(meta),
+    }
+}
+
+pub fn realize_sync(raw_root: &str) -> Result<String> {
+    let expanded = expand_tilde(raw_root.trim());
+    let real = fs::canonicalize(&expanded).map_err(|e| map_io_error(&e, &[]))?;
+    let meta = fs::metadata(&real).map_err(|e| map_io_error(&e, &[]))?;
+    if !meta.is_dir() {
+        return Err(ResourceError::bad_request(format!(
+            "不是目录：{}",
+            path_to_utf8(&real)
+        )));
+    }
+    Ok(path_to_utf8(&real))
+}
+
+pub fn browse_sync(raw_root: &str) -> Result<BrowseOutput> {
+    let real_str = realize_sync(raw_root)?;
+    let real = Path::new(&real_str);
+    let parent_path = real.parent().map(path_to_utf8);
+    let read_dir = fs::read_dir(real).map_err(|e| map_io_error(&e, &[]))?;
+    let mut names = Vec::new();
+    for item in read_dir.flatten() {
+        let name = item.file_name().to_string_lossy().into_owned();
+        if fs::metadata(item.path()).map(|m| m.is_dir()).unwrap_or(false) {
+            names.push(name);
+        }
+    }
+    names.sort();
+    Ok(BrowseOutput {
+        real_path: real_str,
+        parent_path,
+        entries: names,
+    })
+}
+
+pub fn create_dir_sync(raw_root: &str, name: &str) -> Result<String> {
+    assert_valid_segment(name)?;
+    let real_str = realize_sync(raw_root)?;
+    let target = Path::new(&real_str).join(name);
+    fs::create_dir(&target).map_err(|e| map_io_error(&e, &[name.to_string()]))?;
+    let created_real =
+        fs::canonicalize(&target).map_err(|e| map_io_error(&e, &[name.to_string()]))?;
+    Ok(path_to_utf8(&created_real))
+}
+
+pub fn list_sync(root: &str, segments: &[String]) -> Result<Vec<EntryDto>> {
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let read_dir = fs::read_dir(&abs).map_err(|e| map_io_error(&e, segments))?;
+    let mut entries = Vec::new();
+    for item in read_dir {
+        let item = match item {
+            Ok(i) => i,
+            Err(_) => continue,
+        };
+        let name = item.file_name().to_string_lossy().into_owned();
+        let entry = match fs::metadata(item.path()) {
+            Ok(meta) => entry_from_meta(name, &meta),
+            Err(_) => {
+                let is_dir = item.file_type().map(|t| t.is_dir()).unwrap_or(false);
+                EntryDto {
+                    name,
+                    entry_type: if is_dir { EntryType::Dir } else { EntryType::File },
+                    size: 0,
+                    mtime: 0.0,
+                }
+            }
+        };
+        entries.push(entry);
+    }
+    entries.sort_by(|a, b| match (a.entry_type, b.entry_type) {
+        (EntryType::Dir, EntryType::File) => std::cmp::Ordering::Less,
+        (EntryType::File, EntryType::Dir) => std::cmp::Ordering::Greater,
+        _ => a.name.cmp(&b.name),
+    });
+    Ok(entries)
+}
+
+pub fn read_sync(root: &str, segments: &[String]) -> Result<ReadOutput> {
+    assert_valid_segments(segments)?;
+    if segments.is_empty() {
+        return Err(ResourceError::bad_request("read 需要文件路径"));
+    }
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    if !meta.is_file() {
+        return Err(ResourceError::bad_request("read 只支持普通文件"));
+    }
+    if meta.len() > TEXT_LIMIT_BYTES {
+        return Err(ResourceError::too_large(format!(
+            "文件超过 2MB 编辑上限（{} 字节）",
+            meta.len()
+        )));
+    }
+    let bytes = fs::read(&abs).map_err(|e| map_io_error(&e, segments))?;
+    if memchr::memchr(0, &bytes).is_some() {
+        return Err(ResourceError::binary(
+            "文件含 NUL 字节，按二进制处理，不进编辑器",
+        ));
+    }
+    let content = String::from_utf8_lossy(&bytes).into_owned();
+    Ok(ReadOutput {
+        content,
+        mtime: mtime_ms(&meta),
+        size: meta.len(),
+    })
+}
+
+pub fn write_sync(
+    root: &str,
+    segments: &[String],
+    content: &[u8],
+    options: &WriteOptions,
+) -> Result<WriteOutput> {
+    assert_valid_segments(segments)?;
+    if segments.is_empty() {
+        return Err(ResourceError::bad_request("write 需要文件路径"));
+    }
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let current_mtime = match fs::metadata(&abs) {
+        Ok(meta) => Some(mtime_ms(&meta)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(map_io_error(&e, segments)),
+    };
+
+    if !options.overwrite {
+        match (current_mtime, options.expect_mtime) {
+            (Some(_), None) => {
+                return Err(ResourceError::conflict(
+                    "文件已被外部创建，刷新后再保存",
+                ));
+            }
+            (Some(cur), Some(exp)) if (cur - exp).abs() > 0.5 => {
+                return Err(ResourceError::conflict(
+                    "文件已被外部修改（mtime 不一致）",
+                ));
+            }
+            (None, Some(_)) => {
+                return Err(ResourceError::conflict(
+                    "文件已被外部删除，刷新后再保存",
+                ));
+            }
+            _ => {}
+        }
+    }
+
+    let parent = abs
+        .parent()
+        .ok_or_else(|| ResourceError::bad_request("无效目标目录"))?;
+    let base = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let nonce = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let temp = parent.join(format!(".{base}.ww-tmp-{}-{nonce}", std::process::id()));
+
+    fs::write(&temp, content).map_err(|e| map_io_error(&e, segments))?;
+    if let Err(e) = fs::rename(&temp, &abs) {
+        let _ = fs::remove_file(&temp);
+        return Err(map_io_error(&e, segments));
+    }
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    Ok(WriteOutput {
+        mtime: mtime_ms(&meta),
+    })
+}
+
+pub fn stat_sync(root: &str, segments: &[String]) -> Result<EntryDto> {
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    let name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(entry_from_meta(name, &meta))
+}
+
+pub fn mkdir_sync(root: &str, segments: &[String]) -> Result<EntryDto> {
+    assert_valid_segments(segments)?;
+    if segments.is_empty() {
+        return Err(ResourceError::bad_request("mkdir 需要目录名"));
+    }
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    fs::create_dir(&abs).map_err(|e| map_io_error(&e, segments))?;
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    let name = segments.last().cloned().unwrap_or_default();
+    Ok(entry_from_meta(name, &meta))
+}
+
+pub fn rename_sync(root: &str, segments: &[String], new_name: &str) -> Result<EntryDto> {
+    assert_valid_segments(segments)?;
+    if segments.is_empty() {
+        return Err(ResourceError::bad_request("rename 需要条目路径"));
+    }
+    assert_valid_segment(new_name)?;
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let mut target_segs = segments[..segments.len() - 1].to_vec();
+    target_segs.push(new_name.to_string());
+    let (_, target) = resolve_inside_root(root, &target_segs)?;
+    fs::rename(&abs, &target).map_err(|e| map_io_error(&e, segments))?;
+    let meta = fs::metadata(&target).map_err(|e| map_io_error(&e, &target_segs))?;
+    Ok(entry_from_meta(new_name.to_string(), &meta))
+}
+
+pub fn delete_sync(root: &str, segments: &[String]) -> Result<()> {
+    assert_valid_segments(segments)?;
+    if segments.is_empty() {
+        return Err(ResourceError::bad_request("不能删除 workspace 根目录"));
+    }
+    let (_, abs) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    if meta.is_dir() {
+        fs::remove_dir_all(&abs).map_err(|e| map_io_error(&e, segments))?;
+    } else {
+        fs::remove_file(&abs).map_err(|e| map_io_error(&e, segments))?;
+    }
+    Ok(())
+}
+
+// ---------------- Git ----------------
+
+async fn run_git(cwd: &Path, args: &[&str], timeout_dur: Duration, no_locks: bool) -> Result<String> {
+    let mut cmd = Command::new("git");
+    if no_locks {
+        cmd.arg("--no-optional-locks");
+    }
+    cmd.arg("-c").arg("core.quotepath=false").args(args);
+    cmd.current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .env("LC_ALL", "C")
+        .env("GIT_TERMINAL_PROMPT", "0");
+    if std::env::var_os("GIT_SSH_COMMAND").is_none() {
+        cmd.env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes");
+    }
+
+    let child = cmd.spawn().map_err(|e| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ResourceError::git_unavailable("git 命令不存在")
+        } else {
+            ResourceError::git_unavailable(e.to_string())
+        }
+    })?;
+
+    let output = match timeout(timeout_dur, child.wait_with_output()).await {
+        Ok(res) => res.map_err(|e| ResourceError::git_unavailable(e.to_string()))?,
+        Err(_) => return Err(ResourceError::git_unavailable("git 执行超时")),
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first_line = stderr
+            .lines()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("git 执行失败");
+        return Err(ResourceError::git_unavailable(first_line.to_string()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn split_records(output: &str) -> Result<(Vec<String>, Option<String>)> {
+    let mut parts: Vec<String> = output.split('\0').map(|s| s.to_string()).collect();
+    let branch_line = if parts.first().is_some_and(|p| p.starts_with("## ")) {
+        Some(parts.remove(0))
+    } else {
+        None
+    };
+    if parts.last().is_some_and(|p| p.is_empty()) {
+        parts.pop();
+    }
+    for field in &parts {
+        if field.contains('\n') {
+            return Err(ResourceError::git_unavailable(
+                "porcelain 输出含换行分隔，git 版本过旧",
+            ));
+        }
+    }
+    Ok((parts, branch_line))
+}
+
+fn parse_branch_line(line: Option<&str>) -> (Option<String>, Option<String>, u32, u32) {
+    let Some(line) = line else {
+        return (None, None, 0, 0);
+    };
+    let body = line.strip_prefix("## ").unwrap_or(line);
+    if body == "HEAD (no branch)" {
+        return (None, None, 0, 0);
+    }
+    if let Some(branch) = body.strip_prefix("No commits yet on ") {
+        return (Some(branch.to_string()), None, 0, 0);
+    }
+    if let Some(dots) = body.find("...") {
+        let branch = &body[..dots];
+        let rest = &body[dots + 3..];
+        let (upstream, bracket) = match rest.find(" [") {
+            Some(idx) => (&rest[..idx], Some(&rest[idx + 2..rest.len().saturating_sub(1)])),
+            None => (rest, None),
+        };
+        let mut ahead = 0u32;
+        let mut behind = 0u32;
+        if let Some(counts) = bracket {
+            for part in counts.split(',') {
+                let p = part.trim();
+                if let Some(n) = p.strip_prefix("ahead ") {
+                    ahead = n.parse().unwrap_or(0);
+                } else if let Some(n) = p.strip_prefix("behind ") {
+                    behind = n.parse().unwrap_or(0);
+                }
+            }
+        }
+        return (
+            Some(branch.to_string()),
+            Some(upstream.to_string()),
+            ahead,
+            behind,
+        );
+    }
+    let plain = body.split_whitespace().next().map(|s| s.to_string());
+    (plain, None, 0, 0)
+}
+
+fn sanitize_git_segments(segs: Vec<String>) -> Result<Vec<String>> {
+    for seg in &segs {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.contains('/')
+            || seg.contains('\\')
+            || seg.contains('\0')
+        {
+            return Err(ResourceError::git_unavailable(format!(
+                "git 返回了非法路径段：{seg:?}"
+            )));
+        }
+    }
+    Ok(segs)
+}
+
+fn parse_changes(fields: &[String]) -> Result<Vec<GitChangeDto>> {
+    let mut changes = Vec::new();
+    let mut i = 0;
+    while i < fields.len() {
+        let field = &fields[i];
+        let chars: Vec<char> = field.chars().collect();
+        if chars.len() < 4 || chars[2] != ' ' {
+            i += 1;
+            continue;
+        }
+        let index = chars[0];
+        let worktree = chars[1];
+        let repo_path: String = chars[3..].iter().collect();
+        if index == 'R' || index == 'C' {
+            i += 1; // skip old path record
+        }
+        let is_dir = index == '?' && worktree == '?' && repo_path.ends_with('/');
+        let normalized = if is_dir {
+            &repo_path[..repo_path.len() - 1]
+        } else {
+            repo_path.as_str()
+        };
+        let segments = sanitize_git_segments(
+            normalized.split('/').map(|s| s.to_string()).collect(),
+        )?;
+        changes.push(GitChangeDto {
+            path: segments,
+            index: index.to_string(),
+            worktree: worktree.to_string(),
+            kind: if is_dir {
+                GitChangeKind::Dir
+            } else {
+                GitChangeKind::File
+            },
+        });
+        i += 1;
+    }
+    Ok(changes)
+}
+
+fn parse_numstat_totals(numstat: &str) -> (u32, u32) {
+    let mut additions = 0u32;
+    let mut deletions = 0u32;
+    for line in numstat.lines() {
+        let mut parts = line.split('\t');
+        let Some(add_s) = parts.next() else { continue };
+        let Some(del_s) = parts.next() else { continue };
+        if parts.next().is_none() {
+            continue;
+        }
+        if let Ok(n) = add_s.parse::<u32>() {
+            additions = additions.saturating_add(n);
+        }
+        if let Ok(n) = del_s.parse::<u32>() {
+            deletions = deletions.saturating_add(n);
+        }
+    }
+    (additions, deletions)
+}
+
+fn map_changes_to_workspace(
+    real_root: &Path,
+    repo_root: &Path,
+    changes: Vec<GitChangeDto>,
+) -> Result<Vec<GitChangeDto>> {
+    let mut mapped = Vec::new();
+    for change in changes {
+        let mut abs = repo_root.to_path_buf();
+        for seg in &change.path {
+            abs.push(seg);
+        }
+        let Ok(rel) = abs.strip_prefix(real_root) else {
+            continue;
+        };
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        let segs: Vec<String> = rel
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy().into_owned())
+            .collect();
+        mapped.push(GitChangeDto {
+            path: sanitize_git_segments(segs)?,
+            index: change.index,
+            worktree: change.worktree,
+            kind: change.kind,
+        });
+    }
+    Ok(mapped)
+}
+
+fn is_not_repo_error(err: &ResourceError) -> bool {
+    let lower = err.message.to_lowercase();
+    lower.contains("not a git repository") || lower.contains("fatal")
+}
+
+pub async fn git_status_local(root: &str) -> Result<GitStatusDto> {
+    let real_str = realize_sync(root)?;
+    let real_root = PathBuf::from(&real_str);
+
+    let (status_out, toplevel_raw) = match tokio::try_join!(
+        run_git(
+            &real_root,
+            &["status", "--porcelain=v1", "-z", "--branch"],
+            GIT_TIMEOUT,
+            true
+        ),
+        run_git(
+            &real_root,
+            &["rev-parse", "--show-toplevel"],
+            GIT_TIMEOUT,
+            true
+        ),
+    ) {
+        Ok(res) => res,
+        Err(e) if is_not_repo_error(&e) => {
+            return Ok(GitStatusDto {
+                is_repo: false,
+                root: None,
+                branch: None,
+                upstream: None,
+                ahead: 0,
+                behind: 0,
+                changes: Vec::new(),
+                additions: 0,
+                deletions: 0,
+            });
+        }
+        Err(e) => return Err(e),
+    };
+
+    let toplevel = toplevel_raw.trim().to_string();
+    let toplevel_path = PathBuf::from(&toplevel);
+    let pathspec = if real_root == toplevel_path {
+        "."
+    } else {
+        real_str.as_str()
+    };
+    let numstat = run_git(
+        &real_root,
+        &["diff", "HEAD", "--numstat", "--", pathspec],
+        GIT_TIMEOUT,
+        true,
+    )
+    .await
+    .unwrap_or_default();
+
+    let (fields, branch_line) = split_records(&status_out)?;
+    let (branch, upstream, ahead, behind) = parse_branch_line(branch_line.as_deref());
+    let raw_changes = parse_changes(&fields)?;
+    let changes = map_changes_to_workspace(&real_root, &toplevel_path, raw_changes)?;
+    let (additions, deletions) = parse_numstat_totals(&numstat);
+
+    Ok(GitStatusDto {
+        is_repo: true,
+        root: Some(toplevel),
+        branch,
+        upstream,
+        ahead,
+        behind,
+        changes,
+        additions,
+        deletions,
+    })
+}
+
+struct BranchRef {
+    short_name: String,
+    hash: String,
+    upstream: String,
+    current: bool,
+}
+
+fn build_branch_tree(refs: &[BranchRef]) -> Vec<GitBranchNodeDto> {
+    #[derive(Default)]
+    struct DirBucket {
+        dirs: BTreeMap<String, DirBucket>,
+        leaves: Vec<GitBranchNodeDto>,
+    }
+
+    fn insert(bucket: &mut DirBucket, parts: &[&str], r: &BranchRef) {
+        if parts.len() == 1 {
+            bucket.leaves.push(GitBranchNodeDto {
+                name: parts[0].to_string(),
+                kind: GitBranchNodeKind::Branch,
+                hash: Some(r.hash.clone()),
+                current: Some(r.current),
+                upstream: if r.upstream.is_empty() {
+                    None
+                } else {
+                    Some(r.upstream.clone())
+                },
+                children: None,
+            });
+            return;
+        }
+        let child = bucket.dirs.entry(parts[0].to_string()).or_default();
+        insert(child, &parts[1..], r);
+    }
+
+    fn into_nodes(bucket: DirBucket) -> Vec<GitBranchNodeDto> {
+        let mut out: Vec<GitBranchNodeDto> = bucket
+            .dirs
+            .into_iter()
+            .map(|(name, sub)| GitBranchNodeDto {
+                name,
+                kind: GitBranchNodeKind::Dir,
+                hash: None,
+                current: None,
+                upstream: None,
+                children: Some(into_nodes(sub)),
+            })
+            .collect();
+        let mut leaves = bucket.leaves;
+        leaves.sort_by(|a, b| a.name.cmp(&b.name));
+        out.extend(leaves);
+        out
+    }
+
+    let mut root = DirBucket::default();
+    for r in refs {
+        let parts: Vec<&str> = r.short_name.split('/').collect();
+        if !parts.is_empty() {
+            insert(&mut root, &parts, r);
+        }
+    }
+    into_nodes(root)
+}
+
+pub async fn git_branches_local(root: &str) -> Result<GitBranchesDto> {
+    let real_str = realize_sync(root)?;
+    let real_root = PathBuf::from(&real_str);
+
+    let (status_out, refs_out) = match tokio::try_join!(
+        run_git(
+            &real_root,
+            &["status", "--porcelain=v1", "-z", "--branch"],
+            GIT_TIMEOUT,
+            true
+        ),
+        run_git(
+            &real_root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)|%(objectname:short)|%(upstream:short)|%(HEAD)",
+                "refs/heads",
+                "refs/remotes"
+            ],
+            GIT_TIMEOUT,
+            true
+        ),
+    ) {
+        Ok(res) => res,
+        Err(e) if is_not_repo_error(&e) => {
+            return Ok(GitBranchesDto {
+                is_repo: false,
+                branch: None,
+                locals: Vec::new(),
+                remotes: Vec::new(),
+            });
+        }
+        Err(e) => return Err(e),
+    };
+
+    let (_, branch_line) = split_records(&status_out)?;
+    let (branch, _, _, _) = parse_branch_line(branch_line.as_deref());
+
+    let mut locals = Vec::new();
+    let mut remotes = Vec::new();
+    for line in refs_out.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.splitn(4, '|');
+        let refname = parts.next().unwrap_or("");
+        let hash = parts.next().unwrap_or("").to_string();
+        let upstream = parts.next().unwrap_or("").to_string();
+        let head_flag = parts.next().unwrap_or("").trim() == "*";
+        if let Some(short) = refname.strip_prefix("refs/heads/") {
+            locals.push(BranchRef {
+                short_name: short.to_string(),
+                hash,
+                upstream,
+                current: head_flag,
+            });
+        } else if let Some(short) = refname.strip_prefix("refs/remotes/") {
+            if short == "HEAD" || short.ends_with("/HEAD") {
+                continue;
+            }
+            remotes.push(BranchRef {
+                short_name: short.to_string(),
+                hash,
+                upstream,
+                current: head_flag,
+            });
+        }
+    }
+
+    Ok(GitBranchesDto {
+        is_repo: true,
+        branch,
+        locals: build_branch_tree(&locals),
+        remotes: build_branch_tree(&remotes),
+    })
+}
+
+async fn ensure_tracked_branch(real_root: &Path) -> Result<()> {
+    let status_out = run_git(
+        real_root,
+        &["status", "--porcelain=v1", "-z", "--branch"],
+        GIT_TIMEOUT,
+        true,
+    )
+    .await?;
+    let (_, branch_line) = split_records(&status_out)?;
+    let (branch, upstream, _, _) = parse_branch_line(branch_line.as_deref());
+    if branch.is_none() {
+        return Err(ResourceError::git_unavailable("detached HEAD 无法同步"));
+    }
+    if upstream.is_none() {
+        return Err(ResourceError::git_unavailable("当前分支没有上游，无法同步"));
+    }
+    Ok(())
+}
+
+pub async fn git_push_local(root: &str) -> Result<()> {
+    let real_str = realize_sync(root)?;
+    let real_root = PathBuf::from(&real_str);
+    ensure_tracked_branch(&real_root).await?;
+    run_git(&real_root, &["push"], GIT_SYNC_TIMEOUT, false).await?;
+    Ok(())
+}
+
+pub async fn git_pull_local(root: &str) -> Result<()> {
+    let real_str = realize_sync(root)?;
+    let real_root = PathBuf::from(&real_str);
+    ensure_tracked_branch(&real_root).await?;
+    run_git(&real_root, &["pull", "--ff-only"], GIT_SYNC_TIMEOUT, false).await?;
+    Ok(())
+}
+
+pub async fn git_diff_local(root: &str, segments: &[String], staged: bool) -> Result<GitDiffDto> {
+    assert_valid_segments(segments)?;
+    let (real_root, abs) = resolve_inside_root(root, segments)?;
+    let rel = abs
+        .strip_prefix(&real_root)
+        .map_err(|_| ResourceError::path_outside_root("路径越出 workspace 根目录"))?;
+    let rel_str = path_to_utf8(rel);
+    let mut args = vec!["diff", "--no-color"];
+    if staged {
+        args.push("--cached");
+    }
+    args.push("--");
+    if !rel_str.is_empty() {
+        args.push(&rel_str);
+    }
+    let patch = run_git(&real_root, &args, GIT_TIMEOUT, true).await?;
+    Ok(GitDiffDto {
+        supported: true,
+        status: if staged { "staged" } else { "unstaged" }.to_string(),
+        patch,
+    })
+}
+
+pub async fn git_stage_local(root: &str, segments: &[String]) -> Result<()> {
+    assert_valid_segments(segments)?;
+    let (real_root, abs) = resolve_inside_root(root, segments)?;
+    let rel = abs
+        .strip_prefix(&real_root)
+        .map_err(|_| ResourceError::path_outside_root("路径越出 workspace 根目录"))?;
+    let rel_str = if rel.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        path_to_utf8(rel)
+    };
+    run_git(&real_root, &["add", "--", &rel_str], GIT_TIMEOUT, false).await?;
+    Ok(())
+}
+
+pub async fn git_unstage_local(root: &str, segments: &[String]) -> Result<()> {
+    assert_valid_segments(segments)?;
+    let (real_root, abs) = resolve_inside_root(root, segments)?;
+    let rel = abs
+        .strip_prefix(&real_root)
+        .map_err(|_| ResourceError::path_outside_root("路径越出 workspace 根目录"))?;
+    let rel_str = if rel.as_os_str().is_empty() {
+        ".".to_string()
+    } else {
+        path_to_utf8(rel)
+    };
+    run_git(
+        &real_root,
+        &["restore", "--staged", "--", &rel_str],
+        GIT_TIMEOUT,
+        false,
+    )
+    .await?;
+    Ok(())
+}
+
+pub async fn git_commit_local(root: &str, message: &str) -> Result<()> {
+    if message.trim().is_empty() {
+        return Err(ResourceError::bad_request("提交信息不能为空"));
+    }
+    let real_str = realize_sync(root)?;
+    let real_root = PathBuf::from(&real_str);
+    run_git(&real_root, &["commit", "-m", message], GIT_TIMEOUT, false).await?;
+    Ok(())
+}
+
+pub async fn exec_local(
+    root: &str,
+    segments: &[String],
+    command: &str,
+    args: &[String],
+    timeout_ms: Option<u64>,
+) -> Result<ExecOutput> {
+    if command.trim().is_empty() {
+        return Err(ResourceError::bad_request("command 不能为空"));
+    }
+    let (_, cwd) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&cwd).map_err(|e| map_io_error(&e, segments))?;
+    if !meta.is_dir() {
+        return Err(ResourceError::not_dir("exec 工作目录必须是目录"));
+    }
+    let dur = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_EXEC_TIMEOUT.as_millis() as u64).min(120_000));
+    let mut cmd = Command::new(command);
+    cmd.args(args)
+        .current_dir(&cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| ResourceError::io(500, format!("启动命令失败：{e}")))?;
+
+    match timeout(dur, child.wait_with_output()).await {
+        Ok(res) => {
+            let output = res.map_err(|e| ResourceError::io(500, format!("执行失败：{e}")))?;
+            let stdout_slice = &output.stdout[..output.stdout.len().min(MAX_EXEC_OUTPUT_BYTES)];
+            let stderr_slice = &output.stderr[..output.stderr.len().min(MAX_EXEC_OUTPUT_BYTES)];
+            Ok(ExecOutput {
+                exit_code: output.status.code().unwrap_or(-1),
+                stdout: String::from_utf8_lossy(stdout_slice).into_owned(),
+                stderr: String::from_utf8_lossy(stderr_slice).into_owned(),
+                timed_out: false,
+            })
+        }
+        Err(_) => Ok(ExecOutput {
+            exit_code: -1,
+            stdout: String::new(),
+            stderr: format!("命令执行超时（{}ms）", dur.as_millis()),
+            timed_out: true,
+        }),
+    }
+}
+
+/// Dispatch any `Request` locally (used by both `LocalBackend` and `ursi-agent`).
+pub async fn dispatch_local(req: Request) -> Result<Response> {
+    match req {
+        Request::Realize { root } => {
+            let path = tokio::task::spawn_blocking(move || realize_sync(&root))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Realize(path))
+        }
+        Request::Browse { root } => {
+            let out = tokio::task::spawn_blocking(move || browse_sync(&root))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Browse(out))
+        }
+        Request::CreateDir { root, name } => {
+            let out = tokio::task::spawn_blocking(move || create_dir_sync(&root, &name))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::CreateDir(out))
+        }
+        Request::List { root, segments } => {
+            let entries = tokio::task::spawn_blocking(move || list_sync(&root, &segments))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::List(entries))
+        }
+        Request::Read { root, segments } => {
+            let out = tokio::task::spawn_blocking(move || read_sync(&root, &segments))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Read(out))
+        }
+        Request::Write {
+            root,
+            segments,
+            content,
+            options,
+        } => {
+            let out = tokio::task::spawn_blocking(move || {
+                write_sync(&root, &segments, &content, &options)
+            })
+            .await
+            .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Write(out))
+        }
+        Request::Stat { root, segments } => {
+            let out = tokio::task::spawn_blocking(move || stat_sync(&root, &segments))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Stat(out))
+        }
+        Request::Mkdir { root, segments } => {
+            let out = tokio::task::spawn_blocking(move || mkdir_sync(&root, &segments))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Mkdir(out))
+        }
+        Request::Rename {
+            root,
+            segments,
+            new_name,
+        } => {
+            let out = tokio::task::spawn_blocking(move || rename_sync(&root, &segments, &new_name))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Rename(out))
+        }
+        Request::Delete { root, segments } => {
+            tokio::task::spawn_blocking(move || delete_sync(&root, &segments))
+                .await
+                .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::Unit)
+        }
+        Request::GitStatus { root } => Ok(Response::GitStatus(git_status_local(&root).await?)),
+        Request::GitBranches { root } => Ok(Response::GitBranches(git_branches_local(&root).await?)),
+        Request::GitPush { root } => {
+            git_push_local(&root).await?;
+            Ok(Response::Unit)
+        }
+        Request::GitPull { root } => {
+            git_pull_local(&root).await?;
+            Ok(Response::Unit)
+        }
+        Request::GitDiff {
+            root,
+            segments,
+            staged,
+        } => Ok(Response::GitDiff(git_diff_local(&root, &segments, staged).await?)),
+        Request::GitStage { root, segments } => {
+            git_stage_local(&root, &segments).await?;
+            Ok(Response::Unit)
+        }
+        Request::GitUnstage { root, segments } => {
+            git_unstage_local(&root, &segments).await?;
+            Ok(Response::Unit)
+        }
+        Request::GitCommit { root, message } => {
+            git_commit_local(&root, &message).await?;
+            Ok(Response::Unit)
+        }
+        Request::Exec {
+            root,
+            segments,
+            command,
+            args,
+            timeout_ms,
+        } => Ok(Response::Exec(
+            exec_local(&root, &segments, &command, &args, timeout_ms).await?,
+        )),
+    }
+}

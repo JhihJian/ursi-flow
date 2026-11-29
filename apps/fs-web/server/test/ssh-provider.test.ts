@@ -1,19 +1,18 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createSshProvider } from '../src/ssh-provider.ts'
-import { ProviderError } from '../src/local-provider.ts'
-import { parse } from '@ursi/location'
+import { createResourceProvider, ProviderError } from '../src/resource-provider.ts'
+import { parentOf, parse } from '@ursi/location'
 
 /**
  * 远程 provider 的端到端验证：需要一台能免密 ssh 到达的设备，用 FS_WEB_TEST_SSH_DEVICE 指定
  * （如 `nm105`）。不设置则整组跳过，CI 与离线开发不受影响。
- * 通过 fetchArgs 直接给 ssh 参数，不依赖设备注册库；设备路由由 devices.test.ts 覆盖。
+ * 通过 fetchSshArgs 直接给 ssh 参数，不依赖设备注册库；设备路由由 devices.test.ts 覆盖。
  */
 const device = process.env.FS_WEB_TEST_SSH_DEVICE
 const SKIP = device ? false : '未设置 FS_WEB_TEST_SSH_DEVICE'
 
-const provider = createSshProvider({
-  fetchArgs: async (name) => {
+const provider = createResourceProvider({
+  fetchSshArgs: async (name) => {
     if (name !== device) throw new ProviderError('device_not_found', 404, `没有连接：${name}`)
     return [name]
   },
@@ -45,14 +44,14 @@ test(
     try {
       const root = parse(`ssh://${device}${base}`)
 
-      // realize 返回规范位置，根目录名保留。
+      // realize 返回规范位置（macOS 上 /tmp 会规范化为 /private/tmp）。
       const realized = await provider.realize(root.uri)
-      assert.equal(realized.uri, root.uri)
+      assert.ok(realized.path.endsWith(`/fs-web-ssh-test-${process.pid}`))
 
-      // 初始为空目录；父目录是 /tmp（只有设备根的 parent 才是 null）。
+      // 初始为空目录；父目录为规范位置的上级目录。
       const browsed = await provider.browse(root.uri)
       assert.equal(browsed.location.uri, realized.uri)
-      assert.equal(browsed.parent?.uri, `ssh://${device}/tmp`)
+      assert.equal(browsed.parent?.uri, parentOf(realized)?.uri)
       assert.deepEqual(browsed.entries, [])
 
       // 写、读、stat 往返；内容含中文与换行，验证 base64 传输不改写。
@@ -97,15 +96,33 @@ test(
       assert.equal(await codeOf(() => provider.list(ws, ['..'])), 'bad_request')
       await run(`ln -s /etc ${base}/escape`)
       assert.equal(await codeOf(() => provider.list(ws, ['escape'])), 'path_outside_root')
-      assert.equal(await codeOf(() => provider.read(ws, ['escape', 'hostname'])), 'path_outside_root')
+      assert.equal(await codeOf(() => provider.read(ws, ['escape', 'hosts'])), 'path_outside_root')
+      await run(`rm -f ${base}/escape`)
 
       // 不存在的路径与未知设备。
       assert.equal(await codeOf(() => provider.read(ws, ['nope'])), 'not_found')
       assert.equal(await codeOf(() => provider.realize('ssh://no-such-device/x')), 'device_not_found')
 
-      // git 不实现。
-      assert.equal(provider.gitStatus, undefined)
+      // ping 与远程目录原生支持 git 与命令执行（通过 ursi-agent --stdio 复用通道）。
+      const ping = await provider.pingDevice!(device!)
+      assert.equal(ping.os, 'macos')
+      assert.equal(ping.git, true)
+      const execOut = await provider.exec!(ws, [], 'echo', ['hello-ssh'])
+      assert.equal(execOut.exitCode, 0)
+      assert.equal(execOut.stdout.trim(), 'hello-ssh')
+
+      await run(`cd ${base} && git init -b main && git config user.email t@example.com && git config user.name t`)
+      await provider.write(ws, ['tracked.txt'], 'a\n', { overwrite: true })
+      const st = await provider.gitStatus!(ws)
+      assert.equal(st.isRepo, true)
+      assert.equal(st.branch, 'main')
+      assert.deepEqual(st.changes.map((c) => c.path.join('/')), ['tracked.txt'])
+      await provider.gitStage!(ws, ['tracked.txt'])
+      await provider.gitCommit!(ws, 'remote commit')
+      const after = await provider.gitStatus!(ws)
+      assert.equal(after.changes.length, 0)
     } finally {
+      await provider.shutdown?.()
       await run(`rm -rf ${base}`)
     }
   },

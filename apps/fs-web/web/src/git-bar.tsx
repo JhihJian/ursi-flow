@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTreeStore } from './tree-store.ts'
 import { useGitStore } from './git-store.ts'
 import {
@@ -6,17 +6,17 @@ import {
   flattenBranchNodes,
   flattenChangeRows,
   type GitPopoverState,
+  type PopoverRowAction,
   type PopoverTreeRow,
 } from './git-popover.tsx'
 import { badgeCodeOf } from './git-store.ts'
-import type { GitBranchNodeDto, GitBranchesDto } from '../../server/src/types.ts'
+import type { GitBranchNodeDto, GitBranchesDto, GitChangeDto } from '../../server/src/types.ts'
 
 /** 弹层数据源：分支树或变更文件树；rows 渲染时按 expanded 实时展开。 */
 interface PopoverData {
   kind: 'branches' | 'changes'
   heading: string
   branches?: GitBranchesDto
-  changes?: Array<{ path: string; badge: string }>
 }
 
 /** branches 数据 → 本地/远端拼好的行列表。 */
@@ -35,18 +35,36 @@ function branchRowsOf(
   ]
 }
 
-/** 变更条目 → 目录树行，文件行点击打开。 */
+/** 变更条目 → 目录树行，文件行点击打开，并附带暂存/取消暂存动作。 */
 function changeRowsOf(
   workspaceId: string,
-  changes: Array<{ path: string; badge: string }>,
+  changes: GitChangeDto[],
   expanded: Set<string>,
   toggleExpand: (key: string) => void,
-  onOpenFile?: (key: string) => void,
+  onOpenFile: ((key: string) => void) | undefined,
+  onStage: (path: string[]) => void,
+  onUnstage: (path: string[]) => void,
 ): PopoverTreeRow[] {
-  return flattenChangeRows(changes, expanded).map((row) => {
+  const byPath = new Map(changes.map((c) => [c.path.join('/'), c]))
+  const entries = changes.map((change) => {
+    const staged = change.index !== ' ' && change.index !== '?'
+    const unstaged = change.worktree !== ' ' || change.index === '?'
+    const label = staged && unstaged ? `S+${badgeCodeOf(change)}` : staged ? `S·${change.index}` : badgeCodeOf(change)
+    return { path: change.path.join('/'), badge: label }
+  })
+  return flattenChangeRows(entries, expanded).map((row) => {
     if (row.kind === 'change-dir') return { ...row, onClick: () => toggleExpand(row.key) }
+    const change = byPath.get(row.key)
+    const actions: PopoverRowAction[] = []
+    if (change) {
+      const staged = change.index !== ' ' && change.index !== '?'
+      const unstaged = change.worktree !== ' ' || change.index === '?'
+      if (unstaged) actions.push({ label: '+', title: '暂存此更改', onClick: () => onStage(change.path) })
+      if (staged) actions.push({ label: '−', title: '取消暂存', onClick: () => onUnstage(change.path) })
+    }
     return {
       ...row,
+      actions,
       onClick:
         onOpenFile &&
         (() =>
@@ -72,6 +90,9 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   const [data, setData] = useState<PopoverData | null>(null)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
+  const [commitMsg, setCommitMsg] = useState('')
+  const [gitBusy, setGitBusy] = useState(false)
+  const [gitActionError, setGitActionError] = useState<string | null>(null)
 
   const toggleExpand = useCallback((key: string): void => {
     setExpanded((current) => {
@@ -85,19 +106,120 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   const closePopover = useCallback((): void => {
     setData(null)
     setAnchorEl(null)
+    setGitActionError(null)
   }, [])
+
+  useEffect(() => {
+    closePopover()
+    setCommitMsg('')
+  }, [workspaceId, closePopover])
+
+  const runGitAction = useCallback(
+    async (fn: () => Promise<void>): Promise<void> => {
+      if (gitBusy) return
+      setGitBusy(true)
+      setGitActionError(null)
+      try {
+        await fn()
+      } catch (err) {
+        setGitActionError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setGitBusy(false)
+      }
+    },
+    [gitBusy],
+  )
+
+  const liveChanges = useMemo(
+    () => (snapshot ? snapshot.changes.filter((change) => change.kind === 'file') : []),
+    [snapshot],
+  )
+  const hasStaged = useMemo(
+    () => liveChanges.some((c) => c.index !== ' ' && c.index !== '?'),
+    [liveChanges],
+  )
 
   // rows 每次渲染按 expanded 实时展开；目录行 open 状态同步
   const popover: GitPopoverState | null = useMemo(() => {
     if (!data || !anchorEl) return null
-    const rows =
-      data.kind === 'branches' && data.branches
-        ? branchRowsOf(data.branches, expanded, toggleExpand)
-        : data.kind === 'changes' && data.changes
-          ? changeRowsOf(workspaceId ?? '', data.changes, expanded, toggleExpand, onOpenFile)
-          : []
-    return { anchor: anchorEl, heading: data.heading, rows }
-  }, [data, anchorEl, expanded, toggleExpand, workspaceId, onOpenFile])
+    if (data.kind === 'branches' && data.branches) {
+      return {
+        anchor: anchorEl,
+        heading: data.heading,
+        rows: branchRowsOf(data.branches, expanded, toggleExpand),
+      }
+    }
+    if (data.kind === 'changes' && workspaceId && snapshot) {
+      const rows = changeRowsOf(
+        workspaceId,
+        liveChanges,
+        expanded,
+        toggleExpand,
+        onOpenFile,
+        (path) => void runGitAction(() => useGitStore.getState().stage(api, workspaceId, path)),
+        (path) => void runGitAction(() => useGitStore.getState().unstage(api, workspaceId, path)),
+      )
+      const commitReady = commitMsg.trim().length > 0 && hasStaged && !gitBusy
+      const footer = (
+        <div className="wsx-git-commit-box">
+          {gitActionError ? <div className="wsx-git-commit-error">{gitActionError}</div> : null}
+          <div className="wsx-git-commit-row">
+            <input
+              className="wsx-git-commit-input"
+              value={commitMsg}
+              placeholder={hasStaged ? '提交说明（Enter 提交）' : '先点 + 暂存变更后再提交'}
+              onChange={(e) => setCommitMsg(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && commitReady) {
+                  const msg = commitMsg.trim()
+                  void runGitAction(async () => {
+                    await useGitStore.getState().commit(api, workspaceId, msg)
+                    setCommitMsg('')
+                  })
+                }
+              }}
+            />
+            <button
+              type="button"
+              className="wsx-git-commit-btn"
+              disabled={!commitReady}
+              onClick={() => {
+                const msg = commitMsg.trim()
+                void runGitAction(async () => {
+                  await useGitStore.getState().commit(api, workspaceId, msg)
+                  setCommitMsg('')
+                })
+              }}
+            >
+              提交
+            </button>
+          </div>
+        </div>
+      )
+      return {
+        anchor: anchorEl,
+        heading: `变更（${liveChanges.length} 文件 +${snapshot.additions}/-${snapshot.deletions}）`,
+        rows,
+        footer,
+      }
+    }
+    return { anchor: anchorEl, heading: data.heading, rows: [] }
+  }, [
+    data,
+    anchorEl,
+    expanded,
+    toggleExpand,
+    workspaceId,
+    snapshot,
+    liveChanges,
+    onOpenFile,
+    runGitAction,
+    api,
+    commitMsg,
+    hasStaged,
+    gitBusy,
+    gitActionError,
+  ])
 
   if (!workspaceId || (!snapshot && !error)) return null
 
@@ -184,7 +306,6 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     setData({
       kind: 'changes',
       heading: `变更（${changes.length} 文件 +${additions}/-${deletions}）`,
-      changes: entries,
     })
   }
 

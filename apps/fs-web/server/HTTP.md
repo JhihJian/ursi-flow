@@ -27,6 +27,14 @@
 | write | POST | `{ workspaceId, path, content, expectMtime?, overwrite? }` | `{ mtime }`；mtime 不一致返回 409 `conflict`；`overwrite: true` 跳过检查 |
 | stat | POST | `{ workspaceId, path }` | `EntryDto` |
 | git-status | POST | `{ workspaceId }` | `{ isRepo, root, branch, upstream?, changes: [{ path, index, worktree, kind }], additions, deletions }`；见下方注释 |
+| git-branches | POST | `{ workspaceId }` | `{ isRepo, branch, locals, remotes }` |
+| git-push | POST | `{ workspaceId }` | `{ ok: true }` |
+| git-pull | POST | `{ workspaceId }` | `{ ok: true }` |
+| git-diff | POST | `{ workspaceId, path, staged? }` | `{ supported, status, patch }` |
+| git-stage | POST | `{ workspaceId, path }` | `{ ok: true }` |
+| git-unstage | POST | `{ workspaceId, path }` | `{ ok: true }` |
+| git-commit | POST | `{ workspaceId, message }` | `{ ok: true }` |
+| exec | POST | `{ workspaceId, path, command, args?, timeoutMs? }` | `{ exitCode, stdout, stderr, timedOut }` |
 | mkdir | POST | `{ workspaceId, path }` | `EntryDto`；已存在返回 409 `exists` |
 | rename | POST | `{ workspaceId, path, newName }` | `EntryDto` |
 | delete | POST | `{ workspaceId, path }` | `{ ok: true }`；目录递归删除 |
@@ -42,6 +50,7 @@
 | devices | GET | - | `{ devices: [{ name, command, createdAt, updatedAt }] }`，按 name 排序 | - |
 | devices | POST | `{ name, command }` | 201 `{ name }` | 设备名或命令非法 400 `bad_request`；重名 409 `exists` |
 | devices-test | POST | `{ command }` | `{ ok, detail }`；`detail` 成功时是远端主机名，失败时是 ssh 的 stderr 原文 | 命令非法 400 `bad_request`；连不上不算错误，返回 `ok: false` |
+| devices-ping | POST | `{ name }` | `{ ok, rttMs, version, os, arch, git }`；探测或复用长连接通道的 `ursi-agent` RTT 与能力 | 设备名非法 400 `bad_request`；未登记 404 `device_not_found`；连不上 503 `ssh_unavailable` |
 | devices-import | POST | `{ devices: [{ name, command }] }` | `{ imported: [{ name }], failed: [{ name, reason }] }`，逐条独立成败 | `devices` 不是数组 400 `bad_request`；单条失败记在 `failed`，不中断其余条目 |
 | devices-update | POST | `{ name, newName?, command? }` | `{ success: true }` | 设备不存在 404 `not_found`；改名撞名 409 `exists`；名称或命令非法、两项都缺 400 `bad_request` |
 | devices-remove | POST | `{ name }` | `{ success: true }` | 设备不存在 404 `not_found` |
@@ -65,6 +74,6 @@
 
 - segments 逐段校验：拒绝 `.`/`..`、绝对段、`/`、`\`、NUL、控制字符、超 255 字符。
 - 目标路径 realpath 后必须仍在 root 的 realpath 之下，软链跳出即拒绝（403 `path_outside_root`）。ssh workspace 在远端做同一套校验。
-- ssh workspace 的 git 接口一律 501 `git_unavailable`；一次操作一次 ssh 调用，ssh 自身失败（exit 255）为 503 `ssh_unavailable`。
+- ssh workspace 经 `@ursi/resource-engine` 的 SSH `--stdio` 多路复用通道驱动远端 `ursi-agent`，同样具备 `git-*` 与 `exec` 能力；仅当对应 provider 未声明某项能力时才返回 501 `git_unavailable`，ssh 自身失败为 503 `ssh_unavailable`。
 - `GET browse` 与 `POST create-dir` 是唯二不经 workspace 清单的接口：browse 只读列子目录（返回名与 parent，不读文件内容）；create-dir 只在已存在目录下建一层子目录（名称单段校验，不递归建多级）。两者权限与 workspaces-add 同级；其余写接口仍全部约束在 workspace root 内。
 - 请求体上限 5MB；write 先写同目录临时文件再 rename 原子替换。

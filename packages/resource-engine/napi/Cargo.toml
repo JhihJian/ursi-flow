@@ -1,0 +1,19 @@
+[package]
+name = "ursi-resource-napi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Node N-API bindings for ursi-resource-core"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+ursi-resource-core = { workspace = true }
+napi = { version = "2", default-features = false, features = ["napi4", "async"] }
+napi-derive = "2"
+tokio.workspace = true
+
+[build-dependencies]
+napi-build = "2"

@@ -30,6 +30,9 @@ export interface GitState {
   refresh: (api: WorkspaceApi, workspaceId: string) => Promise<void>
   /** 推送/拉取当前分支；失败时记录错误不抛出，结束或失败后都刷新快照。 */
   syncUpstream: (api: WorkspaceApi, workspaceId: string, phase: 'push' | 'pull') => Promise<void>
+  stage: (api: WorkspaceApi, workspaceId: string, path: string[]) => Promise<void>
+  unstage: (api: WorkspaceApi, workspaceId: string, path: string[]) => Promise<void>
+  commit: (api: WorkspaceApi, workspaceId: string, message: string) => Promise<void>
   reset: () => void
   clearError: () => void
   clearSyncError: () => void
@@ -56,6 +59,11 @@ export const useGitStore = create<GitState>((set, get) => ({
       })
     } catch (error) {
       if (seq !== requestSeq) return
+      // 501 表示该 provider 不支持 git（如 ssh 远程目录），按无 git 视图静默降级，不展示错误重试条。
+      if (error instanceof ApiClientError && error.status === 501) {
+        set({ snapshot: null, loading: false, error: null })
+        return
+      }
       set({ loading: false, error: error instanceof ApiClientError || error instanceof Error ? error.message : String(error) })
     }
   },
@@ -72,6 +80,21 @@ export const useGitStore = create<GitState>((set, get) => ({
     }
     if (get().sync.phase === phase) set({ sync: { phase: null, startedAt: 0, error: null } })
     // 成功或失败都重取快照，ahead/behind 立即归零或更新
+    await get().refresh(api, workspaceId)
+  },
+
+  stage: async (api, workspaceId, path) => {
+    await api.gitStage(workspaceId, path)
+    await get().refresh(api, workspaceId)
+  },
+
+  unstage: async (api, workspaceId, path) => {
+    await api.gitUnstage(workspaceId, path)
+    await get().refresh(api, workspaceId)
+  },
+
+  commit: async (api, workspaceId, message) => {
+    await api.gitCommit(workspaceId, message)
     await get().refresh(api, workspaceId)
   },
 

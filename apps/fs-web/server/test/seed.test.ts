@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { parseWorkspaceSeed, ProviderError } from '../src/local-provider.ts'
+import { parseWorkspaceSeed, ProviderError } from '../src/resource-provider.ts'
 
 test('种子接受 file 与 ssh 位置，provider 跟随 root 的 scheme', () => {
   const local = parseWorkspaceSeed({ id: 'a', root: '/data/dev' }, 't')

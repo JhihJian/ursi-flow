@@ -68,6 +68,37 @@ function dirOf(dirs: Record<string, DirState>, key: string): DirState {
   return dirs[key] ?? { entries: [], status: 'idle' }
 }
 
+/** 判断 workspace 是否支持 git 视图：优先看服务端下发的 capabilities.git，缺省按 file provider 回退。 */
+export function isGitCapable(workspaces: WorkspaceInfo[], id: string | null): id is string {
+  if (id === null) return false
+  const ws = workspaces.find((item) => item.id === id)
+  if (!ws) return false
+  return ws.capabilities ? ws.capabilities.git : ws.provider === 'file'
+}
+
+function refreshGitIfLocal(api: WorkspaceApi, workspaces: WorkspaceInfo[], id: string | null): void {
+  if (isGitCapable(workspaces, id)) {
+    void useGitRefreshOf().refresh(api, id)
+  }
+}
+
+let remoteRefreshTimer: ReturnType<typeof setTimeout> | null = null
+
+/** 远程目录自动刷新做 300ms 防抖，避免连续保存/操作打满 SSH 通道；本机仍立即刷新。 */
+export function scheduleGitRefresh(api: WorkspaceApi, workspaces: WorkspaceInfo[], id: string | null): void {
+  if (!isGitCapable(workspaces, id)) return
+  const ws = workspaces.find((item) => item.id === id)
+  if (ws?.provider !== 'ssh') {
+    void useGitRefreshOf().refresh(api, id)
+    return
+  }
+  if (remoteRefreshTimer !== null) clearTimeout(remoteRefreshTimer)
+  remoteRefreshTimer = setTimeout(() => {
+    remoteRefreshTimer = null
+    void useGitRefreshOf().refresh(api, id)
+  }, 300)
+}
+
 export interface TreeRowData {
   key: string
   depth: number
@@ -135,6 +166,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
   selectWorkspace: (id) => {
     if (get().activeWorkspaceId === id) return
+    useGitRefreshOf().reset()
     if (id === null) {
       set({ activeWorkspaceId: null, dirs: {}, openDirs: [], selectedDirKey: null })
       return
@@ -142,7 +174,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     const rootKey = makeKey(id, [])
     set({ activeWorkspaceId: id, dirs: {}, openDirs: [{ key: rootKey, depth: 0 }], selectedDirKey: null })
     void get().reloadDir(rootKey)
-    void useGitRefreshOf().refresh(get().api, id)
+    refreshGitIfLocal(get().api, get().workspaces, id)
   },
 
   addWorkspace: async (root) => {
@@ -224,8 +256,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
   refreshAll: async () => {
     for (const dir of get().openDirs) await get().reloadDir(dir.key)
-    const id = get().activeWorkspaceId
-    if (id) void useGitRefreshOf().refresh(get().api, id)
+    refreshGitIfLocal(get().api, get().workspaces, get().activeWorkspaceId)
   },
 
   selectDir: (key) => set({ selectedDirKey: key }),
@@ -235,7 +266,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       const { workspaceId, path } = keySegments(parentKey)
       await get().api.mkdir(workspaceId, [...path, name])
       await get().reloadDir(parentKey)
-      void useGitRefreshOf().refresh(get().api, workspaceId)
+      scheduleGitRefresh(get().api, get().workspaces, workspaceId)
     } catch (error) {
       set({ lastError: messageOf(error) })
     }
@@ -265,7 +296,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         selectedDirKey: current.selectedDirKey ? remap(current.selectedDirKey) : null,
       }))
       await get().reloadDir(parent.parentKey)
-      void useGitRefreshOf().refresh(get().api, workspaceId)
+      scheduleGitRefresh(get().api, get().workspaces, workspaceId)
     } catch (error) {
       set({ lastError: messageOf(error) })
     }
@@ -278,7 +309,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       const { workspaceId, path } = keySegments(key)
       await get().api.delete(workspaceId, path)
       await get().reloadDir(parent.parentKey)
-      void useGitRefreshOf().refresh(get().api, workspaceId)
+      scheduleGitRefresh(get().api, get().workspaces, workspaceId)
     } catch (error) {
       set({ lastError: messageOf(error) })
     }

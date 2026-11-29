@@ -1187,3 +1187,111 @@ button.wsx-git-sync-status {
 .wsx-device-import-command {
   flex: 1 1 auto;
 }
+
+.wsx-git-popover-row-wrap {
+  display: flex;
+  align-items: center;
+}
+
+.wsx-git-popover-row-wrap > .wsx-git-popover-row {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.wsx-git-popover-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding-right: 4px;
+}
+
+.wsx-git-popover-act {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  background: none;
+  font-size: 11px;
+  line-height: 1;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  cursor: pointer;
+}
+
+.wsx-git-popover-act:hover {
+  border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-git-popover-footer {
+  flex: none;
+  border-top: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  padding: 6px;
+  background: #fff;
+}
+
+.wsx-git-commit-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wsx-git-commit-error {
+  color: #a00;
+  font-size: 10px;
+  word-break: break-word;
+}
+
+.wsx-git-commit-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.wsx-git-commit-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font: inherit;
+  font-size: 11px;
+  padding: 2px 5px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  background: #fff;
+}
+
+.wsx-git-commit-btn {
+  flex: none;
+  padding: 2px 8px;
+  border: 1px solid var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  background: none;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.wsx-git-commit-btn:disabled {
+  border-color: var(--wsx-line, var(--ws-line, #e5e5e5));
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  cursor: default;
+}
+
+.wsx-diff-view {
+  margin: 0;
+  height: 100%;
+  overflow: auto;
+  padding: 8px 12px;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre;
+}
+
+.wsx-diff-line--add {
+  background: rgba(46, 160, 67, 0.14);
+}
+
+.wsx-diff-line--del {
+  background: rgba(218, 54, 51, 0.12);
+}
+
+.wsx-diff-line--hunk {
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+  background: rgba(0, 0, 0, 0.03);
+}

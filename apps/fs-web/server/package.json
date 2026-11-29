@@ -10,8 +10,9 @@
     "start": "node src/server.ts",
     "test": "node --test test/*.test.ts"
   },
-  "description": "fs-web 服务端：本机与远程目录 provider，无第三方依赖（位置契约除外）",
+  "description": "fs-web 服务端：设备与目录清单管理，底层资源访问委托给 @ursi/resource-engine",
   "dependencies": {
-    "@ursi/location": "*"
+    "@ursi/location": "*",
+    "@ursi/resource-engine": "*"
   }
 }

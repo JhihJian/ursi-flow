@@ -1,0 +1,15 @@
+[package]
+name = "ursi-agent"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "Remote stdio agent for ursi-resource-core"
+
+[[bin]]
+name = "ursi-agent"
+path = "src/main.rs"
+
+[dependencies]
+ursi-resource-core = { workspace = true }
+tokio.workspace = true

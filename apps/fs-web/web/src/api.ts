@@ -1,8 +1,28 @@
 import { parse } from '@ursi/location'
 import type { DirListing } from '@ursi/location/listing'
-import type { ApiError, DirListingDto, EntryDto, GitBranchesDto, GitStatusDto, WorkspaceInfo } from '../../server/src/types.ts'
+import type {
+  ApiError,
+  DirListingDto,
+  EntryDto,
+  ExecOutput,
+  GitBranchesDto,
+  GitDiffDto,
+  GitStatusDto,
+  WorkspaceCapabilities,
+  WorkspaceInfo,
+} from '../../server/src/types.ts'
 
-export type { ApiError, DirListingDto, EntryDto, GitBranchesDto, GitStatusDto, WorkspaceInfo }
+export type {
+  ApiError,
+  DirListingDto,
+  EntryDto,
+  ExecOutput,
+  GitBranchesDto,
+  GitDiffDto,
+  GitStatusDto,
+  WorkspaceCapabilities,
+  WorkspaceInfo,
+}
 export type { GitChangeDto } from '../../server/src/types.ts'
 
 /** 统一错误：code 与服务端 ApiError 对齐，组件按 code 分支。 */
@@ -155,6 +175,32 @@ export class WorkspaceApi {
   /** 分支与远端分支树。 */
   gitBranches(workspaceId: string): Promise<GitBranchesDto> {
     return this.post('git-branches', { workspaceId })
+  }
+
+  gitDiff(workspaceId: string, path: string[], staged = false): Promise<GitDiffDto> {
+    return this.post('git-diff', { workspaceId, path, staged })
+  }
+
+  gitStage(workspaceId: string, path: string[]): Promise<{ ok: true }> {
+    return this.post('git-stage', { workspaceId, path })
+  }
+
+  gitUnstage(workspaceId: string, path: string[]): Promise<{ ok: true }> {
+    return this.post('git-unstage', { workspaceId, path })
+  }
+
+  gitCommit(workspaceId: string, message: string): Promise<{ ok: true }> {
+    return this.post('git-commit', { workspaceId, message })
+  }
+
+  exec(
+    workspaceId: string,
+    path: string[],
+    command: string,
+    args: string[] = [],
+    timeoutMs?: number,
+  ): Promise<ExecOutput> {
+    return this.post('exec', { workspaceId, path, command, args, timeoutMs })
   }
 
   /** 运行时添加目录：服务端 realpath 探活后返回完整 WorkspaceInfo。 */

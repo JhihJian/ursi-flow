@@ -65,11 +65,20 @@ function expectError(json: unknown, code: string): ApiError {
   return json as ApiError
 }
 
-test('workspaces 列表返回就绪状态', wrap(async (ctx) => {
+test('workspaces 列表返回就绪状态与能力声明', wrap(async (ctx) => {
   const res = await fetch(`${ctx.baseUrl}/workspaces`)
   const list = (await res.json()) as Array<{ id: string; ready: boolean }>
   assert.equal(res.status, 200)
-  assert.deepEqual(list, [{ id: 't', label: 'test', provider: 'file', root: fileUri(ctx.root), ready: true }])
+  assert.deepEqual(list, [
+    {
+      id: 't',
+      label: 'test',
+      provider: 'file',
+      root: fileUri(ctx.root),
+      ready: true,
+      capabilities: { git: true, exec: true },
+    },
+  ])
 }))
 
 test('list 返回目录优先、按名排序的条目', wrap(async () => {
@@ -942,4 +951,38 @@ test('browse 展开 ~ 并拒绝缺失路径、文件路径与相对路径', wrap
     delete process.env.HOME
     await fs.rm(home, { recursive: true, force: true })
   }
+}))
+
+test('git-stage / git-unstage / git-diff / git-commit 与 exec 全流程', wrap(async (ctx) => {
+  await initRepo(ctx.root)
+  await fs.writeFile(path.join(ctx.root, 'a.txt'), 'v1\n')
+  await git(ctx.root, ['add', 'a.txt'])
+  await git(ctx.root, ['commit', '-m', 'init'])
+  await fs.writeFile(path.join(ctx.root, 'a.txt'), 'v1\nv2\n')
+
+  const diffUnstaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], staged: false })
+  assert.equal(diffUnstaged.status, 200)
+  assert.match((diffUnstaged.json as { patch: string }).patch, /\+v2/)
+
+  assert.equal((await post('git-stage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
+  const diffStaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], staged: true })
+  assert.equal(diffStaged.status, 200)
+  assert.match((diffStaged.json as { patch: string }).patch, /\+v2/)
+
+  assert.equal((await post('git-unstage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
+  assert.equal((await post('git-stage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
+  assert.equal((await post('git-commit', { workspaceId: 't', message: 'feat: v2' })).status, 200)
+
+  const st = await post('git-status', { workspaceId: 't' })
+  assert.equal((st.json as GitStatusJson).changes.length, 0)
+
+  const execRes = await post('exec', { workspaceId: 't', path: [], command: 'git', args: ['log', '-1', '--pretty=%s'] })
+  assert.equal(execRes.status, 200)
+  assert.equal((execRes.json as { exitCode: number; stdout: string }).exitCode, 0)
+  assert.equal((execRes.json as { stdout: string }).stdout.trim(), 'feat: v2')
+
+  // devices-ping 对未登记设备返回 404 device_not_found
+  const pingMissing = await post('devices-ping', { name: 'no-such-dev' })
+  assert.equal(pingMissing.status, 404)
+  expectError(pingMissing.json, 'device_not_found')
 }))

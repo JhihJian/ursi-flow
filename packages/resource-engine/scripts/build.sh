@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT="$(cd "$HERE/.." && pwd)"
+OUT_DIR="$ROOT/native"
+mkdir -p "$OUT_DIR"
+
+case "$(uname -s)-$(uname -m)" in
+  Linux-x86_64)
+    NAPI_TAG="linux-x64-gnu"
+    AGENT_TAG="linux-x64"
+    ;;
+  Linux-aarch64)
+    NAPI_TAG="linux-arm64-gnu"
+    AGENT_TAG="linux-arm64"
+    ;;
+  Darwin-arm64)
+    NAPI_TAG="darwin-arm64"
+    AGENT_TAG="darwin-arm64"
+    ;;
+  Darwin-x86_64)
+    NAPI_TAG="darwin-x64"
+    AGENT_TAG="darwin-x64"
+    ;;
+  *)
+    echo "Unsupported host: $(uname -s)-$(uname -m)" >&2
+    exit 1
+    ;;
+esac
+
+cd "$ROOT"
+cargo build -p ursi-resource-napi -p ursi-agent --release
+
+if [ -f "target/release/libursi_resource_napi.so" ]; then
+  cp "target/release/libursi_resource_napi.so" "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
+elif [ -f "target/release/libursi_resource_napi.dylib" ]; then
+  cp "target/release/libursi_resource_napi.dylib" "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
+else
+  echo "Missing libursi_resource_napi shared library" >&2
+  exit 1
+fi
+
+cp "target/release/ursi-agent" "$OUT_DIR/ursi-agent.$AGENT_TAG"
+
+# Cross-compile static musl agents when targets are installed (optional, best-effort).
+if command -v rustup >/dev/null 2>&1; then
+  INSTALLED=$(rustup target list --installed)
+  if echo "$INSTALLED" | grep -q '^x86_64-unknown-linux-musl$'; then
+    cargo build -p ursi-agent --release --target x86_64-unknown-linux-musl && \
+      cp "target/x86_64-unknown-linux-musl/release/ursi-agent" "$OUT_DIR/ursi-agent.linux-x64" || true
+  fi
+  if echo "$INSTALLED" | grep -q '^aarch64-unknown-linux-musl$' && command -v aarch64-linux-musl-gcc >/dev/null 2>&1; then
+    CC_aarch64_unknown_linux_musl=aarch64-linux-musl-gcc cargo build -p ursi-agent --release --target aarch64-unknown-linux-musl && \
+      cp "target/aarch64-unknown-linux-musl/release/ursi-agent" "$OUT_DIR/ursi-agent.linux-arm64" || true
+  fi
+fi
+
+echo "Built native artifacts in $OUT_DIR"

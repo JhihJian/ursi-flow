@@ -5,12 +5,12 @@ import path from 'node:path'
 import { parse, type Location, type Scheme } from '@ursi/location'
 import { keyOf } from '@ursi/location/keys'
 import {
-  createLocalProvider,
+  createResourceProvider,
   loadWorkspaceConfig,
   parseWorkspaceSeed,
   ProviderError,
   type WorkspaceProvider,
-} from './local-provider.ts'
+} from './resource-provider.ts'
 import {
   createDeviceStore,
   commandSshArgs,
@@ -22,7 +22,6 @@ import {
   type Device,
   type DevicePatch,
 } from './devices.ts'
-import { createSshProvider } from './ssh-provider.ts'
 import type { ApiError, DirListingDto, WorkspaceConfig, WorkspaceInfo } from './types.ts'
 
 /** 内存中的 workspace 记录：配置 + 探活结果 + 规范位置（用于重复检测）。 */
@@ -102,16 +101,17 @@ export async function createServer(
   const stateFile = options.stateFile
   const store = createDeviceStore(options.devicesDb ?? ':memory:')
   const workspaces = new Map<string, WorkspaceRecord>()
-  // 按 scheme 选 provider；ssh 参数来自本服务的设备注册表。
+  // 统一资源引擎：本机（file）与远程（ssh）共用同一抽象接口；ssh 参数来自设备注册表。
+  const resourceProvider = createResourceProvider({
+    fetchSshArgs: async (device) => {
+      const record = store.get(device)
+      if (!record) throw new ProviderError('device_not_found', 404, `没有名为 ${device} 的设备`)
+      return commandSshArgs(record.command)
+    },
+  })
   const providers: Record<Scheme, WorkspaceProvider> = {
-    file: createLocalProvider(),
-    ssh: createSshProvider({
-      fetchArgs: async (device) => {
-        const record = store.get(device)
-        if (!record) throw new ProviderError('device_not_found', 404, `没有名为 ${device} 的设备`)
-        return commandSshArgs(record.command)
-      },
-    }),
+    file: resourceProvider,
+    ssh: resourceProvider,
   }
 
   function providerOf(workspace: WorkspaceRecord): WorkspaceProvider {
@@ -187,6 +187,7 @@ export async function createServer(
   }
 
   function infoOf(workspace: WorkspaceRecord): WorkspaceInfo {
+    const provider = providerOf(workspace)
     return {
       id: workspace.id,
       label: workspace.label ?? workspace.id,
@@ -195,6 +196,10 @@ export async function createServer(
       root: workspace.root,
       ready: workspace.ready !== false,
       error: workspace.error,
+      capabilities: {
+        git: typeof provider.gitStatus === 'function',
+        exec: typeof provider.exec === 'function',
+      },
     }
   }
 
@@ -538,12 +543,24 @@ export async function createServer(
     }
 
     // 设备注册表路由：自己解析设备名，与 workspace 校验无关。
-    if (route === 'devices' || route === 'devices-test' || route === 'devices-import' || route === 'devices-update' || route === 'devices-remove') {
+    if (
+      route === 'devices' ||
+      route === 'devices-test' ||
+      route === 'devices-ping' ||
+      route === 'devices-import' ||
+      route === 'devices-update' ||
+      route === 'devices-remove'
+    ) {
       const body = await readJsonBody(req)
       if (route === 'devices') {
         send(res, 201, { name: addDevice(body).name })
       } else if (route === 'devices-test') {
         send(res, 200, await testDeviceCommand(body))
+      } else if (route === 'devices-ping') {
+        const name = assertDeviceName(body.name)
+        getDevice(name)
+        const ping = await resourceProvider.pingDevice?.(name)
+        send(res, 200, { ok: true, ...ping })
       } else if (route === 'devices-import') {
         send(res, 200, importDevices(body))
       } else if (route === 'devices-update') {
@@ -625,6 +642,49 @@ export async function createServer(
         send(res, 200, await providerOf(workspace).gitPull(workspace))
         return
       }
+      case 'git-diff': {
+        if (typeof providerOf(workspace).gitDiff !== 'function') {
+          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git diff')
+        }
+        send(res, 200, await providerOf(workspace).gitDiff(workspace, segments, body.staged === true))
+        return
+      }
+      case 'git-stage': {
+        if (typeof providerOf(workspace).gitStage !== 'function') {
+          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git stage')
+        }
+        send(res, 200, await providerOf(workspace).gitStage(workspace, segments))
+        return
+      }
+      case 'git-unstage': {
+        if (typeof providerOf(workspace).gitUnstage !== 'function') {
+          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git unstage')
+        }
+        send(res, 200, await providerOf(workspace).gitUnstage(workspace, segments))
+        return
+      }
+      case 'git-commit': {
+        if (typeof providerOf(workspace).gitCommit !== 'function') {
+          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git commit')
+        }
+        if (typeof body.message !== 'string') {
+          throw new ProviderError('bad_request', 400, 'message 缺失')
+        }
+        send(res, 200, await providerOf(workspace).gitCommit(workspace, body.message))
+        return
+      }
+      case 'exec': {
+        if (typeof providerOf(workspace).exec !== 'function') {
+          throw new ProviderError('bad_request', 400, '当前 provider 不支持命令执行')
+        }
+        if (typeof body.command !== 'string' || !body.command.trim()) {
+          throw new ProviderError('bad_request', 400, 'command 缺失')
+        }
+        const args = Array.isArray(body.args) ? body.args.filter((a): a is string => typeof a === 'string') : []
+        const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
+        send(res, 200, await providerOf(workspace).exec(workspace, segments, body.command, args, timeoutMs))
+        return
+      }
       case 'mkdir': {
         send(res, 200, await providerOf(workspace).mkdir(workspace, segments))
         return
@@ -660,8 +720,11 @@ export async function createServer(
       } satisfies ApiError)
     })
   })
-  // 库句柄随服务关闭释放（测试每个用例一个内存库）。
-  server.on('close', () => store.close())
+  // 库句柄与长连接 SSH 会话随服务关闭释放。
+  server.on('close', () => {
+    store.close()
+    void resourceProvider.shutdown?.()
+  })
   return server
 }
 
