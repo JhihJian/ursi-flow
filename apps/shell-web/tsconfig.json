@@ -32,5 +32,6 @@
     "vite.config.ts",
     "../ursi-sandbox/web/src/novnc.d.ts",
     "../pi-web/web/src/vendor.d.ts",
+    "../review-web/web/src/vendor.d.ts"
   ]
 }
