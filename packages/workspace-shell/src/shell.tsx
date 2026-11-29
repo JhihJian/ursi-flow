@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Group, Panel, Separator } from 'react-resizable-panels'
 import { region } from '@demand/react'
 import type {
@@ -25,8 +25,8 @@ import './shell.css'
 const DEFAULT_COLLAPSED_SIZE = 32
 /** 侧边栏最小宽度缺省值；模块可声明更大的 `minSidebarSize`。 */
 const DEFAULT_SIDEBAR_MIN_SIZE = 200
-/** 右侧控制面板折叠后的右缘竖条宽度。 */
-const CONTROL_RAIL_SIZE = 36
+/** 左侧边栏与右侧控制面板折叠后的边缘竖条宽度。 */
+const RAIL_SIZE = 36
 
 /** localStorage 写入按 key 合并延迟，拖动分隔线时不会每帧写盘。 */
 const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>()
@@ -77,49 +77,61 @@ function saveExpandedId(key: string, moduleId: string | null): void {
   }
 }
 
-/** 面板尺寸：读取已保存的像素值，写入时延迟合并。 */
+/** 面板尺寸：读取已保存的像素值，写入时延迟合并；ref 保证同会话内折叠再展开仍恢复最新宽度。 */
 function useStoredSize(key: string, fallback: number): [number, (pixels: number) => void] {
-  const [size] = useState(() => readNumber(key) ?? fallback)
+  const sizeRef = useRef(readNumber(key) ?? fallback)
   const save = useCallback(
     (pixels: number) => {
-      if (pixels > 0) saveNumber(key, pixels)
+      if (pixels <= 0) return
+      sizeRef.current = pixels
+      saveNumber(key, pixels)
     },
     [key],
   )
-  return [size, save]
+  return [sizeRef.current, save]
 }
 
-/** 控制面板折叠状态：读持久化的选择，从未设置过时默认折叠。 */
-function readControlCollapsed(key: string): boolean {
+/** 面板折叠状态：读持久化的选择，从未设置过时取默认折叠态。 */
+function readCollapsed(key: string, defaultCollapsed: boolean): boolean {
   try {
     const raw = window.localStorage.getItem(key)
-    return raw === null ? true : raw === '1'
+    return raw === null ? defaultCollapsed : raw === '1'
   } catch {
-    return true
+    return defaultCollapsed
   }
+}
+
+function useStoredCollapsed(
+  key: string,
+  defaultCollapsed: boolean,
+): [boolean, (collapsed: boolean) => void] {
+  const [collapsed, setCollapsed] = useState(() => readCollapsed(key, defaultCollapsed))
+  const update = useCallback(
+    (next: boolean) => {
+      setCollapsed(next)
+      try {
+        window.localStorage.setItem(key, next ? '1' : '0')
+      } catch (error) {
+        console.error(error)
+      }
+    },
+    [key],
+  )
+  return [collapsed, update]
 }
 
 /** 侧边栏堆叠：同一时刻只有一节展开，其余模块压成一条横向窄条。 */
 function SidebarStack({
   modules,
   expandedId,
-  onToggle,
-  workspaceVisibleIds,
 }: {
   modules: WorkspaceModule[]
   expandedId: string | null
-  onToggle: (moduleId: string, expanded: boolean) => void
-  workspaceVisibleIds: Set<string>
 }) {
   return (
     <div className="ws-sidebar-stack">
       {modules.map((module) => {
         const expanded = module.id === expandedId
-        const sidebarProps: ModuleSidebarProps = {
-          collapsed: !expanded,
-          collapse: () => onToggle(module.id, false),
-          expand: () => onToggle(module.id, true),
-        }
         return (
           <section
             key={module.id}
@@ -131,12 +143,6 @@ function SidebarStack({
             }
           >
             <Slot name={sidebarSlotName(module.id)} className="ws-slot" />
-            <ModuleHost
-              module={module}
-              sidebarProps={sidebarProps}
-              workspaceVisible={workspaceVisibleIds.has(module.id)}
-              statusVisible={expanded}
-            />
           </section>
         )
       })}
@@ -385,21 +391,14 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
 
   const [sidebarSize, saveSidebarSize] = useStoredSize(`${storageKey}:body:sidebar`, 300)
   const [controlSize, saveControlSize] = useStoredSize(`${storageKey}:body:control`, 260)
-  // 控制面板默认折叠成右缘竖条；展开过的宽度与折叠选择分别持久化，刷新后恢复。
-  const controlCollapsedKey = `${storageKey}:control:collapsed`
-  const [controlCollapsed, setControlCollapsed] = useState(() =>
-    readControlCollapsed(controlCollapsedKey),
+  // 侧边栏默认展开，可向左折叠成左缘竖条；控制面板默认向右折叠成右缘竖条，各自持久化。
+  const [sidebarCollapsed, setSidebarCollapsed] = useStoredCollapsed(
+    `${storageKey}:sidebar:collapsed`,
+    false,
   )
-  const setControlCollapsedAndSave = useCallback(
-    (collapsed: boolean) => {
-      setControlCollapsed(collapsed)
-      try {
-        window.localStorage.setItem(controlCollapsedKey, collapsed ? '1' : '0')
-      } catch (error) {
-        console.error(error)
-      }
-    },
-    [controlCollapsedKey],
+  const [controlCollapsed, setControlCollapsed] = useStoredCollapsed(
+    `${storageKey}:control:collapsed`,
+    true,
   )
   // 侧栏宽度由所有启用模块共享，最小宽度取它们声明的最大值，切模块时不跳。
   const sidebarMinSize = Math.max(
@@ -411,23 +410,50 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
     <>
       <div className="ws-body">
         <Group orientation="horizontal" className="ws-body-group">
-          <Panel
-            id="sidebar"
-            className="ws-sidebar"
-            defaultSize={Math.max(sidebarSize, sidebarMinSize)}
-            minSize={sidebarMinSize}
-            maxSize={560}
-            groupResizeBehavior="preserve-pixel-size"
-            onResize={(size) => saveSidebarSize(size.inPixels)}
-          >
-            <SidebarStack
-              modules={enabled}
-              expandedId={expandedId}
-              onToggle={onExpandedChange}
-              workspaceVisibleIds={visibleIds}
-            />
-          </Panel>
-          <Separator className="ws-separator" />
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              className="ws-sidebar-rail"
+              style={{ width: RAIL_SIZE }}
+              title="展开侧边栏"
+              aria-label="展开侧边栏"
+              onClick={() => setSidebarCollapsed(false)}
+            >
+              <span className="ws-sidebar-rail-toggle" aria-hidden="true">
+                ▶
+              </span>
+              <span className="ws-sidebar-rail-title">侧边栏</span>
+            </button>
+          ) : (
+            <>
+              <Panel
+                id="sidebar"
+                className="ws-sidebar"
+                defaultSize={Math.max(sidebarSize, sidebarMinSize)}
+                minSize={sidebarMinSize}
+                maxSize={560}
+                groupResizeBehavior="preserve-pixel-size"
+                onResize={(size) => saveSidebarSize(size.inPixels)}
+              >
+                <div className="ws-sidebar-panel">
+                  <div className="ws-sidebar-head">
+                    <span className="ws-sidebar-title">侧边栏</span>
+                    <button
+                      type="button"
+                      className="ws-sidebar-toggle"
+                      title="折叠侧边栏"
+                      aria-label="折叠侧边栏"
+                      onClick={() => setSidebarCollapsed(true)}
+                    >
+                      ◀
+                    </button>
+                  </div>
+                  <SidebarStack modules={enabled} expandedId={expandedId} />
+                </div>
+              </Panel>
+              <Separator className="ws-separator" />
+            </>
+          )}
           <Panel id="workspace" className="ws-workspace" minSize={320}>
             <WorkspaceArea module={expandedModule} views={views} />
           </Panel>
@@ -436,10 +462,10 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             <button
               type="button"
               className="ws-control-rail"
-              style={{ width: CONTROL_RAIL_SIZE }}
+              style={{ width: RAIL_SIZE }}
               title="展开控制面板"
               aria-label="展开控制面板"
-              onClick={() => setControlCollapsedAndSave(false)}
+              onClick={() => setControlCollapsed(false)}
             >
               <span className="ws-control-rail-toggle" aria-hidden="true">
                 ◀
@@ -460,7 +486,7 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
                 modules={enabled}
                 shell={shell}
                 onError={onError}
-                onCollapse={() => setControlCollapsedAndSave(true)}
+                onCollapse={() => setControlCollapsed(true)}
               />
             </Panel>
           )}
@@ -470,6 +496,24 @@ function Surface({ modules, views, profile, storageKey, status, onError }: Surfa
             <Slot key={module.id} name={hiddenSlotName(module.id)} />
           ))}
         </div>
+        {/* ModuleHost 挂在骨架之外，整栏折叠时各模块 Provider、工作区与状态栏保持挂载。 */}
+        {enabled.map((module) => {
+          const expanded = module.id === expandedId
+          const sidebarProps: ModuleSidebarProps = {
+            collapsed: !expanded,
+            collapse: () => onExpandedChange(module.id, false),
+            expand: () => onExpandedChange(module.id, true),
+          }
+          return (
+            <ModuleHost
+              key={module.id}
+              module={module}
+              sidebarProps={sidebarProps}
+              workspaceVisible={visibleIds.has(module.id)}
+              statusVisible={expanded}
+            />
+          )
+        })}
       </div>
       <footer className="ws-statusbar" {...region('statusbar')}>
         <div className="ws-status-left">
