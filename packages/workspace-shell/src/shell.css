@@ -130,10 +130,37 @@
   height: 100%;
 }
 
-.ws-sidebar-stack {
+.ws-sidebar-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
+  min-height: 0;
+}
+
+.ws-sidebar-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px 5px 10px;
+  border-bottom: 1px solid var(--ws-line);
+}
+
+.ws-sidebar-title {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--ws-serif);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--ws-muted);
+}
+
+.ws-sidebar-stack {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
   width: 100%;
   min-height: 0;
 }
@@ -318,7 +345,8 @@
   height: 100%;
 }
 
-/* 折叠后的右缘竖条：整条可点击展开，文字自上而下排。 */
+/* 折叠后的左右边缘竖条：整条可点击展开，文字自上而下排。 */
+.ws-sidebar-rail,
 .ws-control-rail {
   display: flex;
   flex: none;
@@ -328,20 +356,30 @@
   height: 100%;
   padding: 10px 0;
   border: 0;
-  border-left: 1px solid var(--ws-line);
   background: transparent;
   cursor: pointer;
 }
 
+.ws-sidebar-rail {
+  border-right: 1px solid var(--ws-line);
+}
+
+.ws-control-rail {
+  border-left: 1px solid var(--ws-line);
+}
+
+.ws-sidebar-rail:hover,
 .ws-control-rail:hover {
   background: var(--ws-line);
 }
 
+.ws-sidebar-rail-toggle,
 .ws-control-rail-toggle {
   color: var(--ws-muted);
   font-size: 13px;
 }
 
+.ws-sidebar-rail-title,
 .ws-control-rail-title {
   font-family: var(--ws-serif);
   font-size: 12px;
@@ -350,6 +388,7 @@
   writing-mode: vertical-rl;
 }
 
+.ws-sidebar-toggle,
 .ws-control-toggle {
   flex: none;
   width: 20px;
@@ -363,7 +402,9 @@
   cursor: pointer;
 }
 
+.ws-sidebar-toggle:hover,
 .ws-control-toggle:hover {
+  background: var(--ws-line);
   color: var(--ws-ink);
 }
 
