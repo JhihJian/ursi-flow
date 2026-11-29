@@ -1,3 +1,4 @@
+import { resolveTabPiSession } from '../store/tmux-store'
 import { useTmuxStore } from '../tmux-context'
 import { latencyText, memoryPercent, percentText } from '../resource-metrics'
 import { STATE_LABEL } from '../terminal-state'
@@ -17,6 +18,9 @@ export function TmuxStatus() {
     const tab = state.terminals.find((item) => item.key === state.activeTerminalKey)
     return tab ? (state.metricsByDevice[tab.device]?.sample ?? null) : null
   })
+  const activePi = useTmuxStore((state) =>
+    state.activeTerminalKey ? resolveTabPiSession(state.windowsByTab[state.activeTerminalKey]?.windows) : null,
+  )
 
   const activeTab = terminals.find((tab) => tab.key === activeTerminalKey)
   const live = activeTab?.state === 'live'
@@ -38,6 +42,12 @@ export function TmuxStatus() {
               内存 {percentText(sample ? memoryPercent(sample) : null)}
             </span>
             <span className="tmux-status-metric">延迟 {latencyText(sample?.latency_ms ?? null)}</span>
+            {activePi ? (
+              <span className="tmux-status-metric" title={`Pi session: ${activePi.session_id}`}>
+                pi {activePi.session_id.slice(0, 8)}
+                {activePi.status === 'running' ? ' (运行中)' : ''}
+              </span>
+            ) : null}
           </>
         ) : null}
         {terminals.length > 1 ? <span className="tmux-status-metric">标签 {terminals.length}</span> : null}

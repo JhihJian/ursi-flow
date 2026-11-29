@@ -1,13 +1,15 @@
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use serde::Deserialize;
 use tokio::process::Command;
 use tokio::select;
 use tokio::sync::mpsc;
 
-use crate::models::{TmuxSession, TmuxWindow};
+use crate::models::{TmuxPiSession, TmuxSession, TmuxWindow};
 
 /// 连接超时：不可达时 ssh 自身也会退出，这里兜底防悬挂。
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -341,24 +343,186 @@ fn valid_tmux_window_name(name: &str) -> bool {
     name.is_empty() || valid_tmux_session(name)
 }
 
-/// 解析 `tmux list-windows -F '#{window_index}|#{window_name}|#{window_active}|#{window_panes}|#{pane_current_path}'` 输出。
+const PI_HEARTBEAT_STALE_MS: u64 = 60_000;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HeartbeatRecord {
+    session_id: String,
+    session_file: Option<String>,
+    parent_session_file: Option<String>,
+    tmux_pane: Option<String>,
+    status: Option<String>,
+    model: Option<String>,
+    name: Option<String>,
+    pid: Option<u64>,
+    updated_at: Option<u64>,
+}
+
+fn pick_pi_sessions_by_pane(
+    beats: Vec<HeartbeatRecord>,
+    alive_pids: &HashSet<u64>,
+    remote_now_ms: Option<u64>,
+) -> HashMap<String, TmuxPiSession> {
+    let mut grouped: HashMap<String, Vec<HeartbeatRecord>> = HashMap::new();
+    for beat in beats {
+        let Some(pane) = beat.tmux_pane.as_deref().map(str::trim).filter(|p| p.starts_with('%')) else {
+            continue;
+        };
+        if let (Some(now_ms), Some(updated_at)) = (remote_now_ms, beat.updated_at) {
+            if now_ms.saturating_sub(updated_at) > PI_HEARTBEAT_STALE_MS {
+                continue;
+            }
+        }
+        if !alive_pids.is_empty() {
+            if let Some(pid) = beat.pid {
+                if !alive_pids.contains(&pid) {
+                    continue;
+                }
+            }
+        }
+        grouped.entry(pane.to_string()).or_default().push(beat);
+    }
+
+    let mut matched = HashMap::new();
+    for (pane, mut list) in grouped {
+        // 同一窗格内若有主会话与 subagent 共存，优先主会话（无 parentSessionFile），其次运行中与最新心跳。
+        list.sort_by(|left, right| {
+            let left_root = left.parent_session_file.is_none();
+            let right_root = right.parent_session_file.is_none();
+            let left_running = left.status.as_deref() == Some("running");
+            let right_running = right.status.as_deref() == Some("running");
+            right_root
+                .cmp(&left_root)
+                .then_with(|| right_running.cmp(&left_running))
+                .then_with(|| right.updated_at.unwrap_or(0).cmp(&left.updated_at.unwrap_or(0)))
+        });
+        let subagents = list
+            .iter()
+            .filter(|item| item.parent_session_file.is_some())
+            .count() as u32;
+        if let Some(primary) = list.into_iter().next() {
+            matched.insert(
+                pane,
+                TmuxPiSession {
+                    session_id: primary.session_id,
+                    session_file: primary.session_file.filter(|s| !s.is_empty()),
+                    status: primary.status.filter(|s| !s.is_empty()),
+                    model: primary.model.filter(|s| !s.is_empty()),
+                    name: primary.name.filter(|s| !s.is_empty()),
+                    subagents,
+                },
+            );
+        }
+    }
+    matched
+}
+
+/// 解析 `tmux list-windows -F '#{window_index}|#{window_name}|#{window_active}|#{window_panes}|#{pane_current_path}|#{pane_id}'`
+/// 及随附的远端 Pi 心跳块。
 fn parse_tmux_windows(out: &str) -> Vec<TmuxWindow> {
-    out.lines()
-        .filter_map(|line| {
-            let mut parts = line.splitn(5, '|');
-            Some(TmuxWindow {
-                index: parts.next()?.parse().ok()?,
-                name: parts.next()?.to_string(),
-                active: parts.next()? == "1",
-                panes: parts.next()?.parse().unwrap_or(1),
-                cwd: parts
+    enum Section {
+        Windows,
+        Pids,
+        Beat,
+    }
+
+    let mut section = Section::Windows;
+    let mut windows = Vec::new();
+    let mut remote_now_ms: Option<u64> = None;
+    let mut alive_pids = HashSet::new();
+    let mut beat_buf = String::new();
+    let mut beats = Vec::new();
+
+    for line in out.lines() {
+        let trimmed = line.trim();
+        if let Some(secs) = trimmed.strip_prefix("__pi_meta__") {
+            if let Ok(sec) = secs.parse::<u64>() {
+                if sec > 0 {
+                    remote_now_ms = Some(sec.saturating_mul(1000));
+                }
+            }
+            continue;
+        }
+        if trimmed == "__pi_pids__" {
+            section = Section::Pids;
+            continue;
+        }
+        if trimmed == "__pi_pids_end__" {
+            section = Section::Windows;
+            continue;
+        }
+        if trimmed == "__pi_beat__" {
+            section = Section::Beat;
+            beat_buf.clear();
+            continue;
+        }
+        if trimmed == "__pi_beat_end__" {
+            if let Ok(record) = serde_json::from_str::<HeartbeatRecord>(&beat_buf) {
+                beats.push(record);
+            }
+            beat_buf.clear();
+            section = Section::Windows;
+            continue;
+        }
+
+        match section {
+            Section::Pids => {
+                if let Ok(pid) = trimmed.parse::<u64>() {
+                    alive_pids.insert(pid);
+                }
+            }
+            Section::Beat => {
+                if !beat_buf.is_empty() {
+                    beat_buf.push('\n');
+                }
+                beat_buf.push_str(line);
+            }
+            Section::Windows => {
+                let mut parts = line.splitn(6, '|');
+                let Some(index) = parts.next().and_then(|s| s.parse().ok()) else {
+                    continue;
+                };
+                let Some(name) = parts.next() else {
+                    continue;
+                };
+                let Some(active) = parts.next() else {
+                    continue;
+                };
+                let panes = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
+                let cwd = parts
                     .next()
                     .map(str::trim)
                     .filter(|path| path.starts_with('/'))
-                    .map(str::to_string),
-            })
-        })
-        .collect()
+                    .map(str::to_string);
+                let pane_id = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|id| id.starts_with('%'))
+                    .map(str::to_string);
+                windows.push(TmuxWindow {
+                    index,
+                    name: name.to_string(),
+                    active: active == "1",
+                    panes,
+                    cwd,
+                    pane_id,
+                    pi_session: None,
+                });
+            }
+        }
+    }
+
+    if !beats.is_empty() {
+        let mut by_pane = pick_pi_sessions_by_pane(beats, &alive_pids, remote_now_ms);
+        for window in &mut windows {
+            if let Some(pane_id) = window.pane_id.as_deref() {
+                window.pi_session = by_pane.remove(pane_id);
+            }
+        }
+    }
+
+    windows
 }
 
 /// 列出一个 tmux 会话内的 window（终端内 tmux 状态栏里的「标签」）。
@@ -371,9 +535,9 @@ pub async fn list_tmux_windows(
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
     // 竖线分隔字段；window 名可能含空格但不含竖线。window_active 输出 0 或 1。
-    // tmux 缺失由显式标记区分，会话不存在（exit 1）是空态，都不是错误。
+    // 若远端装有 pi-session-heartbeat，在同一条 ssh 调用里顺带读取 running-sessions 并按 pane_id 匹配。
     let script = format!(
-        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}|#{{pane_current_path}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi"
+        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then if tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}|#{{pane_current_path}}|#{{pane_id}}' 2>/dev/null; then __pi_dir=\"${{PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}/state/running-sessions\"; if [ -d \"$__pi_dir\" ]; then printf '__pi_meta__%s\\n' \"$(date +%s 2>/dev/null || echo 0)\"; printf '__pi_pids__\\n'; ps -axo pid= 2>/dev/null; printf '__pi_pids_end__\\n'; for __f in \"$__pi_dir\"/*.json; do [ -f \"$__f\" ] || continue; printf '__pi_beat__\\n'; cat \"$__f\" 2>/dev/null; printf '\\n__pi_beat_end__\\n'; done; fi; true; else exit $?; fi; else echo {NO_TMUX_MARKER}; fi"
     );
     let (out, err, code) = exec_collect(base, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
@@ -612,8 +776,30 @@ mod tests {
     }
 
     #[test]
-    fn parse_tmux_windows_extracts_pane_current_path() {
-        let out = "0|zsh|1|2|/srv/my app\n1|vim|0|1|\n2|old|0|1\n";
+    fn parse_tmux_windows_extracts_pane_current_path_and_pi_sessions() {
+        let out = "\
+0|zsh|1|2|/srv/my app|%3
+1|vim|0|1||%4
+2|old|0|1
+__pi_meta__2000
+__pi_pids__
+  101
+  102
+  103
+__pi_pids_end__
+__pi_beat__
+{\"sessionId\":\"sub-1\",\"parentSessionFile\":\"/p.jsonl\",\"tmuxPane\":\"%3\",\"status\":\"running\",\"pid\":102,\"updatedAt\":1999000}
+__pi_beat_end__
+__pi_beat__
+{\"sessionId\":\"root-1\",\"sessionFile\":\"/root.jsonl\",\"parentSessionFile\":null,\"tmuxPane\":\"%3\",\"status\":\"idle\",\"model\":\"openai/gpt-5\",\"name\":\"work\",\"pid\":101,\"updatedAt\":1990000}
+__pi_beat_end__
+__pi_beat__
+{\"sessionId\":\"dead-1\",\"tmuxPane\":\"%4\",\"status\":\"running\",\"pid\":999,\"updatedAt\":1999000}
+__pi_beat_end__
+__pi_beat__
+{\"sessionId\":\"stale-1\",\"tmuxPane\":\"%4\",\"status\":\"running\",\"pid\":103,\"updatedAt\":1000000}
+__pi_beat_end__
+";
         let windows = parse_tmux_windows(out);
         assert_eq!(windows.len(), 3);
         assert_eq!(windows[0].index, 0);
@@ -621,7 +807,19 @@ mod tests {
         assert!(windows[0].active);
         assert_eq!(windows[0].panes, 2);
         assert_eq!(windows[0].cwd.as_deref(), Some("/srv/my app"));
+        assert_eq!(windows[0].pane_id.as_deref(), Some("%3"));
+        let pi = windows[0].pi_session.as_ref().expect("应匹配到主 Pi 会话");
+        assert_eq!(pi.session_id, "root-1");
+        assert_eq!(pi.session_file.as_deref(), Some("/root.jsonl"));
+        assert_eq!(pi.status.as_deref(), Some("idle"));
+        assert_eq!(pi.model.as_deref(), Some("openai/gpt-5"));
+        assert_eq!(pi.name.as_deref(), Some("work"));
+        assert_eq!(pi.subagents, 1);
+
         assert_eq!(windows[1].cwd, None);
+        assert_eq!(windows[1].pane_id.as_deref(), Some("%4"));
+        assert_eq!(windows[1].pi_session, None);
         assert_eq!(windows[2].cwd, None);
+        assert_eq!(windows[2].pane_id, None);
     }
 }

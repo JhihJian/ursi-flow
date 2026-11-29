@@ -560,6 +560,43 @@
   white-space: nowrap;
 }
 
+.tmux-window-pi-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--tmux-gray-400);
+}
+
+.tmux-window-pi-dot.is-running {
+  background: var(--tmux-gray-900);
+}
+
+.tmux-window-pi {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex: none;
+}
+
+.tmux-window-pi-btn {
+  padding: 1px 6px;
+  border: 1px solid var(--tmux-gray-200);
+  border-radius: 3px;
+  background: none;
+  color: var(--tmux-gray-600);
+  font-family: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.tmux-window-pi-btn:hover {
+  border-color: var(--tmux-gray-900);
+  color: var(--tmux-gray-900);
+}
+
 /* 覆盖 xterm.css 的黑色视口底色：亮色主题下会漏出 1px 黑边。 */
 .tmux-embed .xterm .xterm-viewport {
   background-color: transparent;

@@ -20,6 +20,7 @@
   "dependencies": {
     "@demand/core": "*",
     "@demand/react": "*",
+    "@ursi/clipboard": "*",
     "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",

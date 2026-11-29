@@ -19,6 +19,16 @@ export interface TmuxSessionsResponse {
   sessions: TmuxSession[] | null
 }
 
+/** tmux 窗格内关联运行中的 Pi 会话（来自远端心跳文件）。 */
+export interface TmuxPiSession {
+  session_id: string
+  session_file?: string
+  status?: string
+  model?: string
+  name?: string
+  subagents?: number
+}
+
 /** tmux 会话里的一个 window（终端内 tmux 状态栏里的「标签」）。 */
 export interface TmuxWindow {
   index: number
@@ -26,6 +36,8 @@ export interface TmuxWindow {
   active: boolean
   panes: number
   cwd?: string
+  pane_id?: string
+  pi_session?: TmuxPiSession
 }
 
 /** tmux windows 响应：windows 为 null 表示远端没有 tmux。 */

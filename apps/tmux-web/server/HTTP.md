@@ -75,10 +75,28 @@
 
 ### `GET /devices/{device}/tmux-sessions/{name}/windows`
 
-列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：远端执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}|{pane_current_path}'`。返回：
+列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：远端执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}|{pane_current_path}|{pane_id}'`；若远端存在 `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/state/running-sessions/*.json`，在同一轮 SSH 内读取并按 `tmuxPane == pane_id`（过滤超时/已退出进程、主会话优先于 subagent）附带 `pi_session`。返回：
 
 ```json
-{"windows": [{"index": 0, "name": "bash", "active": true, "panes": 1, "cwd": "/srv/app"}]}
+{
+  "windows": [
+    {
+      "index": 0,
+      "name": "bash",
+      "active": true,
+      "panes": 1,
+      "cwd": "/srv/app",
+      "pane_id": "%3",
+      "pi_session": {
+        "session_id": "abc12345",
+        "session_file": "/home/u/.pi/agent/sessions/...",
+        "status": "running",
+        "model": "openai/gpt-5",
+        "subagents": 1
+      }
+    }
+  ]
+}
 ```
 
 - 远端无 tmux：`{"windows": null}`，前端不渲染 window 条。

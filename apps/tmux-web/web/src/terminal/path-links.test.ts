@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { parseOsc7Cwd } from './osc7'
 import { extractTerminalPathLinks } from './path-links'
-import { resolveTabCwd, type TerminalTab } from '../store/tmux-store'
+import { resolveTabCwd, resolveTabPiSession, type TerminalTab } from '../store/tmux-store'
 
 describe('parseOsc7Cwd', () => {
   it('解析标准 file://host/path 并还原 percent-encoding', () => {
@@ -57,5 +57,22 @@ describe('resolveTabCwd', () => {
     ).toBe('/srv/active')
     expect(resolveTabCwd(tab, [], '/osc/dir')).toBe('/osc/dir')
     expect(resolveTabCwd(tab, undefined, undefined)).toBe('/initial/dir')
+  })
+
+  it('resolveTabPiSession 取激活 window 关联的 Pi 会话', () => {
+    expect(
+      resolveTabPiSession([
+        { index: 0, name: 'zsh', active: false, panes: 1, pi_session: { session_id: 's0' } },
+        {
+          index: 1,
+          name: 'pi',
+          active: true,
+          panes: 1,
+          pane_id: '%3',
+          pi_session: { session_id: 's1', status: 'running', subagents: 2 },
+        },
+      ]),
+    ).toEqual({ session_id: 's1', status: 'running', subagents: 2 })
+    expect(resolveTabPiSession([{ index: 0, name: 'zsh', active: true, panes: 1 }])).toBeNull()
   })
 })

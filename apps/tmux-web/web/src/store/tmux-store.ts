@@ -1,7 +1,7 @@
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { ApiError, TmuxApi } from '../api/client'
 import { memoryPercent } from '../resource-metrics'
-import type { Device, HostMetrics, TmuxSession, TmuxWindow } from '../api/types'
+import type { Device, HostMetrics, TmuxPiSession, TmuxSession, TmuxWindow } from '../api/types'
 
 /** 终端目标：attach 哪台设备的哪个 tmux 会话（null = 默认 ssh-main）。 */
 export interface TerminalTarget {
@@ -514,4 +514,10 @@ export function resolveTabCwd(
     if (active?.cwd) return active.cwd
   }
   return oscCwd ?? tab.cwd ?? null
+}
+
+/** 返回当前激活 tmux window 关联的 Pi 会话（若有）。 */
+export function resolveTabPiSession(windows: TmuxWindow[] | undefined): TmuxPiSession | null {
+  if (!windows || windows.length === 0) return null
+  return windows.find((window) => window.active)?.pi_session ?? null
 }

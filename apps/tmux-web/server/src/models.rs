@@ -33,6 +33,27 @@ pub struct TmuxSessionsResponse {
     pub sessions: Option<Vec<TmuxSession>>,
 }
 
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+/// 远端某个 tmux window 活动窗格中正在运行的 Pi 会话（经心跳文件反查）。
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct TmuxPiSession {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// 同一窗格内关联运行中的 subagent 数量。
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub subagents: u32,
+}
+
 /// 远端 tmux 会话里的一个 window（终端内 tmux 状态栏里的「标签」）。
 #[derive(Debug, Clone, Serialize)]
 pub struct TmuxWindow {
@@ -46,6 +67,12 @@ pub struct TmuxWindow {
     /// 该 window 当前活动窗格的工作目录（`#{pane_current_path}`）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// 该 window 当前活动窗格的 tmux pane id（`#{pane_id}`，如 `%3`）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pane_id: Option<String>,
+    /// 当前窗格中运行的 Pi 会话（需远端安装 pi-session-heartbeat 扩展）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pi_session: Option<TmuxPiSession>,
 }
 
 #[derive(Debug, Serialize)]
