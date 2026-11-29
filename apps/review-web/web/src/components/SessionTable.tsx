@@ -12,6 +12,7 @@ import { cx } from '../lib/ui'
 /** 当日汇总。平均值按 requests 或 sampled 加权，不是各会话平均的平均。 */
 function totalsOf(sessions: SessionSummary[]) {
   let requests = 0
+  let sampled = 0
   let tokens = 0
   let cost = 0
   let prompts = 0
@@ -28,6 +29,7 @@ function totalsOf(sessions: SessionSummary[]) {
     prompts += s.prompts
     replies += s.replies
     unsampled += s.llm.unsampled
+    sampled += s.llm.sampled
     if (s.llm.avgContextTokens !== null) {
       ctxWeighted += s.llm.avgContextTokens * s.llm.sampled
       ctxN += s.llm.sampled
@@ -39,6 +41,7 @@ function totalsOf(sessions: SessionSummary[]) {
   }
   return {
     requests,
+    sampled,
     tokens,
     cost,
     prompts,
@@ -136,8 +139,8 @@ export function SessionTable({
           <Kpi label="请求" value={String(totals?.requests ?? '-')} />
           <Kpi label="平均上下文" value={fmtNum(totals?.avgContext ?? null)} />
           <Kpi label="平均延迟" value={fmtDuration(totals?.avgDuration ?? null)} />
-          <Kpi label="token" value={fmtNum(totals?.tokens ?? null)} />
-          <Kpi label="成本" value={fmtUsd(totals?.cost ?? null)} />
+          <Kpi label="token" value={fmtNum(totals && totals.sampled > 0 ? totals.tokens : null)} />
+          <Kpi label="成本" value={fmtUsd(totals && totals.sampled > 0 ? totals.cost : null)} />
         </div>
       </header>
       <div className="list-scroll" ref={scrollRef}>
@@ -193,7 +196,12 @@ export function SessionTable({
                     {show.tokens ? (
                       <td className="col-num col-tokens">{fmtNum(s.llm.totalTokens || null)}</td>
                     ) : null}
-                    {show.cost ? <td className="col-num col-cost">{fmtUsd(s.llm.totalCostUsd)}</td> : null}
+                    {show.cost ? (
+                      // 没有 usage 的请求不参与成本累计，价格未知与「花了 0 元」不是一回事。
+                      <td className="col-num col-cost">
+                        {s.llm.sampled > 0 ? fmtUsd(s.llm.totalCostUsd) : '-'}
+                      </td>
+                    ) : null}
                   </tr>
                 ))}
               </tbody>
