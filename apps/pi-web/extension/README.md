@@ -29,6 +29,7 @@ ln -s /data/dev/ursi-flow/apps/pi-web/extension/pi-session-heartbeat.ts \
 | `host` / `pid` | 写入进程，用于判断存活 |
 | `sessionId` / `sessionFile` | 会话身份与 jsonl 路径，`--no-session` 时为 null |
 | `parentSessionFile` | subagent 子会话指向父会话文件 |
+| `tmuxPane` | 运行于 tmux 窗格内时记录 `TMUX_PANE`（如 `%3`），否则为 `null` |
 | `cwd` / `name` / `mode` / `model` | 展示信息，`name` 来自 `/name` |
 | `status` | `idle` 或 `running`，由 `agent_start` / `agent_settled` 切换 |
 | `startedAt` / `updatedAt` | 会话开始时间与最近心跳时间 |
