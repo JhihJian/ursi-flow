@@ -407,6 +407,8 @@ export interface ChatInfo {
   partial: string
   /** 当前流式中的思考文本。 */
   partialThinking: string
+  /** 当前流式助手消息的唯一标识。 */
+  streamMessageKey?: string | null
   pendingCount: number
   error: string | null
   startedAt: number

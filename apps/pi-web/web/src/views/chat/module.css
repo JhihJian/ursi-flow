@@ -822,12 +822,59 @@ button.pichat-facts-pill.is-open {
 
 .pichat-streaming-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: var(--space-sm);
   padding: var(--space-xs) var(--space-sm);
   border-bottom: 1px solid var(--gray-200);
   color: var(--gray-400);
   font-size: 11px;
+}
+
+.pichat-stream-metrics {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  color: var(--gray-700);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pichat-tps-badge,
+.reading-usage-tps {
+  display: inline-block;
+  padding: 1px 6px;
+  min-width: calc(8ch + 1px);
+  box-sizing: content-box;
+  text-align: center;
+  border-radius: 4px;
+  color: #fff;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+}
+
+.pichat-tps-badge[data-tone='fast'],
+.reading-usage-tps[data-tone='fast'] {
+  background: #53b3cb;
+}
+
+.pichat-tps-badge[data-tone='good'],
+.reading-usage-tps[data-tone='good'] {
+  background: #9bc53d;
+}
+
+.pichat-tps-badge[data-tone='slow'],
+.reading-usage-tps[data-tone='slow'] {
+  background: #f9c22e;
+}
+
+.pichat-tps-badge[data-tone='very-slow'],
+.reading-usage-tps[data-tone='very-slow'] {
+  background: #e01a4f;
 }
 
 .pichat-streaming-tag {

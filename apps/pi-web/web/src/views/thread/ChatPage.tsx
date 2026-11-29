@@ -6,6 +6,7 @@ import { sessionTitle } from '../sessions/lib/format'
 import { WebOriginBadge } from '../origin-badge'
 import { Composer, type ComposerHandle } from '../../composer'
 import { FactsPanel } from '../chat/facts-panel'
+import { LiveStreamMetrics } from '../chat/LiveStreamMetrics'
 import { useChatController } from '../chat/chat-context'
 import { ChatReadingView } from './ChatReadingView'
 import { firstUserText, parseTranscript } from './parse'
@@ -133,9 +134,22 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     : (active?.name ?? firstUserText(fullParsed) ?? (sessionId ? (active?.sessionId.slice(0, 12) ?? '会话') : '新对话'))
   const cwd = row?.cwd ?? active?.cwd ?? (sessionId ? '' : (navCwd ?? ''))
 
+  const isStreamingActive = Boolean(chat.streaming || chat.partial || chat.thinking || chat.toolCallText)
+  const streamRateKey = chat.streamMessageKey ?? (sessionId ? `${sessionId}:stream` : null)
+  const streamMetrics = isStreamingActive ? (
+    <LiveStreamMetrics
+      active={isStreamingActive}
+      rateKey={streamRateKey}
+      thinking={chat.thinking}
+      partial={chat.partial}
+      toolCallText={chat.toolCallText}
+    />
+  ) : null
+
   const hasLiveTail = Boolean(
     chat.thinking ||
       chat.partial ||
+      chat.toolCallText ||
       chat.runningTools.length > 0 ||
       chat.compacting ||
       chat.retry ||
@@ -148,6 +162,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         <div className="pichat-streaming is-thinking">
           <div className="pichat-streaming-head">
             <span className="pichat-streaming-tag">思考</span>
+            {!chat.partial ? streamMetrics : null}
           </div>
           <pre className="pichat-streaming-body">{chat.thinking}</pre>
         </div>
@@ -158,8 +173,19 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           <div className="pichat-streaming-head">
             <span className="pichat-streaming-tag">正在输出</span>
             <span>{active?.model ?? '默认模型'}</span>
+            {streamMetrics}
           </div>
           <pre className="pichat-streaming-body">{chat.partial}</pre>
+        </div>
+      ) : null}
+
+      {!chat.partial && !chat.thinking && chat.toolCallText ? (
+        <div className="pichat-streaming">
+          <div className="pichat-streaming-head">
+            <span className="pichat-streaming-tag">正在生成工具调用</span>
+            <span>{active?.model ?? '默认模型'}</span>
+            {streamMetrics}
+          </div>
         </div>
       ) : null}
 

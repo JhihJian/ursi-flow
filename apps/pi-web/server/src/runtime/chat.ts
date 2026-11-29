@@ -56,6 +56,8 @@ export interface ChatInfo {
   partial: string
   /** 当前流式中的思考文本；没有则为空串。 */
   partialThinking: string
+  /** 当前流式助手消息的唯一标识（用于前端跨重连/切会话对齐 TPS 起点）。 */
+  streamMessageKey?: string | null
   pendingCount: number
   error: string | null
   startedAt: number
@@ -88,6 +90,8 @@ export interface ChatRecord extends ChatInfo {
   uiPending: Map<string, UiRequest>
   pendingDelta: string
   pendingThinkingDelta: string
+  streamSeq: number
+  streamMessageKey: string | null
   flushTimer: NodeJS.Timeout | null
   /** 中止扩展 UI 对话框：按 Esc 不该被一个等确认的扩展拖住两分钟。 */
   stopController: AbortController
@@ -233,6 +237,7 @@ function publicInfo(chat: ChatRecord): ChatInfo {
     isStreaming: chat.session.isStreaming,
     partial: chat.partial,
     partialThinking: chat.partialThinking,
+    streamMessageKey: chat.streamMessageKey,
     pendingCount: chat.pendingCount,
     error: chat.error,
     startedAt: chat.startedAt,
@@ -613,6 +618,8 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     uiPending: new Map(),
     pendingDelta: '',
     pendingThinkingDelta: '',
+    streamSeq: 0,
+    streamMessageKey: null,
     flushTimer: null,
     stopController: new AbortController(),
     lastActivity: Date.now(),
@@ -668,6 +675,7 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       setChatState(chat, 'idle')
       chat.partial = ''
       chat.partialThinking = ''
+      chat.streamMessageKey = null
       // 被中止的工具不会再发 end：回合结束就是进展清零的地方。
       chat.activity.tools.clear()
       chat.activity.retry = null
@@ -684,8 +692,13 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       if (isAssistant) {
         chat.partial = ''
         chat.partialThinking = ''
+        chat.streamMessageKey = `${chat.sessionId}:${++chat.streamSeq}`
       }
-      broadcast(chat, { type: 'message_start', role: message?.role ?? null })
+      broadcast(chat, {
+        type: 'message_start',
+        role: message?.role ?? null,
+        streamMessageKey: isAssistant ? chat.streamMessageKey : null,
+      })
       break
     }
     case 'message_update': {
@@ -713,6 +726,7 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       flushDelta(chat)
       chat.partial = ''
       chat.partialThinking = ''
+      chat.streamMessageKey = null
       refreshTranscript(chat)
       broadcast(chat, { type: 'message_end' })
       break

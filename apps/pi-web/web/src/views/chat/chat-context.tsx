@@ -114,6 +114,10 @@ export interface ChatController {
   appendedTranscript: string
   partial: string
   thinking: string
+  /** 流式工具调用参数增量文本，用于估算输出 token 与速率。 */
+  toolCallText: string
+  /** 当前流式助手消息标识，供 TPS 速率表跨重连/切会话对齐起点。 */
+  streamMessageKey: string | null
   streaming: boolean
   pending: number
   runningTools: RunningTool[]
@@ -207,6 +211,9 @@ export function ChatProvider({
   const [appendedTranscript, setAppendedTranscript] = useState('')
   const [partial, setPartial] = useState('')
   const [thinking, setThinking] = useState('')
+  const [toolCallText, setToolCallText] = useState('')
+  const [streamMessageKey, setStreamMessageKey] = useState<string | null>(null)
+  const streamSeqRef = useRef(0)
   const [streaming, setStreaming] = useState(false)
   const [pending, setPending] = useState(0)
   const [runningTools, setRunningTools] = useState<RunningTool[]>([])
@@ -220,6 +227,7 @@ export function ChatProvider({
 
   const [draft, setDraftState] = useState<ChatDraft>(EMPTY_DRAFT)
   const [sending, setSending] = useState(false)
+  const [streamEpoch, setStreamEpoch] = useState(0)
 
   // 事件流是否已经握上手：首条消息要等它，否则 session_start 的扩展对话框
   // 可能在没有人订阅的时候发出。
@@ -301,6 +309,8 @@ export function ChatProvider({
     setAppendedTranscript('')
     setPartial('')
     setThinking('')
+    setToolCallText('')
+    setStreamMessageKey(null)
     setStreaming(false)
     setPending(0)
     setRunningTools([])
@@ -321,6 +331,8 @@ export function ChatProvider({
     let alive = true
     setPartial('')
     setThinking('')
+    setToolCallText('')
+    setStreamMessageKey(null)
     setStreaming(false)
     setRetry(null)
     setCompacting(false)
@@ -367,7 +379,9 @@ export function ChatProvider({
         case 'transcript_append': {
           // 追加型变化只带新增的行；首帧跳过了全量回放时只累积进 appendedTranscript，漏帧由下一条全量帧兜住。
           const chunk = typeof frame.jsonl === 'string' ? frame.jsonl : ''
-          setTranscript((current) => (current ? current + chunk : ''))
+          if (!omitTranscript) {
+            setTranscript((current) => current + chunk)
+          }
           setAppendedTranscript((current) => current + chunk)
           bumpFacts()
           break
@@ -377,6 +391,14 @@ export function ChatProvider({
           setStreaming(frame.isStreaming === true)
           setPartial(typeof frame.partial === 'string' ? frame.partial : '')
           setThinking(typeof frame.partialThinking === 'string' ? frame.partialThinking : '')
+          setToolCallText('')
+          setStreamMessageKey(
+            typeof frame.streamMessageKey === 'string'
+              ? frame.streamMessageKey
+              : frame.isStreaming === true
+                ? `${activeId}:state`
+                : null,
+          )
           setPending(typeof frame.pendingCount === 'number' ? frame.pendingCount : 0)
           // 状态帧就是服务端的权威快照：模型、思考级别、会话文件都以它为准。
           patchChat(activeId, {
@@ -420,15 +442,30 @@ export function ChatProvider({
         case 'thinking_delta':
           setThinking((current) => current + (typeof frame.text === 'string' ? frame.text : ''))
           break
+        case 'message_update': {
+          const assistant = frame.assistant as { type?: string; delta?: unknown } | undefined
+          if (assistant?.type === 'toolcall_delta' && typeof assistant.delta === 'string') {
+            setToolCallText((current) => current + assistant.delta)
+          }
+          break
+        }
         case 'message_start':
           if (frame.role === 'assistant') {
             setPartial('')
             setThinking('')
+            setToolCallText('')
+            setStreamMessageKey(
+              typeof frame.streamMessageKey === 'string'
+                ? frame.streamMessageKey
+                : `${activeId}:local-${++streamSeqRef.current}`,
+            )
           }
           break
         case 'message_end':
           setPartial('')
           setThinking('')
+          setToolCallText('')
+          setStreamMessageKey(null)
           break
         case 'agent_start':
           setStreaming(true)
@@ -441,6 +478,8 @@ export function ChatProvider({
           setStreaming(false)
           setPartial('')
           setThinking('')
+          setToolCallText('')
+          setStreamMessageKey(null)
           setPending(0)
           setRunningTools([])
           setRetry(null)
@@ -538,23 +577,35 @@ export function ChatProvider({
       }
     }
     source.onerror = () => {
-      // EventSource 自己会重连；这里只把状态标出来，不让界面像卡住一样。
+      // 非 200 响应（如服务重启后的 409 session_not_local 或短暂 500/502）会让浏览器直接把
+      // EventSource 置为 CLOSED 且不再重连。这里定时调幂等的 resumeChat 确认/重装运行时，并重建连接。
       if (!alive) return
       setConnectionLost(true)
       if (goneCheck !== undefined) return
-      // 服务端已经释放了这场对话时，重连永远不会成功：确认一次后收尾。
-      goneCheck = window.setTimeout(() => {
-        goneCheck = undefined
-        void api
-          .getChat(activeId)
-          .catch((failure: unknown) => {
-            if (!alive) return
-            if (failure instanceof Error && (failure as ApiError).status === 404) {
-              setActiveChat(null)
-              notify({ kind: 'error', message: '这条对话已在服务端结束' })
-            }
-          })
-      }, 2_000)
+      const attemptRecover = () => {
+        goneCheck = window.setTimeout(() => {
+          goneCheck = undefined
+          if (!alive) return
+          void api
+            .resumeChat(activeId)
+            .then(({ chat }) => {
+              if (!alive) return
+              setActiveChat(chat)
+              setStreamEpoch((current) => current + 1)
+            })
+            .catch((failure: unknown) => {
+              if (!alive) return
+              if (failure instanceof Error && (failure as ApiError).status === 404) {
+                setActiveChat(null)
+                setConnectionLost(false)
+                notify({ kind: 'error', message: '这条对话已在服务端结束' })
+                return
+              }
+              attemptRecover()
+            })
+        }, 1_500)
+      }
+      attemptRecover()
     }
     return () => {
       alive = false
@@ -563,7 +614,7 @@ export function ChatProvider({
       if (factsTimer !== undefined) clearTimeout(factsTimer)
       source.close()
     }
-  }, [activeId, api, notify, patchChat])
+  }, [activeId, streamEpoch, api, notify, patchChat])
 
   // 扩展 UI 请求的客户端过期：服务端到点也会关，但界面不必等它。
   useEffect(() => {
@@ -705,6 +756,8 @@ export function ChatProvider({
       setPending(0)
       setPartial('')
       setThinking('')
+      setToolCallText('')
+      setStreamMessageKey(null)
       setRunningTools([])
       return [...cleared.steering, ...cleared.followUp].join('\n')
     } catch (failure) {
@@ -765,6 +818,8 @@ export function ChatProvider({
       setStreaming(false)
       setPartial('')
       setThinking('')
+      setToolCallText('')
+      setStreamMessageKey(null)
       setRunningTools([])
       setPending(0)
       setUiRequests([])
@@ -797,6 +852,8 @@ export function ChatProvider({
     appendedTranscript,
     partial,
     thinking,
+    toolCallText,
+    streamMessageKey,
     streaming,
     pending,
     runningTools,
