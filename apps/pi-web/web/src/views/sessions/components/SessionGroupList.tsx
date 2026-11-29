@@ -4,6 +4,7 @@ import type { SessionRow, SessionRuntime } from '../api'
 import { buildSessionForest, type SessionForestNode } from '../lib/format'
 import { CHAIN_PREFIX, GROUP_VISIBLE, SHOW_MORE_STEP, type useGroupFold } from '../hooks/useGroupFold'
 import { formatAge, sessionMeta, sessionTitle, type SessionGroup } from '../lib/format'
+import { WebOriginBadge } from '../../origin-badge'
 
 interface SessionGroupListProps {
   groups: readonly SessionGroup[]
@@ -206,6 +207,7 @@ function SessionRowItem({ row, active, live, childCount, chainOpen, onToggleChai
           <span>{sessionMeta(row)}</span>
         </>
       }
+      trailing={row.originated === 'web' ? <WebOriginBadge /> : undefined}
     />
   )
 }

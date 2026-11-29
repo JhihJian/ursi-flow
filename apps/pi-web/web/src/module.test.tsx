@@ -24,6 +24,8 @@ interface SessionEntityFixture {
   title: string | null
   persistence: string
   parentFile: string | null
+  /** 'web' 是从 pi-web 界面发起，null 是未知（CLI 起头）。 */
+  originated: 'web' | null
   seenAt: number
   origin: { kind: string; homeId: string; homePath: string }
   disk: {
@@ -70,6 +72,7 @@ const SESSION: SessionEntityFixture = {
   title: '修一个 bug',
   persistence: 'file',
   parentFile: null,
+  originated: null,
   seenAt: 1,
   origin: { kind: 'home', homeId: HOME.id, homePath: HOME.path },
   disk: {
@@ -412,6 +415,31 @@ describe('Pi Web 模块', () => {
     expect(items).toHaveLength(1)
     const alive = items.find((item) => item.textContent?.includes('别的进程开着'))
     expect(alive?.querySelector('.session-live-dot'), alive?.className).not.toBeNull()
+  })
+
+  test('界面发起的会话带来源徽标，CLI 起的会话不带', async () => {
+    diskSessions = [
+      { ...SESSION, originated: 'web' },
+      {
+        ...SESSION,
+        id: 'sess-cli',
+        filePath: '/tmp/pi-home/sessions/sess-cli.jsonl',
+        title: '命令行开始的一条',
+        disk: { ...SESSION.disk, projectKey: '/tmp/cli-proj', projectName: 'cli-proj', projectDir: '/tmp/cli-proj' },
+      },
+    ]
+    await act(async () => root.render(<Harness />))
+    await waitFor(() => container.querySelectorAll('.session-group').length === 2)
+    // 两组都展开后逐行看：只有网页发的那行有徽标。
+    const carets = container.querySelectorAll('.sb-chevron')
+    for (const caret of carets) await act(async () => (caret as HTMLElement).click())
+    await settle()
+    const rows = [...container.querySelectorAll('.session-item')]
+    const webRow = rows.find((item) => item.textContent?.includes('修一个 bug'))
+    const cliRow = rows.find((item) => item.textContent?.includes('命令行开始的一条'))
+    expect(webRow?.querySelector('.piorigin-badge')).not.toBeNull()
+    expect(webRow?.querySelector('.piorigin-badge')?.getAttribute('aria-label')).toBe('从 pi-web 界面发起')
+    expect(cliRow?.querySelector('.piorigin-badge')).toBeNull()
   })
 
   test('工作区默认是空会话页，点配置进配置页，返回回到空会话页', async () => {

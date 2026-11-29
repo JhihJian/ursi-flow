@@ -9,6 +9,7 @@ import { CHAT_IDLE_MS, CHAT_UI_TIMEOUT_MS, MAX_CHATS as MAX_CHATS_VALUE } from '
 import {
   detachRuntime,
   getEntity,
+  markWebOriginated,
   syncRuntime,
   transition,
   type RuntimeActivity,
@@ -579,6 +580,9 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
   transition(assembled.sessionId, 'loading')
 
   chatId = assembled.sessionId
+  // 界面发起的对话：这次真的开了一份新会话文件，记一笔来源，侧栏行与会话页据此打标。
+  // 续聊已有文件不记（发起来源不因后来续聊而改变），占用分叉出的新会话要记。
+  if (!options.sessionFile) markWebOriginated(assembled.sessionId)
   const chat: ChatRecord = {
     instanceId: randomUUID(),
     sessionId: assembled.sessionId,

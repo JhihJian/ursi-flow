@@ -22,11 +22,27 @@ export function useRevision<T extends AnyParsed>(parsed: T | null): number {
   return revision
 }
 
-/** 页面顶栏：标题、工作目录、右侧动作。 */
-export function ThreadHeader({ title, cwd, actions, state }: { title: string; cwd: string; actions?: ReactNode; state?: ReactNode }) {
+/** 页面顶栏：标题（可带徽标）、工作目录、右侧动作。 */
+export function ThreadHeader({
+  title,
+  badge,
+  cwd,
+  actions,
+  state,
+}: {
+  title: string
+  /** 紧贴在标题右侧的小标记，例如来源徽标。长标题先省略，徽标不会被截掉。 */
+  badge?: ReactNode
+  cwd: string
+  actions?: ReactNode
+  state?: ReactNode
+}) {
   return (
     <header className="pichat-bar">
-      <span className="pichat-bar-title">{title}</span>
+      <span className="pichat-bar-heading">
+        <span className="pichat-bar-title">{title}</span>
+        {badge}
+      </span>
       <span className="pichat-bar-meta" title={cwd}>
         {cwd}
       </span>

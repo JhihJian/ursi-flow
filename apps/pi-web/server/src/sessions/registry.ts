@@ -4,6 +4,7 @@ import { homeIdOf } from '../config/homes.ts'
 import { homes } from '../config/registry.ts'
 import { EPOCH, EXTERNAL_ROOT_LIMIT, EXTERNAL_ROOT_TTL_MS } from '../config.ts'
 import { ConflictError } from '../shared/rw.ts'
+import { isWebOriginated, markWebOriginated as recordWebOrigin } from './origins.ts'
 
 /**
  * 会话实体注册表：Pi Web 单一真源。
@@ -108,6 +109,11 @@ export interface PiSession {
   interactions: number
   execution: TaskExecution | null
   profileRevision: number
+  /**
+   * `web`：从 pi-web 界面发起；`null`：未知（CLI 起头，或来源清单里没有这条）。
+   * 事实归 `origins.ts` 的清单，实体只做投影，不单独持久化。
+   */
+  originated: 'web' | null
   /** 实体被注册表记录的时刻，用于稳定排序与外部根回收。 */
   seenAt: number
 }
@@ -376,6 +382,7 @@ export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
     interactions: 0,
     execution: null,
     profileRevision: 0,
+    originated: isWebOriginated(row.id) ? 'web' : null,
     seenAt: Date.now(),
   }
   entities.set(entity.id, entity)
@@ -456,6 +463,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       interactions: snapshot.interactions ?? 0,
       execution: snapshot.execution ?? null,
       profileRevision: snapshot.profileRevision ?? 0,
+      originated: isWebOriginated(snapshot.sessionId) ? 'web' : null,
       seenAt: Date.now(),
     }
     entities.set(entity.id, entity)
@@ -600,6 +608,7 @@ export function syncProcessRuntimes(
       interactions: 0,
       execution: null,
       profileRevision: 0,
+      originated: isWebOriginated(sessionId) ? 'web' : null,
       seenAt: Date.now(),
     }
     entities.set(sessionId, entity)
@@ -617,6 +626,21 @@ function sameFacts(a: RuntimeFact[], b: RuntimeFact[]): boolean {
 
 export function getEntity(sessionId: string): PiSession | null {
   return entities.get(sessionId) ?? null
+}
+
+/**
+ * 记下「这条会话由界面发起」。
+ *
+ * 运行时域不直接碰来源清单：写方向也只有这一个口子，与读方向的 `originated`
+ * 字段对称。实体还没登记（刚装配、还没第一次 syncRuntime）时只落清单，下一次
+ * syncRuntime 建实体时自然读到。
+ */
+export function markWebOriginated(sessionId: string): void {
+  if (!recordWebOrigin(sessionId)) return
+  const entity = entities.get(sessionId)
+  if (!entity || entity.originated === 'web') return
+  entity.originated = 'web'
+  bump(sessionId)
 }
 
 export function removeEntity(sessionId: string): void {
@@ -760,10 +784,23 @@ export function project(entity: PiSession): PiSession & { capabilities: PiSessio
  */
 export type SessionRowProjection = Pick<
   PiSession,
-  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model'
+  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model' | 'originated'
 > & { capabilities: PiSessionCapabilities }
 
 export function projectRow(entity: PiSession): SessionRowProjection {
-  const { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model } = entity
-  return { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model, capabilities: capabilitiesOf(entity) }
+  const { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model, originated } = entity
+  return {
+    id,
+    kind,
+    filePath,
+    cwd,
+    title,
+    parentFile,
+    disk,
+    state,
+    runtimes,
+    model,
+    originated,
+    capabilities: capabilitiesOf(entity),
+  }
 }

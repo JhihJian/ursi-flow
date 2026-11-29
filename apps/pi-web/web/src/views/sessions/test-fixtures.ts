@@ -11,6 +11,7 @@ export function entity(over: Partial<SessionEntity> = {}): SessionEntity {
     cwd: '/demo/alpha',
     title: null,
     parentFile: null,
+    originated: null,
     persistence: 'file',
     error: null,
     capabilities: {

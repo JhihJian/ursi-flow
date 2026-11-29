@@ -113,16 +113,16 @@ fn main() {
         let id = id_of(path);
         let t = Instant::now();
         let before = peak_kb();
-        let r = get_session(&cat, &id, busiest, tz);
+        let r = get_session(&cat, &id, busiest, tz, false);
         let cold = t.elapsed();
         let peak = peak_kb().saturating_sub(before);
         let hot = med(|| {
             let t = Instant::now();
-            let _ = get_session(&cat, &id, busiest, tz);
+            let _ = get_session(&cat, &id, busiest, tz, false);
             t.elapsed()
         });
         let d = r.unwrap();
-        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 问 {} 答 {} 次请求 峰值+{peak}kB", format!("点开会话 /api/sessions/{{id}} {label}"), cold, hot, *size as f64 / 1048576.0, d.prompts.len(), d.replies.len(), d.llm.requests);
+        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 问 {} 答 {} 次请求 峰值+{peak}kB", format!("点开会话 /api/sessions/{{id}} {label}"), cold, hot, *size as f64 / 1048576.0, d.extract.prompts.len(), d.reply_count, d.extract.llm.requests);
     }
     // 全语料最大的那个文件，不管在哪天
     let mut biggest: Option<(u64, PathBuf)> = None;

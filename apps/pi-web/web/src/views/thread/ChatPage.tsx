@@ -4,6 +4,7 @@ import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
 import { useSessionsController } from '../sessions/sessions-context'
 import { sessionTitle } from '../sessions/lib/format'
+import { WebOriginBadge } from '../origin-badge'
 import { Composer, type ComposerHandle } from '../../composer'
 import { FactsPanel } from '../chat/facts-panel'
 import { useChatController } from '../chat/chat-context'
@@ -104,6 +105,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     <div className="pichat pichat-workspace">
       <ThreadHeader
         title={title}
+        badge={row?.originated === 'web' ? <WebOriginBadge /> : null}
         cwd={
           sessionId === null && !cwd
             ? home

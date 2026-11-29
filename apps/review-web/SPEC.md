@@ -21,7 +21,7 @@ references:
 #### 验收
 
 - `GET /api/days?tz=` 返回有会话活动的日期与当天会话数。每个文件只 mmap 后读头 256KB 与尾 64KB，不读正文，与文件大小无关。全库 653 个 pi 文件在本机 43 毫秒。
-- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `created < day_end && modified >= day_start`，半开区间。`created` 是会话头 `timestamp`，`modified` 是尾窗口内最后一条带时间戳的消息行（user、assistant、system、toolResult 都算，漏掉 toolResult 会把末尾正在跑工具的会话判成那天没活动）。跨日的会话在每一天都出现。摘要带 `firstPrompt`：首条 prompt 的空白压成单个空格后按字符截到 200 个字符，让列表一眼能认出是哪个会话。这是「列表不返回正文」的唯一例外。
+- `GET /api/sessions?day=&tz=` 返回该日有活动的会话摘要。命中条件是 `created < day_end && modified >= day_start`，半开区间。`created` 是会话头 `timestamp`，`modified` 是尾窗口内最后一条带时间戳的消息行（user、assistant、system、toolResult 都算，漏掉 toolResult 会把末尾正在跑工具的会话判成那天没活动）。跨日的会话在每一天都出现。摘要带 `firstPrompt`：首条 prompt 的空白压成单个空格后按字符截到 200 个字符，让列表一眼能认出是哪个会话。这是「列表不返回正文」的唯一例外。摘要另带 `contentChars`：该会话 `prompts` 与 `replies` 的字符总数，等于详情接口的正文规模，按字符而不是字节计。
 - 不按文件名日期分桶。文件名时间是 UTC 创建时刻，全库 650 个 pi 文件里 587 个跨本地日。文件名日期只用于剪枝：晚于查询日的文件一定不命中。
 - 时区由请求的 IANA 名给定，服务端不猜。默认 `Asia/Shanghai`。夏令时切换日也正确。
 - 只认首行是 `{"type":"session"` 的 pi 格式文件。同目录下的 Claude Code 风格文件不在范围。跳过 `subagents/` 子目录。
@@ -43,6 +43,7 @@ references:
 
 - 首末消息时间取主线上所有 `type: "message"` 条目的条目级 `timestamp` 的最小值与最大值，不区分 role，与 pi 自己的 `buildSessionInfo` 对齐。
 - `prompts` 是 user 行的 text 块，一条消息一项，原文不截断。`replies` 是 assistant 行的 text 块，thinking 与 toolCall 不计入。
+- `GET /api/sessions/{id}?only=user` 丢掉回复正文，只留提问，`replyCount` 仍给出提取到的回复条数，调用方据此知道被丢掉多少。`only=all` 或不传返回全部，其它值返回 400。最长的真实会话全文 331KB，`only=user` 后 30KB。
 - `skillsListed` 是重放 system 行的 `sections.skills` 并经 compaction 快照覆盖后的最终清单。`skillsRead` 是 assistant 行里 `read` 工具调用且 `path` 以 `SKILL.md` 结尾的去重列表。`bash` 里的 `cat SKILL.md` 不计入。
 - `llm.avgContextTokens` 是每次请求 `input + cacheRead + cacheWrite` 的算术平均，只在 `usage.totalTokens > 0` 的请求上算。`llm.avgDurationMs` 是 `durationMs` 在全部请求上的平均。`llm.totalTokens` 是 assistant 行 `usage.totalTokens` 之和。结果带 `requests`、`sampled`、`unsampled` 三个计数。
 - 分支选择与 pi 的 `_buildIndex` 一致：叶子是最后一个非 label 的带 id 条目，沿 `parentId` 回溯到根，带 visited 防环，没有 id 的行按原顺序保留。不在主线上的行丢弃。
