@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { formatWhen } from '../sessions/lib/format'
 import { fetchSessionFacts, type ModelChange, type SessionFacts } from './facts-api'
 
@@ -6,8 +6,8 @@ import { fetchSessionFacts, type ModelChange, type SessionFacts } from './facts-
  * 「本次运行」面板：这次会话实际上用了什么模型、看到哪些 skills、连了哪些 MCP server、
  * 有哪些工具可用。事实由服务端给出，面板只展示，不推断也不反查 pi home 的配置。
  *
- * 默认折叠成一行。折叠状态是纯展示状态，留在组件本地，不进全局 store。
- * 拉不到事实（路由未上、无本地运行时、老会话）时面板整块不出现。
+ * 挂在页面顶栏内作为紧凑胶囊触发器，点击后以浮层展开详情，不独占一整行高度、不推挤对话区。
+ * 拉不到事实（路由未上、无本地运行时、老会话）时整块不出现。
  */
 
 /** 事实里缺项时的统一说法：是「没记」，不是「没有」。 */
@@ -22,8 +22,13 @@ export interface FactsPanelProps {
 export function FactsPanel({ sessionId, tick }: FactsPanelProps) {
   const [open, setOpen] = useState(false)
   const [loaded, setLoaded] = useState<{ forId: string; facts: SessionFacts | null } | null>(null)
+  const rootRef = useRef<HTMLDivElement | null>(null)
 
-  // 换会话或收到新帧就重拉；切换与卸载时中止在途请求，旧结果不会写进新会话的面板。
+  // 换会话时收起浮层并重拉；切换与卸载时中止在途请求，旧结果不会写进新会话的面板。
+  useEffect(() => {
+    setOpen(false)
+  }, [sessionId])
+
   useEffect(() => {
     const controller = new AbortController()
     void fetchSessionFacts(sessionId, controller.signal).then((facts) => {
@@ -32,6 +37,25 @@ export function FactsPanel({ sessionId, tick }: FactsPanelProps) {
     })
     return () => controller.abort()
   }, [sessionId, tick])
+
+  // 点浮层外部或按 Esc 收起，避免遮挡对话区。
+  useEffect(() => {
+    if (!open) return
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setOpen(false)
+      }
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false)
+    }
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+    }
+  }, [open])
 
   // 上一条会话的结果不能顶到这一条的标题上：对不上就当没拉到。
   const facts = loaded && loaded.forId === sessionId ? loaded.facts : null
@@ -43,32 +67,36 @@ export function FactsPanel({ sessionId, tick }: FactsPanelProps) {
   // 刚建的对话也落在这一支，因此话不说满：只说没记，不猜原因。
   if (!facts.recorded) {
     return (
-      <section className="pichat-facts">
-        <div className="pichat-facts-head">
-          <span className="pichat-facts-title">本次运行</span>
-          <span className="pichat-facts-summary">此会话未记录运行事实</span>
-          <span className="pichat-facts-source">{source}</span>
-        </div>
-      </section>
+      <div className="pichat-facts" title={`本次运行（${source}）：此会话未记录运行事实`}>
+        <span className="pichat-facts-pill is-muted">本次运行 · 未记录</span>
+      </div>
     )
   }
 
+  const summary = summaryOf(facts)
+
   return (
-    <section className="pichat-facts">
+    <div className="pichat-facts" ref={rootRef}>
       <button
         type="button"
-        className="pichat-facts-head"
+        className={`pichat-facts-pill${open ? ' is-open' : ''}`}
         aria-expanded={open}
-        title={open ? '收起本次运行' : '展开本次运行'}
+        title={`${open ? '收起' : '展开'}本次运行（${source}）：${summary}`}
         onClick={() => setOpen((current) => !current)}
       >
-        <span className="pichat-facts-title">本次运行</span>
-        {open ? null : <span className="pichat-facts-summary">{summaryOf(facts)}</span>}
-        <span className="pichat-facts-source">{source}</span>
-        <span className="pichat-facts-toggle">{open ? '收起' : '展开'}</span>
+        <span className="pichat-facts-summary">{summary}</span>
+        <span className="pichat-facts-caret" aria-hidden="true">{open ? '▴' : '▾'}</span>
       </button>
-      {open ? <FactsBody facts={facts} /> : null}
-    </section>
+      {open ? (
+        <div className="pichat-facts-popover" role="region" aria-label="本次运行详情">
+          <div className="pichat-facts-popover-head">
+            <span className="pichat-facts-title">本次运行</span>
+            <span className="pichat-facts-source">{source}</span>
+          </div>
+          <FactsBody facts={facts} />
+        </div>
+      ) : null}
+    </div>
   )
 }
 

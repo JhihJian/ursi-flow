@@ -80,7 +80,7 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - MCP server 清单是尽力推断（提示词分区只列间接暴露的 server，其余从工具名前缀推断），`mcp.note` 说明口径，与 `servers` 同时为 `null` 或同时有值。
 - 实体不存在 404 `session_absent`；既没有本地运行时也没有会话文件 409 `session_not_local`。
 - `facts/` 零依赖：`replay.ts` 只做 JSON 与字符串处理，不读配置目录、不做 IO、不 import `config`，输入就是会话文件内容。
-- 会话页在线程头部下方挂事实面板（`web/src/views/chat/facts-panel.tsx`），只读这份事实，随事件流的节流帧重拉（默认折叠成一行）；拿不到（409 / 404 / 网络失败）就整块隐藏，不在前端拼。
+- 会话页在线程顶栏内嵌事实面板（`web/src/views/chat/facts-panel.tsx`），只读这份事实，随事件流的节流帧重拉（默认收成顶栏胶囊，点击以浮层展开详情，不额外占行高）；拿不到（409 / 404 / 网络失败）就整块隐藏，不在前端拼。
 
 ### 侧栏与页面
 
@@ -126,6 +126,6 @@ pi coding agent 的浏览器端：配置、对话、会话浏览三件事操作�
 - `web/src/pi-context.tsx`：当前 home 及其派生的 `sessionsRoot`；`pi-nav.tsx`：当前页面（轨迹、对话、配置三种）与当前目录。
 - `web/src/module.tsx`：组合根，Provider 嵌套与 home 变化的跟随；`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：侧栏、按页面渲染、状态栏。
 - `web/src/composer.tsx`、`config-page.tsx`：唯一的输入框与配置页。
-- `web/src/views/thread/`：轨迹页与对话页。`TrajectoryPage` 只读（读文件、解析、续接入口），`ChatPage` 只管当前这一条会话的流式状态与输入框；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
+- `web/src/views/thread/`：轨迹页与对话页按工作预期区分。`TrajectoryPage` 面向事后多维分析（只读文件/流、完整 `TrajectoryViewer` 含 `Reading / Ledger / Trace / Diagnostic` 切换栏、续接入口）；`ChatPage` 面向实时推进对话与上下文快速回顾（直接使用 `ReadingView` 保留左侧 `Outline` 大纲树与右侧阅读流，不挂 `Ledger / Trace / Diagnostic` 切换栏，流式思考、输出、工具、重试与压缩进展内联在 `.reading-thread` 末尾共用单一滚动容器）；`useThreadScroll` 是两边共用的滚动跟随，不各抄一份。
 - `web/src/views/{config,sessions,chat}/`：三个子模块的控制器、API 与组件（只做渲染镜像，不互相 import，跨模块走组合根）。`sessions/` 的集合流客户端在 `collection.ts` 与 `hooks/useSessions.ts`：流优先、轮询兜底；`lib/activity.ts` 是侧栏与状态栏共用的进展文案。
 - `web/src/module.css`：引入三份子模块样式与组合根布局 `pi-module.css`，供工作台引入；`standalone.css` 只服务独立入口。

@@ -41,6 +41,16 @@ declare module 'pi-agent-trajectory-viewer' {
     className?: string
     onSelectionChange?: (selection: unknown) => void
   }): JSX.Element
+
+  export function ReadingView(props: {
+    turns: unknown[]
+    selectedId?: string | null
+    onSelect?: (selection: { recordId?: string } | null) => void
+    query?: string
+    title?: string
+    rules?: unknown
+    className?: string
+  }): JSX.Element
 }
 
 declare module 'pi-agent-trajectory-viewer/style.css'

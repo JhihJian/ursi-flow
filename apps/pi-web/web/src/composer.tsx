@@ -1,4 +1,4 @@
-import { forwardRef, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState, type KeyboardEvent } from 'react'
 import type { ChatModelOption } from './views/config/api/client'
 import { useChatController } from './views/chat/chat-context'
 import { usePiNav } from './pi-nav'
@@ -32,7 +32,6 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const {
     active,
     options,
-    optionsError,
     // draft 不在这里读：模型与档位经 draftModel / draftThinkingLevel 派生。
     setDraft,
     draftModel,
@@ -50,6 +49,16 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const [text, setText] = useState('')
   const inputRef = useRef<HTMLTextAreaElement | null>(null)
+
+  // 输入框随内容行数自适应长高（上限 160px），平时保持紧凑单行/双行高度，给上方对话流让出空间。
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    if (text && el.scrollHeight > 0) {
+      el.style.height = `${Math.min(el.scrollHeight, 160)}px`
+    }
+  }, [text])
 
   /** 发不出去时把文本放回输入框顶部，不静默丢弃。 */
   function putBack(content: string) {
@@ -116,104 +125,103 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const modelChoices = options?.models ?? []
   // 空会话页要有目录才能建会话；已打开的会话目录在会话头里。
   const canSend = !sending && text.trim().length > 0 && (sessionId !== null || cwd !== null)
+  const scopedHint = options?.isScoped ? '（候选模型按该 home 的 enabledModels 限定）' : ''
+  const modelTitle = model
+    ? `${refOf(model)}${model.name !== model.id ? ` · ${model.name}` : ''}${scopedHint}`
+    : scopedHint
 
   return (
-    <>
-      {optionsError ? <div className="pichat-banner is-error">{optionsError}</div> : null}
-      {/* 空会话态还没有对话可看，选择器是这一页唯一要操作的东西，给它正常控件的模样。 */}
-      <div className={`pichat-composer${sessionId === null ? ' is-draft' : ''}`}>
-        <textarea
-          ref={inputRef}
-          className="pichat-textarea"
-          value={text}
-          placeholder={
-            busy
-              ? '运行中：Enter 排队，Shift+Enter 换行，Esc 停止'
-              : sessionId !== null
-                ? '输入消息，Enter 发送，Shift+Enter 换行'
-                : cwd
-                  ? '发出第一条消息即建立对话，Enter 发送'
-                  : '先在左侧点选一个目录'
-          }
-          onChange={(event) => setText(event.target.value)}
-          onKeyDown={onKeyDown}
-          rows={3}
-        />
+    <div className={`pichat-composer${sessionId === null ? ' is-draft' : ''}`}>
+      <textarea
+        ref={inputRef}
+        className="pichat-textarea"
+        value={text}
+        placeholder={
+          busy
+            ? '运行中：Enter 排队，Shift+Enter 换行，Esc 停止'
+            : sessionId !== null
+              ? '输入消息，Enter 发送，Shift+Enter 换行'
+              : cwd
+                ? '发出第一条消息即建立对话，Enter 发送'
+                : '先在左侧点选一个目录'
+        }
+        onChange={(event) => setText(event.target.value)}
+        onKeyDown={onKeyDown}
+        rows={1}
+      />
 
-        <div className="pichat-composer-bar">
-          <label className="pichat-bar-field">
-            <span className="pichat-label">模型</span>
-            <select
-              className="pichat-select is-inline"
-              value={modelValue}
-              onChange={(event) => changeModel(event.target.value)}
-              disabled={streaming}
-              title={model ? `${refOf(model)}${model.name !== model.id ? ` · ${model.name}` : ''}` : ''}
-            >
-              {modelChoices.length === 0 ? (
-                <option value={modelValue}>{modelValue || '该 home 还没有模型目录'}</option>
-              ) : (
-                <>
-                  {!modelValue ? <option value="">未指定模型</option> : null}
-                  {modelValue && !modelChoices.some((item) => refOf(item) === modelValue) ? (
-                    <option value={modelValue}>{modelValue}（不在候选范围）</option>
-                  ) : null}
-                </>
-              )}
-              {groupByProvider(modelChoices).map((group) => (
-                <optgroup key={group.provider} label={group.providerName}>
-                  {group.models.map((item) => (
-                    <option key={refOf(item)} value={refOf(item)}>
-                      {item.name !== item.id ? `${item.name} · ${item.id}` : item.id}
-                    </option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
-
-          <label className="pichat-bar-field">
-            <span className="pichat-label">思考</span>
-            <select
-              className="pichat-select is-inline"
-              value={currentThinking}
-              onChange={(event) => changeThinking(event.target.value)}
-              disabled={levels.length === 0}
-            >
-              {levels.length === 0 ? <option value={currentThinking}>{currentThinking || '该模型不支持思考'}</option> : null}
-              {levels.map((level) => (
-                <option key={level} value={level}>
-                  {thinkingLabel(level, model)}
-                </option>
-              ))}
-            </select>
-          </label>
-
-          <div className="pichat-composer-actions">
-            {busy ? (
-              <>
-                <button type="button" className="pichat-button is-sm" onClick={() => void send('followUp')}>
-                  排队发送
-                </button>
-                <button type="button" className="pichat-button is-sm" onClick={() => void send('steer')}>
-                  立即插话
-                </button>
-              </>
+      <div className="pichat-composer-bar">
+        <label className="pichat-bar-field">
+          <span className="pichat-label">模型</span>
+          <select
+            className="pichat-select is-inline"
+            value={modelValue}
+            onChange={(event) => changeModel(event.target.value)}
+            disabled={streaming}
+            title={modelTitle}
+          >
+            {modelChoices.length === 0 ? (
+              <option value={modelValue}>{modelValue || '该 home 还没有模型目录'}</option>
             ) : (
-              <button
-                type="button"
-                className="pichat-button is-sm is-primary"
-                disabled={!canSend}
-                onClick={() => void send()}
-              >
-                {sessionId === null ? '建立对话并发送' : '发送'}
-              </button>
+              <>
+                {!modelValue ? <option value="">未指定模型</option> : null}
+                {modelValue && !modelChoices.some((item) => refOf(item) === modelValue) ? (
+                  <option value={modelValue}>{modelValue}（不在候选范围）</option>
+                ) : null}
+              </>
             )}
-          </div>
+            {groupByProvider(modelChoices).map((group) => (
+              <optgroup key={group.provider} label={group.providerName}>
+                {group.models.map((item) => (
+                  <option key={refOf(item)} value={refOf(item)}>
+                    {item.name !== item.id ? `${item.name} · ${item.id}` : item.id}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        </label>
+
+        <label className="pichat-bar-field">
+          <span className="pichat-label">思考</span>
+          <select
+            className="pichat-select is-inline"
+            value={currentThinking}
+            onChange={(event) => changeThinking(event.target.value)}
+            disabled={levels.length === 0}
+          >
+            {levels.length === 0 ? <option value={currentThinking}>{currentThinking || '该模型不支持思考'}</option> : null}
+            {levels.map((level) => (
+              <option key={level} value={level}>
+                {thinkingLabel(level, model)}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <div className="pichat-composer-actions">
+          {busy ? (
+            <>
+              <button type="button" className="pichat-button is-sm" onClick={() => void send('followUp')}>
+                排队发送
+              </button>
+              <button type="button" className="pichat-button is-sm" onClick={() => void send('steer')}>
+                立即插话
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              className="pichat-button is-sm is-primary"
+              disabled={!canSend}
+              onClick={() => void send()}
+            >
+              {sessionId === null ? '建立对话并发送' : '发送'}
+            </button>
+          )}
         </div>
-        {options?.isScoped ? <p className="pichat-hint">候选模型按该 home 的 enabledModels 限定。</p> : null}
       </div>
-    </>
+    </div>
   )
 })
 

@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { TrajectoryViewer } from 'pi-agent-trajectory-viewer'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import { ReadingView } from 'pi-agent-trajectory-viewer'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
 import { useSessionsController } from '../sessions/sessions-context'
@@ -9,20 +10,22 @@ import { Composer, type ComposerHandle } from '../../composer'
 import { FactsPanel } from '../chat/facts-panel'
 import { useChatController } from '../chat/chat-context'
 import { firstUserText, parseTranscript } from './parse'
-import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision } from './shared'
+import { EmptyHint, ThreadHeader, UiRequestPanel, useRevision, type AnyParsed } from './shared'
 import { useThreadScroll } from './useThreadScroll'
 import { useTranscriptStream } from './transcript-stream'
+import { trajectoryStats, useTrajectory } from './useTrajectory'
 import { useElapsed } from './useElapsed'
 
 /**
- * 对话页：当前这一条会话的流式状态与输入框。`sessionId` 为空是空对话页，
- * 发首条消息才建会话，建完原地填上 id，不换页、不重挂输入框。
+ * 对话页：专注实时推进对话与上下文快速回顾，与事后多维审计的轨迹页区分开。
  *
- * 轨迹内容只来自事件流里的权威 transcript；会话流首帧是完整快照，装配期间的输出不会漏。
+ * 视图只保留左侧 Outline 大纲树与右侧 Reading 对话流，不挂 Ledger/Trace/Diagnostic 工具栏。
+ * 流式思考、正在输出的正文、运行中工具、重试与压缩进展全部内联在对话流末尾，
+ * 与历史轮次共用同一个滚动容器（.view-pane），不再把历史阅读区顶扁。
  */
+
 /**
  * 正在执行的工具的已运行时长：以服务端事件时刻为起点，每秒跳动的「已运行 Xs / Xm Ys」。
- * 有了它，长时间的工具调用不再是一行无声的工具名：用户能看出它在动、跑了多久。
  */
 function RunningTime({ startedAt }: { startedAt: number }) {
   const seconds = useElapsed(startedAt)
@@ -31,62 +34,80 @@ function RunningTime({ startedAt }: { startedAt: number }) {
 }
 
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
-  const { cwd: navCwd } = usePiNav()
+  const { cwd: navCwd, toTrajectory } = usePiNav()
   const { home } = usePi()
   const { root, listing, api } = useSessionsController()
   const chat = useChatController()
   const { active } = chat
+
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  useEffect(() => {
+    setSelectedId(null)
+  }, [sessionId])
 
   const row = useMemo(
     () => (sessionId === null ? null : (listing?.sessions.find((item) => item.id === sessionId) ?? null)),
     [listing, sessionId],
   )
   const live = sessionId !== null && active?.sessionId === sessionId
-
-  // 惰性分叉：进入时被占用，还没装配。轨迹内容只读跟文件走（和轨迹页同一套），
-  // 输入框可用；发出首条消息才装配（服务端届时分叉），分叉出的新会话接管页面。
   const lazyResume = sessionId !== null && !live && chat.pendingResume?.sessionId === sessionId
-  const lazyStreamUrl = lazyResume && row?.kind === 'chat' && row.runtimes.some((fact) => fact.origin === 'local')
-    ? chat.api.chatStreamUrl(sessionId)
-    : null
-  const { text: lazyText } = useTranscriptStream(lazyStreamUrl)
-  const [lazyLoaded, setLazyLoaded] = useState<{ text: string | null; forId: string }>({ text: null, forId: '' })
-  const lazySeq = useRef(0)
-  useEffect(() => {
-    if (!lazyResume || !root || lazyStreamUrl) return
-    const seq = ++lazySeq.current
-    void api
-      .fetchSessionText(root, sessionId!)
-      .then((text) => {
-        if (seq === lazySeq.current) setLazyLoaded({ text, forId: sessionId! })
-      })
-      .catch(() => {
-        if (seq === lazySeq.current) setLazyLoaded({ text: null, forId: sessionId! })
-      })
-  }, [lazyResume, lazyStreamUrl, root, api, sessionId])
-  // 文件在别的进程里增长：size 变了就重读，跟得上进度。
-  const lazySize = row?.size
-  const lazySizeRef = useRef(lazySize)
-  useEffect(() => {
-    if (!lazyResume || !root || lazyStreamUrl || lazySizeRef.current === lazySize) return
-    lazySizeRef.current = lazySize
-    const seq = ++lazySeq.current
-    void api
-      .fetchSessionText(root, sessionId!)
-      .then((text) => {
-        if (seq === lazySeq.current) setLazyLoaded({ text, forId: sessionId! })
-      })
-      .catch(() => undefined)
-  }, [lazySize, lazyResume, lazyStreamUrl, root, api, sessionId])
-  const lazyParsed = useMemo(() => {
-    const source = lazyStreamUrl ? lazyText : lazyLoaded.forId === sessionId ? lazyLoaded.text : null
-    return source !== null ? parseTranscript(source) : null
-  }, [lazyStreamUrl, lazyText, lazyLoaded, sessionId])
 
-  const parsed = useMemo(() => (live ? parseTranscript(chat.transcript) : null), [live, chat.transcript])
-  const shown = lazyResume && lazyParsed?.ok ? lazyParsed : parsed
-  const revision = useRevision(shown?.ok ? shown : null)
-  const { bodyRef } = useThreadScroll(revision, lazyResume ? lazyParsed : chat.transcript, shown?.ok === true)
+  // 未接上当前对话流时（惰性分叉等待发言、或运行时仍在装配），复用轨迹流与尾端优先索引加载历史。
+  const streamMode =
+    sessionId !== null && !live && row?.kind === 'chat' && row.runtimes.some((fact) => fact.origin === 'local')
+  const { text: streamText } = useTranscriptStream(streamMode && sessionId ? chat.api.chatStreamUrl(sessionId) : null)
+  const streamParsed = useMemo(() => (streamText !== null ? parseTranscript(streamText) : null), [streamText])
+
+  const fileEnabled = sessionId !== null && !live && !streamMode
+  const { state: file, retry: reloadFile } = useTrajectory(api, root, sessionId ?? '', fileEnabled)
+  const size = row?.size
+  const sizeRef = useRef(size)
+  useEffect(() => {
+    if (!fileEnabled) return
+    const grew = sizeRef.current !== undefined && sizeRef.current !== size
+    sizeRef.current = size
+    if (grew) reloadFile()
+  }, [size, fileEnabled, reloadFile])
+
+  const parsed = useMemo(() => (live && chat.transcript ? parseTranscript(chat.transcript) : null), [live, chat.transcript])
+  const fallbackParsed = useMemo<
+    ({ ok: true; value: { turns: unknown[]; stats: { turns: number; messages: number; tools: number } } } | { ok: false; message: string }) | null
+  >(() => {
+    if (streamMode && streamParsed) return streamParsed
+    if (file.status === 'loading' || file.status === 'done') {
+      return { ok: true, value: { turns: file.turns, stats: trajectoryStats(file.turns) } }
+    }
+    if (file.status === 'error') return { ok: false, message: file.message }
+    return null
+  }, [streamMode, streamParsed, file])
+
+  const shown = live && parsed ? parsed : fallbackParsed
+  const revision = useRevision((shown?.ok ? shown : null) as AnyParsed | null)
+  const hasTurns = Boolean(shown?.ok && shown.value.turns.length > 0)
+  const scrollKey = `${live ? chat.transcript.length : (shown?.ok ? shown.value.turns.length : 0)}:${chat.partial.length}:${chat.thinking.length}:${chat.runningTools.length}:${chat.pending}:${chat.compacting ? 1 : 0}:${chat.retry?.attempt ?? 0}`
+  const { bodyRef } = useThreadScroll(revision, scrollKey, hasTurns)
+
+  // 把流式尾块挂进 ReadingView 的 .reading-thread 末尾，保证整页只有一个滚动容器。
+  const liveSlot = useMemo(() => {
+    if (typeof document === 'undefined') return null
+    const el = document.createElement('div')
+    el.className = 'pichat-live-slot'
+    return el
+  }, [])
+  const [portalReady, setPortalReady] = useState(false)
+  useLayoutEffect(() => {
+    const host = hasTurns ? bodyRef.current?.querySelector('.reading-thread') : null
+    if (!host || !liveSlot) {
+      if (liveSlot?.parentNode) liveSlot.remove()
+      setPortalReady(false)
+      return
+    }
+    if (host.lastElementChild !== liveSlot) {
+      host.appendChild(liveSlot)
+    }
+    setPortalReady(true)
+  }, [hasTurns, shown, bodyRef, liveSlot])
+  useEffect(() => () => { liveSlot?.remove() }, [liveSlot])
 
   const composerRef = useRef<ComposerHandle | null>(null)
   async function stop() {
@@ -100,6 +121,62 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
     ? sessionTitle(row)
     : (active?.name ?? firstUserText(parsed) ?? (sessionId ? (active?.sessionId.slice(0, 12) ?? '会话') : '新对话'))
   const cwd = row?.cwd ?? active?.cwd ?? (sessionId ? '' : (navCwd ?? ''))
+
+  const hasLiveTail = Boolean(
+    chat.thinking ||
+      chat.partial ||
+      chat.runningTools.length > 0 ||
+      chat.compacting ||
+      chat.retry ||
+      chat.pending > 0,
+  )
+
+  const liveTail = hasLiveTail ? (
+    <div className="pichat-live-stream">
+      {chat.thinking ? (
+        <div className="pichat-streaming is-thinking">
+          <div className="pichat-streaming-head">
+            <span className="pichat-streaming-tag">思考</span>
+          </div>
+          <pre className="pichat-streaming-body">{chat.thinking}</pre>
+        </div>
+      ) : null}
+
+      {chat.partial ? (
+        <div className="pichat-streaming">
+          <div className="pichat-streaming-head">
+            <span className="pichat-streaming-tag">正在输出</span>
+            <span>{active?.model ?? '默认模型'}</span>
+          </div>
+          <pre className="pichat-streaming-body">{chat.partial}</pre>
+        </div>
+      ) : null}
+
+      {chat.runningTools.length > 0 ? (
+        <ul className="pichat-tools">
+          {chat.runningTools.map((tool) => (
+            <li key={tool.id} className="pichat-tool">
+              <span className="pichat-tool-name">{tool.name}</span>
+              {tool.detail ? (
+                <span className="pichat-tool-detail" title={tool.detail}>
+                  {tool.detail}
+                </span>
+              ) : null}
+              <RunningTime startedAt={tool.startedAt} />
+            </li>
+          ))}
+        </ul>
+      ) : null}
+
+      {chat.compacting ? <div className="pichat-pending">正在压缩上下文…</div> : null}
+      {chat.retry ? (
+        <div className="pichat-pending">
+          正在重试（{chat.retry.attempt}/{chat.retry.maxAttempts}）：{chat.retry.message}
+        </div>
+      ) : null}
+      {chat.pending > 0 ? <div className="pichat-pending">排队中：{chat.pending} 条</div> : null}
+    </div>
+  ) : null
 
   return (
     <div className="pichat pichat-workspace">
@@ -120,16 +197,27 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             </span>
           ) : null
         }
+        facts={sessionId !== null ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
         actions={
-          chat.streaming ? (
-            <button type="button" className="pichat-button is-sm" onClick={() => void stop()}>
-              停止
-            </button>
-          ) : null
+          <>
+            {chat.streaming ? (
+              <button type="button" className="pichat-button is-sm" onClick={() => void stop()}>
+                停止
+              </button>
+            ) : null}
+            {sessionId !== null ? (
+              <button
+                type="button"
+                className="pichat-button is-sm"
+                title="切换到轨迹页进行多维查看与检索"
+                onClick={() => toTrajectory(sessionId)}
+              >
+                轨迹
+              </button>
+            ) : null}
+          </>
         }
       />
-
-      {sessionId !== null ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
 
       {chat.error ? (
         <div className="pichat-banner is-error" onClick={chat.clearError} title="点击关闭">
@@ -141,14 +229,6 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
           <span>事件流断开，正在重连；重连后会补回这段输出。</span>
         </div>
       ) : null}
-      {chat.retry ? (
-        <div className="pichat-banner">
-          <span>
-            正在重试（{chat.retry.attempt}/{chat.retry.maxAttempts}）：{chat.retry.message}
-          </span>
-        </div>
-      ) : null}
-      {chat.compacting ? <div className="pichat-banner">正在压缩上下文…</div> : null}
       {lazyResume ? (
         <div className="pichat-banner">
           <span>这条会话正被别的进程开着；发出消息会在它的分叉上续接，原文件不动。</span>
@@ -164,14 +244,18 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         </div>
       ) : null}
 
-      <div className="pichat-thread" ref={bodyRef}>
-        {shown?.ok ? (
-          <TrajectoryViewer
-            turns={shown.value.turns}
-            rows={shown.value.rows}
-            diagnostics={shown.value.diagnostics}
-            sessionRevision={revision}
-          />
+      <div className="pichat-thread is-chat" ref={bodyRef}>
+        {hasTurns && shown?.ok ? (
+          <div className="trajectory-ledger pichat-reading-host">
+            <ReadingView
+              turns={shown.value.turns}
+              selectedId={selectedId}
+              onSelect={(cell) =>
+                setSelectedId((current) => (cell?.recordId && current !== cell.recordId ? cell.recordId : null))
+              }
+              title={cwd || title}
+            />
+          </div>
         ) : shown && !shown.ok ? (
           <div className="pichat-center">
             <p className="pichat-error">解析会话内容失败：{shown.message}</p>
@@ -182,43 +266,18 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             <p className="pichat-hint">模型与思考级别在输入框下方选择，发出第一条消息即建会话。</p>
           </EmptyHint>
         ) : (
-          <EmptyHint row={row} stats={null}>
-            <p>{live ? '发一条消息开始这段对话。' : lazyResume ? '发一条消息开始这段对话；将在原会话的分叉上继续。' : '正在装配运行时…'}</p>
+          <EmptyHint row={row} stats={shown?.ok ? shown.value.stats : null}>
+            <p>
+              {live
+                ? '发一条消息开始这段对话。'
+                : lazyResume
+                  ? '发一条消息开始这段对话；将在原会话的分叉上继续。'
+                  : '正在装配运行时…'}
+            </p>
           </EmptyHint>
         )}
 
-        {chat.thinking ? (
-          <div className="pichat-streaming is-thinking">
-            <div className="pichat-streaming-head">
-              <span className="pichat-streaming-tag">思考</span>
-            </div>
-            <pre className="pichat-streaming-body">{chat.thinking}</pre>
-          </div>
-        ) : null}
-
-        {chat.partial ? (
-          <div className="pichat-streaming">
-            <div className="pichat-streaming-head">
-              <span className="pichat-streaming-tag">正在输出</span>
-              <span>{active?.model ?? '默认模型'}</span>
-            </div>
-            <pre className="pichat-streaming-body">{chat.partial}</pre>
-          </div>
-        ) : null}
-
-        {chat.runningTools.length > 0 ? (
-          <ul className="pichat-tools">
-            {chat.runningTools.map((tool) => (
-              <li key={tool.id} className="pichat-tool">
-                <span className="pichat-tool-name">{tool.name}</span>
-                {tool.detail ? <span className="pichat-tool-detail" title={tool.detail}>{tool.detail}</span> : null}
-                <RunningTime startedAt={tool.startedAt} />
-              </li>
-            ))}
-          </ul>
-        ) : null}
-
-        {chat.pending > 0 ? <div className="pichat-pending">排队中：{chat.pending} 条</div> : null}
+        {hasTurns && portalReady && liveSlot ? createPortal(liveTail, liveSlot) : liveTail}
       </div>
 
       {live && chat.uiRequests[0] ? <UiRequestPanel uiRequests={chat.uiRequests} answer={chat.answer} /> : null}
