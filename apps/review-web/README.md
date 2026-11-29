@@ -11,7 +11,7 @@ Rust 实现，严格性能优先。会话文件是事实，本应用只读不写
 - `core/src/trajectory.rs`：轨迹索引。`index(mmap) -> {lines, turns, len}`：哪些行在当前分支上、每个 turn 的起止字节；`tail_slice(idx, before, budget)` 从尾向前按预算切片，优先在 turn 边界停，单 turn 超预算时按行切。只产索引不产行，pi-web 的轨迹页靠它做尾端优先分页。
 - `catalog-napi/`：`review-catalog-napi`，把 `scan_root` 包成 Node 原生模块给 pi-web 用。`scripts/build-napi.sh` 编译并复制到 `apps/pi-web/server/native/`。
 - `server/`：`review-web-server`，axum 服务。目录遍历、内存索引、只读接口、静态托管。接口形状见 `server/HTTP.md`。
-- `web/`：React 页面。三栏：日期、会话表、正文。样式沿用 SUMM-Todo 看板的出版物式骨架（纯灰度、衬线标题、等宽数据），布局取舍见 `docs/design/review-web/PAGE-LAYOUT.md`。
+- `web/`：React 页面。三栏：日期、会话表、正文。样式沿用 SUMM-Todo 看板的出版物式骨架（纯灰度、衬线标题、等宽数据），布局取舍见 `docs/design/review-web/PAGE-LAYOUT.md`。同一份组件也以 `@ursi/review-web/module` 接入工作区外壳：工厂接收 `apiBaseUrl`，样式从 `@ursi/review-web/module.css` 引。
 - `SPEC.md`：功能与验收。`docs/design/review-web/DAY-EXTRACT.md`：设计取舍与实测记录。`docs/design/review-web/PAGE-LAYOUT.md`：页面布局与依赖取舍。
 
 ## 本地开发
@@ -30,6 +30,10 @@ cd web && npm run build                           # 产出 web/dist
 cd .. && cargo build --release
 ./target/release/review-web-server                # 托管 web/dist 与 /api
 ```
+
+## 接入工作区外壳
+
+`@ursi/review-web/module` 导出 `createReviewModule({ apiBaseUrl })`，外壳把 `/api/review` 转发到这个服务的 `/api`。日期是模块内部状态，选中的会话发到外壳的全局选中；侧栏是日期列表，工作区是会话表与正文两栏。
 
 ## 配置
 

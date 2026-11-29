@@ -7,11 +7,13 @@ import { createFsModule } from '@ursi/fs-web/module'
 import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
+import { createReviewModule } from '@ursi/review-web/module'
 import '@ursi/sidebar/style.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
+import '@ursi/review-web/module.css'
 import '@ursi/flow-web/styles.css'
 // 轨迹组件库的样式是全局前缀类（dsw- / trajectory-*），在这里引一次即可。
 import 'pi-agent-trajectory-viewer/style.css'
@@ -50,6 +52,7 @@ const SOURCES: Record<string, string> = {
   'sandbox': '@ursi/sandbox-web/module',
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
+  'review-web': '@ursi/review-web/module',
 }
 
 function SettingsView() {
@@ -218,6 +221,8 @@ const MODULES: WorkspaceModule[] = [
   tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
+  // 只读回看：数据全部经 /api/review 转发到 review-web 服务，shell 不持有任何会话状态。
+  createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
@@ -249,6 +254,7 @@ const DEFAULT_PROFILES: WorkspaceProfile[] = [
   { id: 'sandbox', title: '沙箱', modules: ['sandbox', 'tmux-web'] },
   { id: 'flow', title: 'Flow', modules: ['flow', 'fs-web'] },
   { id: 'pi', title: 'Pi', modules: ['pi', 'fs-web'] },
+  { id: 'review', title: 'Review', modules: ['review-web'] },
 ]
 
 /** profile 配置存在这里；编辑页与外壳读同一份快照，改配置不会重建编辑组件本身。 */

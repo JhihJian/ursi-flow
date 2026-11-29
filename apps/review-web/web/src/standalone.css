@@ -1,0 +1,55 @@
+/* 独立入口：只有这里能写 html/body 复位与整页网格，模块样式全部来自 module.css。 */
+@import './module.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html {
+  overflow: hidden;
+}
+
+* {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+*::-webkit-scrollbar {
+  display: none;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  height: 100dvh;
+  font-family: var(--font-mono);
+  color: var(--gray-900);
+  background: var(--white);
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+/* 三栏：日期、会话表、正文。选中会话前正文栏不占位，列表用满宽度。 */
+.review-module.review-app {
+  display: grid;
+  grid-template-columns: 240px minmax(0, 1fr);
+  height: 100dvh;
+}
+
+.review-module.review-app.has-selection {
+  grid-template-columns: 240px minmax(0, 1fr) minmax(0, 1.15fr);
+}

@@ -38,6 +38,6 @@
     "test:sidebar": "npm run test -w @ursi/sidebar",
     "test:todo-web": "npm run test -w @ursi/todo-web",
     "test:ursi-flow": "cd apps/ursi-flow && npm test",
-    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/dae-web && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pi-web && npm run typecheck -w @ursi/tmux-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi-sandbox/web"
+    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/dae-web && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pi-web && npm run typecheck -w @ursi/tmux-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi/review-web && npm run typecheck -w @ursi-sandbox/web"
   }
 }

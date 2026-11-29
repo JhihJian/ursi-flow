@@ -62,11 +62,24 @@ async function get<T>(url: string): Promise<T> {
   return res.json() as Promise<T>
 }
 
-export const api = {
-  days: () => get<DaySummary[]>(`/api/days?tz=${encodeURIComponent(tz())}`),
-  sessions: (day: string) => get<SessionSummary[]>(`/api/sessions?day=${day}&tz=${encodeURIComponent(tz())}`),
-  one: (day: string, id: string) =>
-    get<SessionExtract>(`/api/sessions/${encodeURIComponent(id)}?day=${day}&tz=${encodeURIComponent(tz())}`),
+/** 接口地址由宿主注入：独立入口传 `/api`，工作区外壳传 `/api/review` 这类带模块前缀的地址。 */
+export interface Api {
+  days: () => Promise<DaySummary[]>
+  sessions: (day: string) => Promise<SessionSummary[]>
+  one: (day: string, id: string) => Promise<SessionExtract>
+}
+
+export function createApi(baseUrl = '/api'): Api {
+  const root = baseUrl.replace(/\/$/, '')
+  return {
+    days: () => get<DaySummary[]>(`${root}/days?tz=${encodeURIComponent(tz())}`),
+    sessions: (day) =>
+      get<SessionSummary[]>(`${root}/sessions?day=${day}&tz=${encodeURIComponent(tz())}`),
+    one: (day, id) =>
+      get<SessionExtract>(
+        `${root}/sessions/${encodeURIComponent(id)}?day=${day}&tz=${encodeURIComponent(tz())}`,
+      ),
+  }
 }
 
 export function fmtTime(ms: number | null): string {
