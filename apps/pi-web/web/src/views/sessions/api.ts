@@ -228,33 +228,6 @@ export class RequestError extends Error {
   }
 }
 
-/** 与服务端 `review-catalog` 索引器对齐。字段 camelCase。 */
-export interface TrajectoryIndex {
-  sessionId: string
-  revision: string
-  len: number
-  lines: LineIndex[]
-  turns: TurnIndex[]
-}
-export interface LineIndex {
-  line: number
-  start: number
-  end: number
-  kind: 'header' | 'user' | 'assistant' | 'toolresult' | 'system' | 'compaction' | 'other'
-  onBranch: boolean
-  turn: number
-  at: number | null
-}
-export interface TurnIndex {
-  turn: number
-  firstLine: number
-  lastLine: number
-  start: number
-  end: number
-  id: string | null
-  at: number | null
-}
-
 export interface SessionsApi {
   baseUrl: string
   /** `since` 等于服务端当前版本时返回 null，表示列表没变、沿用上一份。 */
@@ -263,10 +236,6 @@ export interface SessionsApi {
   collectionStreamUrl: (root: string) => string
   fetchDetail: (root: string, id: string) => Promise<SessionDetail>
   sessionTextUrl: (root: string, id: string) => string
-  /** 轨迹索引：哪些行在当前分支上、每个 turn 在哪。只对文件形态的会话有意义。 */
-  fetchTrajectoryIndex: (root: string, id: string) => Promise<TrajectoryIndex>
-  /** 轨迹原始字节 `[start, end)`。 */
-  fetchTrajectoryRange: (root: string, id: string, start: number, end: number) => Promise<Uint8Array>
   fetchPrefs: () => Promise<Prefs>
   updatePrefs: (change: { pin?: string; unpin?: string }) => Promise<Prefs>
   deleteSession: (root: string, id: string) => Promise<{ id: string; removed: string[] }>
@@ -338,13 +307,6 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
           method: 'DELETE',
         },
       ),
-    fetchTrajectoryIndex: async (root, id) =>
-      readJson<TrajectoryIndex>(withRoot(`/api/sessions/${encodeURIComponent(id)}/trajectory/index`, root)),
-    fetchTrajectoryRange: async (root, id, start, end) => {
-      const response = await fetch(`${base}${withRoot(`/api/sessions/${encodeURIComponent(id)}/trajectory/range`, root, { start: String(start), end: String(end) })}`)
-      if (!response.ok) throw new RequestError(await errorMessage(response), response.status)
-      return new Uint8Array(await response.arrayBuffer())
-    },
     fetchSessionText: async (root, id) => {
       const response = await fetch(sessionTextUrl(root, id))
       if (!response.ok) throw new RequestError(await errorMessage(response), response.status)

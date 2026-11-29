@@ -18,6 +18,8 @@
 | `GET /api/days?tz=` | 有会话活动的日期与当天会话数 |
 | `GET /api/sessions?day=&tz=` | 该日会话摘要，按末次活动降序 |
 | `GET /api/sessions/{id}?day=&tz=&only=` | 单个会话正文，带 `replyCount` 与 `contentChars` |
+| `GET /api/sessions/{id}/trajectory/index` | 轨迹索引（`{ sessionId, revision, len, lines[], turns[] }`），按 `(size, mtime)` 缓存 32 条 |
+| `GET /api/sessions/{id}/trajectory/range?start=&end=` | 轨迹原始字节 `[start, end)`，`application/octet-stream`，`start >= len` 返回 416 |
 
 ### 日期
 

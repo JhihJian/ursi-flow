@@ -2,19 +2,15 @@ import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { homeIdOf } from '../config/homes.ts'
 import { homes } from '../config/registry.ts'
-import { EPOCH, EXTERNAL_ROOT_LIMIT, EXTERNAL_ROOT_TTL_MS } from '../config.ts'
+import { EPOCH } from '../config.ts'
 import { ConflictError } from '../shared/rw.ts'
 import { isWebOriginated, markWebOriginated as recordWebOrigin } from './origins.ts'
 
 /**
- * 会话实体注册表：Pi Web 单一真源。
+ * 会话实体注册表：Pi Web 单一真源（纯活会话：本进程运行时 + 跨进程心跳）。
  *
- * 磁盘扫描、对话运行时、一次性任务、跨进程心跳都往这一张表里写各自的字段，
- * 读者（三个视图）只读同一份对象。字段归属见 docs/design/pi-web/OVERVIEW.md：
- * `disk` 归扫描器，`state`/`queue`/`error`/`execution` 归状态机，`runtimes` 按来源分区。
- *
- * 表一变就通知订阅者（`onChange`）：每次写入口登记受影响的会话 id，同一轮同步写
- * 合并成一次通知。集合流据此推增量，不用再轮询整张表。
+ * 不扫描 sessions/ 历史目录，历史会话回看归 review-web。
+ * 表一变就通知订阅者（`onChange`），集合流据此推增量。
  */
 
 export type SessionState =
@@ -116,23 +112,6 @@ export interface PiSession {
   originated: 'web' | null
   /** 实体被注册表记录的时刻，用于稳定排序与外部根回收。 */
   seenAt: number
-}
-
-export interface DiskRow {
-  id: string
-  path: string
-  projectDir: string
-  projectKey: string
-  projectName: string
-  cwd: string
-  /** 会话头里的分叉链：`header.parentSession`，父会话文件的绝对路径；非分叉为 null。 */
-  parentFile: string | null
-  name?: string | null
-  firstMessage: string
-  created: number
-  modified: number
-  size: number
-  format: 'pi'
 }
 
 export interface RuntimeSnapshot {
@@ -237,46 +216,6 @@ export function scopeKeyOf(origin: SessionOrigin): string {
   return origin.kind === 'home' ? `home:${origin.homeId}` : `root:${origin.rootPath}`
 }
 
-/**
- * 外部根 LRU：只保留有限个扫描目标，空闲超 TTL 或超限时最旧的被移出，
- * 其下的 discovered 实体一起移除（文件不动）。
- */
-const externalRoots = new Map<string, { lastUsed: number }>()
-
-export function touchExternalRoot(root: string): void {
-  externalRoots.set(root, { lastUsed: Date.now() })
-  const overflow = externalRoots.size - EXTERNAL_ROOT_LIMIT
-  if (overflow > 0) {
-    const victims = [...externalRoots.entries()]
-      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
-      .slice(0, overflow)
-    for (const [path] of victims) dropExternalRoot(path)
-  }
-}
-
-function dropExternalRoot(root: string): void {
-  externalRoots.delete(root)
-  for (const entity of [...entities.values()]) {
-    if (entity.origin.kind !== 'external' || entity.origin.rootPath !== root) continue
-    // 有本地运行时的会话不在这里移除：它的文件还在被写，交给运行时释放后再回收。
-    if (entity.runtimes.some((fact) => fact.origin === 'local')) continue
-    entities.delete(entity.id)
-    bump(entity.id)
-  }
-  flushChanges()
-}
-
-/** 还留着的外部根：定时重扫要知道扫哪些目录。 */
-export function externalRootsList(): string[] {
-  return [...externalRoots.keys()]
-}
-
-export function sweepExternalRoots(now = Date.now()): void {
-  for (const [root, state] of [...externalRoots.entries()]) {
-    if (now - state.lastUsed > EXTERNAL_ROOT_TTL_MS) dropExternalRoot(root)
-  }
-}
-
 export function homeOrigin(homePath: string): SessionOrigin {
   return { kind: 'home', homeId: homeIdOf(homePath), homePath }
 }
@@ -311,99 +250,6 @@ function modelOf(ref: string | null): PiSession['model'] {
 export function originOfSessionFile(filePath: string): SessionOrigin {
   const owner = homes.list().find((entry) => entry.valid && filePath.startsWith(`${join(entry.path, 'sessions')}/`))
   return owner ? homeOrigin(owner.path) : externalOrigin('')
-}
-
-/** 扫描结果写进注册表：只有 `discovered` 实体可以整体替换磁盘事实。 */
-export function upsertDisk(origin: SessionOrigin, row: DiskRow): PiSession {
-  const existing = entities.get(row.id)
-  const disk: DiskFacts = {
-    size: row.size,
-    mtime: row.modified,
-    format: row.format,
-    firstMessage: row.firstMessage,
-    createdAt: row.created,
-    updatedAt: row.modified,
-    projectKey: row.projectKey,
-    projectName: row.projectName,
-    projectDir: row.projectDir,
-  }
-  if (existing) {
-    const before = JSON.stringify([existing.disk, existing.origin, existing.parentFile])
-    // `discovered` 包括心跳先于扫描建出的占位：扫到文件就由扫描认领，归属对齐到当前作用域。
-    if (existing.state === 'discovered' || existing.state === 'evicted') {
-      existing.disk = disk
-      setState(existing, 'discovered')
-      existing.title = row.name ?? existing.title
-      existing.cwd = row.cwd || existing.cwd
-      existing.filePath = row.path
-      existing.persistence = 'file'
-      // 分叉链是文件头事实，文件存在期间不变；实体字段为空时无条件补写（幂等）。
-      existing.parentFile = row.parentFile ?? existing.parentFile
-      existing.seenAt = Date.now()
-      // 磁盘上的文件没有归属：哪个作用域扫到它，它就归哪个作用域管。
-      // 同一个 sessions 目录既能按 home 访问也能按 root 访问，不对齐的话
-      // 换一种访问方式列表就是空的。
-      existing.origin = origin
-      if (before !== JSON.stringify([disk, origin, existing.parentFile])) bump(existing.id)
-      // 不在这里 flush：调用方一轮写几十上百条，由它在末尾合并成一帧。
-      return existing
-    }
-    // 运行中的会话：文件是运行时输出的追加副本，只刷新大小与时间。
-    // 分叉链同样只在缺失时补写：pi-web 自己续接（占用分叉）出的新会话走到这条
-    // 路径时，实体是在装配时 mint 的，parentFile 还是 null。
-    existing.disk = existing.disk
-      ? { ...existing.disk, size: disk.size, mtime: disk.mtime, updatedAt: Math.max(existing.disk.updatedAt, disk.updatedAt) }
-      : disk
-    if (!existing.parentFile && row.parentFile) {
-      existing.parentFile = row.parentFile
-      bump(existing.id)
-    }
-    existing.seenAt = Date.now()
-    return existing
-  }
-
-  const entity: PiSession = {
-    id: row.id,
-    identitySource: 'header',
-    origin,
-    kind: 'cli',
-    parentFile: row.parentFile,
-    persistence: 'file',
-    filePath: row.path,
-    cwd: row.cwd,
-    title: row.name ?? null,
-    disk,
-    state: 'discovered',
-    stateSince: Date.now(),
-    error: null,
-    runtimes: [],
-    model: null,
-    queue: 0,
-    interactions: 0,
-    execution: null,
-    profileRevision: 0,
-    originated: isWebOriginated(row.id) ? 'web' : null,
-    seenAt: Date.now(),
-  }
-  entities.set(entity.id, entity)
-  bump(entity.id)
-  return entity
-}
-
-/**
- * 文件被外部删除后的清理：扫完一个根目录，`discovered` 且带磁盘事实、文件在这个根下、
- * 又不在本次扫到的路径里的实体，摘掉。有运行态的不动：别的进程可能正在 rename。
- * 调用方在 `flushChanges` 前调，删除会和这一轮的写入合并成一帧。
- */
-export function removeVanished(root: string, scannedPaths: ReadonlySet<string>): void {
-  const prefix = root.endsWith('/') ? root : `${root}/`
-  for (const entity of entities.values()) {
-    if (entity.state !== 'discovered' || !entity.disk || entity.runtimes.length > 0) continue
-    if (!entity.filePath || !entity.filePath.startsWith(prefix)) continue
-    if (scannedPaths.has(entity.filePath)) continue
-    entities.delete(entity.id)
-    bump(entity.id)
-  }
 }
 
 /** 状态字段的唯一写入口：只有这里能改 `state`，每次变化同步 `stateSince`。 */
@@ -522,38 +368,46 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
   return entity
 }
 
-/** 运行时释放：有文件回落 `discovered`（下次扫描补磁盘事实），无文件直接移除。 */
+/** 运行时释放：若已没有任何运行态则摘掉实体；仍挂着其它进程心跳时回落 `discovered`。 */
 export function detachRuntime(sessionId: string, instanceId: string): void {
   const entity = entities.get(sessionId)
   if (!entity) return
   entity.runtimes = entity.runtimes.filter((item) => item.instanceId !== instanceId)
   if (entity.runtimes.some((item) => item.origin === 'local')) return
-  if (entity.persistence === 'memory' && !entity.filePath) {
+  if (entity.runtimes.length === 0) {
     entities.delete(sessionId)
     bump(sessionId)
     flushChanges()
     return
   }
-  // 释放是运行时的最后一步，必须走完：哪怕当前状态不在迁移表里也落成 evicted。
-  setState(entity, 'evicted')
+  setState(entity, 'discovered')
   entity.queue = 0
   entity.interactions = 0
-  // 运行态字段变了也要算一次变化：setState 在状态已是 evicted 时不会登记。
   bump(sessionId)
   flushChanges()
 }
 
 /**
- * 其它进程正在用的会话：心跳里有路径与目录，占位实体要带上，
- * 否则它在清单里没有归属、没有文件，按 home 过滤时永远缺席。
+ * 其它进程正在用的会话：心跳里有路径、目录、名称、模型与归属 home。
  */
 export interface ProcessSessionHint {
+  homePath?: string | null
   sessionFile: string | null
   cwd: string
+  name?: string | null
   /** 心跳里的模型引用 `provider/model`，只给侧栏显示用。 */
   model?: string | null
+  startedAt?: number | null
+  updatedAt?: number | null
   /** 心跳里的分叉链：subagent 子会话指向父会话文件；主会话为 null。 */
   parentSessionFile?: string | null
+}
+
+function originForHeartbeat(hint: ProcessSessionHint | undefined): SessionOrigin {
+  const filePath = hint?.sessionFile ?? null
+  if (hint?.homePath) return homeOrigin(hint.homePath)
+  if (filePath) return originOfSessionFile(filePath)
+  return externalOrigin('')
 }
 
 /**
@@ -561,43 +415,67 @@ export interface ProcessSessionHint {
  *
  * 心跳每 15 秒续写一次 `updatedAt`，那不是语义变化：比较时把它去掉，否则每个活着的
  * 外部会话每个节拍都会推一帧，集合流被心跳刷屏。
- *
- * 尚未登记的会话先按心跳建一条 `discovered` 实体（它是磁盘上被别的进程用着的会话，
- * 不是本进程在跑），归属按会话文件落在哪个 home 的 sessions/ 下判定。
+ * 心跳消失且没有本地运行时时，从注册表摘掉该实体。
  */
 export function syncProcessRuntimes(
   facts: Array<{ sessionId: string; fact: RuntimeFact; hint?: ProcessSessionHint }>,
 ): void {
   const bySession = new Map<string, RuntimeFact[]>()
-  for (const { sessionId, fact } of facts) {
+  const hints = new Map<string, ProcessSessionHint | undefined>()
+  for (const { sessionId, fact, hint } of facts) {
     const list = bySession.get(sessionId) ?? []
     list.push(fact)
     bySession.set(sessionId, list)
+    if (hint && !hints.has(sessionId)) hints.set(sessionId, hint)
   }
-  for (const entity of entities.values()) {
-    if (!bySession.has(entity.id) && !entity.runtimes.some((item) => item.origin === 'process')) continue
+  for (const entity of [...entities.values()]) {
     const local = entity.runtimes.filter((item) => item.origin === 'local')
-    const next = [...local, ...(bySession.get(entity.id) ?? [])]
-    if (sameFacts(next, entity.runtimes)) continue
+    const processFacts = bySession.get(entity.id) ?? []
+    const next = [...local, ...processFacts]
+    if (local.length === 0 && next.length === 0) {
+      entities.delete(entity.id)
+      bump(entity.id)
+      continue
+    }
+    let changed = !sameFacts(next, entity.runtimes)
     entity.runtimes = next
-    bump(entity.id)
+    const hint = hints.get(entity.id)
+    if (local.length === 0 && hint) {
+      const nextTitle = hint.name ?? entity.title
+      const nextModel = hint.model !== undefined ? modelOf(hint.model) : entity.model
+      const nextCwd = hint.cwd || entity.cwd
+      const nextFile = hint.sessionFile ?? entity.filePath
+      if (
+        nextTitle !== entity.title ||
+        JSON.stringify(nextModel) !== JSON.stringify(entity.model) ||
+        nextCwd !== entity.cwd ||
+        nextFile !== entity.filePath
+      ) {
+        entity.title = nextTitle
+        entity.model = nextModel
+        entity.cwd = nextCwd
+        entity.filePath = nextFile
+        entity.persistence = entity.filePath ? 'file' : 'memory'
+        if (hint.updatedAt) entity.seenAt = hint.updatedAt
+        changed = true
+      }
+    }
+    if (changed) bump(entity.id)
   }
-  const hints = new Map(facts.map((item) => [item.sessionId, item.hint]))
   for (const [sessionId, list] of bySession) {
     if (entities.has(sessionId)) continue
-    // 其它进程的会话可能还没进注册表（还没扫到，或在 home 之外），只登记运行态与心跳给的路径。
     const hint = hints.get(sessionId)
     const filePath = hint?.sessionFile ?? null
     const entity: PiSession = {
       id: sessionId,
       identitySource: 'header',
-      origin: filePath ? originOfSessionFile(filePath) : externalOrigin(''),
+      origin: originForHeartbeat(hint),
       kind: 'cli',
       parentFile: hint?.parentSessionFile ?? null,
-      persistence: 'file',
+      persistence: filePath ? 'file' : 'memory',
       filePath,
       cwd: hint?.cwd ?? '',
-      title: null,
+      title: hint?.name ?? null,
       disk: null,
       state: 'discovered',
       stateSince: Date.now(),
@@ -609,7 +487,7 @@ export function syncProcessRuntimes(
       execution: null,
       profileRevision: 0,
       originated: isWebOriginated(sessionId) ? 'web' : null,
-      seenAt: Date.now(),
+      seenAt: hint?.updatedAt ?? hint?.startedAt ?? Date.now(),
     }
     entities.set(sessionId, entity)
     bump(sessionId)
@@ -645,30 +523,6 @@ export function markWebOriginated(sessionId: string): void {
 
 export function removeEntity(sessionId: string): void {
   if (entities.delete(sessionId)) bump(sessionId)
-  flushChanges()
-}
-
-/**
- * 心跳残留占位的扫描驱动清理：某作用域扫描完成后调用。
- *
- * 占位实体（其它进程心跳先于扫描建出的那种）在心跳消失后失去运行态，磁盘事实
- * 又一直是 null，现状是永远留在表里。这里按扫描根前缀匹配（不依赖实体归属，
- * 避开「文件在哪个 home 下」的判定顺序），只删「没有磁盘事实、没有运行态、文件
- * 路径在这个根下、且不在本次扫描结果里」的 discovered 实体：真残留（失联心跳、
- * 结束的 subagent）被清掉；还在扫描队列里没轮到的真实文件不受影响，下一轮补上。
- * `evicted`、本进程运行时 mint 的实体、任何带运行态的实体与没落过盘的占位都不碰。
- */
-export function pruneHeartbeatPlaceholders(root: string, scannedPaths: ReadonlySet<string>): void {
-  const prefix = root.endsWith('/') ? root : `${root}/`
-  for (const entity of entities.values()) {
-    if (entity.state !== 'discovered') continue
-    if (entity.disk) continue
-    if (entity.runtimes.length > 0) continue
-    if (!entity.filePath || !entity.filePath.startsWith(prefix)) continue
-    if (scannedPaths.has(entity.filePath)) continue
-    entities.delete(entity.id)
-    bump(entity.id)
-  }
   flushChanges()
 }
 

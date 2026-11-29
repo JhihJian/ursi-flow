@@ -29,18 +29,18 @@
 | `POST /api/config/plugins/builtin/install` | required | 一键安装内置扩展到 home 的 extensions/（已安装则覆盖；`id` 必填） |
 | `POST /api/config/plugins/builtin/uninstall` | required | 卸载内置扩展（清扫 .ts/.js/index 四种形态；幂等） |
 
-### sessions 域（磁盘事实）
+### sessions 域（活会话清单与偏好）
 
-扫描、轨迹、删除、偏好、会话根。本域只持有磁盘事实，不 import runtime；装配、发消息在 runtime 域。扫描由组合根 15 秒定时驱动（单飞），读接口只读注册表。
+会话列表仅依据本进程运行时与跨进程心跳合流（不再扫描 `sessions/` 目录），不 import runtime；装配、发消息在 runtime 域。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions` | none | 会话集合（瘦投影，只带侧栏读的字段，见下），只读注册表；`home=` 或 `root=` 定作用域（第一次见到的作用域立刻扫一次，不等节拍），`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动；本进程条目的 `activity` 带正在跑的工具名、参数摘要与开始时刻，供侧栏显示「正在执行 X」与计时）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
+| `GET /api/sessions` | none | 活跃会话集合（瘦投影，只带侧栏读的字段，见下），只读注册表；`home=` 或 `root=` 定作用域，`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳，心跳合流由服务端 12 秒定时器驱动；本进程条目的 `activity` 带正在跑的工具名、参数摘要与开始时刻，供侧栏显示「正在执行 X」与计时）与 `capabilities.occupied`（同机别的进程正开着）。响应带 `heartbeatDetected`。`state=live` 只筛「本进程装配过」的实体，存活与否看 `runtimes` |
 | `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（瘦投影）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。重连不做增量补发：每次连接必推快照，客户端整份替换。同 tick 既有删除又有更新时先推 `removed` 再推 `upserted` |
 | `GET/PUT /api/sessions/prefs` | none | 项目特别关注 |
 | `GET /api/sessions/roots?home=` | none | 该 home 的会话根 |
 | `GET /api/sessions/:id` | none | 单个实体（状态、运行态、能力、模型、队列） |
-| `GET /api/sessions/:id/trajectory`（旧路径，保留） | none | 轨迹文本（canonicalize 后），支持 gzip；有本地运行时以运行时为准 |
+| `GET /api/sessions/:id/trajectory` | none | 轨迹文本（canonicalize 后），支持 gzip；供惰性分叉预览前文，有本地运行时以运行时为准 |
 | `DELETE /api/sessions/:id` | none | 删除会话文件与实体 |
 
 ### runtime 域（活会话运行时）
@@ -65,8 +65,6 @@
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions/:id/trajectory/index` | none | 轨迹索引：`{sessionId, revision, len, lines[], turns[]}`。`lines[]` 每行 `{line, start, end, kind, onBranch, turn, at}`，`turns[]` 每个 `{turn, firstLine, lastLine, start, end, id, at}`。由 `review-catalog` 原生模块 mmap 一次算出，30MB 文件 2ms。按 `(size, mtime)` 缓存 32 个 |
-| `GET /api/sessions/:id/trajectory/range?start=&end=` | none | 轨迹原始字节 `[start, end)`，`application/octet-stream`，零转换直接读文件。`end` 超过索引长度时截断，`start` 超过时 416。响应头 `X-Content-Range: bytes start-end/len` |
 | `GET /api/sessions/:id/facts` | none | 会话运行事实。有本地运行时返回实时投影（`source: runtime`），否则读会话文件重放（`source: file`） |
 
 返回体就是 `facts/types.ts` 的 `SessionFacts`（前端 `web/src/views/chat/facts-api.ts` 同构）：
@@ -146,5 +144,4 @@
 | `PI_WEB_STATIC_DIR` | `web/dist` | 独立页面产物 |
 | `PI_WEB_MAX_CHATS` / `PI_WEB_CHAT_IDLE_MS` / `PI_WEB_CHAT_UI_TIMEOUT_MS` | 8 / 1800000 / 120000 | 对话上限、空闲回收、扩展 UI 兜底超时 |
 | `PI_WEB_MAX_TASKS` / `PI_WEB_TASK_TIMEOUT_MS` | 4 / 600000 | 一次性任务上限与超时 |
-| `PI_WEB_MAX_TEXT_BYTES` | 67108864 | 轨迹体积上限 |
-| `PI_WEB_EXTERNAL_ROOTS` / `PI_WEB_EXTERNAL_ROOT_TTL_MS` | 4 / 1800000 | 外部目录 LRU 与空闲回收 |
+| `PI_WEB_MAX_TEXT_BYTES` | 67108864 | 单会话预览正文体积上限 |

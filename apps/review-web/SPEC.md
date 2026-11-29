@@ -56,10 +56,10 @@ references:
 
 - 三栏：日期 240px、会话表、正文。没选中会话时正文栏不占位，列表用满宽度。布局用 CSS grid，不引入拖拽或折叠依赖。
 - 日期是主导航键，有且只有一天选中。左栏是平铺日期列表，每行 `MM-DD`、当天会话数、一条按会话数占峰值比例的密度条。没有「全部」「今天」与多选。
-- 会话表按 cwd 分组，组与组内都按末次活动降序，表头在滚动时吸顶。列为时间、会话、问答、请求、上下文、token、成本；`fork` 会话在会话列带标记。内容区变窄时按容器查询先收成本、再收上下文与 token、最后收请求数。
+- 会话表按 cwd 分组，组与组内都按末次活动降序，组内按 `parentSession` 构建分叉链树（父不在当天则提升为根，支持展开/收起子会话），表头在滚动时吸顶。列为时间、会话、问答、请求、上下文、token、成本；`fork` 会话在会话列带标记。内容区变窄时按容器查询先收成本、再收上下文与 token、最后收请求数。
 - 表头一行是当日汇总：请求数、平均上下文、平均延迟、总 token、总成本，平均值按 `requests` 或 `sampled` 加权。只有 `usage.totalTokens > 0` 的请求计入 token 与成本累计；会话或当天一个这样的请求都没有时，这两项显示 `-`，因为「价格为未知」与「花了 0 元」不是一回事。
 - 会话表与详情都显示 `contentChars`（正文规模），详情另显示 `replyCount`。两者是判断「值不值得点开」的体量信号，排在上下文与 token 之前。
-- 正文栏显示首末时间、请求、平均上下文、平均延迟、正文规模、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数，然后是 skills 清单与实际读取，最后是逐轮 prompt 与回复原文，用 `pre` 保留原格式，每段回复 `content-visibility: auto`。
+- 正文栏支持「问答摘要」与「完整轨迹」双视图切换：摘要视图显示首末时间、请求、平均上下文、平均延迟、正文规模、token、成本、pi 版本、id、cwd、fork 来源、无 usage 次数、skills 清单与实际读取及逐轮 prompt/回复；完整轨迹视图懒加载 `TrajectoryViewer`（含 Reading / Ledger / Trace / Diagnostic 多维分析），走 `GET /api/sessions/{id}/trajectory/index` 与 `/trajectory/range` 尾端优先增量切片加载。
 - `day` 与 `session` 写进 URL search params，刷新后保持。已读会话的详情留在内存缓存里，切回不重复请求。三栏各自报错，不共用一个全局错误。
 - 接入工作区外壳：导出 `@ursi/review-web/module` 与 `@ursi/review-web/module.css`。`createReviewModule({ apiBaseUrl })` 由组合根注入接口前缀（外壳里是 `/api/review`，转发到同一个服务）。日期留在模块内部状态，选中的会话发到外壳的全局选中（`review.session`），换日期时先清选中。侧栏用 `SidebarFrame`，工作区是列表与正文两栏，样式全部挂在 `.review-module` 下，html/body 复位只在独立入口的 `standalone.css` 里。
 - 视觉沿用 SUMM-Todo 看板：纯灰度、直角、无阴影无渐变，衬线做标题与表头，等宽做数据，白底，无暗色模式。设计取舍见 [PAGE-LAYOUT.md](../../docs/design/review-web/PAGE-LAYOUT.md)。

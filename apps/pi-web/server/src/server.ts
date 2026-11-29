@@ -8,7 +8,6 @@ import { defaultHomeIfValid } from './shared/pi-home.ts'
 import { homes } from './config/registry.ts'
 import { createSessionService } from './sessions/service.ts'
 import { setChatTranscript, setSessionService } from './sessions/routes.ts'
-import { sweepExternalRoots } from './sessions/registry.ts'
 import { chatTranscript, disposeAllChats } from './runtime/chat.ts'
 import { startHeartbeatSync } from './runtime/live-sessions.ts'
 import './config/routes.ts'
@@ -16,14 +15,10 @@ import './sessions/routes.ts'
 import './runtime/routes.ts'
 
 /**
- * pi-web 服务端：一个进程托管配置、会话浏览与对话运行时。
+ * pi-web 服务端：一个进程托管配置、活会话清单与对话运行时。
  *
- * 四个域：`config/` 文件级配置、`sessions/` 磁盘事实（扫描、轨迹文件、删除、偏好、
- * 外部根）、`runtime/` 活会话（装配、turn、SSE、中止、模型切换、交互、释放、心跳、
- * 运行时事实投影）、`facts/` 纯提取。后三者共用 `sessions/registry.ts` 这一份会话
- * 实体表，接口只读写实体，不再各自维护列表。
- *
- * 本文件是组合根：会话域要的运行时能力在这里接线，两个域不互相 import。
+ * 历史会话轨迹回看已迁至 review-web，本服务不再扫描 sessions/ 目录，
+ * 会话实体表只由本进程运行时与跨进程心跳驱动。
  */
 
 ensureStateDir()
@@ -35,24 +30,7 @@ setChatTranscript(chatTranscript)
 const api = createApiHandler()
 const serveStatic = createStaticHandler(STATIC_DIR)
 
-/** 外部根 LRU 的定期回收：与请求无关，避免切目录后扫描面无限膨胀。 */
-const sweeper = setInterval(() => sweepExternalRoots(), 60_000)
-sweeper.unref()
-
-/**
- * 定时重扫：与前端轮询周期一致。读接口只读注册表，集合流上线后没有轮询请求
- * 可以借，扫描必须自己有节拍；别的进程（pi CLI）写的会话文件靠它进入注册表。
- */
-const SCAN_INTERVAL_MS = 15_000
-/**
- * 启动时先扫一遍再监听：全库首尾读 45ms，第一个请求来时注册表已有数据，集合流的首帧
- * 不会是空列表再闪一千多帧 upserted。扫不到（目录不存在）不阻塞启动。
- */
-await service.rescanAll().catch(() => undefined)
-const rescanner = setInterval(() => void service.rescanAll(), SCAN_INTERVAL_MS)
-rescanner.unref()
-
-/** 跨进程心跳的定期合流：会话清单只读，刷新运行态由运行时域按节拍做。 */
+/** 跨进程心跳的定期合流：会话清单只读，运行态由心跳定时同步。 */
 const stopHeartbeatSync = startHeartbeatSync()
 
 const server = http.createServer((req, res) => {

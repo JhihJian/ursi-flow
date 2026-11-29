@@ -1,10 +1,11 @@
 //! review-web 服务端入口：axum 路由与进程启动。业务逻辑在 `lib.rs`。
 
 use axum::extract::{Path as PathParam, Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::get;
 use axum::{Json, Router};
-use review_web_server::{tz_of, AppState};
+use review_web_server::{tz_of, AppState, RangeRead};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tower_http::services::{ServeDir, ServeFile};
@@ -30,6 +31,12 @@ struct OneQuery {
     /// `only=user` 只返回提问正文；不传或 `only=all` 返回全部。
     #[serde(default)]
     only: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+struct RangeQuery {
+    start: u64,
+    end: u64,
 }
 
 struct AppError(std::io::Error);
@@ -93,6 +100,49 @@ async fn one(
     Ok(Json(out))
 }
 
+async fn trajectory_index(
+    State(state): State<AppState>,
+    PathParam(id): PathParam<String>,
+) -> Result<Json<review_web_server::TrajectoryIndexResponse>, AppError> {
+    let out = tokio::task::spawn_blocking(move || review_web_server::trajectory_index(&state.catalog, &id)).await??;
+    Ok(Json(out))
+}
+
+async fn trajectory_range(
+    State(state): State<AppState>,
+    PathParam(id): PathParam<String>,
+    Query(q): Query<RangeQuery>,
+) -> Result<axum::response::Response, AppError> {
+    let result = tokio::task::spawn_blocking(move || {
+        review_web_server::trajectory_range(&state.catalog, &id, q.start, q.end)
+    })
+    .await??;
+    match result {
+        RangeRead::OutOfRange { total } => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_RANGE,
+                HeaderValue::from_str(&format!("bytes */{total}")).unwrap(),
+            );
+            Ok((StatusCode::RANGE_NOT_SATISFIABLE, headers).into_response())
+        }
+        RangeRead::Bytes { data, start, end, total } => {
+            let mut headers = HeaderMap::new();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("application/octet-stream"),
+            );
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            let range_end = end.saturating_sub(1);
+            headers.insert(
+                "X-Content-Range",
+                HeaderValue::from_str(&format!("bytes {start}-{range_end}/{total}")).unwrap(),
+            );
+            Ok((StatusCode::OK, headers, data).into_response())
+        }
+    }
+}
+
 fn static_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("REVIEW_WEB_STATIC_DIR") {
         return PathBuf::from(dir);
@@ -119,6 +169,8 @@ async fn main() -> anyhow::Result<()> {
         .route("/api/days", get(days))
         .route("/api/sessions", get(sessions))
         .route("/api/sessions/{id}", get(one))
+        .route("/api/sessions/{id}/trajectory/index", get(trajectory_index))
+        .route("/api/sessions/{id}/trajectory/range", get(trajectory_range))
         .fallback_service(ServeDir::new(&state.static_dir).fallback(ServeFile::new(index)))
         .with_state(state);
     let port = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8097);

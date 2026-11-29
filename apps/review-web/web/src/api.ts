@@ -51,6 +51,34 @@ export interface DaySummary {
   sessions: number
 }
 
+export interface LineIndex {
+  line: number
+  start: number
+  end: number
+  kind: 'header' | 'user' | 'assistant' | 'toolresult' | 'system' | 'compaction' | 'other'
+  onBranch: boolean
+  turn: number
+  at: number | null
+}
+
+export interface TurnIndex {
+  turn: number
+  firstLine: number
+  lastLine: number
+  start: number
+  end: number
+  id: string | null
+  at: number | null
+}
+
+export interface TrajectoryIndex {
+  sessionId: string
+  revision: string
+  len: number
+  lines: LineIndex[]
+  turns: TurnIndex[]
+}
+
 const tz = () => Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Shanghai'
 
 async function get<T>(url: string): Promise<T> {
@@ -67,6 +95,8 @@ export interface Api {
   days: () => Promise<DaySummary[]>
   sessions: (day: string) => Promise<SessionSummary[]>
   one: (day: string, id: string) => Promise<SessionExtract>
+  trajectoryIndex: (id: string) => Promise<TrajectoryIndex>
+  trajectoryRange: (id: string, start: number, end: number) => Promise<Uint8Array>
 }
 
 export function createApi(baseUrl = '/api'): Api {
@@ -79,6 +109,18 @@ export function createApi(baseUrl = '/api'): Api {
       get<SessionExtract>(
         `${root}/sessions/${encodeURIComponent(id)}?day=${day}&tz=${encodeURIComponent(tz())}`,
       ),
+    trajectoryIndex: (id) =>
+      get<TrajectoryIndex>(`${root}/sessions/${encodeURIComponent(id)}/trajectory/index`),
+    trajectoryRange: async (id, start, end) => {
+      const res = await fetch(
+        `${root}/sessions/${encodeURIComponent(id)}/trajectory/range?start=${start}&end=${end}`,
+      )
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({ error: res.statusText }))
+        throw new Error(body.error ?? res.statusText)
+      }
+      return new Uint8Array(await res.arrayBuffer())
+    },
   }
 }
 
