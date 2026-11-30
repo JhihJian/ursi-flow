@@ -21,6 +21,12 @@
 			flush_interval -1
 		}
 	}
+	# Agy Web 与 Pi Web 同构：去掉模块前缀后路由是 /api/*，SSE 集合流与 TUI WebSocket 都要直通。
+	handle_path /api/agy/* {
+		reverse_proxy @BACKEND_HOST@:@AGY_WEB_PORT@ {
+			flush_interval -1
+		}
+	}
 	handle /api/review/* {
 		uri replace /api/review /api
 		reverse_proxy @BACKEND_HOST@:@REVIEW_PORT@

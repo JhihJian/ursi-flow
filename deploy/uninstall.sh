@@ -17,6 +17,7 @@ SERVICES=(
   tmux-web
   flow-web
   pi-web
+  agy-web
   fs-web
   review-web
 )

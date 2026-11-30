@@ -28,11 +28,12 @@
 | --- | --- | --- |
 | `URSI_HOME` | `$HOME/.ursi` | 运行数据、渲染配置的唯一根目录 |
 | `ENTRY_ADDR` | `:8095` | Caddy 入口监听地址，端口冲突时改这里 |
-| `BACKEND_HOST` | `127.0.0.1` | 六个后端的监听地址 |
+| `BACKEND_HOST` | `127.0.0.1` | 七个后端的监听地址 |
 | `TODO_PORT` | `8090` | todo-web |
 | `SSH_PORT` | `8091` | tmux-web（变量名保留旧名） |
 | `FLOW_PORT` | `8094` | flow-web |
 | `PI_WEB_PORT` | `8093` | pi-web（配置、对话、会话浏览） |
+| `AGY_WEB_PORT` | `8096` | agy-web（Antigravity CLI 会话、无头任务与 TUI 终端桥） |
 | `FS_PORT` | `8199` | fs-web |
 | `REVIEW_PORT` | `8097` | review-web |
 | `RUNS_RETENTION_DAYS` | `30` | flow-web 运行日志保留天数 |
@@ -57,7 +58,7 @@
 
 ### 后端收敛到回环，另留 dae 观察台一个入口
 
-- 六个后端只服务入口，绑 `BACKEND_HOST`。Node 服务用各自的 `*_HOST` 变量，三个 Rust 服务用 `HOST`（默认 `0.0.0.0`，独立启动行为不变），部署时统一传回环地址。
+- 七个后端只服务入口，绑 `BACKEND_HOST`。Node 服务用各自的 `*_HOST` 变量，三个 Rust 服务用 `HOST`（默认 `0.0.0.0`，独立启动行为不变），部署时统一传回环地址。
 - dae-web 单独监听：它的配置写操作只认 `req.socket.remoteAddress` 是真实回环对端（`apps/dae-web/server/src/server.ts:38`），经反代后所有来源都变成回环地址，这道限制会失效。它本来也不在工作区里，独立成门没有损失。
 
 ### 运行期写入只有一个根目录
@@ -73,7 +74,7 @@
 | `$URSI_HOME/fs-web/devices.db` | 设备注册表（连接表） | 条目数决定，很小 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
 | `$URSI_HOME/deploy/Caddyfile` | 渲染出的入口配置 | 固定一个文件 |
-| `$URSI_HOME/logs/` | 仅 macOS：七个 launchd 代理的 stdout/stderr | 固定七个文件，需要人工清理 |
+| `$URSI_HOME/logs/` | 仅 macOS：八个 launchd 代理的 stdout/stderr | 固定八个文件，需要人工清理 |
 
 各模块的状态位置由环境变量指定，单元里统一指向 `URSI_HOME`，因此换目录只需要改一个值：`URSI_DATA_DIR`、`FLOW_WEB_HOME`、`FLOW_WEB_STATE`、`FS_WEB_STATE`、`PI_WEB_STATE`。
 
@@ -89,7 +90,9 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 - 代理必须带 `LimitLoadToSessionType=Background`。没有图形登录会话时 `gui/` 域不存在，只有 Background 类型的代理能装进 `user/` 域并常驻，否则 `bootstrap` 直接失败。
 - launchd 代理不继承登录 shell 的环境，环境变量要显式写在 plist 里（含 `PATH`）；stdout/stderr 落到 `$URSI_HOME/logs/*.log`，因为 macOS 没有 journald。
 
-没有 root 时不装 LaunchDaemon：七个服务都以登录用户身份运行，读该用户的 `~/.ssh` 与 `~/.pi/agent`，装成 root 服务反而要重新处理归属。代价是整机重启后要等该用户登录一次才会加载代理，脚本预检对没有图形会话的主机给出这条警告。
+没有 root 时不装 LaunchDaemon：八个服务都以登录用户身份运行，读该用户的 `~/.ssh`、`~/.pi/agent` 与 `~/.gemini/antigravity-cli`，装成 root 服务反而要重新处理归属。代价是整机重启后要等该用户登录一次才会加载代理，脚本预检对没有图形会话的主机给出这条警告。
+
+`~/.gemini/antigravity-cli` 是第二个在 `URSI_HOME` 之外的运行目录：它是 agy CLI 的 home，agy-web 只读其中的 `presence/`、`conversation_summaries.db` 与 `brain/`，写入一律归 agy CLI 与它的心跳插件。与 `~/.pi/agent` 同理保持原位。
 
 ### 构建产物留在树内，版本就是 git commit
 
@@ -106,6 +109,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | tmux-web-server | `BACKEND_HOST:SSH_PORT` | `target/release/tmux-web-server` | `~/.ssh` |
 | flow-web | `BACKEND_HOST:FLOW_PORT` | `node src/main.ts` | `$URSI_HOME/flow`（只读）、`$URSI_HOME/flow-web` |
 | pi-web | `BACKEND_HOST:PI_WEB_PORT` | `node src/server.ts` | `$URSI_HOME/pi-web`、`~/.pi/agent` |
+| agy-web | `BACKEND_HOST:AGY_WEB_PORT` | `node src/server.ts` | `~/.gemini/antigravity-cli`（只读，由 agy CLI 写入） |
 | fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | review-web-server | `BACKEND_HOST:REVIEW_PORT` | `target/release/review-web-server` | 无（只读 `~/.pi/agent/sessions`） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
@@ -121,6 +125,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | `/api/tmux-web/*` | tmux-web | 把 `/api/tmux-web` 换成 `/api`，含 WebSocket |
 | `/api/flow-web/*` | flow-web | 换成 `/api` |
 | `/api/pi/*` | pi-web | 去掉 `/api/pi` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE |
+| `/api/agy/*` | agy-web | 去掉 `/api/agy` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE 与 TUI WebSocket |
 | `/api/review/*` | review-web | 换成 `/api` |
 | `/api/*` | todo-web | 保留（todo-web 自身就是 `/api`） |
 
@@ -149,6 +154,12 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 	}
 	handle_path /api/pi/* {
 		reverse_proxy @BACKEND_HOST@:@PI_WEB_PORT@ {
+			flush_interval -1
+		}
+	}
+	# Agy Web 与 Pi Web 同构：去掉模块前缀后路由是 /api/*，SSE 集合流与 TUI WebSocket 都要直通。
+	handle_path /api/agy/* {
+		reverse_proxy @BACKEND_HOST@:@AGY_WEB_PORT@ {
 			flush_interval -1
 		}
 	}
@@ -183,16 +194,16 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 3. 根目录 `npm ci`（锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css` 与 `npm run build:shell-web`。
 4. `cd apps/ursi-flow && npm ci && npm run build`（flow-web 从包入口取引擎与执行器；首次发布前没有依赖就先装）。
 5. `cargo build --release`（`apps/todo-web`、`apps/tmux-web`、`apps/review-web`）。
-6. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与七个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
+6. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与八个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
 7. 冒烟。
 
-冒烟项：入口 `/` 返回 200；`/api/health`、`/api/tmux-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/review/health`、`/api/fs-web/workspaces` 返回 200；六个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
+冒烟项：入口 `/` 返回 200；`/api/health`、`/api/tmux-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/agy/api/health`、`/api/review/health`、`/api/fs-web/workspaces` 返回 200；七个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
 
 回滚：`git checkout <上一版提交>`，锁文件有变化时重跑 `npm ci`，再执行一次 `deploy.sh`。数据目录不动。冒烟任一关键项失败即判回滚。
 
 ## 服务管理
 
-七个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-tmux-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-fs-web`、`ursi-review-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
+八个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-tmux-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-agy-web`、`ursi-fs-web`、`ursi-review-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
 
 - 模板里用 `@ROOT@`、`@NODE@`、`@CADDY@`、`@URSI_HOME@`、`@SERVICE_PATH@`、端口与监听地址占位符，安装时渲染，仓库或数据根移动后重跑脚本即可。
 - 常驻策略等价：systemd 是 `Restart=always`、`RestartSec=2`，launchd 是 `KeepAlive` 加 `ThrottleInterval 2`。`WorkingDirectory` 指到各自的服务根（`apps/*/server` 或 Cargo 清单所在目录）；`WorkingDirectory` 不对，`node src/main.ts` 与静态目录解析都会失效。
@@ -251,7 +262,7 @@ WantedBy=default.target
 
 | 用法 | 行为 |
 | --- | --- |
-| `uninstall.sh` | 停止并移除七个服务单元（按当前系统选 systemd 或 launchd），删除 `$URSI_HOME/deploy` 下的渲染配置 |
+| `uninstall.sh` | 停止并移除八个服务单元（按当前系统选 systemd 或 launchd），删除 `$URSI_HOME/deploy` 下的渲染配置 |
 | `uninstall.sh --purge-build` | 另删 `node_modules`、Rust `target`、各 `web/dist` |
 | `uninstall.sh --purge-data --yes` | 另删 `$URSI_HOME` 下的运行数据目录 |
 

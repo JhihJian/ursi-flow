@@ -1,0 +1,16 @@
+[Unit]
+Description=ursi-flow agy-web
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/apps/agy-web/server
+Environment=AGY_WEB_HOST=@BACKEND_HOST@
+Environment=AGY_WEB_PORT=@AGY_WEB_PORT@
+Environment=AGY_WEB_STATIC_DIR=@ROOT@/apps/agy-web/web/dist
+ExecStart=@NODE@ src/server.ts
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

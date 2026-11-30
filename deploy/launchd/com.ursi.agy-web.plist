@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ursi.agy-web</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NODE@</string>
+		<string>src/server.ts</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@ROOT@/apps/agy-web/server</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@SERVICE_PATH@</string>
+		<key>AGY_WEB_HOST</key>
+		<string>@BACKEND_HOST@</string>
+		<key>AGY_WEB_PORT</key>
+		<string>@AGY_WEB_PORT@</string>
+		<key>AGY_WEB_STATIC_DIR</key>
+		<string>@ROOT@/apps/agy-web/web/dist</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>2</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>@URSI_HOME@/logs/agy-web.log</string>
+	<key>StandardErrorPath</key>
+	<string>@URSI_HOME@/logs/agy-web.log</string>
+</dict>
+</plist>

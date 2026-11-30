@@ -27,6 +27,7 @@ TODO_PORT="${TODO_PORT:-8090}"
 SSH_PORT="${SSH_PORT:-8091}"
 FLOW_PORT="${FLOW_PORT:-8094}"
 PI_WEB_PORT="${PI_WEB_PORT:-8093}"
+AGY_WEB_PORT="${AGY_WEB_PORT:-8096}"
 FS_PORT="${FS_PORT:-8199}"
 REVIEW_PORT="${REVIEW_PORT:-8097}"
 # launchd 单元里的 PATH：后台代理不继承登录 shell 的环境。
@@ -39,10 +40,11 @@ SERVICES=(
   tmux-web
   flow-web
   pi-web
+  agy-web
   fs-web
   review-web
 )
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$FS_PORT" "$REVIEW_PORT")
+BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT")
 
 NO_BUILD=0
 FORCE=0
@@ -116,6 +118,7 @@ render() {
     -e "s|@SSH_PORT@|$SSH_PORT|g" \
     -e "s|@FLOW_PORT@|$FLOW_PORT|g" \
     -e "s|@PI_WEB_PORT@|$PI_WEB_PORT|g" \
+    -e "s|@AGY_WEB_PORT@|$AGY_WEB_PORT|g" \
     -e "s|@FS_PORT@|$FS_PORT|g" \
     -e "s|@REVIEW_PORT@|$REVIEW_PORT|g" \
     "$src" >"$dst"
@@ -184,6 +187,8 @@ build() {
   npm --prefix "$ROOT" run build:shell-web
   # pi-web 的前端是独立 vite 应用，服务端托管 web/dist，不构建页面就是旧的。
   npm --prefix "$ROOT" run build:pi-web
+  # agy-web 的前端同样是独立 vite 应用，服务端托管 web/dist。
+  npm --prefix "$ROOT" run build -w @ursi/agy-web
   if [ ! -d "$ROOT/apps/ursi-flow/node_modules" ] ||
     [ "$ROOT/apps/ursi-flow/package-lock.json" -nt "$ROOT/apps/ursi-flow/node_modules/.package-lock.json" ]; then
     (cd "$ROOT/apps/ursi-flow" && npm ci)
@@ -265,6 +270,7 @@ smoke() {
     /api/tmux-web/health \
     /api/flow-web/flows \
     /api/pi/api/health \
+    /api/agy/api/health \
     /api/review/health \
     /api/fs-web/workspaces; do
     wait_http "$base$path"
