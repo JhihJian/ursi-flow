@@ -5,15 +5,18 @@ import { useTmuxContainer, useTmuxController, useTmuxStore } from '../tmux-conte
 import type { SessionsState } from '../store/tmux-store'
 
 /**
- * 一级侧栏树：设备为父节点，默认全部展开并各自加载 tmux 会话子级；点会话即在标签栏打开。
+ * 一级侧栏树：设备为父节点，默认收起；选中/展开设备时再按需加载该设备的 tmux 会话子级，点会话即在标签栏打开。
  * 设备清单归 fs-web（连接的新增、编辑、删除、导入都在那边），这里只消费清单与操作远端 tmux。
  */
 export function DeviceTree() {
   const container = useTmuxContainer()
   const { store } = useTmuxController()
   const [menu, setMenu] = useState<MenuState | null>(null)
-  /** 用户手动收起的设备集合：默认全部展开，只有点 chevron 才收起。 */
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set())
+  /** 已展开的设备集合：默认全部收起，避免启动时批量查询所有设备的 tmux 会话。 */
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => {
+    const initial = store.getState().activeDevice
+    return initial ? new Set([initial]) : new Set()
+  })
   /** 移除 tmux 会话确认：记住待移除的设备与会话，走侧栏底部内联确认。 */
   const [pendingKill, setPendingKill] = useState<{ device: string; session: string } | null>(null)
   const [killConfirmName, setKillConfirmName] = useState('')
@@ -32,7 +35,25 @@ export function DeviceTree() {
   const openTerminal = useTmuxStore((state) => state.openTerminal)
   const openSessionForm = useTmuxStore((state) => state.openSessionForm)
   const refreshDevices = useTmuxStore((state) => state.refreshDevices)
+  const refreshTmuxSessions = useTmuxStore((state) => state.refreshTmuxSessions)
   const killTmuxSession = useTmuxStore((state) => state.killTmuxSession)
+  const prevActiveDeviceRef = useRef(activeDevice)
+
+  useEffect(() => {
+    const previous = prevActiveDeviceRef.current
+    prevActiveDeviceRef.current = activeDevice
+    if (activeDevice === null || activeDevice === previous) return
+    setExpanded((current) => {
+      if (current.has(activeDevice)) return current
+      const next = new Set(current)
+      next.add(activeDevice)
+      return next
+    })
+    // 经右键 Open 等路径直接切换 activeDevice 时，若该设备尚未拉取过会话则补拉一次。
+    if (!store.getState().sessionsByDevice[activeDevice]) {
+      void refreshTmuxSessions(activeDevice)
+    }
+  }, [activeDevice, refreshTmuxSessions, store])
 
   const toMenuState = (event: MouseEvent, items: MenuState['items']): MenuState | null => {
     if (!container) return null
@@ -78,13 +99,15 @@ export function DeviceTree() {
     )
   }
 
-  const toggleCollapse = (device: string): void => {
-    setCollapsed((current) => {
+  const toggleExpand = (device: string): void => {
+    const expanding = !expanded.has(device)
+    setExpanded((current) => {
       const next = new Set(current)
-      if (next.has(device)) next.delete(device)
-      else next.add(device)
+      if (expanding) next.add(device)
+      else next.delete(device)
       return next
     })
+    if (expanding) void selectDevice(device)
   }
 
   const isOpen = (device: string, tmuxSession: string | null): boolean =>
@@ -116,7 +139,8 @@ export function DeviceTree() {
   }
 
   const renderSessionChildren = (device: string, state: SessionsState | undefined) => {
-    if (!state || state.loading) return <div className="tmux-tree-note">查询中…</div>
+    if (!state) return <div className="tmux-tree-note">未加载</div>
+    if (state.loading) return <div className="tmux-tree-note">查询中…</div>
     if (state.error !== null) {
       return (
         <div className="tmux-tree-note tmux-error-note">
@@ -155,15 +179,17 @@ export function DeviceTree() {
     <div className="tmux-tree" onContextMenu={(event) => openContextMenu(event, null)}>
       <div className="tmux-item-list">
         {devices.map((device) => {
-          const expanded = !collapsed.has(device.name)
+          const isExpanded = expanded.has(device.name)
           const selected = device.name === activeDevice
           return (
             <SidebarGroup
               key={device.name}
               className="tmux-tree-row parent"
-              open={expanded}
-              onToggle={() => toggleCollapse(device.name)}
-              onClick={() => void selectDevice(device.name)}
+              open={isExpanded}
+              onToggle={() => toggleExpand(device.name)}
+              onClick={() => {
+                if (store.getState().activeDevice !== device.name) void selectDevice(device.name)
+              }}
               active={selected}
               onContextMenu={(event) => openContextMenu(event, device.name)}
               title={device.command}

@@ -31,7 +31,7 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
           actions={
             <button
               type="button"
-              title="刷新设备清单与会话列表"
+              title="刷新设备清单与当前设备会话"
               aria-label="刷新设备清单"
               onClick={() => void refreshDevices()}
             >

@@ -78,7 +78,7 @@ export interface TmuxStoreDeps {
 export interface TmuxStoreState {
   /** 设备清单，来自 fs-web（本模块不持有连接数据）。按名称码位序排。 */
   devices: Device[]
-  /** 树中选中的设备名；决定侧栏展开哪台设备的 tmux 会话子级。 */
+  /** 树中选中的设备名；决定刷新设备清单时自动刷新哪台设备的 tmux 会话子级。 */
   activeDevice: string | null
   /** 打开的终端标签，顺序即标签栏顺序。 */
   terminals: TerminalTab[]
@@ -86,7 +86,7 @@ export interface TmuxStoreState {
   activeTerminalKey: string | null
   /** 新建 tmux 会话表单是否展开（提交目标为 activeDevice）。 */
   sessionFormOpen: boolean
-  /** 每台设备各自的 tmux 会话列表（树默认全展开，需要逐设备的数据），键为设备名。 */
+  /** 已查询设备的 tmux 会话列表缓存（仅按需检索选中设备），键为设备名。 */
   sessionsByDevice: Record<string, SessionsState>
   /** 打开中标签的 window 列表：键为终端标签 key。仅远端有 tmux 的标签有列表。 */
   windowsByTab: Record<string, { loading: boolean; windows: TmuxWindow[]; error: string | null }>
@@ -100,9 +100,9 @@ export interface TmuxStoreState {
   /** 终端面板亮色（白底）主题，跨刷新保留。 */
   terminalLight: boolean
 
-  /** 首次加载设备清单，并逐台拉取 tmux 会话列表（树默认全部展开）。 */
+  /** 加载设备清单；若已有选中设备则仅自动刷新该设备的 tmux 会话列表。 */
   loadDevices: () => Promise<void>
-  /** 手动刷新设备清单：与 loadDevices 同一条路径，清单的唯一事实源在 fs-web。 */
+  /** 手动刷新设备清单：与 loadDevices 同一条路径，仅同步刷新当前选中设备的会话列表。 */
   refreshDevices: () => Promise<void>
   /** 选中设备：切换树选中并刷新该设备的 tmux 会话列表，不影响已打开的标签。 */
   selectDevice: (device: string) => Promise<void>
@@ -235,9 +235,27 @@ export function createTmuxStore(
         return
       }
       devices.sort((left, right) => compareDevice(left.name, right.name))
-      set({ devices, notice: null })
-      // 树默认全部展开：逐设备并行拉取会话列表，失败不影响其他设备。
-      await Promise.allSettled(devices.map((device) => get().refreshTmuxSessions(device.name)))
+      const currentActive = get().activeDevice
+      const activeExists =
+        currentActive !== null && devices.some((device) => device.name === currentActive)
+      const nextActive = activeExists ? currentActive : null
+      set((state) => {
+        const names = new Set(devices.map((device) => device.name))
+        const sessionsByDevice: Record<string, SessionsState> = {}
+        for (const [name, value] of Object.entries(state.sessionsByDevice)) {
+          if (names.has(name)) sessionsByDevice[name] = value
+        }
+        return {
+          devices,
+          activeDevice: nextActive,
+          sessionsByDevice,
+          notice: null,
+        }
+      })
+      // 默认不批量检索全部设备，只自动刷新当前选中的设备。
+      if (nextActive !== null) {
+        await get().refreshTmuxSessions(nextActive)
+      }
     },
 
     refreshDevices: async () => {
