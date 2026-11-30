@@ -258,6 +258,8 @@ build() {
     (cd "$ROOT/apps/ursi-flow" && npm ci)
   fi
   (cd "$ROOT/apps/ursi-flow" && npm run build)
+  # fs-web 依赖的原生模块，产物不入库，必须在发布树里构建。
+  npm --prefix "$ROOT/packages/resource-engine" run build:native
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/review-web/Cargo.toml"
@@ -351,7 +353,8 @@ previous_rev() {
   # 上一条与当前 HEAD 不同的记录。
   local head
   head=$(git -C "$ROOT" rev-parse --short HEAD)
-  awk -v h="$head" '$2 != h {last=$2} END{print last}' "$HISTORY" 2>/dev/null
+  [ -f "$HISTORY" ] || return 0
+  awk -v h="$head" '$2 != h {last=$2} END{print last}' "$HISTORY"
 }
 
 status() {
