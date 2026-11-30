@@ -10,6 +10,7 @@ import {
   phaseBadgeLabel,
   toPiSessionCard,
 } from './module'
+import { sortSessionCards } from './types'
 
 const NOW = Date.now()
 
@@ -211,6 +212,21 @@ describe('Agent 会话卡片纯函数与契约映射', () => {
     expect(card.description).toBe('我希望新模块是 apps/agent-web 集成到shell-web中')
     expect(card.completedTurns).toBe(4)
     expect(card.tokens.total).toBe(24600)
+  })
+
+  test('sortSessionCards 严格按 startedAt 启动时间降序排序，不随 output/wait 状态跳动', () => {
+    const olderOutput = toPiSessionCard({
+      ...SAMPLE_OUTPUT_SESSION,
+      id: 'older-output',
+      telemetry: { ...SAMPLE_OUTPUT_SESSION.telemetry, startedAt: 1000 },
+    })
+    const newerWait = toPiSessionCard({
+      ...SAMPLE_WAIT_SESSION,
+      id: 'newer-wait',
+      telemetry: { ...SAMPLE_WAIT_SESSION.telemetry, startedAt: 2000 },
+    })
+    const sorted = sortSessionCards([olderOutput, newerWait])
+    expect(sorted.map((c) => c.sessionId)).toEqual(['newer-wait', 'older-output'])
   })
 })
 

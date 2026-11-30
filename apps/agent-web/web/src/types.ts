@@ -182,21 +182,10 @@ export function phaseBadgeLabel(phase: AgentSessionPhase): {
   }
 }
 
-/** 卡片排序优先级：output 优先于 wait_tool/wait_llm，再优先于 wait_user(交互确认)，最后是 wait_user(idle)。 */
-export function phasePriority(phase: AgentSessionPhase): number {
-  if (phase.category === 'output') return 0
-  if (phase.substate === 'wait_user' && phase.interactionKind && phase.interactionKind !== 'idle') return 1
-  if (phase.substate === 'wait_tool') return 2
-  if (phase.substate === 'wait_llm') return 3
-  return 4
-}
-
+/** 卡片按启动时间（startedAt）降序排序（最新启动的在前，相同启动时间按 cardId 稳定兜底），不随运行状态变化而跳动位置。 */
 export function sortSessionCards(cards: AgentSessionCardModel[]): AgentSessionCardModel[] {
   return [...cards].sort((a, b) => {
-    const pa = phasePriority(a.phase)
-    const pb = phasePriority(b.phase)
-    if (pa !== pb) return pa - pb
-    if (a.updatedAt !== b.updatedAt) return b.updatedAt - a.updatedAt
+    if (a.startedAt !== b.startedAt) return b.startedAt - a.startedAt
     return a.cardId.localeCompare(b.cardId)
   })
 }
