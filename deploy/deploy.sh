@@ -158,7 +158,8 @@ preflight() {
   command -v cargo >/dev/null 2>&1 || fail "PATH 里没有 cargo"
 
   # 本脚本只在发布树里有意义：软链必须指向自己，否则就是在开发树里误发布。
-  [ -d "$ROOT/.git" ] || fail "$ROOT 不是 git 工作树"
+  # worktree 的 .git 是文件不是目录，所以用 rev-parse 判断。
+  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "$ROOT 不是 git 工作树"
   [ -L "$RELEASE_LINK" ] || fail "软链 $RELEASE_LINK 不存在，按文档「首次部署」先建发布树"
   [ "$(physical "$RELEASE_LINK")" = "$(physical "$ROOT")" ] ||
     fail "本脚本必须在发布树里执行：软链指向 $(physical "$RELEASE_LINK")，当前目录是 $(physical "$ROOT")"
