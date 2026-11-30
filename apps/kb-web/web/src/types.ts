@@ -108,6 +108,8 @@ export interface KbAnnotation {
   createdAt: number
 }
 
+export type KbAgentTarget = 'agy' | 'pi'
+
 export interface KbPromptRequest {
   instruct: string
   cwd?: string
@@ -115,6 +117,19 @@ export interface KbPromptRequest {
 }
 
 export interface KbPromptResponse {
+  sessionId: string
+  answer: string | null
+}
+
+export interface KbDispatchAgentRequest {
+  target?: KbAgentTarget
+  instruct: string
+  cwd?: string
+  wait?: boolean
+}
+
+export interface KbDispatchAgentResponse {
+  target: string
   sessionId: string
   answer: string | null
 }
@@ -131,7 +146,9 @@ export interface KbModuleHost {
     label?: string
     filePath?: string
   }) => Promise<void>
-  /** 无头 Agent 调用能力（来自 agy-web / pi-web 的 commands.prompt），用于行内批注返工与专题整理 */
+  /** 统一 Agent 派发能力（来自 agent-web commands.dispatch），支持在 pi / agy 之间选择 */
+  dispatchAgent?: (options: KbDispatchAgentRequest) => Promise<KbDispatchAgentResponse>
+  /** 兼容单执行器无头 Agent 调用能力 */
   prompt?: (options: KbPromptRequest) => Promise<KbPromptResponse>
 }
 

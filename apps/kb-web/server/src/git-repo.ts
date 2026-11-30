@@ -42,6 +42,52 @@ import type {
 
 const execFileAsync = promisify(execFile)
 
+/**
+ * 知识库根目录自动生成的 AGENTS.md 维护规范：
+ * 主流 Agent 在本目录工作时会自动读取该文件，遵循双体裁结构、门禁限制与 Git 读写隔离约定。
+ */
+export const KB_AGENTS_MD = `# 知识库维护规范（AGENTS.md）
+
+本目录是由 \`kb-web\` 托管的本地 Git 结构化 Markdown 知识库。所有在本目录创建、修改或整理知识文档的 Agent 必须遵守以下规范。
+
+## 1. Git 读写隔离铁律
+
+- **只写工作区（Working Tree）**：直接创建、编辑或删除工作区中的 \`.md\` 文件即可。
+- **严禁执行 \`git add\` 或 \`git commit\`**：所有变更必须留在工作区，由人类在 \`kb-web\` 审阅 Diff 并点击 **Approve** 后单文件提交进 \`Git HEAD\`。未入库前不会进入检索视野。
+
+## 2. 双体裁知识模型与门禁限制
+
+知识库采用「专题总纲 + 体系长文 + 原子词条」的分层结构（支持任意多级子目录）：
+
+1. **专题总纲（\`<dir>/INDEX.md\`）**：每个专题目录的入口地图，说明顶层原则、整体架构与各篇阅读路由，\`kind\` 设为 \`article\`。
+2. **体系长文（\`kind: article\`）**：承载慢变量（原理、架构边界、设计取舍）。不限全文总行数，但正文（围栏代码块之外）**必须至少包含 1 个 \`## \` 二级标题**，且**单个 \`## \` 章节不超过 200 行**。
+3. **原子词条（\`kind: card\`，默认）**：承载快变量（设备参数、标准命令、单点排障避坑）。**整文件总行数不得超过 150 行**。
+
+### 必填 YAML Frontmatter
+
+每篇知识文档顶部必须包含合法的 YAML Frontmatter：
+
+\`\`\`yaml
+---
+kind: card # 可选：card（默认，原子词条）| article（体系长文）
+title: 简明单行标题
+when: 什么时候需要读这篇文档（供 Router Agent 判断召回的触发条件）
+tags: [project:ursi-flow, role:netops]
+---
+\`\`\`
+
+- \`title\`：非空单行文本。
+- \`when\`：非空文本，清楚说明适用场景或问题特征。
+- \`tags\`：至少包含 1 个非空标签。
+- 正文：非空。
+
+## 3. 写入与整理（Tidy）工作流
+
+- **先读后写**：新增文档前先查看对应目录的 \`INDEX.md\` 与现有文件，避免重复建卡或内容冲突。
+- **快慢分离**：多张零散 \`card\` 沉淀出共性规律或架构边界时，将其归纳升华进目录 \`INDEX.md\` 或 \`kind: article\` 长文的对应 \`## \` 章节，并清理已被覆盖的临时碎词条；高频变动的参数、命令与坑点保留为精悍的 \`card\`。
+- **禁止改动本文件**：\`AGENTS.md\` 是仓库维护规范，不作为知识条目参与检索或 Approve 流程。
+`
+
 export class KbRepoError extends Error {
   readonly status: number
   readonly code: 'bad_request' | 'not_found' | 'conflict' | 'lint_failed' | 'internal'
@@ -176,6 +222,10 @@ export class KbRepository {
       })
       if (!emailRes.stdout.trim()) {
         await runGit(realRoot, ['config', 'user.email', 'kb-web@ursi.local'])
+      }
+      const agentsMdPath = path.join(realRoot, 'AGENTS.md')
+      if (!existsSync(agentsMdPath)) {
+        writeFileSync(agentsMdPath, KB_AGENTS_MD, 'utf8')
       }
       this.initializedRoots.add(realRoot)
     }

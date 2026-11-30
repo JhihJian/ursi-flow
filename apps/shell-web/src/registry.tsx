@@ -271,17 +271,6 @@ const agyModule = createAgyModule({
   },
 })
 
-const kbModule = createKbModule({
-  apiBaseUrl: '/api/kb-web',
-  storageKey: 'ursi.kb',
-  host: {
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
-    openInFiles: files.commands.openLocation,
-    prompt: agyModule.commands.prompt,
-  },
-})
-
 const agentModule = createAgentModule({
   piApiBaseUrl: '/api/pi',
   agyApiBaseUrl: '/api/agy',
@@ -292,6 +281,17 @@ const agentModule = createAgentModule({
     promptPi: piModule.commands.prompt,
     openInFiles: files.commands.openLocation,
     openTerminal: tmux.commands.openTerminal,
+  },
+})
+
+const kbModule = createKbModule({
+  apiBaseUrl: '/api/kb-web',
+  storageKey: 'ursi.kb',
+  host: {
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    openInFiles: files.commands.openLocation,
+    dispatchAgent: agentModule.commands.dispatch,
   },
 })
 
@@ -436,8 +436,9 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   {
     from: 'kb',
-    to: 'agy',
-    capability: 'host.prompt → agy.commands.prompt（用于行内划线批注返工与目录持续整理）',
+    to: 'agent-web',
+    capability:
+      'host.dispatchAgent → agent-web.commands.dispatch（支持选择 pi / agy 执行批注返工与目录整理）',
   },
   {
     from: 'trigger',

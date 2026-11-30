@@ -156,9 +156,11 @@ export function KbSidebar({
     overview,
     selectedPath,
     busyAction,
+    agentTarget,
     openEntry,
     controller,
   } = useKbStore()
+  const hasAgent = Boolean(host.dispatchAgent || host.prompt)
   const { selection, select } = useWorkspace()
   const containerRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
@@ -290,8 +292,8 @@ export function KbSidebar({
           { type: 'separator' },
           {
             label: '整理此专题 (Tidy)…',
-            disabled: !host.prompt || Boolean(busyAction),
-            reason: !host.prompt ? '未注入 Agent prompt 接口' : undefined,
+            disabled: !hasAgent || Boolean(busyAction),
+            reason: !hasAgent ? '未注入 Agent 执行能力' : undefined,
             onSelect: () => {
               setTidyNote('')
               setTidyDialogFolder(node.prefix)
@@ -589,6 +591,19 @@ export function KbSidebar({
           <p className="kb-dialog-desc">
             调用无头 Agent 对该专题执行双层归纳整理：把零散词条沉淀出的共性规律升华进 <code>INDEX.md</code> 或体系长文（<code>kind: article</code>），保留现场参数与标准步骤为精悍词条（<code>kind: card</code>）。所有修改均留在「待审变更」等待人工 Approve。
           </p>
+          {host.dispatchAgent ? (
+            <label className="kb-field-label">
+              执行 Agent
+              <select
+                className="kb-input"
+                value={agentTarget}
+                onChange={(e) => controller.setAgentTarget(e.target.value as 'pi' | 'agy')}
+              >
+                <option value="pi">Pi (pi-web)</option>
+                <option value="agy">Antigravity (agy-web)</option>
+              </select>
+            </label>
+          ) : null}
           <label className="kb-field-label">
             附加整理意图（可选）
             <input
@@ -648,10 +663,12 @@ export function KbWorkspace({
     entryLoading,
     activeTab,
     busyAction,
+    agentTarget,
     currentAnnotations,
     openEntry,
     controller,
   } = useKbStore()
+  const hasAgent = Boolean(host.dispatchAgent || host.prompt)
   const { select } = useWorkspace()
 
   const [editorText, setEditorText] = useState('')
@@ -803,7 +820,7 @@ export function KbWorkspace({
               >
                 切换知识库目录
               </button>
-              {host.prompt && (overview?.headEntries.length ?? 0) > 0 ? (
+              {hasAgent && (overview?.headEntries.length ?? 0) > 0 ? (
                 <button
                   type="button"
                   className="kb-ghost-btn"
@@ -915,7 +932,19 @@ export function KbWorkspace({
                   </>
                 ) : hasFeedback ? (
                   <>
-                    {host.prompt ? (
+                    {hasAgent && host.dispatchAgent ? (
+                      <select
+                        className="kb-ghost-btn"
+                        aria-label="选择执行 Agent"
+                        value={agentTarget}
+                        disabled={Boolean(busyAction)}
+                        onChange={(e) => controller.setAgentTarget(e.target.value as 'pi' | 'agy')}
+                      >
+                        <option value="pi">Pi</option>
+                        <option value="agy">Agy</option>
+                      </select>
+                    ) : null}
+                    {hasAgent ? (
                       <button
                         type="button"
                         className="kb-primary-btn"
@@ -931,7 +960,7 @@ export function KbWorkspace({
                     ) : null}
                     <button
                       type="button"
-                      className={host.prompt ? 'kb-ghost-btn' : 'kb-primary-btn'}
+                      className={hasAgent ? 'kb-ghost-btn' : 'kb-primary-btn'}
                       onClick={handleCopyRevisePrompt}
                     >
                       {copiedPrompt ? '已复制指令 ✓' : '复制返工指令'}
@@ -939,7 +968,7 @@ export function KbWorkspace({
                   </>
                 ) : entryDetail.working ? (
                   <>
-                    {lintIssues.length > 0 && host.prompt ? (
+                    {lintIssues.length > 0 && hasAgent ? (
                       <button
                         type="button"
                         className="kb-ghost-btn"

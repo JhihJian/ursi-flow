@@ -10,6 +10,7 @@ import {
 import { buildRevisePrompt, buildTidyPrompt } from './annotations'
 import { createKbApiClient, type KbApiClient } from './api'
 import type {
+  KbAgentTarget,
   KbAnnotation,
   KbAnnotationType,
   KbEntryDetail,
@@ -30,6 +31,24 @@ interface KbStoreState {
   activeTab: KbViewTab
   busyAction: string | null
   annotationsByPath: Record<string, KbAnnotation[]>
+  agentTarget: KbAgentTarget
+}
+
+function loadSavedAgentTarget(storageKey: string): KbAgentTarget {
+  try {
+    const raw = localStorage.getItem(`${storageKey}.agentTarget.v1`)
+    return raw === 'agy' || raw === 'pi' ? raw : 'pi'
+  } catch {
+    return 'pi'
+  }
+}
+
+function saveAgentTarget(storageKey: string, target: KbAgentTarget): void {
+  try {
+    localStorage.setItem(`${storageKey}.agentTarget.v1`, target)
+  } catch {
+    // 忽略无痕窗口或配额限制
+  }
 }
 
 function loadSavedAnnotations(storageKey: string): Record<string, KbAnnotation[]> {
@@ -74,6 +93,7 @@ export function createKbController(
     activeTab: 'read',
     busyAction: null,
     annotationsByPath: loadSavedAnnotations(storageKey),
+    agentTarget: loadSavedAgentTarget(storageKey),
   }
 
   let entryReqGen = 0
@@ -317,9 +337,26 @@ export function createKbController(
     }
   }
 
+  function setAgentTarget(target: KbAgentTarget) {
+    saveAgentTarget(storageKey, target)
+    patch({ agentTarget: target })
+  }
+
+  async function runAgentInstruct(instruct: string, cwd: string): Promise<void> {
+    if (host.dispatchAgent) {
+      await host.dispatchAgent({ target: state.agentTarget, instruct, cwd, wait: true })
+      return
+    }
+    if (host.prompt) {
+      await host.prompt({ instruct, cwd, wait: true })
+      return
+    }
+    throw new Error('当前环境未注入 Agent 执行能力')
+  }
+
   async function reviseWithAgent(path: string, globalNote?: string): Promise<boolean> {
-    if (!host.prompt) {
-      patch({ error: '当前环境未注入 Agent prompt 接口，请点击「复制返工指令」交给 CLI 执行' })
+    if (!host.dispatchAgent && !host.prompt) {
+      patch({ error: '当前环境未注入 Agent 执行能力，请点击「复制返工指令」交给 CLI 执行' })
       return false
     }
     const rootDir = state.overview?.rootDir
@@ -339,9 +376,9 @@ export function createKbController(
       globalNote,
     })
 
-    patch({ busyAction: 'revise', error: null, notice: `正在调用 Agent 按批注返工 ${path}…` })
+    patch({ busyAction: 'revise', error: null, notice: `正在调用 Agent (${state.agentTarget}) 按批注返工 ${path}…` })
     try {
-      await host.prompt({ instruct, cwd: rootDir, wait: true })
+      await runAgentInstruct(instruct, rootDir)
       clearAnnotations(path)
       const overview = await api.getOverview()
       patch({
@@ -361,8 +398,8 @@ export function createKbController(
   }
 
   async function tidyFolder(folderPrefix: string, extraInstruction?: string): Promise<boolean> {
-    if (!host.prompt) {
-      patch({ error: '当前环境未注入 Agent prompt 接口，无法直接发起自动整理' })
+    if (!host.dispatchAgent && !host.prompt) {
+      patch({ error: '当前环境未注入 Agent 执行能力，无法直接发起自动整理' })
       return false
     }
     const rootDir = state.overview?.rootDir
@@ -370,9 +407,9 @@ export function createKbController(
 
     const instruct = buildTidyPrompt({ rootDir, folderPrefix, extraInstruction })
     const label = folderPrefix || '全库'
-    patch({ busyAction: 'tidy', error: null, notice: `正在由 Agent 整理 ${label}…` })
+    patch({ busyAction: 'tidy', error: null, notice: `正在由 Agent (${state.agentTarget}) 整理 ${label}…` })
     try {
-      await host.prompt({ instruct, cwd: rootDir, wait: true })
+      await runAgentInstruct(instruct, rootDir)
       const overview = await api.getOverview()
       patch({
         overview,
@@ -428,6 +465,7 @@ export function createKbController(
     discardEntry,
     saveEntryContent,
     deleteEntryPath,
+    setAgentTarget,
     reviseWithAgent,
     tidyFolder,
     updateKbHome,

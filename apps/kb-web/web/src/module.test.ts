@@ -86,6 +86,7 @@ describe('kb-web Markdown 语义块解析与批注编译', () => {
       lintIssues: [{ code: 'section_too_long', message: '章节超过 200 行' }],
     })
 
+    expect(prompt).toContain('/home/test/.ursi/kb/AGENTS.md')
     expect(prompt).toContain('/home/test/.ursi/kb/netops/01-arch.md')
     expect(prompt).toContain('kind: article')
     expect(prompt).toContain('[划线删除 Redline] (第 8 行)')

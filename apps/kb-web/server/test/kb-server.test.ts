@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -378,4 +378,27 @@ test('路径安全防护：拒绝 .. 越界、.git 访问与符号链接逃逸',
   const symlinkRead = await requestJson('/api/entry?path=symlink-outside.md')
   assert.equal(symlinkRead.status, 400)
   rmSync(linkPath, { force: true })
+})
+
+test('知识库根目录自动生成 AGENTS.md 维护规范，且不进入待审列表或条目接口', async () => {
+  const agentsPath = path.join(kbDir, 'AGENTS.md')
+  assert.equal(existsSync(agentsPath), true)
+  const content = readFileSync(agentsPath, 'utf8')
+  assert.match(content, /严禁执行 `git add` 或 `git commit`/)
+  assert.match(content, /kind: card/)
+  assert.match(content, /kind: article/)
+
+  const overview = await requestJson('/api/overview')
+  assert.equal(overview.status, 200)
+  assert.equal(
+    overview.body.pendingChanges.some((c: { path: string }) => c.path.toUpperCase() === 'AGENTS.MD'),
+    false,
+  )
+  assert.equal(
+    overview.body.headEntries.some((c: { path: string }) => c.path.toUpperCase() === 'AGENTS.MD'),
+    false,
+  )
+
+  const entryRead = await requestJson('/api/entry?path=AGENTS.md')
+  assert.equal(entryRead.status, 400)
 })

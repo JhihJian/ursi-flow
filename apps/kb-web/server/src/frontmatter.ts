@@ -59,6 +59,9 @@ export function normalizeEntryPath(rawPath: string): { ok: true; path: string } 
     }
   }
   const normalized = segments.join('/')
+  if (normalized.toUpperCase() === 'AGENTS.MD') {
+    return { ok: false, message: 'AGENTS.md 为知识库维护规范文件，不作为知识条目管理' }
+  }
   if (!normalized.toLowerCase().endsWith('.md')) {
     return { ok: false, message: '知识文档必须是 .md 文件' }
   }

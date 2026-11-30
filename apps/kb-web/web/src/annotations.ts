@@ -429,20 +429,19 @@ export function buildRevisePrompt(input: {
   lintIssues?: KbLintIssue[]
   globalNote?: string
 }): string {
-  const targetAbs = `${input.rootDir.replace(/\/+$/, '')}/${input.path}`
+  const cleanRoot = input.rootDir.replace(/\/+$/, '')
+  const targetAbs = `${cleanRoot}/${input.path}`
   const isArticle = input.kind === 'article'
-  const sizeRule = isArticle
-    ? '本文体裁为体系长文（`kind: article`）：必须使用 `## ` 二级标题划分逻辑章节，每个 `## ` 章节不超过 200 行，保持推理脉络与架构边界清晰。'
-    : '本文体裁为原子词条（`kind: card`）：全文总行数不得超过 150 行，直给环境参数、标准命令与硬性禁区（若内容确属长篇原理体系，可将 Frontmatter 设为 `kind: article` 并按 `## ` 分节）。'
+  const kindRule = isArticle
+    ? '体裁为 `kind: article`（须用 `## ` 分节，单节 ≤ 200 行）。'
+    : '体裁为 `kind: card`（全文 ≤ 150 行；若属长篇原理请改为 `kind: article` 并按 `## ` 分节）。'
 
   const sections: string[] = [
-    `请根据以下人工审阅批注，原地修订知识库文件 \`${targetAbs}\`（相对路径 \`${input.path}\`）。`,
+    `请遵循工作目录 \`${cleanRoot}/AGENTS.md\` 的知识库维护规范，原地修订文件 \`${targetAbs}\`（相对路径 \`${input.path}\`）。`,
     '',
-    '## 硬性约束',
-    `1. 只允许修改 \`${targetAbs}\` 这一处文件，严禁新建其它重复文件。`,
-    '2. 必须保留合法的顶部 YAML Frontmatter，包含非空单行 `title`、非空 `when`（Router 何时必读本篇）与非空 `tags` 数组。',
-    `3. ${sizeRule}`,
-    '4. **严禁执行 `git add` 或 `git commit`**：只修改工作区文件，留给人工在 kb-web 最终 Approve 入库。',
+    '## 本次修订约束',
+    `1. 只修改 \`${targetAbs}\` 这一处文件，${kindRule}`,
+    '2. **严禁执行 `git add` 或 `git commit`**：只修改工作区文件，留给人工在 kb-web 审阅后 Approve 入库。',
   ]
 
   if (input.lintIssues && input.lintIssues.length > 0) {
@@ -496,16 +495,11 @@ export function buildTidyPrompt(input: {
     : `知识库根目录 \`${cleanRoot}\``
 
   const lines = [
-    `请对 ${targetDesc} 下的知识文档执行一次双层结构整理（Tidy）：`,
+    `请遵循工作目录 \`${cleanRoot}/AGENTS.md\` 的知识库维护规范，对 ${targetDesc} 执行一次双层结构整理（Tidy）：`,
     '',
-    '1. **区分慢变量（体系长文 `kind: article` / 总纲 `INDEX.md`）与快变量（原子词条 `kind: card`）**：',
-    '   - 若多张零散词条已沉淀出共性原理、架构边界或设计规律，将其归纳升华进该目录的 `INDEX.md` 或 `kind: article` 体系长文的对应 `## ` 章节，并删除已被完全覆盖的临时碎词条；',
-    '   - 将高频变动的具体设备参数、标准实操命令与独立排障坑点保留为精悍的 `kind: card` 词条，避免污染主干长文。',
-    '2. **遵守双体裁门禁**：',
-    '   - 所有 `.md` 必须具备合法的顶部 Frontmatter（`title`、`when`、`tags` 非空）；',
-    '   - `card` 单篇 ≤ 150 行；`article` 必须用 `## ` 划分章节且单节 ≤ 200 行。',
-    '3. 若现有目录已经清晰精炼、无重复与冲突，则不要做无意义改动（Nothing to change）。',
-    '4. **严禁执行 `git commit`**：所有文件增删改均留在 Git 工作区，由人工在 kb-web 审阅 Diff 后 Approve 入库。',
+    '1. 区分慢变量（`INDEX.md` / `kind: article`）与快变量（`kind: card`），将零散词条中的共性规律归纳进 `INDEX.md` 或长文 `## ` 章节，并清理已被覆盖的临时碎词条；具体参数、命令与坑点保留为精悍的 `card`。',
+    '2. 若现有目录已经清晰精炼、无重复与冲突，则不做无意义改动（Nothing to change）。',
+    '3. **严禁执行 `git add` 或 `git commit`**：所有变更留在工作区，由人工在 kb-web 审阅 Diff 后 Approve 入库。',
   ]
 
   if (input.extraInstruction?.trim()) {
