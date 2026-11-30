@@ -157,6 +157,56 @@ export interface AgyTerminalTab {
   status: 'connecting' | 'live' | 'ended' | 'error'
 }
 
+/** 一个额度桶：某分组在某窗口下的已用百分比。 */
+export interface AgyUsageBucket {
+  group: string
+  /** `weekly` 或 `5h`，agy 给出未知窗口时原样保留。 */
+  window: string
+  usedPercent: number
+  resetsAt: number | null
+}
+
+export type AgyUsageFailureKind =
+  | 'missing-credentials'
+  | 'no-subscription'
+  | 'rate-limited'
+  | 'server'
+  | 'cli-unavailable'
+  | 'usage-unavailable'
+  | 'parse'
+
+export interface AgyUsage {
+  status: 'ok' | 'unavailable' | 'error'
+  buckets: AgyUsageBucket[]
+  weekly: AgyUsageBucket | null
+  session: AgyUsageBucket | null
+  updatedAt: number
+  error: string | null
+  kind: AgyUsageFailureKind | null
+  retryAtMs: number | null
+}
+
+const WINDOW_LABELS: Record<string, string> = { weekly: 'W', '5h': '5h' }
+
+export function formatUsageWindow(bucket: AgyUsageBucket | null): string {
+  if (!bucket) return '–'
+  return `${WINDOW_LABELS[bucket.window] ?? bucket.window} ${bucket.usedPercent}%`
+}
+
+/** 胶囊悬停明细：按分组列出各窗口的已用与重置时间。 */
+export function formatUsageDetail(usage: AgyUsage): string {
+  if (usage.status !== 'ok') return usage.error ?? '额度不可用'
+  if (usage.buckets.length === 0) return 'agy 没有报告任何额度'
+  const lines: string[] = []
+  for (const bucket of usage.buckets) {
+    const reset = bucket.resetsAt
+      ? `重置于 ${new Date(bucket.resetsAt).toLocaleString('zh-CN', { hour12: false })}`
+      : '未使用'
+    lines.push(`${bucket.group} · ${WINDOW_LABELS[bucket.window] ?? bucket.window} 已用 ${bucket.usedPercent}% · ${reset}`)
+  }
+  return lines.join('\n')
+}
+
 export function formatTokenCount(count: number): string {
   if (!Number.isFinite(count) || count <= 0) return '0'
   if (count >= 1_000_000) {

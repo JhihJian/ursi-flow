@@ -16,6 +16,7 @@ import type {
   AgySession,
   AgySessionTaskResult,
   AgyTerminalTab,
+  AgyUsage,
 } from './types'
 
 export interface AgyStoreController {
@@ -50,6 +51,8 @@ export interface AgyContextValue {
   setSelectedCwd: (cwd: string) => void
   cliConfig: AgyCliConfig | null
   refreshCliConfig: () => Promise<void>
+  usage: AgyUsage | null
+  refreshUsage: (force?: boolean) => Promise<void>
   selectedModel: string
   setSelectedModel: (model: string) => void
   selectedMode: AgyModeId
@@ -82,6 +85,7 @@ export interface AgyContextValue {
 }
 
 const AgyContext = createContext<AgyContextValue | null>(null)
+const USAGE_POLL_MS = 5 * 60_000
 
 export function createAgyController(apiBaseUrl: string, storageKey = 'ursi.agy') {
   const base = apiBaseUrl.replace(/\/+$/, '')
@@ -185,6 +189,7 @@ export function AgyProvider({
 
   const [selectedCwd, setSelectedCwd] = useState<string>('/data/dev/ursi-flow')
   const [cliConfig, setCliConfig] = useState<AgyCliConfig | null>(null)
+  const [usage, setUsage] = useState<AgyUsage | null>(null)
   const [selectedModel, setSelectedModelState] = useState<string>('')
   const [selectedMode, setSelectedModeState] = useState<AgyModeId>('auto')
   const [selectedEffort, setSelectedEffort] = useState<'' | AgyEffortLevel>('')
@@ -264,10 +269,44 @@ export function AgyProvider({
     }
   }, [apiBaseUrl])
 
+  const refreshUsage = useCallback(
+    async (force = false) => {
+      try {
+        const qs = force ? '?refresh=1' : ''
+        const res = await fetch(`${apiBaseUrl}/api/usage${qs}`, {
+          headers: { Accept: 'application/json' },
+        })
+        if (!res.ok) return
+        setUsage((await res.json()) as AgyUsage)
+      } catch {
+        // 额度只是辅助信息，读不到就保留上次结果
+      }
+    },
+    [apiBaseUrl],
+  )
+
   useEffect(() => {
     void reloadSessions()
     void refreshCliConfig(false)
-  }, [reloadSessions, refreshCliConfig])
+    void refreshUsage()
+  }, [reloadSessions, refreshCliConfig, refreshUsage])
+
+  // 服务端缓存 5 分钟并合并并发请求，这里只需定时读取；页面不可见时跳过，回到前台立刻补读。
+  useEffect(() => {
+    const timer = setInterval(() => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        void refreshUsage()
+      }
+    }, USAGE_POLL_MS)
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') void refreshUsage()
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener('visibilitychange', onVisible)
+    }
+  }, [refreshUsage])
 
   // 订阅 SSE 集合流实时更新活跃会话，收到 removed 时直接从侧边栏与终端实例中移除
   useEffect(() => {
@@ -478,6 +517,8 @@ export function AgyProvider({
       setSelectedCwd,
       cliConfig,
       refreshCliConfig: () => refreshCliConfig(true),
+      usage,
+      refreshUsage,
       selectedModel,
       setSelectedModel,
       selectedMode,
@@ -505,6 +546,8 @@ export function AgyProvider({
       selectedCwd,
       cliConfig,
       refreshCliConfig,
+      usage,
+      refreshUsage,
       selectedModel,
       selectedMode,
       selectedEffort,

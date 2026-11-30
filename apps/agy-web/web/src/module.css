@@ -289,6 +289,56 @@
   opacity: 0.5;
 }
 
+/* 额度胶囊：按最紧窗口的已用比例分档，告急时反白提示 */
+.agy-usage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--agy-border);
+  background: var(--agy-bg);
+  color: var(--agy-text);
+  font-family: var(--agy-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+  max-width: 420px;
+  white-space: nowrap;
+}
+
+.agy-usage-pill:hover {
+  border-color: var(--agy-border-strong);
+}
+
+.agy-usage-pill[data-level="warn"] {
+  border-color: var(--agy-border-strong);
+  background: #e5e5e5;
+}
+
+.agy-usage-pill[data-level="critical"] {
+  border-color: var(--agy-border-strong);
+  background: #171717;
+  color: #ffffff;
+}
+
+.agy-usage-pill[data-level="off"] {
+  color: var(--agy-muted);
+}
+
+.agy-usage-label {
+  font-weight: 700;
+  color: var(--agy-muted);
+}
+
+.agy-usage-pill[data-level="critical"] .agy-usage-label {
+  color: #d4d4d4;
+}
+
+.agy-usage-reason {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .agy-tui-shortcuts {
   display: inline-flex;
   align-items: center;

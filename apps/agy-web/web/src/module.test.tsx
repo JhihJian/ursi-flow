@@ -5,6 +5,7 @@ import {
   formatPhaseSummary,
   formatTokenCount,
 } from './module'
+import { formatUsageDetail, formatUsageWindow, type AgyUsage } from './types'
 
 describe('agy-web module contract', () => {
   it('createAgyModule 导出符合工作区外壳契约的 id、context.kind 与 commands (openSession + prompt)', () => {
@@ -37,5 +38,36 @@ describe('agy-web module contract', () => {
         toolName: 'run_command',
       }),
     ).toBe('WAIT · run_command')
+  })
+})
+
+describe('agy-web usage formatting', () => {
+  const okUsage: AgyUsage = {
+    status: 'ok',
+    buckets: [
+      { group: 'Gemini Models', window: 'weekly', usedPercent: 9, resetsAt: Date.parse('2026-12-07T10:50:49Z') },
+      { group: 'Gemini Models', window: '5h', usedPercent: 34, resetsAt: Date.parse('2026-11-30T15:50:49Z') },
+      { group: 'Claude and GPT models', window: 'weekly', usedPercent: 0, resetsAt: null },
+    ],
+    weekly: { group: 'Gemini Models', window: 'weekly', usedPercent: 9, resetsAt: Date.parse('2026-12-07T10:50:49Z') },
+    session: { group: 'Gemini Models', window: '5h', usedPercent: 34, resetsAt: Date.parse('2026-11-30T15:50:49Z') },
+    updatedAt: 0,
+    error: null,
+    kind: null,
+    retryAtMs: null,
+  }
+
+  it('formatUsageWindow 用短标签展示已用百分比', () => {
+    expect(formatUsageWindow(okUsage.weekly)).toBe('W 9%')
+    expect(formatUsageWindow(okUsage.session)).toBe('5h 34%')
+    expect(formatUsageWindow(null)).toBe('–')
+  })
+
+  it('formatUsageDetail 按分组列出明细，未使用的桶标注未使用，非 ok 时给出原因', () => {
+    const detail = formatUsageDetail(okUsage)
+    expect(detail.split('\n')).toHaveLength(3)
+    expect(detail).toContain('Gemini Models · W 已用 9%')
+    expect(detail).toContain('Claude and GPT models · W 已用 0% · 未使用')
+    expect(formatUsageDetail({ ...okUsage, status: 'unavailable', error: '未登录' })).toBe('未登录')
   })
 })

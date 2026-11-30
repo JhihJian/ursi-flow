@@ -23,8 +23,8 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 
 交付形态：
 
-- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器，以及基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接。
-- `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组仅展示当前活跃会话（支持在项目目录或会话右键菜单直接在对应目录新建 TUI 会话，从 tmux 退出 `agy` 进程或点击关闭时自动停止对应 tmux 窗口并从侧边栏移除会话），主工作区不设顶部标签栏，直接提供会话顶栏（项目目录、模型/模式/力度选择、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
+- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器、基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接，以及基于 `agy -p /usage` 的账号额度查询。
+- `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组仅展示当前活跃会话（支持在项目目录或会话右键菜单直接在对应目录新建 TUI 会话，从 tmux 退出 `agy` 进程或点击关闭时自动停止对应 tmux 窗口并从侧边栏移除会话），主工作区不设顶部标签栏，直接提供会话顶栏（项目目录、模型/模式/力度选择、账号额度胶囊、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
 
 ## 关键功能与验收
 
@@ -66,3 +66,26 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 - 模块工厂 `createAgyModule` 导出 `commands`：
   - `openSession({ sessionId, cwd? })`：供 `agent-web` 双击卡片或点「在 Agy 打开会话」一键跳转到 `agy` 模块并连接对应 TUI。
   - `prompt(options)`：供工作区其他模块以函数调用方式发起一次无头 `agy` Agent 任务并拿到回复结果。
+
+### 账号额度查询
+
+#### 设计
+
+额度事实只在 Google 的 `daily-cloudcode-pa`，而只有 `agy` 自己能用系统钥匙串里的 Google 凭据访问它，所以不另起 HTTP 客户端，把 `agy` CLI 当鉴权通道：以 print 模式执行 `agy -p /usage --output-format json`，解析它打印的 JSON 信封 `command.data.groups[].buckets[]`。读取落在服务端单文件 `server/src/agy-usage.ts`，不落盘，不复制到其它模块。
+
+每次探测都会启动子进程并消耗极少量额度，所以 `GET /api/usage` 在服务端做 5 分钟缓存与并发合并，前端每 5 分钟读一次缓存，只有用户点击胶囊才强制重读。
+
+#### 验收
+
+- 读取前先执行 `agy --version`（5 秒超时）：版本低于 1.1.11 时拒绝读取并返回 `unavailable`，因为旧版在 print 模式下会把 `/usage` 当成普通提示发给模型并消耗额度。
+- 执行 `/usage`（30 秒超时，注入 `AGY_CLI_DISABLE_AUTO_UPDATE=true`）后解析信封，只接受 `status` 为 `SUCCESS`、`command.name` 为 `usage` 的记录：
+  - `disabled` 为 `true` 的桶丢弃，因为它表示不计量，画成未使用会在耗尽的池子旁边凭空造出余量。
+  - `remaining_fraction` 换算为整数 `usedPercent`，`window` 为 `weekly` 归周窗口、`5h` 归会话窗口，其它窗口原样保留。
+  - `reset_time` 为 1970 的桶把 `resetsAt` 归 `null`，表示从未使用、没有重置时间。
+  - `weekly` 与 `session` 各取同类窗口里 `usedPercent` 最大的桶，不做平均，因为任一模型池耗尽就代表该窗口不可用。
+- 三类消耗额度的风险各自有拦截：
+  - stderr 出现 `Authentication required. Please visit the URL` 表示 agy 弹出了浏览器登录页，返回 `missing-credentials` 并把 `retryAtMs` 设为 `Number.MAX_SAFE_INTEGER`，自动查询直接返回缓存不再拉起 agy，手动刷新可越过。
+  - stdout 里 `num_turns` 大于 0 或 `conversation_id` 非空，说明 `/usage` 被当成 prompt 执行了，把该 `agy` 加入进程级黑名单，本进程内不再自动读取。
+  - 两种判定都在确认没有有效读数之后才做，正常的额度回复不会被误判。
+- 失败按 `AGY_ERROR:` 结构化错误优先分类：`UNAUTHENTICATED`/401 归未登录（`unavailable`），`PERMISSION_DENIED`/403 归无订阅，`RESOURCE_EXHAUSTED`/429 归限流，5xx 归服务端错误，结构化匹配不上再回退到未登录短语匹配。展示给用户的 agy 错误文本剥离终端控制符、脱敏邮箱与长 token，截断到 160 字符。
+- 顶栏额度胶囊在 `ok` 时显示 `W <周已用>% · 5h <会话已用>%`，按最紧窗口分三档灰度（低于 70% 常态、70% 起加深、90% 起反白），悬停展示各分组明细与重置时间，点击强制刷新；非 `ok` 时显示原因，读不到时保留上次结果。

@@ -15,6 +15,8 @@ import {
 import {
   formatPhaseSummary,
   formatTokenCount,
+  formatUsageDetail,
+  formatUsageWindow,
   type AgyEffortLevel,
   type AgyModeId,
   type AgyModeOption,
@@ -23,9 +25,16 @@ import {
   type AgySession,
   type AgySessionTaskResult,
   type AgyTerminalTab,
+  type AgyUsage,
 } from './types'
 
-export type { AgyPromptOptions, AgySession, AgySessionPhase, AgySessionTaskResult } from './types'
+export type {
+  AgyPromptOptions,
+  AgySession,
+  AgySessionPhase,
+  AgySessionTaskResult,
+  AgyUsage,
+} from './types'
 export { formatPhaseSummary, formatTokenCount } from './types'
 
 /** 本模块发布的全局选中类型。 */
@@ -493,6 +502,30 @@ function AgyTerminalPane({
 // 主工作区：顶部会话标签栏 + Agent 控制与遥测栏 + xterm.js TUI / 快速新建引导页
 // ---------------------------------------------------------------------------
 
+/** 额度尚未读到时的占位，只为拼出悬停文案。 */
+function emptyUsage(): AgyUsage {
+  return {
+    status: 'unavailable',
+    buckets: [],
+    weekly: null,
+    session: null,
+    updatedAt: 0,
+    error: '正在读取额度…',
+    kind: null,
+    retryAtMs: null,
+  }
+}
+
+/** 取周窗口与 5 小时窗口里最紧的一档，驱动胶囊配色。 */
+function usageLevel(usage: AgyUsage | null): 'idle' | 'ok' | 'warn' | 'critical' | 'off' {
+  if (!usage) return 'idle'
+  if (usage.status !== 'ok') return 'off'
+  const worst = Math.max(usage.weekly?.usedPercent ?? 0, usage.session?.usedPercent ?? 0)
+  if (worst >= 90) return 'critical'
+  if (worst >= 70) return 'warn'
+  return 'ok'
+}
+
 export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   const {
     apiBaseUrl,
@@ -510,11 +543,25 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     setSelectedEffort,
     terminalLight,
     toggleTerminalLight,
+    usage,
+    refreshUsage,
     openSessionTab,
     createNewSessionTab,
     updateTabStatus,
     runPromptTask,
   } = useAgyStore()
+
+  const [usageRefreshing, setUsageRefreshing] = useState(false)
+
+  const handleRefreshUsage = useCallback(async () => {
+    if (usageRefreshing) return
+    setUsageRefreshing(true)
+    try {
+      await refreshUsage(true)
+    } finally {
+      setUsageRefreshing(false)
+    }
+  }, [refreshUsage, usageRefreshing])
 
   const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
   const [dirPickerOpen, setDirPickerOpen] = useState(false)
@@ -757,6 +804,26 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
           </div>
 
           <div className="agy-control-right">
+            <button
+              type="button"
+              className="agy-usage-pill"
+              data-level={usageLevel(usage)}
+              data-status={usage?.status ?? 'idle'}
+              title={`${formatUsageDetail(usage ?? emptyUsage())}\n\n点击立即刷新`}
+              onClick={() => void handleRefreshUsage()}
+            >
+              <span className="agy-usage-label">额度</span>
+              {usage?.status === 'ok' ? (
+                <>
+                  <span>{formatUsageWindow(usage.weekly)}</span>
+                  <span className="agy-sep">·</span>
+                  <span>{formatUsageWindow(usage.session)}</span>
+                </>
+              ) : (
+                <span className="agy-usage-reason">{usage?.error ?? '读取中…'}</span>
+              )}
+            </button>
+
             {activeSession ? (
               <div className="agy-telemetry-pill" data-category={activeSession.telemetry.phase.category}>
                 <span>{formatPhaseSummary(activeSession.telemetry.phase)}</span>

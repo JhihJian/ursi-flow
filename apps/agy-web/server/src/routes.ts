@@ -4,6 +4,7 @@ import type http from 'node:http'
 import path from 'node:path'
 import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT } from './config.ts'
 import { getAgyCliConfig } from './agy-config.ts'
+import { getAgyUsage } from './agy-usage.ts'
 import {
   detectHeartbeatPlugin,
   getAgySession,
@@ -346,7 +347,15 @@ export async function handleApiRequest(
       return true
     }
 
-    // 11. GET /api/plugin & POST /api/plugin/install (查询或安装 agy-session-heartbeat 插件)
+    // 11. GET /api/usage (agy 账号额度；服务端缓存 5 分钟，?refresh=1 强制重读)
+    if (method === 'GET' && pathname === '/api/usage') {
+      const refresh =
+        url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true'
+      sendJson(res, 200, await getAgyUsage({ force: refresh }))
+      return true
+    }
+
+    // 12. GET /api/plugin & POST /api/plugin/install (查询或安装 agy-session-heartbeat 插件)
     if (method === 'GET' && pathname === '/api/plugin') {
       sendJson(res, 200, detectHeartbeatPlugin())
       return true
