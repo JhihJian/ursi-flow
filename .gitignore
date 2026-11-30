@@ -13,6 +13,11 @@ node_modules
 /apps/pi-web/web/dist/
 /apps/agy-web/web/dist/
 /apps/kb-web/web/dist/
+/apps/router-web/web/dist/
+/apps/agent-web/web/dist/
+/apps/trigger-web/web/dist/
+/apps/ursi-sandbox/web/dist/
+/apps/mcp-web/web/dist/
 /apps/pi-web/server/native/
 /packages/resource-engine/native/
 /apps/review-web/web/dist/
