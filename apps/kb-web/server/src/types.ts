@@ -136,3 +136,18 @@ export interface KbCatalogQuery {
   prefix?: string
   q?: string
 }
+
+export interface KbSearchSnippet {
+  /** 引用定位符：词条为 `path.md`，长文章节切片为 `path.md#章节名` */
+  ref: string
+  path: string
+  kind: KbEntryKind
+  isIndex: boolean
+  title: string
+  when: string
+  tags: string[]
+  slicedSection: string | null
+  content: string
+  lineCount: number
+  score: number
+}

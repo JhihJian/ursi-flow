@@ -4,6 +4,7 @@ import type {
   KbDocItem,
   KbEntryDetail,
   KbOverviewResponse,
+  KbSearchSnippet,
 } from './types'
 
 export class KbApiError extends Error {
@@ -132,6 +133,17 @@ export function createKbApiClient(apiBaseUrl = '') {
         qs.append('path', p)
       }
       return request(`/api/docs?${qs.toString()}`)
+    },
+
+    search(params: { query: string; limit?: number }): Promise<{
+      headSha: string | null
+      query: string
+      total: number
+      snippets: KbSearchSnippet[]
+    }> {
+      const qs = new URLSearchParams({ q: params.query })
+      if (params.limit !== undefined) qs.set('limit', String(params.limit))
+      return request(`/api/search?${qs.toString()}`)
     },
   }
 }

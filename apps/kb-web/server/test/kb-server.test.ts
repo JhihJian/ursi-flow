@@ -348,6 +348,19 @@ test('体系长文（article）支持突破 150 行上限、提取章节大纲�
   assert.match(slicedDoc.body, /### 上游分流策略/)
   assert.doesNotMatch(slicedDoc.body, /## 常见架构反模式/)
   assert.deepEqual(slicedRes.body.missing, ['netops/01-architecture.md#不存在的章节'])
+  // 5. /api/search 极简单一检索接口抽象：无需固定三维标签，传入自由 query 自动召回长文对应章节切片或词条全文
+  const searchRes = await requestJson(`/api/search?q=${encodeURIComponent('nm105 DNS 上游分流')}&limit=5`)
+  assert.equal(searchRes.status, 200)
+  assert.ok(searchRes.body.total >= 2)
+  const refs = searchRes.body.snippets.map((s: { ref: string }) => s.ref)
+  assert.ok(refs.includes('devices/nm105.md'))
+  assert.ok(refs.includes('netops/01-architecture.md#DNS 防污染机制'))
+  const dnsSnippet = searchRes.body.snippets.find(
+    (s: { ref: string }) => s.ref === 'netops/01-architecture.md#DNS 防污染机制',
+  )
+  assert.equal(dnsSnippet.slicedSection, 'DNS 防污染机制')
+  assert.match(dnsSnippet.content, /### 上游分流策略/)
+  assert.doesNotMatch(dnsSnippet.content, /## 常见架构反模式/)
 })
 
 test('路径安全防护：拒绝 .. 越界、.git 访问与符号链接逃逸', async () => {

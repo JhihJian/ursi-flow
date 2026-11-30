@@ -179,6 +179,7 @@ describe('kb-web Markdown 语义块解析与批注编译', () => {
     expect(mod.id).toBe('kb')
     expect(mod.context.kind).toBe(KB_ENTRY_KIND)
     expect(typeof mod.commands.openEntry).toBe('function')
+    expect(typeof mod.commands.search).toBe('function')
     expect(typeof mod.commands.queryCatalog).toBe('function')
     expect(typeof mod.commands.readDocs).toBe('function')
   })

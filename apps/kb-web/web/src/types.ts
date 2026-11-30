@@ -143,9 +143,30 @@ export interface KbCatalogQueryParams {
   q?: string
 }
 
+export interface KbSearchSnippet {
+  ref: string
+  path: string
+  kind: KbEntryKind
+  isIndex: boolean
+  title: string
+  when: string
+  tags: string[]
+  slicedSection: string | null
+  content: string
+  lineCount: number
+  score: number
+}
+
 export interface KbCommands {
   /** 在知识库工作区打开并选中指定文档 */
   openEntry: (target: { path: string }) => void
+  /** 极简知识检索唯一抽象：按自由查询词从 Git HEAD 召回词条或长文章节切片 */
+  search: (params: { query: string; limit?: number }) => Promise<{
+    headSha: string | null
+    query: string
+    total: number
+    snippets: KbSearchSnippet[]
+  }>
   /** 查询 Git HEAD 已入库知识目录清单（含体裁与长文章节大纲） */
   queryCatalog: (params?: KbCatalogQueryParams) => Promise<{
     headSha: string | null

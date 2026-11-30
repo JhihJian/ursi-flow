@@ -39,6 +39,7 @@ export type {
   KbModuleHost,
   KbOverviewResponse,
   KbPendingChange,
+  KbSearchSnippet,
   KbSectionSummary,
 } from './types'
 
@@ -1604,6 +1605,7 @@ export function createKbModule(
     openEntry: ({ path }) => {
       void controller.selectEntry(path)
     },
+    search: (params) => controller.api.search(params),
     queryCatalog: (params) => controller.api.queryCatalog(params),
     readDocs: (paths) => controller.api.readDocs(paths),
   }

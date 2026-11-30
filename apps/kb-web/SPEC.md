@@ -50,7 +50,8 @@ tags: [project:ursi-flow, role:netops]
 
 #### 验收
 
-- 知识库根目录尚无任何 Git 提交（空仓）时，`GET /api/catalog` 返回空数组 `entries: []`、`headSha: null`，不报错。
+- 知识库根目录尚无任何 Git 提交（空仓）时，`GET /api/catalog` 与 `GET /api/search` 返回空数组、`headSha: null`，不报错。
+- **极简单一检索接口抽象（`GET /api/search?q=<query>&limit=<n>` 与 `commands.search`）**：供 `router-web` 作为唯一的知识检索契约调用（不强制固定三维标签）。传入任意自由查询词 `q`，服务端仅在 `Git HEAD` 中按标题、触发条件 `when`、标签、路径、章节标题与正文相关性排序；对命中的体系长文（`article`）自动定位最佳匹配的 `##` 章节并返回章节切片（`ref: "path.md#章节名"`），对原子词条（`card`）返回词条正文（`ref: "path.md"`），统一输出 `snippets: [{ ref, path, kind, isIndex, title, when, tags, slicedSection, content, lineCount, score }]`。
 - `GET /api/catalog` 仅读取 `Git HEAD` 已提交的 `.md` 文件，按 `HEAD` commit SHA 在进程内存缓存解析结果；支持 `kind=card|article`、`tag`（默认命中任一，`match=all` 要求全部命中）、`prefix`（目录前缀过滤）与 `q`（标题、`when`、标签、章节标题 `sections` 与路径高权重，正文低权重；同分下 `INDEX.md` 优先），每条返回 `{ path, kind, isIndex, title, when, tags, lineCount, sections }`（`sections` 为二级标题目录摘要 `[{ heading, slug, lineCount }]`）。
 - `GET /api/docs?paths=...` 仅从 `Git HEAD` 读取指定文档：
   - 传入普通路径（如 `devices/nm105.md`）返回完整文档；
@@ -76,5 +77,5 @@ tags: [project:ursi-flow, role:netops]
 
 - 模块 `id` 为 `kb`，标题为 `知识库`，`context.kind` 为 `kb.entry`；所有样式作用域在 `.kb-module` 容器内，独立入口顶部展示版本号。
 - 右侧控制面板注册动作：`Approve 入库`、`复制全文`、`在文件栏打开`。
-- 模块工厂 `createKbModule` 导出 `commands`：`openEntry({ path })`、`queryCatalog(params?)`、`readDocs(paths)`。
+- 模块工厂 `createKbModule` 导出 `commands`：`openEntry({ path })`、`search({ query, limit? })`、`queryCatalog(params?)`、`readDocs(paths)`。
 - `apps/kb-web/server` 默认监听 `0.0.0.0:8098`，可独立启动托管 `web/dist` 与同源 `/api`。

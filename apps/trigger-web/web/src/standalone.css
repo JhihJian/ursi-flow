@@ -1,0 +1,55 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #171717;
+  background: #fafafa;
+}
+
+.trigger-standalone-shell {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+}
+
+.trigger-standalone-topbar {
+  height: 34px;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border-bottom: 1px solid #d4d4d4;
+  background: #ffffff;
+  font-size: 12px;
+}
+
+.trigger-standalone-brand {
+  font-family: "Newsreader", "Georgia", serif;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.trigger-standalone-ver {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 11px;
+  color: #737373;
+}
+
+.trigger-standalone-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+}
+
+.trigger-standalone-aside {
+  border-right: 1px solid #d4d4d4;
+  min-height: 0;
+  overflow: hidden;
+}

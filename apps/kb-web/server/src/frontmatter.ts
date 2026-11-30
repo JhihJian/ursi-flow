@@ -5,6 +5,7 @@ import type {
   KbEntryKind,
   KbLintIssue,
   KbParsedEntry,
+  KbSearchSnippet,
   KbSectionOutline,
   KbSectionSummary,
 } from './types.ts'
@@ -702,4 +703,130 @@ export function countDiffStats(diffText: string): { addedLines: number; removedL
     else if (line.startsWith('-')) removedLines++
   }
   return { addedLines, removedLines }
+}
+
+/**
+ * 极简单一检索接口抽象：
+ * 接收自由查询字符串 `query`（无需固定三维标签），在 Git HEAD 知识集合中按任意 token 召回，
+ * 自动对体系长文（article）定位最佳匹配章节并切片，对原子词条（card）返回完整正文。
+ */
+export function searchHeadSnippets(
+  docs: KbDocItem[],
+  rawQuery: string,
+  limit = 6,
+): KbSearchSnippet[] {
+  const safeLimit = Math.max(1, Math.min(20, Math.floor(limit || 6)))
+  const rawTokens = rawQuery
+    .trim()
+    .toLowerCase()
+    .split(/[\s,，;；/、|]+/)
+    .map((t) => t.trim())
+    .filter((t) => t.length > 0)
+
+  if (rawTokens.length === 0) {
+    return docs.slice(0, safeLimit).map((doc) => ({
+      ref: doc.path,
+      path: doc.path,
+      kind: doc.kind,
+      isIndex: doc.isIndex,
+      title: doc.title,
+      when: doc.when,
+      tags: doc.tags,
+      slicedSection: null,
+      content: doc.body,
+      lineCount: doc.lineCount,
+      score: doc.isIndex ? 3 : 1,
+    }))
+  }
+
+  const results: KbSearchSnippet[] = []
+
+  for (const doc of docs) {
+    const titleLower = doc.title.toLowerCase()
+    const whenLower = doc.when.toLowerCase()
+    const pathLower = doc.path.toLowerCase()
+    const tagsLower = doc.tags.join(' ').toLowerCase()
+    const bodyLower = doc.body.toLowerCase()
+
+    let docScore = 0
+    for (const token of rawTokens) {
+      const bare = token.includes(':') ? token.slice(token.indexOf(':') + 1) : token
+      if (!bare) continue
+      if (doc.tags.some((t) => entryMatchesTag([t], token) || entryMatchesTag([t], bare))) {
+        docScore += 12
+      } else if (tagsLower.includes(bare)) {
+        docScore += 8
+      }
+      if (titleLower.includes(bare)) docScore += 10
+      if (whenLower.includes(bare)) docScore += 8
+      if (pathLower.includes(bare)) docScore += 6
+      if (bodyLower.includes(bare)) docScore += 2
+    }
+
+    if (docScore === 0) continue
+    if (doc.isIndex) docScore += 2
+
+    if (doc.kind === 'article' && doc.sections.length > 0) {
+      let bestHeading: string | null = null
+      let bestSecScore = 0
+      for (const sec of doc.sections) {
+        const secText = `${sec.heading} ${(sec.subheadings ?? []).join(' ')}`.toLowerCase()
+        const sliced = sliceDocBySection(doc, sec.heading)
+        const secBodyLower = (sliced?.body ?? '').toLowerCase()
+        let secScore = 0
+        for (const token of rawTokens) {
+          const bare = token.includes(':') ? token.slice(token.indexOf(':') + 1) : token
+          if (!bare) continue
+          if (secText.includes(bare)) secScore += 9
+          if (secBodyLower.includes(bare)) secScore += 3
+        }
+        if (secScore > bestSecScore) {
+          bestSecScore = secScore
+          bestHeading = sec.heading
+        }
+      }
+
+      if (bestHeading) {
+        const sliced = sliceDocBySection(doc, bestHeading)
+        if (sliced) {
+          results.push({
+            ref: `${doc.path}#${bestHeading}`,
+            path: doc.path,
+            kind: doc.kind,
+            isIndex: doc.isIndex,
+            title: doc.title,
+            when: doc.when,
+            tags: doc.tags,
+            slicedSection: bestHeading,
+            content: sliced.body,
+            lineCount: sliced.lineCount,
+            score: docScore + bestSecScore,
+          })
+          continue
+        }
+      }
+    }
+
+    results.push({
+      ref: doc.path,
+      path: doc.path,
+      kind: doc.kind,
+      isIndex: doc.isIndex,
+      title: doc.title,
+      when: doc.when,
+      tags: doc.tags,
+      slicedSection: null,
+      content: doc.body,
+      lineCount: doc.lineCount,
+      score: docScore,
+    })
+  }
+
+  results.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1
+    return a.ref.localeCompare(b.ref, undefined, { numeric: true })
+  })
+
+  return results.slice(0, safeLimit)
 }

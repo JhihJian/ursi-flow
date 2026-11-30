@@ -122,6 +122,16 @@ export function createApiHandler(deps: { configStore: KbConfigStore; repo: KbRep
       }
 
       // 3. Router Agent 只读检索接口（严格只读 Git HEAD）
+      if (pathname === '/api/search' && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const q = searchParams.get('q') ?? ''
+        const rawLimit = Number(searchParams.get('limit') ?? '6')
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 6
+        const result = await repo.searchSnippets(rootDir, q, limit)
+        sendJson(res, 200, result)
+        return true
+      }
+
       if (pathname === '/api/catalog' && method === 'GET') {
         const { rootDir } = configStore.get()
         const rawTags = searchParams.getAll('tag')

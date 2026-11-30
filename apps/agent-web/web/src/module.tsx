@@ -24,11 +24,65 @@ export const AGENT_SESSION_KIND = 'agent.session'
  * 宿主由组合根注入的跨模块能力。
  * 模块之间不互相 import，组合根把 pi-web / agy-web / fs-web / tmux-web 的具名 commands 接进来。
  */
+export interface AgentDispatchRequest {
+  target?: 'agy' | 'pi'
+  instruct: string
+  cwd?: string
+  model?: string
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  mode?: 'auto' | 'accept-edits' | 'plan'
+  agent?: string
+  jsonSchema?: Record<string, unknown> | string
+  timeoutMs?: number
+  wait?: boolean
+}
+
+export interface AgentDispatchResponse {
+  target: 'agy' | 'pi'
+  sessionId: string
+  answer: string | null
+  structured?: unknown | null
+}
+
+export interface AgentCommands {
+  /** 统一 Assignment & Executor 派发契约：向指定 Agent（agy / pi）派发无头执行任务 */
+  dispatch: (req: AgentDispatchRequest) => Promise<AgentDispatchResponse>
+  /** 打开指定 Agent 的交互会话 */
+  openSession: (target: { agentType: 'agy' | 'pi'; sessionId: string; cwd?: string }) => void
+}
+
 export interface AgentModuleHost {
   /** 在 pi-web 中打开指定会话 */
   openPiSession?: (target: { sessionId: string; cwd?: string }) => void
   /** 在 agy-web 中打开指定 Antigravity TUI 会话 */
   openAgySession?: (target: { sessionId: string; cwd?: string }) => void
+  /** 经 agy-web 执行无头 prompt 任务 */
+  promptAgy?: (options: {
+    instruct: string
+    cwd?: string
+    model?: string
+    effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+    mode?: 'auto' | 'accept-edits' | 'plan'
+    agent?: string
+    jsonSchema?: Record<string, unknown> | string
+    timeoutMs?: number
+    wait?: boolean
+  }) => Promise<{
+    sessionId: string
+    answer: string | null
+    structured?: unknown | null
+  }>
+  /** 经 pi-web 执行无头 prompt 任务 */
+  promptPi?: (options: {
+    instruct: string
+    cwd?: string
+    subagent?: string
+    model?: string
+    thinkingLevel?: string
+  }) => Promise<{
+    sessionId: string
+    answer: string | null
+  }>
   /** 在 fs-web 右侧文件管理器中定位目录 */
   openInFiles?: (target: { uri: string; source?: string; label?: string }) => Promise<void>
   /** 在 tmux-web 中打开该目录终端 */
@@ -162,10 +216,62 @@ function AgentWorkspace({ host }: { host: AgentModuleHost }) {
   )
 }
 
-export function createAgentModule(options: AgentModuleOptions = {}): WorkspaceModule {
+export function createAgentModule(
+  options: AgentModuleOptions = {},
+): WorkspaceModule & { commands: AgentCommands } {
   const piApiBaseUrl = options.piApiBaseUrl ?? '/api/pi'
   const agyApiBaseUrl = options.agyApiBaseUrl ?? '/api/agy'
   const host: AgentModuleHost = options.host ?? {}
+
+  const commands: AgentCommands = {
+    dispatch: async (req) => {
+      const target = req.target ?? 'agy'
+      if (target === 'pi') {
+        if (!host.promptPi) {
+          throw new Error('当前环境未注入 Pi 执行器能力 (host.promptPi)')
+        }
+        const res = await host.promptPi({
+          instruct: req.instruct,
+          cwd: req.cwd,
+          subagent: req.agent,
+          model: req.model,
+        })
+        return {
+          target: 'pi',
+          sessionId: res.sessionId,
+          answer: res.answer,
+          structured: null,
+        }
+      }
+      if (!host.promptAgy) {
+        throw new Error('当前环境未注入 Antigravity 执行器能力 (host.promptAgy)')
+      }
+      const res = await host.promptAgy({
+        instruct: req.instruct,
+        cwd: req.cwd,
+        model: req.model,
+        effort: req.effort,
+        mode: req.mode,
+        agent: req.agent,
+        jsonSchema: req.jsonSchema,
+        timeoutMs: req.timeoutMs,
+        wait: req.wait,
+      })
+      return {
+        target: 'agy',
+        sessionId: res.sessionId,
+        answer: res.answer,
+        structured: res.structured ?? null,
+      }
+    },
+    openSession: ({ agentType, sessionId, cwd }) => {
+      if (agentType === 'pi' && host.openPiSession) {
+        host.openPiSession({ sessionId, cwd })
+      } else if (agentType === 'agy' && host.openAgySession) {
+        host.openAgySession({ sessionId, cwd })
+      }
+    },
+  }
 
   const actions: WorkspaceAction[] = [
     {
@@ -269,5 +375,6 @@ export function createAgentModule(options: AgentModuleOptions = {}): WorkspaceMo
     actions,
     keepMounted: true,
     collapsedSidebarSize: 32,
+    commands,
   }
 }

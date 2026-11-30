@@ -37,6 +37,7 @@
 | `FS_PORT` | `8199` | fs-web |
 | `REVIEW_PORT` | `8097` | review-web |
 | `KB_PORT` | `8098` | kb-web（知识库把关台） |
+| `ROUTER_PORT` | `8099` | router-web（任务路由与把关台） |
 | `RUNS_RETENTION_DAYS` | `30` | flow-web 运行日志保留天数 |
 | `JOURNAL_RETENTION_DAYS` | `14` | systemd 用户日志保留天数（macOS 忽略） |
 | `JOURNAL_MAX_SIZE` | `512M` | systemd 用户日志上限（macOS 忽略） |
@@ -116,6 +117,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | review-web-server | `BACKEND_HOST:REVIEW_PORT` | `target/release/review-web-server` | 无（只读 `~/.pi/agent/sessions`） |
 | kb-web | `BACKEND_HOST:KB_PORT` | `node src/server.ts` | `$URSI_HOME/kb`（Git 知识库）、`$URSI_HOME/kb-web` |
+| router-web | `BACKEND_HOST:ROUTER_PORT` | `node src/server.ts` | `$URSI_HOME/router-web`（路由工单与预设规则） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 
 后端之间只有一条互相调用的边：tmux-web 向 fs-web 查询设备清单与连接参数，地址由 `FS_WEB_API` 指定，渲染为 `http://BACKEND_HOST:FS_PORT/api/fs-web`。fs-web 没起来时 tmux-web 照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
@@ -132,6 +134,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | `/api/agy/*` | agy-web | 去掉 `/api/agy` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE 与 TUI WebSocket |
 | `/api/review/*` | review-web | 换成 `/api` |
 | `/api/kb-web/*` | kb-web | 换成 `/api` |
+| `/api/router-web/*` | router-web | 换成 `/api` |
 | `/api/*` | todo-web | 保留（todo-web 自身就是 `/api`） |
 
 带 `uri replace` 的几家不能一律用 `handle_path`：那几个服务端路由是 `/api/...`，工作台传入的前缀只是宿主约定，`vite.config.ts` 里的开发代理同样改写回 `/api`。

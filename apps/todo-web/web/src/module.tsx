@@ -3,6 +3,7 @@ import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { useWorkspace } from '@ursi/workspace-shell'
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 import { parse } from '@ursi/location'
+import * as api from './api/client'
 import { TodoSidebar } from './components/TodoSidebar'
 import { TodoWorkspace } from './components/TodoWorkspace'
 import { TodoProvider } from './providers'
@@ -37,6 +38,44 @@ export interface TodoHostBindings {
   syncFilesLocation?: (target: { uri: string; source?: string; label?: string } | null) => void
   /** 主动在文件栏打开指定项目目录，通常是 fs-web 的 `commands.openLocation`。 */
   openInFiles?: (target: { uri: string; source?: string; label?: string }) => Promise<void>
+  /** 将待办任务单转交给 router-web 进行知识检索丰富、Mandate 授权与 Agent 派发把关。 */
+  routeTask?: (target: {
+    taskId: string
+    title: string
+    log?: string
+    tags?: string[]
+    priority?: 'high' | 'medium' | 'low'
+    projectId?: string | null
+    projectName?: string | null
+    locationUri?: string | null
+  }) => Promise<{ ticketId: string }>
+}
+
+export interface TodoEnqueueInput {
+  title: string
+  priority?: 'high' | 'medium' | 'low'
+  tags?: string[]
+  projectId?: string | null
+  projectName?: string | null
+  locationUri?: string | null
+  log?: string | null
+}
+
+export interface TodoOutcomeInput {
+  taskId: string
+  status: 'in_progress' | 'blocked' | 'done'
+  logAppend?: string
+  resultAppend?: string
+  blockedReason?: string
+}
+
+export interface TodoCommands {
+  /** 供 trigger-web 将外部平台工作单快速加入 todo-web 跟踪 */
+  enqueueTask: (input: TodoEnqueueInput) => Promise<{ taskId: string; projectId: string | null }>
+  /** 供 router-web 在路由派发、Audit 把关通过或退回后闭环回写任务状态与记录 */
+  updateTaskOutcome: (input: TodoOutcomeInput) => Promise<void>
+  /** 打开并定位到指定任务 */
+  openTaskById: (target: { taskId: string }) => Promise<void>
 }
 
 /**
@@ -147,7 +186,9 @@ function TodoStatus() {
   )
 }
 
-export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModule {
+export function createTodoModule(
+  options: TodoModuleOptions = {},
+): WorkspaceModule & { commands: TodoCommands } {
   const { openRootInFiles } = options
   const host: TodoHostBindings = options.host ?? NO_HOST
   const Provider = ({ children }: { children: ReactNode }) => (
@@ -158,6 +199,93 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
       </TodoProvider>
     </TodoHostProvider>
   )
+
+  const commands: TodoCommands = {
+    enqueueTask: async (input) => {
+      const store = useTodoStore.getState()
+      if (store.projects.length === 0) {
+        await store.refreshProjects().catch(() => undefined)
+      }
+      const projects = useTodoStore.getState().projects
+      let targetProjectId: string | null = input.projectId ?? null
+      if (!targetProjectId && input.projectName) {
+        const matched = projects.find(
+          (p) => p.name.toLowerCase() === input.projectName!.trim().toLowerCase(),
+        )
+        if (matched) targetProjectId = matched.id
+      }
+      if (!targetProjectId && input.locationUri) {
+        const matched = projects.find((p) => p.path === input.locationUri)
+        if (matched) targetProjectId = matched.id
+      }
+      if (!targetProjectId && input.projectName) {
+        const createdProj = await api.createProject({
+          name: input.projectName.trim(),
+          description: '由外部工单接入台 (trigger-web) 自动关联',
+          path: input.locationUri ?? null,
+        })
+        targetProjectId = createdProj.id
+      }
+      if (!targetProjectId) {
+        targetProjectId =
+          useTodoStore.getState().selectedProjectId ?? projects[0]?.id ?? null
+      }
+      const created = await api.createTask({
+        title: input.title.trim(),
+        priority: input.priority ?? 'medium',
+        tags: input.tags ?? [],
+        project_id: targetProjectId,
+        log: input.log ?? null,
+      })
+      await useTodoStore.getState().refreshAll().catch(() => undefined)
+      return { taskId: created.id, projectId: targetProjectId }
+    },
+
+    updateTaskOutcome: async (input) => {
+      const tasksRes = await api.listTasks({})
+      const existing = tasksRes.tasks.find((t) => t.id === input.taskId)
+      const nextLog = input.logAppend
+        ? [existing?.log?.trim(), input.logAppend.trim()].filter(Boolean).join('\n\n')
+        : existing?.log ?? undefined
+
+      if (input.resultAppend && input.resultAppend.trim()) {
+        await api.appendTaskResult(input.taskId, input.resultAppend.trim())
+      }
+
+      const refreshed =
+        input.resultAppend && input.resultAppend.trim()
+          ? (await api.listTasks({})).tasks.find((t) => t.id === input.taskId)
+          : existing
+
+      if (input.status === 'done' && existing?.status === 'pending') {
+        await api.updateTask(input.taskId, { status: 'in_progress' })
+      } else if (input.status === 'blocked' && existing?.status === 'pending') {
+        await api.updateTask(input.taskId, { status: 'in_progress' })
+      }
+
+      await api.updateTask(input.taskId, {
+        status: input.status,
+        ...(nextLog !== undefined ? { log: nextLog } : {}),
+        ...(input.status === 'done'
+          ? { result: refreshed?.result || input.resultAppend || '已完成并经 Router Audit 把关通过' }
+          : {}),
+        ...(input.status === 'blocked'
+          ? { blocked_reason: input.blockedReason || 'Router 路由或把关退回' }
+          : {}),
+      })
+      await useTodoStore.getState().refreshAll().catch(() => undefined)
+    },
+
+    openTaskById: async ({ taskId }) => {
+      const tasksRes = await api.listTasks({})
+      const found = tasksRes.tasks.find((t) => t.id === taskId)
+      if (!found) return
+      if (found.project_id) {
+        await useTodoStore.getState().selectProject(found.project_id)
+      }
+      useTodoStore.getState().openTask(found)
+    },
+  }
 
   return {
     id: 'todo',
@@ -232,6 +360,38 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
         },
       },
       {
+        id: 'route-task-to-router',
+        label: '转交 Router 丰富并执行',
+        appliesTo: (selection) => selection?.kind === TASK_KIND,
+        disabledReason: (selection, shell) => {
+          if (!host.routeTask) return '组合根未接入 Router 模块能力'
+          if (!shell.enabled('router')) return 'Router 模块未在当前 profile 中启用'
+          const task = selectedTaskFrom(selection)
+          if (!task) return '任务不在当前列表里'
+          if (task.status === 'done' || task.status === 'cancelled') {
+            return '已结束的任务无需再次路由'
+          }
+          return null
+        },
+        run: async (selection, shell) => {
+          if (!host.routeTask) throw new Error('组合根未接入 Router 模块能力')
+          const task = selectedTaskFrom(selection)
+          if (!task) throw new Error('任务不在当前列表里')
+          const project = projectOf(task.project_id)
+          await host.routeTask({
+            taskId: task.id,
+            title: task.title,
+            log: task.log ?? undefined,
+            tags: task.tags,
+            priority: task.priority,
+            projectId: project?.id ?? null,
+            projectName: project?.name ?? null,
+            locationUri: project?.path ?? null,
+          })
+          shell.reveal('router')
+        },
+      },
+      {
         id: 'copy-markdown',
         label: '复制为 Markdown',
         appliesTo: (selection) => selection?.kind === TASK_KIND,
@@ -251,6 +411,7 @@ export function createTodoModule(options: TodoModuleOptions = {}): WorkspaceModu
         },
       },
     ],
+    commands,
   }
 }
 

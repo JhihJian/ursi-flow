@@ -21,6 +21,7 @@ import {
   lintEntry,
   normalizeEntryPath,
   parseEntryContent,
+  searchHeadSnippets,
   sliceDocBySection,
   splitDocSpec,
   summarizeSections,
@@ -35,6 +36,7 @@ import type {
   KbLintIssue,
   KbOverviewResponse,
   KbPendingChange,
+  KbSearchSnippet,
   KbTagStat,
 } from './types.ts'
 
@@ -266,6 +268,25 @@ export class KbRepository {
     }
     this.headCache = snapshot
     return snapshot
+  }
+
+  /**
+   * Router Agent 极简单一检索接口抽象：
+   * 只读 Git HEAD，传入自由查询词 query，一次性返回相关性最高的词条或长文章节切片。
+   */
+  async searchSnippets(
+    rootDir: string,
+    query: string,
+    limit = 6,
+  ): Promise<{ headSha: string | null; query: string; total: number; snippets: KbSearchSnippet[] }> {
+    const snap = await this.loadHeadSnapshot(rootDir)
+    const snippets = searchHeadSnippets(snap.docs, query, limit)
+    return {
+      headSha: snap.headSha,
+      query,
+      total: snippets.length,
+      snippets,
+    }
   }
 
   /**

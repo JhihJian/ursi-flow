@@ -26,9 +26,23 @@ export interface PiModuleOptions {
   host?: PiHost
 }
 
+export interface PiPromptOptions {
+  instruct: string
+  cwd?: string
+  home?: string
+  subagent?: string
+  model?: string
+  thinkingLevel?: string
+}
+
 export interface PiCommands {
   /** 在 Pi TUI 工作区打开指定会话（若传入 cwd 则同步工作目录）。 */
   openSession: (target: { sessionId: string; cwd?: string }) => void
+  /** 通过 POST /api/session-tasks 发起一次无头 Pi Agent 任务 */
+  prompt: (options: PiPromptOptions) => Promise<{
+    sessionId: string
+    answer: string | null
+  }>
 }
 
 /**
@@ -93,9 +107,14 @@ export function createPiModule(
 
   let pendingOpen: { sessionId: string; cwd?: string } | null = null
   let navBridge: { toChat: (id: string) => void; setCwd: (cwd: string | null) => void } | null = null
+  let activeHomePath = ''
 
   function CommandBridge() {
+    const { homePath } = usePi()
     const { toChat, setCwd } = usePiNav()
+    useEffect(() => {
+      activeHomePath = homePath
+    }, [homePath])
     useEffect(() => {
       navBridge = { toChat, setCwd }
       if (pendingOpen) {
@@ -118,6 +137,40 @@ export function createPiModule(
         navBridge.toChat(sessionId)
       } else {
         pendingOpen = { sessionId, cwd }
+      }
+    },
+    prompt: async (promptOpts) => {
+      const prefix = apiBaseUrl.replace(/\/+$/, '')
+      let home = promptOpts.home || activeHomePath
+      if (!home) {
+        const homesRes = await fetch(`${prefix}/api/homes`)
+        const homesJson = (await homesRes.json().catch(() => null)) as {
+          homes?: Array<{ id: string; path: string }>
+        } | null
+        home = homesJson?.homes?.[0]?.path ?? '~/.pi/agent'
+      }
+      const res = await fetch(`${prefix}/api/session-tasks`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          home,
+          instruct: promptOpts.instruct,
+          cwd: promptOpts.cwd,
+          subagent: promptOpts.subagent,
+          model: promptOpts.model,
+          thinkingLevel: promptOpts.thinkingLevel,
+        }),
+      })
+      const payload = (await res.json().catch(() => ({}))) as {
+        task?: { sessionId?: string; answer?: string | null }
+        error?: { message?: string }
+      }
+      if (!res.ok) {
+        throw new Error(payload?.error?.message ?? `Pi 任务启动失败 (${res.status})`)
+      }
+      return {
+        sessionId: payload.task?.sessionId ?? '',
+        answer: payload.task?.answer ?? null,
       }
     },
   }

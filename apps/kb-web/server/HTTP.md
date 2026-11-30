@@ -37,6 +37,35 @@
 
 ## 2. Router Agent 只读检索与章节切片接口（严格只读 `Git HEAD`）
 
+### `GET /api/search`（极简单一检索接口抽象）
+查询参数：
+- `q`：自由检索字符串（自然语言描述、设备名、项目名、问题关键词等，无需固定三维标签）。
+- `limit`：可选，最大返回片段数（默认 `6`，上限 `20`）。
+
+响应（仅从 `Git HEAD` 检索；若命中 `article` 长文的某个 `##` 章节则自动返回该章节切片，命中 `card` 词条则返回词条全文）：
+```json
+{
+  "headSha": "a1b2c3d4...",
+  "query": "nm105 DNS 上游分流",
+  "total": 2,
+  "snippets": [
+    {
+      "ref": "netops-gateway/01-architecture.md#DNS 防污染机制",
+      "path": "netops-gateway/01-architecture.md",
+      "kind": "article",
+      "isIndex": false,
+      "title": "网关流量分流原理与链路设计",
+      "when": "需要理解网关整体分流逻辑、透明代理原理或评估架构变更影响时必读",
+      "tags": ["ursi-flow", "netops"],
+      "slicedSection": "DNS 防污染机制",
+      "content": "## DNS 防污染机制\n...",
+      "lineCount": 46,
+      "score": 28
+    }
+  ]
+}
+```
+
 ### `GET /api/catalog`
 查询参数（均可选）：
 - `kind`：`card`（仅原子词条）或 `article`（仅体系长文），不传则返回全部。

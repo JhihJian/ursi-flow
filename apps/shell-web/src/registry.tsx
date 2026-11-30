@@ -10,6 +10,8 @@ import { createPiModule } from '@ursi/pi-web/module'
 import { createAgyModule } from '@ursi/agy-web/module'
 import { createKbModule } from '@ursi/kb-web/module'
 import { createReviewModule } from '@ursi/review-web/module'
+import { createRouterModule } from '@ursi/router-web/module'
+import { createTriggerModule } from '@ursi/trigger-web/module'
 import { createAgentModule } from '@ursi/agent-web/module'
 import '@ursi/sidebar/style.css'
 import '@ursi/fs-web/module.css'
@@ -18,6 +20,8 @@ import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
 import '@ursi/kb-web/module.css'
+import '@ursi/router-web/module.css'
+import '@ursi/trigger-web/module.css'
 import '@ursi/review-web/module.css'
 import '@ursi/agent-web/module.css'
 import '@ursi/flow-web/styles.css'
@@ -58,6 +62,8 @@ const SOURCES: Record<string, string> = {
   'pi': '@ursi/pi-web/module',
   'agy': '@ursi/agy-web/module',
   'kb': '@ursi/kb-web/module',
+  'router': '@ursi/router-web/module',
+  'trigger': '@ursi/trigger-web/module',
   'review-web': '@ursi/review-web/module',
   'agent-web': '@ursi/agent-web/module',
 }
@@ -274,21 +280,84 @@ const kbModule = createKbModule({
   },
 })
 
+const agentModule = createAgentModule({
+  piApiBaseUrl: '/api/pi',
+  agyApiBaseUrl: '/api/agy',
+  host: {
+    openPiSession: piModule.commands.openSession,
+    openAgySession: agyModule.commands.openSession,
+    promptAgy: agyModule.commands.prompt,
+    promptPi: piModule.commands.prompt,
+    openInFiles: files.commands.openLocation,
+    openTerminal: tmux.commands.openTerminal,
+  },
+})
+
+let routeTaskFromTodo:
+  | ((target: {
+      taskId: string
+      title: string
+      log?: string
+      tags?: string[]
+      priority?: 'high' | 'medium' | 'low'
+      projectId?: string | null
+      projectName?: string | null
+      locationUri?: string | null
+    }) => Promise<{ ticketId: string }>)
+  | undefined
+
+const todoModule = createTodoModule({
+  openRootInFiles: files.commands.openRoot,
+  host: {
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    devices: files.commands.listDevices,
+    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
+    openTerminal: tmux.commands.openTerminal,
+    syncFilesLocation: files.commands.syncLocation,
+    openInFiles: files.commands.openLocation,
+    routeTask: (target) => {
+      if (!routeTaskFromTodo) throw new Error('Router 模块尚未初始化')
+      return routeTaskFromTodo(target)
+    },
+  },
+})
+
+const routerModule = createRouterModule({
+  apiBaseUrl: '/api/router-web',
+  storageKey: 'ursi.router',
+  host: {
+    searchKnowledge: kbModule.commands.search,
+    openKnowledgeEntry: kbModule.commands.openEntry,
+    dispatchAgent: agentModule.commands.dispatch,
+    openAgentSession: agentModule.commands.openSession,
+    syncTodoOutcome: todoModule.commands.updateTaskOutcome,
+    openTodoTask: todoModule.commands.openTaskById,
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+  },
+})
+
+routeTaskFromTodo = routerModule.commands.ingestTask
+
+const triggerModule = createTriggerModule({
+  storageKey: 'ursi.trigger',
+  host: {
+    enqueueTodoTask: todoModule.commands.enqueueTask,
+    openTodoTask: todoModule.commands.openTaskById,
+    routeTrigger: routerModule.commands.ingestTrigger,
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    devices: files.commands.listDevices,
+    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
+  },
+})
+
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
-  // todo 的项目目录可以是远程设备：浏览与设备清单都走 fs，终端走 tmux-web。
-  createTodoModule({
-    openRootInFiles: files.commands.openRoot,
-    host: {
-      listDir: files.commands.browse,
-      createDir: files.commands.createDir,
-      devices: files.commands.listDevices,
-      deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
-      openTerminal: tmux.commands.openTerminal,
-      syncFilesLocation: files.commands.syncLocation,
-      openInFiles: files.commands.openLocation,
-    },
-  }),
+  triggerModule,
+  todoModule,
+  routerModule,
   kbModule,
   // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
   createFlowModule({
@@ -300,16 +369,7 @@ const MODULES: WorkspaceModule[] = [
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
   agyModule,
-  createAgentModule({
-    piApiBaseUrl: '/api/pi',
-    agyApiBaseUrl: '/api/agy',
-    host: {
-      openPiSession: piModule.commands.openSession,
-      openAgySession: agyModule.commands.openSession,
-      openInFiles: files.commands.openLocation,
-      openTerminal: tmux.commands.openTerminal,
-    },
-  }),
+  agentModule,
   // 只读回看：数据全部经 /api/review 转发到 review-web 服务，shell 不持有任何会话状态。
   createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
@@ -377,15 +437,50 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     to: 'agy',
     capability: 'host.prompt → agy.commands.prompt（用于行内划线批注返工与目录持续整理）',
   },
+  {
+    from: 'trigger',
+    to: 'todo',
+    capability: 'host.enqueueTodoTask → todo.commands.enqueueTask；host.openTodoTask → todo.commands.openTaskById',
+  },
+  {
+    from: 'trigger',
+    to: 'router',
+    capability: 'host.routeTrigger → router.commands.ingestTrigger',
+  },
+  {
+    from: 'todo',
+    to: 'router',
+    capability: 'host.routeTask → router.commands.ingestTask（将待办任务单送入 Router 丰富与把关）',
+  },
+  {
+    from: 'router',
+    to: 'kb',
+    capability: 'host.searchKnowledge → kb.commands.search（单一检索抽象）；host.openKnowledgeEntry → kb.commands.openEntry',
+  },
+  {
+    from: 'router',
+    to: 'agent-web',
+    capability: 'host.dispatchAgent → agentWeb.commands.dispatch；host.openAgentSession → agentWeb.commands.openSession',
+  },
+  {
+    from: 'router',
+    to: 'todo',
+    capability: 'host.syncTodoOutcome → todo.commands.updateTaskOutcome（Audit 验收闭环回写）',
+  },
+  {
+    from: 'agent-web',
+    to: 'agy / pi',
+    capability: 'host.promptAgy → agy.commands.prompt；host.promptPi → pi.commands.prompt（统一 Assignment & Executor）',
+  },
 ]
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、kb、tmux-web、pi、agy、agent-web；
+ * 工作 profile 是日常入口，装 trigger、todo、router、kb、tmux-web、pi、agy、agent-web；
  * 其余模块（知识库、沙箱、Flow、Review）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'work', title: '工作', modules: ['trigger', 'todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
   { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi', 'agy'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
