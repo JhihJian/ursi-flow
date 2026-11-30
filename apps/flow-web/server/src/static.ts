@@ -1,4 +1,4 @@
-import { createReadStream, promises as fs } from 'node:fs'
+import { promises as fs } from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
 
@@ -47,9 +47,23 @@ export function createStaticHandler(staticDir: string) {
     }
 
     const ext = path.extname(file)
+    let handle: fs.FileHandle | null = null
     try {
-      const info = await fs.stat(file)
-      if (!info.isFile()) throw new Error('not a file')
+      handle = await fs.open(file, 'r')
+      const info = await handle.stat()
+      if (!info.isFile()) {
+        await handle.close().catch(() => undefined)
+        handle = null
+        throw new Error('not a file')
+      }
+      const stream = handle.createReadStream()
+      handle = null
+      stream.on('error', () => {
+        if (!res.destroyed) res.destroy()
+      })
+      res.once('close', () => {
+        if (!stream.destroyed) stream.destroy()
+      })
       res.writeHead(200, {
         'Content-Type': MIME[ext] ?? 'application/octet-stream',
         'Content-Length': info.size,
@@ -57,9 +71,14 @@ export function createStaticHandler(staticDir: string) {
           ? 'public, max-age=31536000, immutable'
           : 'no-cache',
       })
-      createReadStream(file).pipe(res)
+      stream.pipe(res)
     } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('not found')
+      if (handle) await handle.close().catch(() => undefined)
+      if (!res.headersSent) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('not found')
+      } else if (!res.destroyed) {
+        res.destroy()
+      }
     }
   }
 }

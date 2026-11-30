@@ -162,7 +162,10 @@ function parseBeat(home: string, path: string, text: string): LiveSession {
   const status = raw.status === 'running' ? 'running' : 'idle'
   const host = asString(raw.host) ?? ''
   const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) ? raw.pid : 0
-  const sessionFile = asString(raw.sessionFile)
+  const rawSessionFile = asString(raw.sessionFile)
+  // pi TUI 延迟落盘：session_start 时 getSessionFile() 已有路径，但发首条消息前文件还不存在。
+  // 磁盘上尚未出现时先按未落盘处理，待文件写出后由下一轮心跳合流补回路径。
+  const sessionFile = rawSessionFile && existsSync(rawSessionFile) ? rawSessionFile : null
   let name = asString(raw.name)
   let firstMessage = asString(raw.firstMessage)
   if (!name && !firstMessage && sessionFile) {

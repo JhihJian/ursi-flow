@@ -117,10 +117,12 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
   )
   const live = sessionId !== null && active?.sessionId === sessionId
   const lazyResume = sessionId !== null && !live && chat.pendingResume?.sessionId === sessionId
+  // 外部终端刚启动但还没发过消息时没有落盘文件，跳过只读轨迹与运行事实请求，待写出首条消息后再拉。
+  const unpersistedExternal = Boolean(row && !row.path && !live)
 
   // 惰性分叉或装配期间的只读前文预览：拉一次文本，live 事件流接上后立即切到 chat.transcript。
   const [preview, setPreview] = useState<{ forId: string; text: string } | null>(null)
-  const needPreview = sessionId !== null && (!live || !chat.transcript)
+  const needPreview = sessionId !== null && (!live || !chat.transcript) && !unpersistedExternal
   useEffect(() => {
     if (!needPreview || !sessionId) return
     let cancelled = false
@@ -271,7 +273,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
             </span>
           ) : null
         }
-        facts={sessionId !== null ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
+        facts={sessionId !== null && !unpersistedExternal ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
         actions={
           <>
             {sessionId === null ? (
@@ -345,7 +347,11 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
       ) : null}
       {lazyResume ? (
         <div className="pichat-banner">
-          <span>这条会话正被别的进程开着；发出消息会在它的分叉上续接，原文件不动。</span>
+          <span>
+            {unpersistedExternal
+              ? '这条会话正被别的进程开着，且还没有消息落盘；原终端发出首条消息前暂无法分叉，可在左侧新建对话。'
+              : '这条会话正被别的进程开着；发出消息会在它的分叉上续接，原文件不动。'}
+          </span>
         </div>
       ) : null}
       {chat.optionsError ? <div className="pichat-banner is-error">{chat.optionsError}</div> : null}
@@ -380,7 +386,9 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
               {live
                 ? '发一条消息开始这段对话。'
                 : lazyResume
-                  ? '发一条消息开始这段对话；将在原会话的分叉上继续。'
+                  ? unpersistedExternal
+                    ? '原会话还没有消息落盘；请等待原终端发出首条消息后再续接，或在左侧新建对话。'
+                    : '发一条消息开始这段对话；将在原会话的分叉上继续。'
                   : '正在装配运行时…'}
             </p>
           </EmptyHint>

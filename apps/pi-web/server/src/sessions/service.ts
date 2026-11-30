@@ -1,5 +1,5 @@
-import { createReadStream } from 'node:fs'
-import { stat as statAsync } from 'node:fs/promises'
+import { open, stat as statAsync, type FileHandle } from 'node:fs/promises'
+import type { EventEmitter } from 'node:events'
 import { createInterface } from 'node:readline'
 import { createGzip } from 'node:zlib'
 import { createTransformer } from './canonicalize.ts'
@@ -9,6 +9,20 @@ import { localPathOf } from '../shared/locate.ts'
 import { getEntity, removeEntity, type PiSession } from './registry.ts'
 import { MAX_TEXT_BYTES } from '../config.ts'
 import { HomeError } from '../shared/pi-home.ts'
+
+function waitDrain(stream: NodeJS.WritableStream & EventEmitter): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => {
+      stream.off('drain', done)
+      stream.off('close', done)
+      stream.off('error', done)
+      resolve()
+    }
+    stream.once('drain', done)
+    stream.once('close', done)
+    stream.once('error', done)
+  })
+}
 
 /**
  * 会话域服务：删除与单会话正文读取（供惰性分叉预览）。
@@ -49,8 +63,28 @@ export async function createSessionService(): Promise<SessionService> {
 
     async streamText(session, res, acceptEncoding) {
       if (!session.filePath) throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
-      const size = (await statAsync(session.filePath).catch(() => null))?.size ?? 0
+      let handle: FileHandle
+      try {
+        handle = await open(session.filePath, 'r')
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          throw new HomeError(`会话文件不存在：${session.filePath}`, 404, 'session_absent')
+        }
+        throw error
+      }
+      let size = 0
+      try {
+        const info = await handle.stat()
+        if (!info.isFile()) {
+          throw new HomeError(`会话路径不是普通文件：${session.filePath}`, 400, 'invalid_session_file')
+        }
+        size = info.size
+      } catch (error) {
+        await handle.close().catch(() => undefined)
+        throw error
+      }
       if (size > MAX_TEXT_BYTES) {
+        await handle.close().catch(() => undefined)
         throw new HomeError(
           `会话 ${Math.round(size / 1024 / 1024)}MB，超过 ${Math.round(MAX_TEXT_BYTES / 1024 / 1024)}MB 上限`,
           413,
@@ -70,22 +104,34 @@ export async function createSessionService(): Promise<SessionService> {
         ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
       })
       const target = gzip ? createGzip() : res
-      if (gzip) target.pipe(res)
-      const lines = createInterface({
-        input: createReadStream(session.filePath, { encoding: 'utf8' }),
-        crlfDelay: Infinity,
-      })
+      if (gzip) {
+        target.on('error', (error) => {
+          if (!res.destroyed) res.destroy(error)
+        })
+        target.pipe(res)
+      }
+      const stream = handle.createReadStream({ encoding: 'utf8' })
+      const lines = createInterface({ input: stream, crlfDelay: Infinity })
+      const onClose = () => {
+        lines.close()
+        stream.destroy()
+        if (gzip && !target.destroyed) target.destroy()
+      }
+      res.once('close', onClose)
       try {
         for await (const line of lines) {
+          if (res.destroyed || target.destroyed) break
           const chunk = transformer.transform(line)
           if (chunk.length === 0) continue
           if (!target.write(`${chunk.join('\n')}\n`)) {
-            await new Promise((done) => target.once('drain', done))
+            await waitDrain(target)
           }
         }
-        target.end()
+        if (!target.destroyed && !res.destroyed) target.end()
       } catch (error) {
-        target.destroy(error as Error)
+        if (!target.destroyed) target.destroy(error as Error)
+      } finally {
+        res.off('close', onClose)
       }
     },
   }

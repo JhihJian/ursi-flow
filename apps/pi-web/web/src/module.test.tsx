@@ -86,6 +86,7 @@ class EventSourceStub {
 let esOpened: string[] = []
 let esFrames: string[] = []
 let diskSessions: SessionEntityFixture[] = []
+let gets: string[] = []
 let posts: Array<{ path: string; body: Record<string, unknown> }> = []
 let runtimeReply: 'ok' | 'forked' | 'cwd_missing' = 'ok'
 
@@ -117,6 +118,7 @@ function chatOf(entity: SessionEntityFixture, state: string) {
 }
 
 beforeEach(() => {
+  gets = []
   posts = []
   esOpened = []
   esFrames = []
@@ -130,6 +132,7 @@ beforeEach(() => {
     const parsed = new URL(url, 'http://localhost')
     const path = parsed.pathname.replace(/^\/api\/pi/, '')
     const method = init?.method ?? 'GET'
+    if (method === 'GET') gets.push(path)
     if (method === 'POST' && path === '/api/sessions') {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>
       posts.push({ path, body })
@@ -614,5 +617,29 @@ describe('Pi Web 模块', () => {
     await settle()
     await settle()
     expect(localStorage.getItem('pi-manager.home')).toBe(HOME.path)
+  })
+
+  test('未落盘的外部占用会话进入页面时不请求 trajectory 与 facts', async () => {
+    diskSessions = [
+      {
+        ...SESSION,
+        id: 'sess-unpersisted',
+        filePath: null,
+        persistence: 'memory',
+        title: '刚启动的 TUI',
+        capabilities: { ...SESSION.capabilities, occupied: true },
+      },
+    ]
+    await act(async () => root.render(<Harness />))
+    const findRow = () =>
+      [...container.querySelectorAll('.sb-row')].find((el) => el.textContent?.includes('刚启动的 TUI'))
+    await waitFor(() => Boolean(findRow()))
+    const item = findRow()!
+    gets = []
+    await act(async () => (item as HTMLElement).click())
+    await settle()
+    await settle()
+    expect(gets.some((path) => path.includes('/trajectory') || path.includes('/facts'))).toBe(false)
+    expect(visible('.pichat-banner')?.textContent).toContain('还没有消息落盘')
   })
 })

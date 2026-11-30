@@ -54,7 +54,13 @@ export function planResume(entity: PiSession, requestedCwd?: string): ResumePlan
     throw new HomeError(`这条会话不能续接：${reason ?? '当前状态不允许'}`, 409, 'session_not_continuable')
   }
   if (!entity.filePath) {
-    throw new HomeError(`会话还没有落盘，不能续接：${entity.id}`, 409, 'session_not_persisted')
+    throw new HomeError(
+      occupied
+        ? `原会话还没有消息落盘，暂时无法分叉：${entity.id}`
+        : `会话还没有落盘，不能续接：${entity.id}`,
+      409,
+      'session_not_persisted',
+    )
   }
   if (!existsSync(entity.filePath)) {
     throw new HomeError(`会话文件已不存在：${entity.filePath}`, 404, 'session_not_found')

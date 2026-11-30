@@ -991,6 +991,33 @@ test('live sessions：没有心跳目录时返回空清单', () => {
   assert.equal(listing.pluginDetected, false)
 })
 
+test('live sessions：心跳里尚未落盘的 sessionFile 先置空，文件出现后恢复', () => {
+  const dir = makeHome()
+  const now = Date.now()
+  const sessionFile = join(dir, 'sessions', 'proj', 'lazy.jsonl')
+  writeBeat(dir, {
+    version: 1,
+    host: hostname(),
+    pid: process.pid,
+    sessionId: 'lazy',
+    sessionFile,
+    cwd: '/tmp/p',
+    mode: 'tui',
+    status: 'idle',
+    updatedAt: now,
+  })
+
+  const before = readLiveSessions(dir)
+  assert.equal(before.sessions.length, 1)
+  assert.equal(before.sessions[0].sessionFile, null)
+
+  mkdirSync(join(dir, 'sessions', 'proj'), { recursive: true })
+  writeFileSync(sessionFile, '{"type":"session","id":"lazy"}\n')
+  const after = readLiveSessions(dir)
+  assert.equal(after.sessions.length, 1)
+  assert.equal(after.sessions[0].sessionFile, sessionFile)
+})
+
 // ---------------------------------------------------------------------------
 // settings 工具集语义（对齐 pi 的 defaultTools 与 pi-web 的内置工具开关）
 // ---------------------------------------------------------------------------
