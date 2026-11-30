@@ -84,6 +84,19 @@ export function SandboxSidebar({ collapsed, collapse, expand }: ModuleSidebarPro
           { label: '实例', value: String(rows.length) },
           ...(rows.length > 0 ? [{ label: '运行', value: String(running) }] : []),
         ]}
+        actions={
+          source ? (
+            <button
+              type="button"
+              aria-label="刷新实例列表"
+              title="刷新实例列表"
+              onClick={list.refresh}
+              disabled={list.loading}
+            >
+              <RefreshCw className={cn('size-3', list.loading && 'motion-safe:animate-spin')} />
+            </button>
+          ) : null
+        }
       >
         {!source ? (
           <div className="sbx-sidebar-config">
@@ -93,7 +106,7 @@ export function SandboxSidebar({ collapsed, collapse, expand }: ModuleSidebarPro
         <div className="sbx-sidebar">
           <nav className="sbx-sidebar-nav" aria-label="主导航">
             <NavLink className="sbx-nav-link" to="/sandboxes">
-              沙箱
+              概览
             </NavLink>
             {source && (
               <NavLink className="sbx-nav-link" to="/registry">
@@ -111,24 +124,8 @@ export function SandboxSidebar({ collapsed, collapse, expand }: ModuleSidebarPro
             </Badge>
           </nav>
 
-          <aside className="sbx-instance-sidebar" aria-labelledby="instances">
+          <aside className="sbx-instance-sidebar" aria-label="实例列表">
             <div className="sbx-instance-sidebar-head">
-              <div className="flex items-center justify-between gap-2">
-                <h2 id="instances" className="text-base">
-                  实例列表
-                </h2>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="size-8"
-                  aria-label="刷新实例列表"
-                  title="刷新实例列表"
-                  onClick={list.refresh}
-                  disabled={list.loading}
-                >
-                  <RefreshCw className={cn(list.loading && 'motion-safe:animate-spin')} />
-                </Button>
-              </div>
               {source && <CreateSandbox source={source} />}
               <div className="sbx-instance-filters" role="group" aria-label="按状态筛选">
                 {filters.map(([value, label, Icon]) => (
@@ -168,7 +165,7 @@ export function SandboxSidebar({ collapsed, collapse, expand }: ModuleSidebarPro
                 </div>
               )}
               {result.length > 0 && (
-                <ul className="divide-y divide-sbx-line" aria-labelledby="instances">
+                <ul className="divide-y divide-sbx-line" aria-label="实例列表">
                   {result.map((row) => (
                     <li key={row.id}>
                       <InstanceLink row={row} />

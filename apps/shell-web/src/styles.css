@@ -117,11 +117,3 @@ body {
   color: var(--ws-ink);
   overflow-wrap: anywhere;
 }
-
-.app-settings-card {
-  padding: 14px 16px;
-  border: 1px dashed var(--ws-line-strong);
-  background: var(--ws-wash);
-  font-size: 12px;
-  color: var(--ws-dim);
-}

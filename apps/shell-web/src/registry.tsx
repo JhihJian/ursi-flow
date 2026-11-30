@@ -30,9 +30,6 @@ export interface ShellRegistry {
   profiles: WorkspaceProfile[]
 }
 
-/** 设置页不占侧边栏，由标题栏按钮选中，占用整个工作区。 */
-export const SETTINGS = { kind: 'app.settings', id: 'settings' } as const
-
 /** profile 配置页：定义有哪些 profile、每个启用哪些模块。 */
 export const PROFILES = { kind: 'app.profiles', id: 'profiles' } as const
 
@@ -71,23 +68,6 @@ function BackToWorkspaceButton() {
       </svg>
       返回工作区
     </button>
-  )
-}
-
-function SettingsView() {
-  return (
-    <div className="app-page">
-      <div className="app-page-inner">
-        <div className="app-page-head">
-          <h2 className="app-page-title">Settings</h2>
-          <div className="app-page-actions">
-            <BackToWorkspaceButton />
-          </div>
-        </div>
-        <p className="app-page-hint">全局工作区设定，后续收敛服务地址、执行器修订与快捷键。</p>
-        <div className="app-settings-card">全局设置占位：后续放服务地址、执行器修订、主题与快捷键。</div>
-      </div>
-    </div>
   )
 }
 
@@ -344,7 +324,6 @@ function RegistryPage() {
 
 /** 宿主页面在模块级登记，组件引用稳定；改 profile 不会让当前页面被重挂。 */
 const VIEWS: WorkspaceView[] = [
-  { kind: SETTINGS.kind, summary: () => 'Settings', Component: SettingsView },
   { kind: PROFILES.kind, summary: () => 'Profiles', Component: ProfilesPage },
   { kind: REGISTRY.kind, summary: () => 'Registry', Component: RegistryPage },
 ]

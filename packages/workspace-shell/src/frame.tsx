@@ -56,7 +56,7 @@ export function SidebarFrame({
     <div className="ws-section">
       <header className="ws-section-head">
         <span className="ws-section-title">{title}</span>
-        {actions}
+        {actions ? <span className="ws-section-actions">{actions}</span> : null}
         <button
           type="button"
           className="ws-section-toggle"

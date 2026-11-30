@@ -44,6 +44,31 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
         running,
         flowCount: flows.length,
       })}
+      actions={
+        <button
+          type="button"
+          title={busy === 'refresh' ? '刷新中' : '刷新 Flow 包'}
+          aria-label="刷新 Flow 包"
+          onClick={() => void refresh()}
+          disabled={busy === 'refresh'}
+        >
+          <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+            <path
+              d="M9.75 4.75A4 4 0 0 0 2.65 3.65M2.25 7.25A4 4 0 0 0 9.35 8.35"
+              stroke="currentColor"
+              strokeWidth="1.2"
+              strokeLinecap="square"
+            />
+            <path
+              d="M9.75 2.25V4.75H7.25M2.25 9.75V7.25H4.75"
+              stroke="currentColor"
+              strokeWidth="1.2"
+              strokeLinecap="square"
+              strokeLinejoin="miter"
+            />
+          </svg>
+        </button>
+      }
     >
       <div className="flow-sidebar">
         <section className="flow-home" {...region('flow-home')}>
@@ -113,14 +138,6 @@ export function FlowSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
         <section className="flow-flows" {...region('flow-list')}>
           <div className="flow-section-head">
             <span>Flow 包</span>
-            <button
-              type="button"
-              className="flow-link"
-              onClick={() => void refresh()}
-              disabled={busy === 'refresh'}
-            >
-              {busy === 'refresh' ? '刷新中' : '刷新'}
-            </button>
           </div>
           {flows.length === 0 ? (
             <p className="flow-empty">

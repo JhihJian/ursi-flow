@@ -67,3 +67,31 @@ export function CloseIcon({
     </svg>
   )
 }
+
+/** 标题栏左右侧栏开关图标：14px 直角矩形，直观标示左/右侧栏展开态。 */
+export function PanelToggleIcon({
+  side,
+  open,
+  size = 14,
+}: {
+  side: 'left' | 'right'
+  open: boolean
+  size?: number
+}) {
+  const splitX = side === 'left' ? 5.25 : 8.75
+  const fillX = side === 'left' ? 2 : 9
+  return (
+    <svg
+      className="ws-icon"
+      width={size}
+      height={size}
+      viewBox="0 0 14 14"
+      fill="none"
+      aria-hidden="true"
+    >
+      {open ? <rect x={fillX} y="2.5" width="3" height="9" fill="currentColor" opacity="0.22" /> : null}
+      <rect x="1.75" y="2.25" width="10.5" height="9.5" stroke="currentColor" strokeWidth="1.2" />
+      <line x1={splitX} y1="2.25" x2={splitX} y2="11.75" stroke="currentColor" strokeWidth="1.2" />
+    </svg>
+  )
+}

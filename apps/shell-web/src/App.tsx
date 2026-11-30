@@ -1,6 +1,6 @@
 import { region } from '@demand/react'
 import { WorkspaceShell, useWorkspace } from '@ursi/workspace-shell'
-import { useShellRegistry, PROFILES, REGISTRY, SETTINGS, STORAGE_KEY } from './registry'
+import { useShellRegistry, PROFILES, REGISTRY, STORAGE_KEY } from './registry'
 
 function HostButton({ kind, label }: { kind: { kind: string; id: string }; label: string }) {
   const { selection, select } = useWorkspace()
@@ -32,10 +32,8 @@ export default function App() {
         <>
           <HostButton kind={PROFILES} label="Profiles" />
           <HostButton kind={REGISTRY} label="Registry" />
-          <HostButton kind={SETTINGS} label="Settings" />
         </>
       }
-      status="todo · 8090"
       storageKey={STORAGE_KEY}
     />
     </div>

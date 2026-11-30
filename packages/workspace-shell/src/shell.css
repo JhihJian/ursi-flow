@@ -69,17 +69,46 @@
   display: flex;
   flex: none;
   align-items: center;
-  gap: 12px;
-  height: 40px;
-  padding: 0 16px;
+  gap: 8px;
+  height: 34px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--ws-line);
   background: var(--ws-surface);
   user-select: none;
 }
 
+.ws-titlebar-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid transparent;
+  background: none;
+  color: var(--ws-muted);
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease, color 120ms ease;
+}
+
+.ws-titlebar-toggle:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+
+.ws-titlebar-toggle.is-active {
+  color: var(--ws-ink);
+}
+
+.ws-titlebar-toggle:focus-visible {
+  outline: 1px solid var(--ws-ink);
+  outline-offset: 1px;
+}
+
 .ws-title {
   font-family: var(--ws-serif);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.4px;
   color: var(--ws-ink);
@@ -98,8 +127,8 @@
   align-items: center;
   justify-content: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border: 1px solid var(--ws-line);
   background: var(--ws-surface);
   font-family: var(--ws-mono);
@@ -130,13 +159,13 @@
 
 .ws-profile-select {
   appearance: none;
-  height: 26px;
-  padding: 0 24px 0 9px;
+  height: 24px;
+  padding: 0 22px 0 8px;
   border: 1px solid var(--ws-line-strong);
   background-color: var(--ws-surface);
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.5 4.25L6 7.75L9.5 4.25' stroke='%23666666' stroke-width='1.35' stroke-linecap='square' stroke-linejoin='miter'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
-  background-position: right 7px center;
+  background-position: right 6px center;
   color: var(--ws-ink);
   font-family: var(--ws-mono);
   font-size: 11px;
@@ -192,45 +221,6 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-}
-
-.ws-sidebar-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  height: 28px;
-  padding: 0 6px 0 10px;
-  border-bottom: 1px solid var(--ws-line);
-  background: var(--ws-wash);
-  user-select: none;
-}
-
-.ws-sidebar-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--ws-mono);
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ws-muted);
-}
-
-.ws-right-sidebar > .ws-sidebar-head {
-  height: 32px;
-  background: var(--ws-surface);
-}
-
-.ws-right-sidebar > .ws-sidebar-head .ws-sidebar-title {
-  font-family: var(--ws-serif);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  color: var(--ws-dim);
 }
 
 .ws-sidebar-stack {
@@ -290,6 +280,45 @@
   white-space: nowrap;
   text-transform: uppercase;
   color: var(--ws-dim);
+}
+
+.ws-section-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.ws-section-actions > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 5px;
+  border: 0;
+  background: none;
+  color: var(--ws-muted);
+  font-size: 11px;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.ws-section-actions > button:hover:not(:disabled) {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+
+.ws-section-actions > button:focus-visible {
+  outline: 1px solid var(--ws-ink);
+  outline-offset: -1px;
+  color: var(--ws-ink);
+}
+
+.ws-section-actions > button:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 .ws-section-toggle {
@@ -489,12 +518,6 @@
   min-height: 0;
 }
 
-.ws-right-sidebar-body {
-  flex: 1;
-  min-height: 0;
-  overflow: hidden;
-}
-
 /* 折叠后的左右边缘竖条：整条可点击展开，文字自上而下排。 */
 .ws-sidebar-rail,
 .ws-control-rail {
@@ -502,9 +525,9 @@
   flex: none;
   flex-direction: column;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   height: 100%;
-  padding: 10px 0;
+  padding: 8px 0;
   border: 0;
   background: var(--ws-wash);
   cursor: pointer;
@@ -537,8 +560,8 @@
   align-items: center;
   justify-content: center;
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   color: var(--ws-muted);
   transition: color 120ms ease;
 }
@@ -550,7 +573,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   font-family: var(--ws-serif);
-  font-size: 12px;
+  font-size: 11px;
   letter-spacing: 2px;
   color: var(--ws-muted);
   writing-mode: vertical-rl;
@@ -564,68 +587,12 @@
   color: var(--ws-ink);
 }
 
-.ws-sidebar-toggle,
-.ws-control-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  width: 22px;
-  height: 22px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--ws-muted);
-  line-height: 1;
-  cursor: pointer;
-  transition: background 120ms ease, color 120ms ease;
-}
-
-.ws-sidebar-toggle:hover,
-.ws-control-toggle:hover {
-  background: var(--ws-hover);
-  color: var(--ws-ink);
-}
-
-.ws-sidebar-toggle:focus-visible,
-.ws-control-toggle:focus-visible {
-  outline: 1px solid var(--ws-ink);
-  outline-offset: -1px;
-  color: var(--ws-ink);
-}
-
 .ws-control {
   display: flex;
   flex-direction: column;
   height: 100%;
   min-width: 0;
   overflow: hidden;
-}
-
-.ws-control-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 8px;
-  height: 32px;
-  padding: 0 6px 0 12px;
-  border-bottom: 1px solid var(--ws-line);
-  background: var(--ws-surface);
-  user-select: none;
-}
-
-.ws-control-title {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--ws-serif);
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: 0.5px;
-  text-transform: uppercase;
-  color: var(--ws-dim);
 }
 
 .ws-control-body {
@@ -881,8 +848,8 @@
   align-items: center;
   justify-content: center;
   gap: 4px;
-  height: 26px;
-  padding: 0 10px;
+  height: 24px;
+  padding: 0 9px;
   border: 1px solid var(--ws-line-strong);
   background: var(--ws-surface);
   font-family: var(--ws-mono);

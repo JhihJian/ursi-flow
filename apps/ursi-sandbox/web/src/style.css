@@ -144,7 +144,7 @@
     @apply flex min-h-0 min-w-0 flex-1 flex-col bg-surface;
   }
   .sbx-app .sbx-instance-sidebar-head {
-    @apply shrink-0 space-y-2 border-b border-sbx-line p-3;
+    @apply shrink-0 space-y-2 border-b border-sbx-line px-3 py-2;
   }
   .sbx-app .sbx-instance-filters {
     @apply grid grid-cols-2 gap-1 bg-sbx-elevated/50 p-1;

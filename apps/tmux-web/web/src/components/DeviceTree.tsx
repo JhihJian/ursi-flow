@@ -153,17 +153,6 @@ export function DeviceTree() {
 
   return (
     <div className="tmux-tree" onContextMenu={(event) => openContextMenu(event, null)}>
-      <div className="tmux-sidebar-head">
-        <button
-          type="button"
-          className="tmux-mini-btn"
-          title="刷新设备清单与会话列表"
-          aria-label="刷新设备清单"
-          onClick={() => void refreshDevices()}
-        >
-          ↻
-        </button>
-      </div>
       <div className="tmux-item-list">
         {devices.map((device) => {
           const expanded = !collapsed.has(device.name)

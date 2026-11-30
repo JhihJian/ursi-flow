@@ -93,47 +93,6 @@
   padding: var(--tmux-space-sm) var(--tmux-space-md);
 }
 
-.tmux-sidebar-head {
-  display: flex;
-  align-items: center;
-  gap: var(--tmux-space-sm);
-  margin-bottom: var(--tmux-space-xs);
-  flex: none;
-}
-
-.tmux-sidebar-title {
-  overflow: hidden;
-  font-family: var(--tmux-font-serif);
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--tmux-gray-400);
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tmux-mini-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-  min-width: 19px;
-  height: 19px;
-  padding: 0 var(--tmux-space-xs);
-  border: 0;
-  background: none;
-  color: var(--tmux-gray-400);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.tmux-mini-btn:hover {
-  color: var(--tmux-gray-900);
-  background: var(--tmux-gray-200);
-}
-
 .tmux-item-list {
   flex: 1;
   min-width: 0;

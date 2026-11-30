@@ -11,7 +11,7 @@ import type {
   WorkspaceView,
 } from './contracts'
 import { ShellProvider, useWorkspace, WorkspaceProvider } from './context'
-import { ChevronIcon } from './icons'
+import { ChevronIcon, PanelToggleIcon } from './icons'
 import {
   ModuleHost,
   Slot,
@@ -27,7 +27,7 @@ const DEFAULT_COLLAPSED_SIZE = 32
 /** 侧边栏最小宽度缺省值；模块可声明更大的 `minSidebarSize`。 */
 const DEFAULT_SIDEBAR_MIN_SIZE = 200
 /** 左侧边栏与右侧控制面板折叠后的边缘竖条宽度。 */
-const RAIL_SIZE = 36
+const RAIL_SIZE = 28
 
 /** localStorage 写入按 key 合并延迟，拖动分隔线时不会每帧写盘。 */
 const pendingWrites = new Map<string, ReturnType<typeof setTimeout>>()
@@ -106,10 +106,14 @@ function useStoredCollapsed(
   key: string,
   defaultCollapsed: boolean,
 ): [boolean, (collapsed: boolean) => void] {
-  const [collapsed, setCollapsed] = useState(() => readCollapsed(key, defaultCollapsed))
+  const [state, setState] = useState<{ key: string; value: boolean }>(() => ({
+    key,
+    value: readCollapsed(key, defaultCollapsed),
+  }))
+  const collapsed = state.key === key ? state.value : readCollapsed(key, defaultCollapsed)
   const update = useCallback(
     (next: boolean) => {
-      setCollapsed(next)
+      setState({ key, value: next })
       try {
         window.localStorage.setItem(key, next ? '1' : '0')
       } catch (error) {
@@ -156,12 +160,10 @@ function ControlPanel({
   modules,
   shell,
   onError,
-  onCollapse,
 }: {
   modules: WorkspaceModule[]
   shell: ShellHandle
   onError: (error: unknown) => void
-  onCollapse?: () => void
 }) {
   const { selection } = useWorkspace()
   const [error, setError] = useState<string | null>(null)
@@ -190,20 +192,6 @@ function ControlPanel({
 
   return (
     <div className="ws-control">
-      <div className="ws-control-head">
-        <span className="ws-control-title">控制</span>
-        {onCollapse ? (
-          <button
-            type="button"
-            className="ws-control-toggle"
-            title="折叠控制面板"
-            aria-label="折叠控制面板"
-            onClick={onCollapse}
-          >
-            <ChevronIcon direction="right" />
-          </button>
-        ) : null}
-      </div>
       <div className="ws-control-body">
         <p className={selection ? 'ws-control-selection' : 'ws-control-selection ws-control-selection--empty'}>
           {summary}
@@ -390,6 +378,12 @@ interface SurfaceProps {
   profile: WorkspaceProfile
   storageKey: string
   rootStorageKey: string
+  sidebarCollapsed: boolean
+  setSidebarCollapsed: (collapsed: boolean) => void
+  controlCollapsed: boolean
+  rightCollapsed: boolean
+  setRightCollapsed: (collapsed: boolean) => void
+  setControlCollapsed: (collapsed: boolean) => void
   status?: ReactNode
   onError: (error: unknown) => void
 }
@@ -402,6 +396,12 @@ function Surface({
   profile,
   storageKey,
   rootStorageKey,
+  sidebarCollapsed,
+  setSidebarCollapsed,
+  controlCollapsed,
+  rightCollapsed,
+  setRightCollapsed,
+  setControlCollapsed,
   status,
   onError,
 }: SurfaceProps) {
@@ -450,19 +450,7 @@ function Surface({
   const [sidebarSize, saveSidebarSize] = useStoredSize(`${storageKey}:body:sidebar`, 300)
   const [controlSize, saveControlSize] = useStoredSize(`${storageKey}:body:control`, 260)
   const [rightSize, saveRightSize] = useStoredSize(`${rootStorageKey}:body:right`, 360)
-  // 侧边栏默认展开，可向左折叠成左缘竖条；控制面板与右侧辅助栏默认向右折叠成右缘竖条，各自持久化。
-  const [sidebarCollapsed, setSidebarCollapsed] = useStoredCollapsed(
-    `${storageKey}:sidebar:collapsed`,
-    false,
-  )
-  const [controlCollapsed, setControlCollapsed] = useStoredCollapsed(
-    `${storageKey}:control:collapsed`,
-    true,
-  )
-  const [rightCollapsed, setRightCollapsed] = useStoredCollapsed(
-    `${rootStorageKey}:right:collapsed`,
-    true,
-  )
+  const leftRailLabel = expandedModule?.title ?? enabled[0]?.title ?? null
 
   /** 交给模块操作的外壳能力：启用集合按当前 profile 计算（含右侧模块），reveal 支持展开左侧或右侧模块。 */
   const shell = useMemo<ShellHandle>(() => {
@@ -503,14 +491,14 @@ function Surface({
               type="button"
               className="ws-sidebar-rail"
               style={{ width: RAIL_SIZE }}
-              title="展开侧边栏"
-              aria-label="展开侧边栏"
+              title={leftRailLabel ? `展开 ${leftRailLabel}` : '展开侧边栏'}
+              aria-label={leftRailLabel ? `展开 ${leftRailLabel}` : '展开侧边栏'}
               onClick={() => setSidebarCollapsed(false)}
             >
               <span className="ws-sidebar-rail-toggle" aria-hidden="true">
                 <ChevronIcon direction="right" />
               </span>
-              <span className="ws-sidebar-rail-title">侧边栏</span>
+              {leftRailLabel ? <span className="ws-sidebar-rail-title">{leftRailLabel}</span> : null}
             </button>
           ) : (
             <>
@@ -524,18 +512,6 @@ function Surface({
                 onResize={(size) => saveSidebarSize(size.inPixels)}
               >
                 <div className="ws-sidebar-panel">
-                  <div className="ws-sidebar-head">
-                    <span className="ws-sidebar-title">侧边栏</span>
-                    <button
-                      type="button"
-                      className="ws-sidebar-toggle"
-                      title="折叠侧边栏"
-                      aria-label="折叠侧边栏"
-                      onClick={() => setSidebarCollapsed(true)}
-                    >
-                      <ChevronIcon direction="left" />
-                    </button>
-                  </div>
                   <SidebarStack modules={enabled} expandedId={expandedId} />
                 </div>
               </Panel>
@@ -573,21 +549,7 @@ function Surface({
                   onResize={(size) => saveRightSize(size.inPixels)}
                 >
                   <div className="ws-right-sidebar">
-                    <div className="ws-sidebar-head">
-                      <span className="ws-sidebar-title">{rightModule.title}</span>
-                      <button
-                        type="button"
-                        className="ws-sidebar-toggle"
-                        title={`折叠${rightModule.title}`}
-                        aria-label={`折叠${rightModule.title}`}
-                        onClick={() => setRightCollapsed(true)}
-                      >
-                        <ChevronIcon direction="right" />
-                      </button>
-                    </div>
-                    <div className="ws-right-sidebar-body">
-                      <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
-                    </div>
+                    <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
                   </div>
                 </Panel>
               </>
@@ -622,7 +584,6 @@ function Surface({
                   modules={enabled}
                   shell={shell}
                   onError={onError}
-                  onCollapse={() => setControlCollapsed(true)}
                 />
               </Panel>
             </>
@@ -724,9 +685,36 @@ function Shell({
     if (profileId) window.localStorage.setItem(`${storageKey}:profile`, profileId)
   }, [storageKey, profileId, activeProfiles])
 
+  const surfaceStorageKey = `${storageKey}:${activeProfile.id}`
+  // 侧边栏默认展开，可向左折叠成左缘竖条；控制面板与右侧辅助栏默认向右折叠成右缘竖条，各自持久化。
+  const [sidebarCollapsed, setSidebarCollapsed] = useStoredCollapsed(
+    `${surfaceStorageKey}:sidebar:collapsed`,
+    false,
+  )
+  const [controlCollapsed, setControlCollapsed] = useStoredCollapsed(
+    `${surfaceStorageKey}:control:collapsed`,
+    true,
+  )
+  const [rightCollapsed, setRightCollapsed] = useStoredCollapsed(
+    `${storageKey}:right:collapsed`,
+    true,
+  )
+  const rightPanelOpen = rightModule ? !rightCollapsed : !controlCollapsed
+  const rightPanelTitle = rightModule ? rightModule.title : '控制面板'
+
   return (
     <div className="ws-shell">
       <header className="ws-titlebar">
+        <button
+          type="button"
+          className={sidebarCollapsed ? 'ws-titlebar-toggle' : 'ws-titlebar-toggle is-active'}
+          title={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
+          aria-label={sidebarCollapsed ? '展开侧边栏' : '折叠侧边栏'}
+          aria-expanded={!sidebarCollapsed}
+          onClick={() => setSidebarCollapsed(!sidebarCollapsed)}
+        >
+          <PanelToggleIcon side="left" open={!sidebarCollapsed} />
+        </button>
         <span className="ws-title">{title}</span>
         <div className="ws-titlebar-right">
           {activeProfiles.length >= 2 ? (
@@ -749,6 +737,20 @@ function Shell({
                 设置
               </button>
             ) : null)}
+          <button
+            type="button"
+            className={rightPanelOpen ? 'ws-titlebar-toggle is-active' : 'ws-titlebar-toggle'}
+            title={rightPanelOpen ? `折叠${rightPanelTitle}` : `展开${rightPanelTitle}`}
+            aria-label={rightPanelOpen ? `折叠${rightPanelTitle}` : `展开${rightPanelTitle}`}
+            aria-expanded={rightPanelOpen}
+            onClick={() =>
+              rightModule
+                ? setRightCollapsed(!rightCollapsed)
+                : setControlCollapsed(!controlCollapsed)
+            }
+          >
+            <PanelToggleIcon side="right" open={rightPanelOpen} />
+          </button>
         </div>
       </header>
       <SlotProvider>
@@ -758,8 +760,14 @@ function Shell({
           rightModule={rightModule}
           views={views}
           profile={activeProfile}
-          storageKey={`${storageKey}:${activeProfile.id}`}
+          storageKey={surfaceStorageKey}
           rootStorageKey={storageKey}
+          sidebarCollapsed={sidebarCollapsed}
+          setSidebarCollapsed={setSidebarCollapsed}
+          controlCollapsed={controlCollapsed}
+          rightCollapsed={rightCollapsed}
+          setRightCollapsed={setRightCollapsed}
+          setControlCollapsed={setControlCollapsed}
           status={status}
           onError={reportError}
         />

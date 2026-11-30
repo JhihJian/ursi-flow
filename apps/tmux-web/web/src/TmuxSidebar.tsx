@@ -10,6 +10,7 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
   const terminals = useTmuxStore((state) => state.terminals)
   const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
+  const refreshDevices = useTmuxStore((state) => state.refreshDevices)
   const activeTab = terminals.find((tab) => tab.key === activeTerminalKey)
 
   const items = [
@@ -27,6 +28,30 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
           collapse={collapse}
           expand={expand}
           items={items}
+          actions={
+            <button
+              type="button"
+              title="刷新设备清单与会话列表"
+              aria-label="刷新设备清单"
+              onClick={() => void refreshDevices()}
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+                <path
+                  d="M9.75 4.75A4 4 0 0 0 2.65 3.65M2.25 7.25A4 4 0 0 0 9.35 8.35"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="square"
+                />
+                <path
+                  d="M9.75 2.25V4.75H7.25M2.25 9.75V7.25H4.75"
+                  stroke="currentColor"
+                  strokeWidth="1.2"
+                  strokeLinecap="square"
+                  strokeLinejoin="miter"
+                />
+              </svg>
+            </button>
+          }
         >
           <div className="tmux-tree-region" {...region('device-tree')}>
             <DeviceTree />
