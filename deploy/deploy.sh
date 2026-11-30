@@ -122,11 +122,11 @@ render() {
     -e "s|@ROOT@|$RELEASE_LINK|g" \
     -e "s|@NODE@|$NODE|g" \
     -e "s|@CADDY@|$CADDY|g" \
-    -e "s|@ENTRY_CONFIG@|$ENTRY_CONFIG@|g" \
+    -e "s|@ENTRY_CONFIG@|$ENTRY_CONFIG|g" \
     -e "s|@URSI_HOME@|$URSI_HOME|g" \
-    -e "s|@SERVICE_PATH@|$SERVICE_PATH@|g" \
+    -e "s|@SERVICE_PATH@|$SERVICE_PATH|g" \
     -e "s|@ENTRY_ADDR@|$ENTRY_ADDR|g" \
-    -e "s|@BACKEND_HOST@|$BACKEND_HOST@|g" \
+    -e "s|@BACKEND_HOST@|$BACKEND_HOST|g" \
     -e "s|@TODO_PORT@|$TODO_PORT|g" \
     -e "s|@SSH_PORT@|$SSH_PORT|g" \
     -e "s|@FLOW_PORT@|$FLOW_PORT|g" \
