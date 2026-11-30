@@ -125,22 +125,6 @@ function relativeLabel(key: string, prefix: string): string {
   return key.slice(prefix.length).replace(/^[\\/]+/, '') || key
 }
 
-export function splitPinnedGroups(
-  groups: readonly SessionGroup[],
-  pinnedKeys: readonly string[],
-): { pinned: SessionGroup[]; rest: SessionGroup[] } {
-  const byKey = new Map(groups.map((group) => [group.key, group]))
-  const pinned: SessionGroup[] = []
-  const taken = new Set<string>()
-  for (const key of pinnedKeys) {
-    const group = byKey.get(key)
-    if (!group || taken.has(key)) continue
-    pinned.push(group)
-    taken.add(key)
-  }
-  return { pinned, rest: groups.filter((group) => !taken.has(group.key)) }
-}
-
 export function groupOfKey(groups: readonly SessionGroup[], key: string | null): SessionGroup | null {
   if (!key) return null
   return groups.find((group) => group.key === key) ?? null

@@ -81,8 +81,6 @@ beforeEach(() => {
     },
     fetchDetail: () => Promise.reject(new Error('不用')),
     sessionTextUrl: () => '',
-    fetchPrefs: () => Promise.reject(new Error('不用')),
-    updatePrefs: () => Promise.reject(new Error('不用')),
     deleteSession: () => Promise.reject(new Error('不用')),
     fetchSessionText: () => Promise.reject(new Error('不用')),
   }

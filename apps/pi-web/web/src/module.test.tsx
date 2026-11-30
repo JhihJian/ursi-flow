@@ -206,7 +206,6 @@ beforeEach(() => {
     if (/\/api\/sessions\/[^/]+\/trajectory$/.test(path)) {
       return new Response('', { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8' } })
     }
-    if (path === '/api/sessions/prefs') return respond({ pinnedProjects: [] })
     if (path === '/api/config/general') {
       return respond({
         revision: 'r1',

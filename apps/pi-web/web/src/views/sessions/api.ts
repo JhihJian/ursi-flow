@@ -203,11 +203,6 @@ export function parseCollectionFrame(raw: string): CollectionFrame | null {
   }
 }
 
-export interface Prefs {
-  /** 特别关注的项目键，顺序即显示顺序。 */
-  pinnedProjects: string[]
-}
-
 /** 错误信封统一为 `{ error: { code, message } }`。 */
 async function errorMessage(response: Response): Promise<string> {
   const body = (await response.json().catch(() => null)) as
@@ -236,8 +231,6 @@ export interface SessionsApi {
   collectionStreamUrl: (root: string) => string
   fetchDetail: (root: string, id: string) => Promise<SessionDetail>
   sessionTextUrl: (root: string, id: string) => string
-  fetchPrefs: () => Promise<Prefs>
-  updatePrefs: (change: { pin?: string; unpin?: string }) => Promise<Prefs>
   deleteSession: (root: string, id: string) => Promise<{ id: string; removed: string[] }>
   fetchSessionText: (root: string, id: string) => Promise<string>
 }
@@ -293,13 +286,6 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
     sessionTextUrl,
     // 给 EventSource 的裸地址，fetch 里那种「发请求时才拼 base」在这里不适用，得自己拼。
     collectionStreamUrl: (root) => `${base}${withRoot('/api/sessions/events', root)}`,
-    fetchPrefs: () => readJson<Prefs>('/api/sessions/prefs'),
-    updatePrefs: (change) =>
-      send<Prefs>('/api/sessions/prefs', {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(change),
-      }),
     deleteSession: (root, id) =>
       send<{ id: string; removed: string[] }>(
         withRoot(`/api/sessions/${encodeURIComponent(id)}`, root),

@@ -7,14 +7,12 @@ import { WebOriginBadge } from '../../origin-badge'
 
 interface SessionGroupListProps {
   groups: readonly SessionGroup[]
-  pinnedKeys: ReadonlySet<string>
   activeId: string | null
   activeGroupKey: string | null
   liveForRow: (row: SessionRow) => SessionRuntime | null
   fold: ReturnType<typeof useGroupFold>
   onSelect: (row: SessionRow) => void
   onPickGroup: (group: SessionGroup) => void
-  onGroupMenu: (event: ReactMouseEvent, group: SessionGroup, pinned: boolean) => void
   onSessionMenu: (event: ReactMouseEvent, row: SessionRow) => void
 }
 
@@ -23,14 +21,12 @@ interface SessionGroupListProps {
  */
 export function SessionGroupList({
   groups,
-  pinnedKeys,
   activeId,
   activeGroupKey,
   liveForRow,
   fold,
   onSelect,
   onPickGroup,
-  onGroupMenu,
   onSessionMenu,
 }: SessionGroupListProps) {
   return (
@@ -48,10 +44,8 @@ export function SessionGroupList({
             onClick={() => onPickGroup(group)}
             active={activeGroupKey === group.key}
             title={`${group.key}\n点它作为新对话的目录`}
-            onContextMenu={(event) => onGroupMenu(event, group, pinnedKeys.has(group.key))}
             label={group.label}
             meta={group.sessions.length}
-            trailing={pinnedKeys.has(group.key) ? <span className="session-group-pin">●</span> : null}
           >
             {group.sessions.slice(0, shown).map((row) => (
               <SessionRowItem

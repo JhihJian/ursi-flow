@@ -2,13 +2,11 @@ import { useCallback, useRef, useState, type MouseEvent as ReactMouseEvent } fro
 import { copyText } from '@ursi/clipboard'
 import type { MenuItem, MenuState } from '@ursi/sidebar'
 import type { SessionRow } from '../api'
-import type { SessionGroup } from '../lib/format'
 import { sessionTitle } from '../lib/format'
 import { errorMessage } from '../lib/ui'
 
 interface MenuActions {
   deleteSession: (row: SessionRow) => void
-  togglePin: (projectKey: string, pinned: boolean) => void
   /** 释放本进程装配的运行时，文件不动。 */
   evictSession: (sessionId: string) => void
   /** 本进程装配过的会话 id：只有这些行才能释放运行时。 */
@@ -18,7 +16,6 @@ interface MenuActions {
 
 export function useSidebarMenu({
   deleteSession,
-  togglePin,
   evictSession,
   localSessionIds,
   notify,
@@ -37,17 +34,6 @@ export function useSidebarMenu({
       setMenu({ x: menuAt.current.x, y: menuAt.current.y, items, heading })
     },
     [menuContainer],
-  )
-
-  const projectMenu = useCallback(
-    (event: ReactMouseEvent, group: SessionGroup, pinned: boolean) => {
-      openMenu(
-        event,
-        [{ label: pinned ? '取消特别关注' : '设为特别关注', onSelect: () => togglePin(group.key, !pinned) }],
-        group.name,
-      )
-    },
-    [openMenu, togglePin],
   )
 
   const copyThenNotify = useCallback(
@@ -98,5 +84,5 @@ export function useSidebarMenu({
 
   const close = useCallback(() => setMenu(null), [])
 
-  return { menu, close, projectMenu, sessionMenu }
+  return { menu, close, sessionMenu }
 }

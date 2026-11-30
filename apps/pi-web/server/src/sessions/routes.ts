@@ -234,26 +234,6 @@ route('GET', '/api/sessions', 'none', async ({ url }) => {
   }
 })
 
-route('GET', '/api/sessions/prefs', 'none', async () => requireService().prefs.get())
-
-route('PUT', '/api/sessions/prefs', 'none', async ({ body }) => {
-  const payload = await body<{ pin?: unknown; unpin?: unknown }>()
-  if (payload.pin !== undefined && typeof payload.pin !== 'string') {
-    throw new HomeError('pin 必须是 projectKey 字符串', 400, 'invalid_prefs')
-  }
-  if (payload.unpin !== undefined && typeof payload.unpin !== 'string') {
-    throw new HomeError('unpin 必须是 projectKey 字符串', 400, 'invalid_prefs')
-  }
-  if (payload.pin === undefined && payload.unpin === undefined) {
-    throw new HomeError('需要 pin 或 unpin', 400, 'invalid_prefs')
-  }
-  const result = await requireService().prefs.apply({
-    ...(payload.pin !== undefined ? { pin: payload.pin as string } : {}),
-    ...(payload.unpin !== undefined ? { unpin: payload.unpin as string } : {}),
-  })
-  return { pinnedProjects: result.pinnedProjects }
-})
-
 function requireEntity(id: string) {
   const entity = getEntity(id)
   if (!entity) throw new HomeError(`没有这个会话：${id}`, 404, 'session_absent')

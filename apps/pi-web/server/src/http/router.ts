@@ -66,7 +66,7 @@ function matchSegments(pattern: string[], path: string[]): Record<string, string
   return params
 }
 
-/** 字面段越多越具体：`/api/sessions/prefs` 胜过 `/api/sessions/:id`。 */
+/** 字面段越多越具体：`/api/sessions/roots` 胜过 `/api/sessions/:id`。 */
 function specificity(segments: string[]): number {
   return segments.filter((segment) => !segment.startsWith(':')).length
 }

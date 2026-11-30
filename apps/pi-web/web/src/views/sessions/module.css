@@ -202,26 +202,6 @@
   font-size: 11px;
   color: var(--gray-400);
 }
-.pisess .section-label {
-  padding: var(--space-sm) var(--space-xs) var(--space-xs);
-  font-family: var(--font-serif);
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--gray-400);
-  text-transform: uppercase;
-  letter-spacing: 0.8px;
-}
-.pisess .section-label + .session-group {
-  margin-top: 0;
-}
-.pisess .pinned-section {
-  margin-bottom: var(--space-xs);
-  padding-bottom: var(--space-xs);
-  border-bottom: 1px solid var(--gray-200);
-}
-.pisess .pinned-section .section-label {
-  padding-top: 0;
-}
 .pisess .session-group + .session-group {
   margin-top: var(--space-xs);
 }
@@ -236,10 +216,6 @@
 }
 .pisess .session-group:hover .sb-label,
 .pisess .session-group.is-active .sb-label {
-  color: var(--gray-900);
-}
-.pisess .session-group-pin {
-  font-size: 7px;
   color: var(--gray-900);
 }
 .pisess .session-group .sb-meta {

@@ -11,14 +11,12 @@ function stateRoot(): string {
 }
 
 /**
- * 状态目录布局。索引是缓存、偏好与 home 清单是用户数据，两者分文件存放：
- * 一个丢了能重扫，另一个丢了就是操作丢失。
+ * 状态目录布局。home 清单、界面发起记录与模型目录缓存分文件存放。
  */
 export interface StatePaths {
   root: string
   homes: string
   catalogDir: string
-  prefs: string
   /** 界面发起的会话 id 清单：列表据此给会话行打标。 */
   sessionOrigins: string
 }
@@ -29,7 +27,6 @@ export function statePaths(): StatePaths {
     root,
     homes: join(root, 'homes.json'),
     catalogDir: join(root, 'model-catalog'),
-    prefs: join(root, 'sessions', 'prefs.json'),
     sessionOrigins: join(root, 'sessions', 'origins.json'),
   }
 }

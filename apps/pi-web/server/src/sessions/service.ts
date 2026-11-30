@@ -3,21 +3,18 @@ import { stat as statAsync } from 'node:fs/promises'
 import { createInterface } from 'node:readline'
 import { createGzip } from 'node:zlib'
 import { createTransformer } from './canonicalize.ts'
-import { createPrefs } from './prefs.ts'
 import { deleteSessionFile } from './delete.ts'
 import { forgetWebOriginated } from './origins.ts'
 import { localPathOf } from '../shared/locate.ts'
 import { getEntity, removeEntity, type PiSession } from './registry.ts'
 import { MAX_TEXT_BYTES } from '../config.ts'
 import { HomeError } from '../shared/pi-home.ts'
-import { statePaths } from '../state.ts'
 
 /**
- * 会话域服务：偏好、删除与单会话正文读取（供惰性分叉预览）。
+ * 会话域服务：删除与单会话正文读取（供惰性分叉预览）。
  * 不再扫描 sessions/ 历史目录，历史会话回看归 review-web。
  */
 export interface SessionService {
-  prefs: ReturnType<typeof createPrefs>
   resolveRoot(input: unknown): Promise<string>
   remove(session: PiSession, root: string): Promise<string[]>
   streamText(session: PiSession, res: import('node:http').ServerResponse, acceptEncoding: string): Promise<void>
@@ -25,9 +22,6 @@ export interface SessionService {
 }
 
 export async function createSessionService(): Promise<SessionService> {
-  const prefs = createPrefs({ file: statePaths().prefs })
-  await prefs.load()
-
   async function resolveRoot(input: unknown): Promise<string> {
     const expanded = localPathOf(typeof input === 'string' ? input : '', 'invalid_root')
     const info = await statAsync(expanded).catch(() => null)
@@ -37,7 +31,6 @@ export async function createSessionService(): Promise<SessionService> {
   }
 
   return {
-    prefs,
     resolveRoot,
 
     async remove(session, root) {

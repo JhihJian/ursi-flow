@@ -11,7 +11,6 @@ import {
 import {
   createSessionsApi,
   NO_ROWS,
-  type Prefs,
   type SessionsApi,
   type SessionRow,
   type SessionRuntime,
@@ -40,8 +39,6 @@ export interface SessionsController {
   root: string | null
   query: string
   setQuery: (query: string) => void
-  pinnedProjects: string[]
-  togglePin: (projectKey: string, pinned: boolean) => void
   deleteSession: (row: SessionRow) => void
   evictSession: (sessionId: string) => Promise<void>
   notice: Notice | null
@@ -65,7 +62,6 @@ export function SessionsProvider({
   const api = useMemo(() => createSessionsApi(options.apiBaseUrl ?? '/api'), [options.apiBaseUrl])
   const root = options.initialRoot ?? null
   const [query, setQuery] = useState('')
-  const [pinnedProjects, setPinnedProjects] = useState<string[]>([])
   const [notice, setNotice] = useState<Notice | null>(null)
 
   const lastRoot = useRef(root)
@@ -83,35 +79,8 @@ export function SessionsProvider({
     [options.onNotice],
   )
 
-  useEffect(() => {
-    void api
-      .fetchPrefs()
-      .then((prefs: Prefs) => setPinnedProjects(prefs.pinnedProjects))
-      .catch(() => setPinnedProjects([]))
-  }, [api])
-
   const { listing, loading, error, reload } = useSessions(root, api)
   const runtimeByPath = useMemo(() => indexRuntimesByFile(listing?.sessions ?? NO_ROWS), [listing])
-
-  const pinnedRef = useRef(pinnedProjects)
-  pinnedRef.current = pinnedProjects
-  const togglePin = useCallback(
-    (projectKey: string, pinned: boolean) => {
-      const previous = pinnedRef.current
-      const next = pinned
-        ? [projectKey, ...previous.filter((key) => key !== projectKey)]
-        : previous.filter((key) => key !== projectKey)
-      setPinnedProjects(next)
-      void api
-        .updatePrefs(pinned ? { pin: projectKey } : { unpin: projectKey })
-        .then((prefs) => setPinnedProjects(prefs.pinnedProjects))
-        .catch((failure: unknown) => {
-          setPinnedProjects(previous)
-          notify({ kind: 'error', message: `无法保存关注设置：${errorText(failure)}` })
-        })
-    },
-    [api, notify],
-  )
 
   const deleteSession = useCallback(
     (row: SessionRow) => {
@@ -145,8 +114,6 @@ export function SessionsProvider({
     root,
     query,
     setQuery,
-    pinnedProjects,
-    togglePin,
     deleteSession,
     evictSession,
     notice,

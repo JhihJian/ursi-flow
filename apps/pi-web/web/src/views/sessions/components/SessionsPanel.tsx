@@ -4,7 +4,6 @@ import { NO_ROWS, type Listing, type SessionRow } from '../api'
 import { primaryRuntime } from '../live'
 import {
   groupSessions,
-  splitPinnedGroups,
   type SessionGroup,
 } from '../lib/format'
 import { useGroupFold } from '../hooks/useGroupFold'
@@ -44,8 +43,6 @@ export function SessionsPanel({
     error,
     query,
     setQuery,
-    pinnedProjects,
-    togglePin,
     deleteSession,
     reload,
     notice,
@@ -58,17 +55,11 @@ export function SessionsPanel({
 
   const allRows = listing?.sessions ?? NO_ROWS
   const groups = useMemo(() => groupSessions(allRows, query), [allRows, query])
-  const { pinned, rest } = useMemo(
-    () => splitPinnedGroups(groups, pinnedProjects),
-    [groups, pinnedProjects],
-  )
-  const pinnedKeySet = useMemo(() => new Set(pinnedProjects), [pinnedProjects])
 
   const fold = useGroupFold(groups, activeId, root, { searching: query.trim().length > 0 })
   const pickGroup = (group: SessionGroup) => onPickDir(group.key)
   const menu = useSidebarMenu({
     deleteSession,
-    togglePin,
     evictSession: onEvict,
     localSessionIds: assembledIds,
     notify,
@@ -94,14 +85,12 @@ export function SessionsPanel({
   const emptyText = emptyMessage({ error, loading, query, listing, groups })
 
   const listProps = {
-    pinnedKeys: pinnedKeySet,
     activeId,
     activeGroupKey: cwd,
     liveForRow,
     fold,
     onSelect: onOpen,
     onPickGroup: pickGroup,
-    onGroupMenu: menu.projectMenu,
     onSessionMenu: menu.sessionMenu,
   }
 
@@ -171,18 +160,7 @@ export function SessionsPanel({
             </p>
           )}
 
-          {pinned.length > 0 ? (
-            <section className="pinned-section">
-              <h3 className="section-label">特别关注</h3>
-              <SessionGroupList groups={pinned} {...listProps} />
-            </section>
-          ) : null}
-
-          {pinned.length > 0 && rest.length > 0 ? (
-            <h3 className="section-label">全部项目</h3>
-          ) : null}
-
-          <SessionGroupList groups={rest} {...listProps} />
+          <SessionGroupList groups={groups} {...listProps} />
         </div>
 
         <p className="sidebar-foot">
