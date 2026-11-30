@@ -8,9 +8,10 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [ -f "$ROOT/deploy/deploy.env" ]; then . "$ROOT/deploy/deploy.env"; fi
+if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then . "$HOME/.ursi/deploy/deploy.env"; fi
 
 URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
+RELEASE_LINK="${RELEASE_LINK:-$HOME/.local/opt/ursi-flow/current}"
 SERVICES=(
   entry
   todo-web
@@ -21,12 +22,14 @@ SERVICES=(
   fs-web
   review-web
   kb-web
+  router-web
 )
 DATA_DIRS=(
   "$URSI_HOME/todo"
   "$URSI_HOME/flow-web"
   "$URSI_HOME/fs-web"
   "$URSI_HOME/kb-web"
+  "$URSI_HOME/router-web"
   "$URSI_HOME/pi-web"
 )
 
@@ -135,4 +138,4 @@ else
 fi
 
 log "完成"
-echo "仓库目录 $ROOT 保留；删除仓库请自行操作。"
+echo "发布树 $ROOT 保留；删软链 rm $RELEASE_LINK，删发布树 git worktree remove $ROOT，请自行操作。"

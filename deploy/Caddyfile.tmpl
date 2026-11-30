@@ -35,6 +35,10 @@
 		uri replace /api/kb-web /api
 		reverse_proxy @BACKEND_HOST@:@KB_PORT@
 	}
+	handle /api/router-web/* {
+		uri replace /api/router-web /api
+		reverse_proxy @BACKEND_HOST@:@ROUTER_PORT@
+	}
 	handle /api/* {
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}

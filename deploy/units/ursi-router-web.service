@@ -1,0 +1,17 @@
+[Unit]
+Description=ursi-flow router-web
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/apps/router-web/server
+Environment=ROUTER_WEB_HOST=@BACKEND_HOST@
+Environment=ROUTER_WEB_PORT=@ROUTER_PORT@
+Environment=URSI_HOME=@URSI_HOME@
+Environment=ROUTER_WEB_STATIC_DIR=@ROOT@/apps/router-web/web/dist
+ExecStart=@NODE@ src/server.ts
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target
