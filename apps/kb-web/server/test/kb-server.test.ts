@@ -238,6 +238,118 @@ test('修改已入库词条时：HEAD 保持旧版服务，Discard 可一键回�
   assert.equal(detailAfter.body.commits.length, 1)
 })
 
+test('体系长文（article）支持突破 150 行上限、提取章节大纲并支持 #章节 精确切片读取', async () => {
+  // 1. 没有 ## 标题的 article 会被门禁拦截（article_missing_sections）
+  const noSectionArticle = serializeEntry({
+    kind: 'article',
+    title: '无分节长文',
+    when: '测试无章节拦截',
+    tags: ['project:ursi-flow'],
+    body: '只有一段长文字，没有任何二级标题。',
+  })
+  await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'netops/bad-article.md', content: noSectionArticle }),
+  })
+  const badApprove = await requestJson('/api/changes/approve', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'netops/bad-article.md' }),
+  })
+  assert.equal(badApprove.status, 422)
+  assert.equal(badApprove.body.error.issues[0].code, 'article_missing_sections')
+  await requestJson('/api/changes/discard', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'netops/bad-article.md' }),
+  })
+
+  // 2. 合法的 210 行体系长文（3 个 ## 章节，每节 65 行，且含代码块内伪标题干扰）可正常入库
+  const makeLines = (prefix: string, n: number) =>
+    Array.from({ length: n }, (_, i) => `- ${prefix} 要点 ${i + 1}`).join('\n')
+
+  const validArticle = serializeEntry({
+    kind: 'article',
+    title: '网关流量分流原理与链路设计',
+    when: '需要理解网关整体分流架构或评估规则改动影响时必读',
+    tags: ['project:ursi-flow', 'role:netops'],
+    body: [
+      '本文定义网关分流的顶层设计边界与不可违背约束。',
+      '',
+      '## 核心设计取舍',
+      makeLines('取舍', 65),
+      '```bash',
+      '## 代码块里的注释不应被误识为章节',
+      'dae reload',
+      '```',
+      '',
+      '## DNS 防污染机制',
+      '### 上游分流策略',
+      makeLines('DNS', 65),
+      '',
+      '## 常见架构反模式',
+      makeLines('反模式', 65),
+    ].join('\n'),
+  })
+
+  const indexDoc = serializeEntry({
+    kind: 'article',
+    title: '内网网关专题总纲',
+    when: '网关体系入口导读',
+    tags: ['project:ursi-flow', 'role:netops'],
+    body: '## 专题全局导航\n- 原理见 `01-architecture.md`',
+  })
+
+  const putArt = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({
+      path: 'netops/01-architecture.md',
+      content: validArticle,
+      commit: true,
+    }),
+  })
+  assert.equal(putArt.status, 200)
+  assert.equal(putArt.body.head.kind, 'article')
+  assert.ok(putArt.body.head.lineCount > 180)
+  assert.deepEqual(
+    putArt.body.head.sections.map((s: { heading: string }) => s.heading),
+    ['核心设计取舍', 'DNS 防污染机制', '常见架构反模式'],
+  )
+
+  const putIdx = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({
+      path: 'netops/INDEX.md',
+      content: indexDoc,
+      commit: true,
+    }),
+  })
+  assert.equal(putIdx.status, 200)
+  assert.equal(putIdx.body.head.isIndex, true)
+
+  // 3. /api/catalog 支持 kind=article 过滤、INDEX.md 优先排序，并暴露章节大纲
+  const catArt = await requestJson('/api/catalog?kind=article&prefix=netops/')
+  assert.equal(catArt.body.total, 2)
+  assert.equal(catArt.body.entries[0].path, 'netops/INDEX.md')
+  assert.equal(catArt.body.entries[0].isIndex, true)
+  assert.deepEqual(
+    catArt.body.entries[1].sections[1].subheadings,
+    ['上游分流策略'],
+  )
+
+  // 4. /api/docs 支持 path.md#章节名 按节精确切片（带导言，不含其它无关章节）
+  const slicedRes = await requestJson(
+    `/api/docs?path=${encodeURIComponent('netops/01-architecture.md#DNS 防污染机制')}&path=${encodeURIComponent('netops/01-architecture.md#不存在的章节')}`,
+  )
+  assert.equal(slicedRes.status, 200)
+  assert.equal(slicedRes.body.docs.length, 1)
+  const slicedDoc = slicedRes.body.docs[0]
+  assert.equal(slicedDoc.slicedSection, 'DNS 防污染机制')
+  assert.match(slicedDoc.body, /顶层设计边界/)
+  assert.match(slicedDoc.body, /## DNS 防污染机制/)
+  assert.match(slicedDoc.body, /### 上游分流策略/)
+  assert.doesNotMatch(slicedDoc.body, /## 常见架构反模式/)
+  assert.deepEqual(slicedRes.body.missing, ['netops/01-architecture.md#不存在的章节'])
+})
+
 test('路径安全防护：拒绝 .. 越界、.git 访问与符号链接逃逸', async () => {
   const traversal = await requestJson('/api/entry', {
     method: 'PUT',

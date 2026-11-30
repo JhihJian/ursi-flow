@@ -29,31 +29,20 @@
 }
 ```
 
-### `GET /api/config`
-返回当前知识库位置配置：
-
-```json
-{
-  "kbHome": "file:///home/user/.ursi/kb",
-  "rootDir": "/home/user/.ursi/kb",
-  "headSha": "a1b2c3d4..."
-}
-```
-
-### `PUT /api/config`
-请求体：`{ "kbHome": "file:///abs/path | /abs/path | ~/kb" }`
-- 仅接受本机位置；`ssh://...` 或相对路径返回 `400 bad_request`（错误信息包含「必须是本机目录」）。
-- 目标目录不存在时自动递归创建并初始化 Git 仓库（`git init`），持久化至 `$KB_WEB_STATE/config.json`。
+### `GET /api/config` / `PUT /api/config`
+- `GET` 返回 `{ kbHome, rootDir, headSha }`。
+- `PUT` 接收 `{ "kbHome": "file:///abs/path | /abs/path | ~/kb" }`，拒绝 `ssh://` 与相对路径（`400 bad_request`）。
 
 ---
 
-## 2. Router Agent 只读检索接口（严格只读 `Git HEAD`）
+## 2. Router Agent 只读检索与章节切片接口（严格只读 `Git HEAD`）
 
 ### `GET /api/catalog`
 查询参数（均可选）：
-- `tag`：标签过滤（可多次传入 `?tag=device:nm105&tag=role:netops` 或逗号分隔）。默认命中任一标签并按命中标签数优先排序；传 `match=all` 时要求全部标签同时命中。支持完整 `key:value` 匹配，也支持裸值匹配（如 `nm105` 可命中 `device:nm105`）。
-- `prefix`：相对目录前缀（如 `devices/`）。
-- `q`：关键词检索（匹配 `title`、`when`、`tags`、`path` 权重高于正文）。
+- `kind`：`card`（仅原子词条）或 `article`（仅体系长文），不传则返回全部。
+- `tag`：标签过滤（可重复传参或逗号分隔，默认 `match=any`，传 `match=all` 要求全部命中；裸值如 `nm105` 可命中 `device:nm105`）。
+- `prefix`：相对目录前缀（如 `netops-gateway/`）。
+- `q`：关键词检索（匹配 `title`、`when`、`tags`、`sections[].heading` 与 `path` 高权重，正文低权重；同分下 `INDEX.md` 优先）。
 
 响应：
 ```json
@@ -62,11 +51,29 @@
   "total": 2,
   "entries": [
     {
-      "path": "devices/nm105.md",
+      "path": "netops-gateway/INDEX.md",
+      "kind": "article",
+      "isIndex": true,
+      "title": "内网与边缘网关体系总纲",
+      "when": "涉及网关拓扑、分流设计原则或查找具体主机操作规程时先读本总纲",
+      "tags": ["project:ursi-flow", "role:netops"],
+      "lineCount": 58,
+      "sections": [
+        { "heading": "全局拓扑与边界", "slug": "全局拓扑与边界", "lineCount": 24 },
+        { "heading": "章节与规程导航", "slug": "章节与规程导航", "lineCount": 26 }
+      ]
+    },
+    {
+      "path": "netops-gateway/runbooks/device-nm105.md",
+      "kind": "card",
+      "isIndex": false,
       "title": "nm105 网关运维与 dae 变更规程",
       "when": "涉及 nm105 主机登录、dae 规则修改、端口转发或排查断流时必读",
       "tags": ["project:ursi-flow", "device:nm105", "role:netops"],
-      "lineCount": 42
+      "lineCount": 42,
+      "sections": [
+        { "heading": "关键路径与端口", "slug": "关键路径与端口", "lineCount": 18 }
+      ]
     }
   ]
 }
@@ -74,21 +81,29 @@
 
 ### `GET /api/docs`
 查询参数：
-- `paths`：逗号分隔的相对路径列表（如 `?paths=devices/nm105.md,roles/netops.md`），或重复 `path` 参数。
+- `paths`：逗号分隔的路径列表，或重复传 `path` 参数。**支持 `path/to/file.md#章节标题`（URL 编码 `#` 为 `%23`）按章节精确切片读取！**
 
-响应（仅从 `Git HEAD` 读取，工作区未提交文件视为 `missing`）：
+响应（仅从 `Git HEAD` 读取，工作区未提交文件或不存在的 `#章节` 列入 `missing`）：
 ```json
 {
   "headSha": "a1b2c3d4...",
   "docs": [
     {
-      "path": "devices/nm105.md",
-      "title": "nm105 网关运维与 dae 变更规程",
-      "when": "涉及 nm105 主机登录、dae 规则修改、端口转发或排查断流时必读",
-      "tags": ["project:ursi-flow", "device:nm105", "role:netops"],
-      "body": "## 关键路径与端口\n...",
-      "raw": "---\ntitle: ...\n---\n...",
-      "lineCount": 42
+      "path": "netops-gateway/01-architecture.md",
+      "requestedRef": "netops-gateway/01-architecture.md#DNS 防污染机制",
+      "slicedSection": "DNS 防污染机制",
+      "kind": "article",
+      "isIndex": false,
+      "title": "网关流量分流原理与链路设计",
+      "when": "需要理解网关整体分流逻辑、透明代理原理或评估架构变更影响时必读",
+      "tags": ["project:ursi-flow", "role:netops"],
+      "body": "## DNS 防污染机制\n...",
+      "raw": "---\nkind: article\n...",
+      "lineCount": 46,
+      "sections": [
+        { "heading": "核心设计取舍", "slug": "核心设计取舍", "lineCount": 65 },
+        { "heading": "DNS 防污染机制", "slug": "dns-防污染机制", "lineCount": 46 }
+      ]
     }
   ],
   "missing": []
@@ -100,32 +115,12 @@
 ## 3. 工作台浏览与把关接口
 
 ### `GET /api/overview`
-工作台首屏与刷新聚合快照：
-- `kbHome`、`rootDir`、`headSha`
-- `headEntries`：`Git HEAD` 中全部正式词条摘要数组
-- `pendingChanges`：工作区所有未提交的 `.md` 变更数组（`{ path, status: 'A' | 'M' | 'D', title, when, tags, lineCount, addedLines, removedLines, lintIssues }`）
-- `allTags`：`HEAD` 词条的标签统计 `[{ tag, count }]`
+返回 `{ kbHome, rootDir, headSha, headEntries, pendingChanges, allTags }`：
+- `headEntries` 与 `pendingChanges` 均携带 `kind`（`'card' | 'article'`）、`isIndex` 与 `sections` 章节大纲信息。
 
-### `GET /api/entry?path=<relPath>`
-获取单个词条的 `HEAD` 内容、工作区待审内容与 Diff、门禁校验结果及最近 10 条 Git 提交记录：
-- 既不在 `HEAD` 也不在工作区时返回 `404 not_found`。
-- 返回 `{ path, inHead, head, working, commits }`。
+### `GET /api/entry?path=<relPath>` / `PUT /api/entry` / `DELETE /api/entry`
+- 读取、写入或删除单个工作区知识文档（`PUT` 加 `commit: true` 时先执行对应体裁的门禁校验再单文件提交）。
 
-### `PUT /api/entry`
-请求体：`{ "path": "devices/nm105.md", "content": "...", "commit": false, "message": "..." }`
-- 将内容写入工作区对应 `.md` 文件（自动创建父目录，校验不越界、不穿过外部符号链接）。
-- `commit: false`（默认，供 Agent 或草稿保存使用）：仅写入工作区，返回最新词条详情（含 `working.diff` 与 `working.lintIssues`）。
-- `commit: true`（供人工在编辑器点「保存并入库」使用）：先执行门禁校验，不通过则不提交并返回 `422 lint_failed`；通过则单文件 `git commit --only` 入库。
-
-### `DELETE /api/entry?path=<relPath>&commit=false`
-- 删除工作区中的目标 `.md` 文件（若文件在 `HEAD` 中存在，删除后在「待审变更」中呈现为 `D` 状态等待确认；若加 `commit=true` 则直接提交删除到 `HEAD`）。
-
-### `POST /api/changes/approve`
-请求体：`{ "path": "devices/nm105.md", "message": "可选提交说明" }`（或批量 `{ "paths": ["..."] }`）
-- 目标文件无未提交变更时返回 `409 conflict`。
-- 非删除变更先跑门禁校验，存在违规项时返回 `422 lint_failed`（附 `issues` 数组）。
-- 校验通过后执行 `git add -- <path>` 与 `git commit --only -m <msg> -- <path>`，刷新内存索引并返回 `{ ok: true, headSha, committedPaths }`。
-
-### `POST /api/changes/discard`
-请求体：`{ "path": "devices/nm105.md" }`
-- 丢弃该路径的工作区未提交变更：`HEAD` 中已有该文件则恢复为 `HEAD` 内容，未跟踪的新文件直接删除并清理空父目录。
+### `POST /api/changes/approve` / `POST /api/changes/discard`
+- `approve`：按文档 `kind`（`card` 限全文 ≤ 150 行，`article` 要求含 `##` 分节且单节 ≤ 200 行）执行门禁校验，通过后单文件 `git commit --only` 合入 `HEAD`。
+- `discard`：回退或清理工作区未提交变更。

@@ -111,6 +111,7 @@ export function createKbApiClient(apiBaseUrl = '') {
       entries: KbCatalogItem[]
     }> {
       const qs = new URLSearchParams()
+      if (params?.kind) qs.set('kind', params.kind)
       if (params?.tags?.length) {
         qs.set('tag', params.tags.join(','))
       }
@@ -126,7 +127,10 @@ export function createKbApiClient(apiBaseUrl = '') {
       docs: KbDocItem[]
       missing: string[]
     }> {
-      const qs = new URLSearchParams({ paths: paths.join(',') })
+      const qs = new URLSearchParams()
+      for (const p of paths) {
+        qs.append('path', p)
+      }
       return request(`/api/docs?${qs.toString()}`)
     },
   }

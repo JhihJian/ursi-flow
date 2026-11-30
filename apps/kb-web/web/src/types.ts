@@ -1,5 +1,6 @@
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 
+export type KbEntryKind = 'card' | 'article'
 export type KbChangeStatus = 'A' | 'M' | 'D'
 
 export interface KbLintIssue {
@@ -8,26 +9,41 @@ export interface KbLintIssue {
   line?: number
 }
 
+export interface KbSectionSummary {
+  heading: string
+  slug: string
+  lineCount: number
+  subheadings?: string[]
+}
+
 export interface KbCatalogItem {
   path: string
+  kind: KbEntryKind
+  isIndex: boolean
   title: string
   when: string
   tags: string[]
   lineCount: number
+  sections: KbSectionSummary[]
 }
 
 export interface KbDocItem extends KbCatalogItem {
   body: string
   raw: string
+  requestedRef?: string
+  slicedSection?: string | null
 }
 
 export interface KbPendingChange {
   path: string
+  kind: KbEntryKind
+  isIndex: boolean
   status: KbChangeStatus
   title: string
   when: string
   tags: string[]
   lineCount: number
+  sections: KbSectionSummary[]
   addedLines: number
   removedLines: number
   lintIssues: KbLintIssue[]
@@ -42,12 +58,15 @@ export interface KbCommitRecord {
 
 export interface KbEntryWorkingDetail {
   status: KbChangeStatus
+  kind: KbEntryKind
+  isIndex: boolean
   raw: string
   title: string
   when: string
   tags: string[]
   body: string
   lineCount: number
+  sections: KbSectionSummary[]
   addedLines: number
   removedLines: number
   diff: string
@@ -112,11 +131,12 @@ export interface KbModuleHost {
     label?: string
     filePath?: string
   }) => Promise<void>
-  /** 无头 Agent 调用能力（来自 agy-web / pi-web 的 commands.prompt），用于行内批注返工与目录整理 */
+  /** 无头 Agent 调用能力（来自 agy-web / pi-web 的 commands.prompt），用于行内批注返工与专题整理 */
   prompt?: (options: KbPromptRequest) => Promise<KbPromptResponse>
 }
 
 export interface KbCatalogQueryParams {
+  kind?: KbEntryKind
   tags?: string[]
   match?: 'any' | 'all'
   prefix?: string
@@ -124,15 +144,15 @@ export interface KbCatalogQueryParams {
 }
 
 export interface KbCommands {
-  /** 在知识库工作区打开并选中指定词条 */
+  /** 在知识库工作区打开并选中指定文档 */
   openEntry: (target: { path: string }) => void
-  /** 查询 Git HEAD 已入库知识目录清单（供 Router Agent 或其它模块消费） */
+  /** 查询 Git HEAD 已入库知识目录清单（含体裁与长文章节大纲） */
   queryCatalog: (params?: KbCatalogQueryParams) => Promise<{
     headSha: string | null
     total: number
     entries: KbCatalogItem[]
   }>
-  /** 读取 Git HEAD 指定路径的完整知识文档 */
+  /** 读取 Git HEAD 指定路径全文或 `path.md#章节名` 精确切片 */
   readDocs: (paths: string[]) => Promise<{
     headSha: string | null
     docs: KbDocItem[]

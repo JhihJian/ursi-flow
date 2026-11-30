@@ -1,4 +1,9 @@
-import type { KbAnnotation, KbLintIssue } from './types'
+import type {
+  KbAnnotation,
+  KbCatalogItem,
+  KbEntryKind,
+  KbLintIssue,
+} from './types'
 
 export type KbMarkdownBlockKind =
   | 'heading'
@@ -13,10 +18,21 @@ export interface KbMarkdownBlock {
   id: string
   kind: KbMarkdownBlockKind
   level?: number
+  slug?: string
   lang?: string
   content: string
   startLine: number
   endLine: number
+}
+
+export function slugifyHeading(rawHeading: string): string {
+  return rawHeading
+    .trim()
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_~[\]()]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
 }
 
 /**
@@ -38,7 +54,7 @@ export function computeBodyStartLine(rawMarkdown: string): number {
 }
 
 /**
- * 将 Markdown 正文解析为带精确源文件行号的语义块，供阅读与行内划线批注定位。
+ * 将 Markdown 正文解析为带精确源文件行号与标题锚点的语义块。
  */
 export function parseMarkdownBlocks(body: string, bodyStartLine = 1): KbMarkdownBlock[] {
   const normalized = body.replace(/\r\n/g, '\n')
@@ -85,11 +101,13 @@ export function parseMarkdownBlocks(body: string, bodyStartLine = 1): KbMarkdown
     // 2. ATX 标题
     const headingMatch = /^(#{1,6})\s+(.+)$/.exec(trimmed)
     if (headingMatch) {
+      const headingText = headingMatch[2]!.replace(/\s+#+\s*$/, '').trim()
       blocks.push({
         id: `block-${blocks.length}`,
         kind: 'heading',
         level: headingMatch[1]!.length,
-        content: headingMatch[2]!.trim(),
+        slug: slugifyHeading(headingText),
+        content: headingText,
         startLine,
         endLine: startLine,
       })
@@ -188,6 +206,140 @@ export function parseMarkdownBlocks(body: string, bodyStartLine = 1): KbMarkdown
   return blocks
 }
 
+// ---------------------------------------------------------------------------
+// 递归多级专题目录树构建与同专题章节翻页导航
+// ---------------------------------------------------------------------------
+
+export interface KbFolderNode {
+  name: string
+  /** 含末尾 `/` 的相对目录前缀，如 `netops-gateway/runbooks/` */
+  prefix: string
+  entries: KbCatalogItem[]
+  children: KbFolderNode[]
+  totalCount: number
+  hasIndex: boolean
+}
+
+function compareEntriesInFolder(a: KbCatalogItem, b: KbCatalogItem): number {
+  if (a.isIndex !== b.isIndex) return a.isIndex ? -1 : 1
+  return a.path.localeCompare(b.path, undefined, { numeric: true })
+}
+
+/**
+ * 将扁平的 HEAD 知识列表构造为任意深度的多级目录树：
+ * - 每个目录下的 `INDEX.md` 自动置顶
+ * - 章节文件（如 `01-arch.md`、`02-deploy.md`）与子目录按自然数字序排列
+ */
+export function buildKnowledgeTree(entries: KbCatalogItem[]): {
+  rootEntries: KbCatalogItem[]
+  folders: KbFolderNode[]
+} {
+  interface MutableNode {
+    name: string
+    prefix: string
+    entries: KbCatalogItem[]
+    childMap: Map<string, MutableNode>
+  }
+
+  const rootEntries: KbCatalogItem[] = []
+  const topMap = new Map<string, MutableNode>()
+
+  for (const item of entries) {
+    const parts = item.path.split('/')
+    if (parts.length <= 1) {
+      rootEntries.push(item)
+      continue
+    }
+
+    let currentMap = topMap
+    let currentPrefix = ''
+    let targetFolder: MutableNode | null = null
+
+    for (let i = 0; i < parts.length - 1; i++) {
+      const folderName = parts[i]!
+      currentPrefix += `${folderName}/`
+      let node = currentMap.get(folderName)
+      if (!node) {
+        node = {
+          name: folderName,
+          prefix: currentPrefix,
+          entries: [],
+          childMap: new Map(),
+        }
+        currentMap.set(folderName, node)
+      }
+      targetFolder = node
+      currentMap = node.childMap
+    }
+
+    targetFolder?.entries.push(item)
+  }
+
+  rootEntries.sort(compareEntriesInFolder)
+
+  function finalize(node: MutableNode): KbFolderNode {
+    node.entries.sort(compareEntriesInFolder)
+    const children = [...node.childMap.values()]
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+      .map(finalize)
+    const childSum = children.reduce((acc, c) => acc + c.totalCount, 0)
+    return {
+      name: node.name,
+      prefix: node.prefix,
+      entries: node.entries,
+      children,
+      totalCount: node.entries.length + childSum,
+      hasIndex: node.entries.some((e) => e.isIndex),
+    }
+  }
+
+  const folders = [...topMap.values()]
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }))
+    .map(finalize)
+
+  return { rootEntries, folders }
+}
+
+function dirOfPath(relPath: string): string {
+  const idx = relPath.lastIndexOf('/')
+  return idx === -1 ? '' : relPath.slice(0, idx + 1)
+}
+
+/**
+ * 计算当前文档在同一专题目录内的总纲入口、上一篇与下一篇，供连贯阅读翻页。
+ */
+export function computeSiblingNavigation(
+  allHeadEntries: KbCatalogItem[],
+  currentPath: string,
+): {
+  folderPrefix: string
+  indexEntry: KbCatalogItem | null
+  prevEntry: KbCatalogItem | null
+  nextEntry: KbCatalogItem | null
+} {
+  const folderPrefix = dirOfPath(currentPath)
+  const siblings = allHeadEntries
+    .filter((e) => dirOfPath(e.path) === folderPrefix)
+    .sort(compareEntriesInFolder)
+
+  if (siblings.length <= 1) {
+    return { folderPrefix, indexEntry: null, prevEntry: null, nextEntry: null }
+  }
+
+  const indexEntry = siblings.find((s) => s.isIndex && s.path !== currentPath) ?? null
+  const idx = siblings.findIndex((s) => s.path === currentPath)
+  if (idx === -1) {
+    return { folderPrefix, indexEntry, prevEntry: null, nextEntry: null }
+  }
+
+  return {
+    folderPrefix,
+    indexEntry,
+    prevEntry: idx > 0 ? siblings[idx - 1]! : null,
+    nextEntry: idx < siblings.length - 1 ? siblings[idx + 1]! : null,
+  }
+}
+
 export interface KbDiffLine {
   kind: 'meta' | 'hunk' | 'context' | 'add' | 'del'
   text: string
@@ -195,9 +347,6 @@ export interface KbDiffLine {
   newLine: number | null
 }
 
-/**
- * 解析 unified diff 文本，给出每行对应的旧/新行号，供 Diff 渲染与点击行批注定位。
- */
 export function parseUnifiedDiff(diffText: string): KbDiffLine[] {
   if (!diffText.trim()) return []
   const rawLines = diffText.replace(/\r\n/g, '\n').split('\n')
@@ -270,23 +419,29 @@ function formatLineSpan(start: number, end: number): string {
 }
 
 /**
- * 将行内划线删除（Redline）、行内批注（Comment）与门禁报错编译为确定性的 Agent 返工指令。
+ * 将行内划线删除（Redline）、行内批注（Comment）与双体裁门禁报错编译为确定性的 Agent 返工指令。
  */
 export function buildRevisePrompt(input: {
   rootDir: string
   path: string
+  kind?: KbEntryKind
   annotations: KbAnnotation[]
   lintIssues?: KbLintIssue[]
   globalNote?: string
 }): string {
   const targetAbs = `${input.rootDir.replace(/\/+$/, '')}/${input.path}`
+  const isArticle = input.kind === 'article'
+  const sizeRule = isArticle
+    ? '本文体裁为体系长文（`kind: article`）：必须使用 `## ` 二级标题划分逻辑章节，每个 `## ` 章节不超过 200 行，保持推理脉络与架构边界清晰。'
+    : '本文体裁为原子词条（`kind: card`）：全文总行数不得超过 150 行，直给环境参数、标准命令与硬性禁区（若内容确属长篇原理体系，可将 Frontmatter 设为 `kind: article` 并按 `## ` 分节）。'
+
   const sections: string[] = [
     `请根据以下人工审阅批注，原地修订知识库文件 \`${targetAbs}\`（相对路径 \`${input.path}\`）。`,
     '',
     '## 硬性约束',
     `1. 只允许修改 \`${targetAbs}\` 这一处文件，严禁新建其它重复文件。`,
     '2. 必须保留合法的顶部 YAML Frontmatter，包含非空单行 `title`、非空 `when`（Router 何时必读本篇）与非空 `tags` 数组。',
-    '3. 全文总行数不得超过 150 行，直给结论、路径、命令与禁区，删掉空洞背景话术。',
+    `3. ${sizeRule}`,
     '4. **严禁执行 `git add` 或 `git commit`**：只修改工作区文件，留给人工在 kb-web 最终 Approve 入库。',
   ]
 
@@ -328,7 +483,7 @@ export function buildRevisePrompt(input: {
 }
 
 /**
- * 构造目录级持续整理（Tidy）指令：合并重复词条、精简废话，所有改动留在工作区等待人工 Approve。
+ * 构造专题级持续整理（Tidy）指令：驱动「实战词条 → 体系长文 / INDEX.md 总纲」的归纳演进。
  */
 export function buildTidyPrompt(input: {
   rootDir: string
@@ -337,15 +492,19 @@ export function buildTidyPrompt(input: {
 }): string {
   const cleanRoot = input.rootDir.replace(/\/+$/, '')
   const targetDesc = input.folderPrefix
-    ? `目录 \`${cleanRoot}/${input.folderPrefix.replace(/\/+$/, '')}\``
+    ? `专题目录 \`${cleanRoot}/${input.folderPrefix.replace(/\/+$/, '')}\``
     : `知识库根目录 \`${cleanRoot}\``
 
   const lines = [
-    `请对 ${targetDesc} 下的 Markdown 知识词条执行一次持续整理（Tidy）：`,
+    `请对 ${targetDesc} 下的知识文档执行一次双层结构整理（Tidy）：`,
     '',
-    '1. 通读该范围内的 `.md` 文件：若存在主题重叠或相互矛盾的词条，将有效事实合并进主词条并删除冗余旧文件；若各词条已经清晰精炼、无重复冲突，则不要做无意义改动（Nothing to change）。',
-    '2. 确保修改后的每篇 `.md` 都具备合法的顶部 YAML Frontmatter（`title`、`when`、`tags` 均非空），且单文件总行数 ≤ 150 行。',
-    '3. 正文保持结构优先、结论优先（关键路径、准确命令、明确禁区），删去客套话与过时噪音。',
+    '1. **区分慢变量（体系长文 `kind: article` / 总纲 `INDEX.md`）与快变量（原子词条 `kind: card`）**：',
+    '   - 若多张零散词条已沉淀出共性原理、架构边界或设计规律，将其归纳升华进该目录的 `INDEX.md` 或 `kind: article` 体系长文的对应 `## ` 章节，并删除已被完全覆盖的临时碎词条；',
+    '   - 将高频变动的具体设备参数、标准实操命令与独立排障坑点保留为精悍的 `kind: card` 词条，避免污染主干长文。',
+    '2. **遵守双体裁门禁**：',
+    '   - 所有 `.md` 必须具备合法的顶部 Frontmatter（`title`、`when`、`tags` 非空）；',
+    '   - `card` 单篇 ≤ 150 行；`article` 必须用 `## ` 划分章节且单节 ≤ 200 行。',
+    '3. 若现有目录已经清晰精炼、无重复与冲突，则不要做无意义改动（Nothing to change）。',
     '4. **严禁执行 `git commit`**：所有文件增删改均留在 Git 工作区，由人工在 kb-web 审阅 Diff 后 Approve 入库。',
   ]
 
@@ -356,14 +515,70 @@ export function buildTidyPrompt(input: {
   return lines.join('\n')
 }
 
+export type KbTemplatePreset = 'card' | 'article' | 'index'
+
 export function buildDefaultEntryTemplate(input: {
+  preset?: KbTemplatePreset
   title: string
   when: string
   tags: string[]
 }): string {
+  const preset = input.preset ?? 'card'
   const quote = (s: string) =>
     /[:#\[\]{},&*!|>'"%@`]/.test(s) ? JSON.stringify(s) : s
   const tagsLine = input.tags.map((t) => quote(t.trim())).filter(Boolean).join(', ')
+
+  if (preset === 'index') {
+    return [
+      '---',
+      'kind: article',
+      `title: ${quote(input.title.trim())}`,
+      `when: ${quote(input.when.trim())}`,
+      `tags: [${tagsLine}]`,
+      '---',
+      '',
+      '一句话说明本专题解决什么核心领域问题，以及不可违背的顶层边界。',
+      '',
+      '## 全局架构与核心原则',
+      '',
+      '- ',
+      '',
+      '## 章节与实操词条导航',
+      '',
+      '| 场景 / 问题 | 对应文档 | 类型 |',
+      '| --- | --- | --- |',
+      '| 理解核心原理与架构 | `01-architecture.md` | 体系长文 |',
+      '| 具体设备参数与标准操作 | `runbooks/...` | 原子词条 |',
+      '',
+    ].join('\n')
+  }
+
+  if (preset === 'article') {
+    return [
+      '---',
+      'kind: article',
+      `title: ${quote(input.title.trim())}`,
+      `when: ${quote(input.when.trim())}`,
+      `tags: [${tagsLine}]`,
+      '---',
+      '',
+      '一句话点明本文的核心设计论断与适用边界（Router 按节切片时会附带本导言）。',
+      '',
+      '## 核心原理与设计取舍',
+      '',
+      '- ',
+      '',
+      '## 架构机制与关键流程',
+      '',
+      '- ',
+      '',
+      '## 架构边界与常见反模式',
+      '',
+      '- ',
+      '',
+    ].join('\n')
+  }
+
   return [
     '---',
     `title: ${quote(input.title.trim())}`,
@@ -371,7 +586,7 @@ export function buildDefaultEntryTemplate(input: {
     `tags: [${tagsLine}]`,
     '---',
     '',
-    '## 核心结论与关键事实',
+    '## 核心结论与现场参数',
     '',
     '- ',
     '',

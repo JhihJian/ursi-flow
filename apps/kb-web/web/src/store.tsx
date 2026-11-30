@@ -326,12 +326,14 @@ export function createKbController(
     if (!rootDir) return false
 
     const annotations = state.annotationsByPath[path] ?? []
-    const lintIssues =
-      state.entryDetail?.path === path ? state.entryDetail.working?.lintIssues : undefined
+    const currentDetail = state.entryDetail?.path === path ? state.entryDetail : null
+    const lintIssues = currentDetail?.working?.lintIssues
+    const kind = currentDetail?.working?.kind ?? currentDetail?.head?.kind
 
     const instruct = buildRevisePrompt({
       rootDir,
       path,
+      kind,
       annotations,
       lintIssues,
       globalNote,

@@ -6,7 +6,12 @@ import {
   parseUnifiedDiff,
   type KbMarkdownBlock,
 } from './annotations'
-import type { KbAnnotation, KbAnnotationType } from './types'
+import type {
+  KbAnnotation,
+  KbAnnotationType,
+  KbCatalogItem,
+  KbEntryKind,
+} from './types'
 
 interface SelectionPopoverState {
   x: number
@@ -158,10 +163,6 @@ function resolveLineRangeFromNode(
   return null
 }
 
-/**
- * 包裹阅读区与 Diff 区的行内划线批注浮层宿主：
- * 框选任意文字即在选区上方弹出「划掉 Redline / + 批注 Comment」（容器内 position: absolute）。
- */
 function AnnotatableSurface({
   onAddAnnotation,
   children,
@@ -189,6 +190,12 @@ function AnnotatableSurface({
     const range = sel.getRangeAt(0)
     if (!root.contains(range.commonAncestorContainer)) return
     if (popoverRef.current?.contains(range.commonAncestorContainer)) return
+    // 忽略右侧章节大纲栏内的点击
+    const ancestorEl =
+      range.commonAncestorContainer instanceof HTMLElement
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement
+    if (ancestorEl?.closest('.kb-outline-rail, .kb-book-nav')) return
 
     const quote = sel.toString().trim()
     if (!quote) return
@@ -330,14 +337,26 @@ function AnnotatableSurface({
 }
 
 export function KbRenderedMarkdownView({
+  entryPath,
+  kind,
   raw,
   body,
   annotations,
+  siblingNav,
+  onNavigateEntry,
   onAddAnnotation,
 }: {
+  entryPath: string
+  kind: KbEntryKind
   raw: string
   body: string
   annotations: KbAnnotation[]
+  siblingNav?: {
+    indexEntry: KbCatalogItem | null
+    prevEntry: KbCatalogItem | null
+    nextEntry: KbCatalogItem | null
+  }
+  onNavigateEntry?: (entry: KbCatalogItem) => void
   onAddAnnotation: (input: {
     type: KbAnnotationType
     quote: string
@@ -346,10 +365,23 @@ export function KbRenderedMarkdownView({
     lineEnd: number
   }) => void
 }) {
+  const articleContainerRef = useRef<HTMLDivElement>(null)
+  const [copiedAnchor, setCopiedAnchor] = useState<string | null>(null)
+
   const blocks = useMemo(() => {
     const startLine = computeBodyStartLine(raw)
     return parseMarkdownBlocks(body, startLine)
   }, [raw, body])
+
+  const outlineItems = useMemo(
+    () =>
+      blocks.filter(
+        (b) => b.kind === 'heading' && (b.level === 2 || b.level === 3),
+      ),
+    [blocks],
+  )
+
+  const showOutline = kind === 'article' || outlineItems.length >= 2
 
   const blockHasAnnotation = useCallback(
     (block: KbMarkdownBlock) =>
@@ -359,108 +391,215 @@ export function KbRenderedMarkdownView({
     [annotations],
   )
 
+  const handleJumpToBlock = (blockId: string) => {
+    const el = articleContainerRef.current?.querySelector(`[data-block-id="${blockId}"]`)
+    if (el instanceof HTMLElement) {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }
+
+  const handleCopySectionRef = (heading: string, blockId: string) => {
+    const refText = `${entryPath}#${heading}`
+    void copyText(refText).then(() => {
+      setCopiedAnchor(blockId)
+      setTimeout(() => setCopiedAnchor((cur) => (cur === blockId ? null : cur)), 1400)
+    })
+  }
+
+  const hasBookNav = Boolean(
+    siblingNav && (siblingNav.prevEntry || siblingNav.nextEntry || siblingNav.indexEntry),
+  )
+
   return (
     <AnnotatableSurface onAddAnnotation={onAddAnnotation}>
-      <div className="kb-markdown-article">
-        <div className="kb-annotate-hint">
-          提示：直接用鼠标框选任意句子即可标记「划掉 Redline」或添加「行内批注」，无需手改全文。
-        </div>
-        {blocks.length === 0 ? (
-          <div className="kb-empty-note">（正文为空）</div>
-        ) : (
-          blocks.map((block) => {
-            const matched = blockHasAnnotation(block)
-            const hasRedline = matched.some((m) => m.type === 'DELETION')
-            const hasComment = matched.some((m) => m.type === 'COMMENT')
-            const cls = [
-              'kb-md-block',
-              hasRedline ? 'has-redline' : '',
-              hasComment ? 'has-comment' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')
+      <div className="kb-annotate-hint">
+        提示：直接用鼠标框选任意句子即可标记「划掉 Redline」或添加「行内批注」；长文可点击右侧章节大纲定位或复制 <code>path#章节</code> 切片引用。
+      </div>
+      <div className="kb-reading-layout" ref={articleContainerRef}>
+        <div className="kb-markdown-article">
+          {blocks.length === 0 ? (
+            <div className="kb-empty-note">（正文为空）</div>
+          ) : (
+            blocks.map((block) => {
+              const matched = blockHasAnnotation(block)
+              const hasRedline = matched.some((m) => m.type === 'DELETION')
+              const hasComment = matched.some((m) => m.type === 'COMMENT')
+              const cls = [
+                'kb-md-block',
+                hasRedline ? 'has-redline' : '',
+                hasComment ? 'has-comment' : '',
+              ]
+                .filter(Boolean)
+                .join(' ')
 
-            if (block.kind === 'code') {
+              if (block.kind === 'code') {
+                return (
+                  <div key={block.id} className={cls} data-block-id={block.id}>
+                    <CodeBlockView block={block} />
+                  </div>
+                )
+              }
+              if (block.kind === 'table') {
+                return (
+                  <div key={block.id} className={cls} data-block-id={block.id}>
+                    <TableBlockView block={block} />
+                  </div>
+                )
+              }
+              if (block.kind === 'hr') {
+                return <hr key={block.id} className="kb-md-hr" data-block-id={block.id} />
+              }
+              if (block.kind === 'heading') {
+                const Tag = (`h${Math.min(Math.max(block.level ?? 2, 1), 4)}` as
+                  | 'h1'
+                  | 'h2'
+                  | 'h3'
+                  | 'h4')
+                return (
+                  <Tag
+                    key={block.id}
+                    data-block-id={block.id}
+                    className={`${cls} kb-md-h${block.level ?? 2}`}
+                    data-line-start={block.startLine}
+                    data-line-end={block.endLine}
+                  >
+                    <span>{renderInlineTokens(block.content)}</span>
+                    {(block.level === 2 || block.level === 3) ? (
+                      <button
+                        type="button"
+                        className="kb-heading-ref-btn"
+                        title={`复制章节切片引用：${entryPath}#${block.content}`}
+                        onClick={() => handleCopySectionRef(block.content, block.id)}
+                      >
+                        {copiedAnchor === block.id ? '已复制引用 ✓' : '#切片引用'}
+                      </button>
+                    ) : null}
+                  </Tag>
+                )
+              }
+              if (block.kind === 'blockquote') {
+                return (
+                  <blockquote
+                    key={block.id}
+                    data-block-id={block.id}
+                    className={`${cls} kb-md-quote`}
+                    data-line-start={block.startLine}
+                    data-line-end={block.endLine}
+                  >
+                    {renderInlineTokens(block.content)}
+                  </blockquote>
+                )
+              }
+              if (block.kind === 'list') {
+                const items = block.content.split('\n')
+                const ordered = /^\s*\d+\.\s+/.test(items[0] ?? '')
+                const ListTag = ordered ? 'ol' : 'ul'
+                return (
+                  <ListTag
+                    key={block.id}
+                    data-block-id={block.id}
+                    className={`${cls} kb-md-list`}
+                    data-line-start={block.startLine}
+                    data-line-end={block.endLine}
+                  >
+                    {items.map((item, idx) => {
+                      const lineNo = block.startLine + idx
+                      const cleanItem = item.replace(/^(\s*[-*+]|\s*\d+\.)\s+/, '')
+                      return (
+                        <li key={idx} data-line-start={lineNo} data-line-end={lineNo}>
+                          {renderInlineTokens(cleanItem)}
+                        </li>
+                      )
+                    })}
+                  </ListTag>
+                )
+              }
               return (
-                <div key={block.id} className={cls}>
-                  <CodeBlockView block={block} />
-                </div>
-              )
-            }
-            if (block.kind === 'table') {
-              return (
-                <div key={block.id} className={cls}>
-                  <TableBlockView block={block} />
-                </div>
-              )
-            }
-            if (block.kind === 'hr') {
-              return <hr key={block.id} className="kb-md-hr" />
-            }
-            if (block.kind === 'heading') {
-              const Tag = (`h${Math.min(Math.max(block.level ?? 2, 1), 4)}` as
-                | 'h1'
-                | 'h2'
-                | 'h3'
-                | 'h4')
-              return (
-                <Tag
+                <p
                   key={block.id}
-                  className={`${cls} kb-md-h${block.level ?? 2}`}
+                  data-block-id={block.id}
+                  className={`${cls} kb-md-p`}
                   data-line-start={block.startLine}
                   data-line-end={block.endLine}
                 >
                   {renderInlineTokens(block.content)}
-                </Tag>
+                </p>
               )
-            }
-            if (block.kind === 'blockquote') {
-              return (
-                <blockquote
-                  key={block.id}
-                  className={`${cls} kb-md-quote`}
-                  data-line-start={block.startLine}
-                  data-line-end={block.endLine}
+            })
+          )}
+
+          {/* 同专题上下章与总纲连读导航 */}
+          {hasBookNav && siblingNav && onNavigateEntry ? (
+            <nav className="kb-book-nav" aria-label="同专题连读导航">
+              <div className="kb-book-nav-slot">
+                {siblingNav.prevEntry ? (
+                  <button
+                    type="button"
+                    className="kb-book-nav-btn"
+                    onClick={() => onNavigateEntry(siblingNav.prevEntry!)}
+                  >
+                    <span className="kb-book-nav-dir">← 上一篇</span>
+                    <span className="kb-book-nav-title">{siblingNav.prevEntry.title}</span>
+                  </button>
+                ) : null}
+              </div>
+              <div className="kb-book-nav-center">
+                {siblingNav.indexEntry ? (
+                  <button
+                    type="button"
+                    className="kb-ghost-btn"
+                    onClick={() => onNavigateEntry(siblingNav.indexEntry!)}
+                  >
+                    ↑ 专题总纲 (INDEX.md)
+                  </button>
+                ) : null}
+              </div>
+              <div className="kb-book-nav-slot is-right">
+                {siblingNav.nextEntry ? (
+                  <button
+                    type="button"
+                    className="kb-book-nav-btn is-right"
+                    onClick={() => onNavigateEntry(siblingNav.nextEntry!)}
+                  >
+                    <span className="kb-book-nav-dir">下一篇 →</span>
+                    <span className="kb-book-nav-title">{siblingNav.nextEntry.title}</span>
+                  </button>
+                ) : null}
+              </div>
+            </nav>
+          ) : null}
+        </div>
+
+        {/* 右侧章节大纲轨（Outline） */}
+        {showOutline && outlineItems.length > 0 ? (
+          <aside className="kb-outline-rail" aria-label="文章章节大纲">
+            <div className="kb-outline-title">章节大纲 · {outlineItems.length}</div>
+            <ul className="kb-outline-list">
+              {outlineItems.map((item) => (
+                <li
+                  key={item.id}
+                  className={`kb-outline-item is-h${item.level ?? 2}`}
                 >
-                  {renderInlineTokens(block.content)}
-                </blockquote>
-              )
-            }
-            if (block.kind === 'list') {
-              const items = block.content.split('\n')
-              const ordered = /^\s*\d+\.\s+/.test(items[0] ?? '')
-              const ListTag = ordered ? 'ol' : 'ul'
-              return (
-                <ListTag
-                  key={block.id}
-                  className={`${cls} kb-md-list`}
-                  data-line-start={block.startLine}
-                  data-line-end={block.endLine}
-                >
-                  {items.map((item, idx) => {
-                    const lineNo = block.startLine + idx
-                    const cleanItem = item.replace(/^(\s*[-*+]|\s*\d+\.)\s+/, '')
-                    return (
-                      <li key={idx} data-line-start={lineNo} data-line-end={lineNo}>
-                        {renderInlineTokens(cleanItem)}
-                      </li>
-                    )
-                  })}
-                </ListTag>
-              )
-            }
-            return (
-              <p
-                key={block.id}
-                className={`${cls} kb-md-p`}
-                data-line-start={block.startLine}
-                data-line-end={block.endLine}
-              >
-                {renderInlineTokens(block.content)}
-              </p>
-            )
-          })
-        )}
+                  <button
+                    type="button"
+                    className="kb-outline-link"
+                    onClick={() => handleJumpToBlock(item.id)}
+                  >
+                    {item.content}
+                  </button>
+                  <button
+                    type="button"
+                    className="kb-outline-copy"
+                    title={`复制 Router 切片路径：${entryPath}#${item.content}`}
+                    onClick={() => handleCopySectionRef(item.content, item.id)}
+                  >
+                    {copiedAnchor === item.id ? '✓' : '#'}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </aside>
+        ) : null}
       </div>
     </AnnotatableSurface>
   )

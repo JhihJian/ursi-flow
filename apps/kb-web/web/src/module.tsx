@@ -6,7 +6,14 @@ import { ContextMenu, Dialog, SidebarGroup, SidebarRow, type MenuState } from '@
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
 import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
-import { buildDefaultEntryTemplate, buildRevisePrompt } from './annotations'
+import {
+  buildDefaultEntryTemplate,
+  buildKnowledgeTree,
+  buildRevisePrompt,
+  computeSiblingNavigation,
+  type KbFolderNode,
+  type KbTemplatePreset,
+} from './annotations'
 import {
   KbAnnotationTray,
   KbDiffView,
@@ -16,6 +23,7 @@ import { createKbController, KbProvider, useKbStore, type KbController } from '.
 import type {
   KbCatalogItem,
   KbCommands,
+  KbEntryKind,
   KbModuleHost,
   KbPendingChange,
 } from './types'
@@ -27,9 +35,11 @@ export type {
   KbCommands,
   KbDocItem,
   KbEntryDetail,
+  KbEntryKind,
   KbModuleHost,
   KbOverviewResponse,
   KbPendingChange,
+  KbSectionSummary,
 } from './types'
 
 /** 本模块发布到工作区外壳的全局唯一选中类型。 */
@@ -41,13 +51,92 @@ export interface KbModuleOptions {
   host?: KbModuleHost
 }
 
-function splitFolderGroup(relPath: string): string {
-  const idx = relPath.indexOf('/')
-  return idx === -1 ? '(根目录)' : relPath.slice(0, idx)
+export interface CreateDialogRequest {
+  folderPrefix: string
+  preset: KbTemplatePreset
 }
 
 // ---------------------------------------------------------------------------
-// 侧边栏：上方「待审变更 (Working Tree)」+ 下方「正式知识树 (Git HEAD)」
+// 递归渲染多级专题目录节点（INDEX.md 置顶 + 长文/词条徽标）
+// ---------------------------------------------------------------------------
+
+function KbFolderTreeSection({
+  node,
+  selectedPath,
+  pendingPaths,
+  closedGroups,
+  onToggleGroup,
+  onSelectEntry,
+  onFolderContextMenu,
+  onEntryContextMenu,
+}: {
+  node: KbFolderNode
+  selectedPath: string | null
+  pendingPaths: Set<string>
+  closedGroups: Record<string, boolean>
+  onToggleGroup: (prefix: string) => void
+  onSelectEntry: (item: KbCatalogItem) => void
+  onFolderContextMenu: (e: React.MouseEvent, node: KbFolderNode) => void
+  onEntryContextMenu: (e: React.MouseEvent, item: KbCatalogItem) => void
+}) {
+  const isOpen = !closedGroups[node.prefix]
+  return (
+    <SidebarGroup
+      label={node.name}
+      title={node.prefix}
+      open={isOpen}
+      onToggle={() => onToggleGroup(node.prefix)}
+      onContextMenu={(e) => onFolderContextMenu(e, node)}
+      trailing={<span className="kb-group-count">{node.totalCount}</span>}
+    >
+      {node.entries.map((item) => {
+        const hasPendingOverlay = pendingPaths.has(item.path)
+        const kindBadge = item.isIndex
+          ? '总纲'
+          : item.kind === 'article'
+            ? `${item.sections.length}节`
+            : null
+        return (
+          <SidebarRow
+            key={item.path}
+            active={selectedPath === item.path}
+            className={`kb-entry-row${item.isIndex ? ' is-index-row' : ''}`}
+            label={item.title}
+            meta={item.when || item.path}
+            title={`${item.path}\n体裁: ${item.isIndex ? '专题总纲' : item.kind === 'article' ? '体系长文' : '原子词条'}\n触发条件: ${item.when}`}
+            trailing={
+              hasPendingOverlay ? (
+                <span className="kb-dot-modified" title="工作区有未提交修改" />
+              ) : kindBadge ? (
+                <span className={`kb-kind-chip${item.isIndex ? ' is-index' : ''}`}>
+                  {kindBadge}
+                </span>
+              ) : undefined
+            }
+            onClick={() => onSelectEntry(item)}
+            onContextMenu={(e) => onEntryContextMenu(e, item)}
+          />
+        )
+      })}
+      {node.children.map((child) => (
+        <KbFolderTreeSection
+          key={child.prefix}
+          node={child}
+          selectedPath={selectedPath}
+          pendingPaths={pendingPaths}
+          closedGroups={closedGroups}
+          onToggleGroup={onToggleGroup}
+          onSelectEntry={onSelectEntry}
+          onFolderContextMenu={onFolderContextMenu}
+          onEntryContextMenu={onEntryContextMenu}
+        />
+      ))}
+    </SidebarGroup>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 侧边栏：上方「待审变更 (Working Tree)」+ 下方「多级专题与词条树 (Git HEAD)」
 // ---------------------------------------------------------------------------
 
 export function KbSidebar({
@@ -59,7 +148,7 @@ export function KbSidebar({
   onOpenConfigDialog,
 }: ModuleSidebarProps & {
   host: KbModuleHost
-  onOpenCreateDialog: (defaultFolder?: string) => void
+  onOpenCreateDialog: (req: CreateDialogRequest) => void
   onOpenConfigDialog: () => void
 }) {
   const {
@@ -72,6 +161,7 @@ export function KbSidebar({
   const { selection, select } = useWorkspace()
   const containerRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const [kindFilter, setKindFilter] = useState<'all' | KbEntryKind>('all')
   const [activeTag, setActiveTag] = useState<string | null>(null)
   const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -81,6 +171,11 @@ export function KbSidebar({
   const pendingChanges = overview?.pendingChanges ?? []
   const headEntries = overview?.headEntries ?? []
   const allTags = overview?.allTags ?? []
+
+  const pendingPaths = useMemo(
+    () => new Set(pendingChanges.map((p) => p.path)),
+    [pendingChanges],
+  )
 
   const handleSelectPath = useCallback(
     (path: string, title: string, isPending: boolean) => {
@@ -94,7 +189,6 @@ export function KbSidebar({
     [openEntry, select],
   )
 
-  // 当选中项已被删除且当前外壳选中属于本模块时清理选中
   useEffect(() => {
     if (!selectedPath && selection?.kind === KB_ENTRY_KIND) {
       select(null)
@@ -104,23 +198,16 @@ export function KbSidebar({
   const filteredHead = useMemo(() => {
     const q = query.trim().toLowerCase()
     return headEntries.filter((item) => {
+      if (kindFilter !== 'all' && item.kind !== kindFilter) return false
       if (activeTag && !item.tags.includes(activeTag)) return false
       if (!q) return true
-      const hay = `${item.path} ${item.title} ${item.when} ${item.tags.join(' ')}`.toLowerCase()
+      const secText = item.sections.map((s) => s.heading).join(' ')
+      const hay = `${item.path} ${item.title} ${item.when} ${item.tags.join(' ')} ${secText}`.toLowerCase()
       return hay.includes(q)
     })
-  }, [headEntries, query, activeTag])
+  }, [headEntries, kindFilter, activeTag, query])
 
-  const groupedHead = useMemo(() => {
-    const map = new Map<string, KbCatalogItem[]>()
-    for (const item of filteredHead) {
-      const folder = splitFolderGroup(item.path)
-      const list = map.get(folder)
-      if (list) list.push(item)
-      else map.set(folder, [item])
-    }
-    return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]))
-  }, [filteredHead])
+  const tree = useMemo(() => buildKnowledgeTree(filteredHead), [filteredHead])
 
   const openMenuAt = useCallback((e: React.MouseEvent, next: Omit<MenuState, 'x' | 'y'>) => {
     e.preventDefault()
@@ -158,8 +245,6 @@ export function KbSidebar({
             label: 'Discard 丢弃未提交变更…',
             danger: true,
             onSelect: () => {
-              const container = containerRef.current
-              if (!container) return
               setMenu({
                 x: 16,
                 y: 64,
@@ -182,22 +267,33 @@ export function KbSidebar({
     [controller, openMenuAt],
   )
 
-  const handleGroupContextMenu = useCallback(
-    (e: React.MouseEvent, folder: string) => {
-      const prefix = folder === '(根目录)' ? '' : `${folder}/`
+  const handleFolderContextMenu = useCallback(
+    (e: React.MouseEvent, node: KbFolderNode) => {
+      const folderDir = node.prefix.replace(/\/+$/, '')
       openMenuAt(e, {
         items: [
           {
-            label: '在此目录新建词条',
-            onSelect: () => onOpenCreateDialog(prefix),
+            label: '新建原子词条 (Card)',
+            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'card' }),
           },
           {
-            label: '整理此目录 (Tidy)…',
+            label: '新建体系长文 (Article)',
+            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'article' }),
+          },
+          {
+            label: '创建本目录总纲 (INDEX.md)',
+            disabled: node.hasIndex,
+            reason: node.hasIndex ? '该目录已存在 INDEX.md' : undefined,
+            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'index' }),
+          },
+          { type: 'separator' },
+          {
+            label: '整理此专题 (Tidy)…',
             disabled: !host.prompt || Boolean(busyAction),
             reason: !host.prompt ? '未注入 Agent prompt 接口' : undefined,
             onSelect: () => {
               setTidyNote('')
-              setTidyDialogFolder(prefix)
+              setTidyDialogFolder(node.prefix)
             },
           },
           {
@@ -205,11 +301,11 @@ export function KbSidebar({
             disabled: !host.openInFiles || !overview?.rootDir,
             onSelect: () => {
               if (!host.openInFiles || !overview?.rootDir) return
-              const abs = prefix ? `${overview.rootDir}/${folder}` : overview.rootDir
+              const abs = `${overview.rootDir}/${folderDir}`
               void host.openInFiles({
                 uri: build('file', abs).uri,
                 source: '知识库',
-                label: folder,
+                label: node.name,
               })
             },
           },
@@ -228,7 +324,7 @@ export function KbSidebar({
             onSelect: () => handleSelectPath(item.path, item.title, false),
           },
           {
-            label: '复制词条路径',
+            label: '复制文档路径',
             onSelect: () => {
               void copyText(item.path)
             },
@@ -248,7 +344,7 @@ export function KbSidebar({
           },
           { type: 'separator' },
           {
-            label: '删除词条…',
+            label: '删除文档…',
             danger: true,
             onSelect: () => {
               setMenu({
@@ -273,6 +369,10 @@ export function KbSidebar({
     [controller, handleSelectPath, host, openMenuAt, overview?.rootDir],
   )
 
+  const toggleGroup = useCallback((prefix: string) => {
+    setClosedGroups((prev) => ({ ...prev, [prefix]: !prev[prefix] }))
+  }, [])
+
   return (
     <div className="kb-module kb-sidebar" ref={containerRef}>
       <SidebarFrame
@@ -290,7 +390,7 @@ export function KbSidebar({
             <input
               type="search"
               className="kb-sidebar-search"
-              placeholder="搜标题、触发条件或路径…"
+              placeholder="搜标题、章节、触发条件或路径…"
               aria-label="搜索知识库"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -298,8 +398,8 @@ export function KbSidebar({
             <button
               type="button"
               className="kb-icon-btn"
-              title="新建知识词条"
-              onClick={() => onOpenCreateDialog('')}
+              title="新建知识（词条 / 长文 / 专题总纲）"
+              onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'card' })}
             >
               +
             </button>
@@ -321,52 +421,76 @@ export function KbSidebar({
             </button>
           </div>
 
-          {allTags.length > 0 ? (
-            <div className="kb-tag-strip" role="list" aria-label="标签筛选">
-              {activeTag ? (
+          <div className="kb-filter-bar">
+            <div className="kb-kind-switch" role="group" aria-label="知识体裁过滤">
+              {(
+                [
+                  ['all', '全部'],
+                  ['article', '体系长文'],
+                  ['card', '词条'],
+                ] as const
+              ).map(([k, label]) => (
                 <button
+                  key={k}
                   type="button"
-                  className="kb-tag-chip is-active"
-                  onClick={() => setActiveTag(null)}
+                  className={`kb-kind-filter-btn${kindFilter === k ? ' is-active' : ''}`}
+                  onClick={() => setKindFilter(k)}
                 >
-                  {activeTag} ×
+                  {label}
                 </button>
-              ) : (
-                allTags.slice(0, 8).map((t) => (
-                  <button
-                    key={t.tag}
-                    type="button"
-                    className="kb-tag-chip"
-                    title={`按标签 ${t.tag} 筛选 (${t.count})`}
-                    onClick={() => setActiveTag(t.tag)}
-                  >
-                    {t.tag}
-                  </button>
-                ))
-              )}
+              ))}
             </div>
-          ) : null}
+
+            {allTags.length > 0 ? (
+              <div className="kb-tag-strip" role="list" aria-label="标签筛选">
+                {activeTag ? (
+                  <button
+                    type="button"
+                    className="kb-tag-chip is-active"
+                    onClick={() => setActiveTag(null)}
+                  >
+                    {activeTag} ×
+                  </button>
+                ) : (
+                  allTags.slice(0, 6).map((t) => (
+                    <button
+                      key={t.tag}
+                      type="button"
+                      className="kb-tag-chip"
+                      title={`按标签 ${t.tag} 筛选 (${t.count})`}
+                      onClick={() => setActiveTag(t.tag)}
+                    >
+                      {t.tag}
+                    </button>
+                  ))
+                )}
+              </div>
+            ) : null}
+          </div>
 
           <div className="kb-sidebar-list">
-            {/* 1. 待审变更（Working Tree Diff）：无变更时自动隐藏 */}
+            {/* 1. 待审变更（Working Tree Diff） */}
             {pendingChanges.length > 0 ? (
               <SidebarGroup
                 label="待审变更"
                 title="工作区未提交变更（对 Router 不可见，Approve 后入库生效）"
                 open={!closedGroups['__pending__']}
-                onToggle={() =>
-                  setClosedGroups((p) => ({ ...p, __pending__: !p['__pending__'] }))
-                }
+                onToggle={() => toggleGroup('__pending__')}
                 trailing={<span className="kb-count-pill is-pending">{pendingChanges.length}</span>}
               >
                 {pendingChanges.map((item) => {
                   const hasLint = item.status !== 'D' && item.lintIssues.length > 0
+                  const kindWord = item.isIndex
+                    ? '总纲'
+                    : item.kind === 'article'
+                      ? '长文'
+                      : '词条'
                   const statText =
                     item.status === 'D'
-                      ? `-${item.removedLines} · 待删`
-                      : `+${item.addedLines}${item.removedLines ? `/-${item.removedLines}` : ''}${
-                          hasLint ? ` · 校验 ${item.lintIssues.length} 项` : ''
-                        }`
+                      ? `${kindWord} · -${item.removedLines} 待删`
+                      : `${kindWord} · +${item.addedLines}${
+                          item.removedLines ? `/-${item.removedLines}` : ''
+                        }${hasLint ? ` · 校验 ${item.lintIssues.length} 项` : ''}`
                   return (
                     <SidebarRow
                       key={`pending:${item.path}`}
@@ -396,50 +520,57 @@ export function KbSidebar({
               </SidebarGroup>
             ) : null}
 
-            {/* 2. 正式知识目录树（Git HEAD） */}
-            {groupedHead.length === 0 ? (
+            {/* 2. 多级专题与词条树（Git HEAD） */}
+            {tree.rootEntries.length === 0 && tree.folders.length === 0 ? (
               <div className="kb-sidebar-empty">
                 {headEntries.length === 0
-                  ? '正式库（HEAD）暂无词条。点击右上角「+」新建，或将 Agent 沉淀的待审变更 Approve 入库。'
-                  : '没有匹配当前筛选条件的词条'}
+                  ? '正式库（HEAD）暂无文档。点击右上角「+」创建专题总纲、体系长文或原子词条。'
+                  : '没有匹配当前筛选条件的文档'}
               </div>
             ) : (
-              groupedHead.map(([folder, items]) => {
-                const isOpen = !closedGroups[folder]
-                return (
-                  <SidebarGroup
-                    key={folder}
-                    label={folder}
-                    open={isOpen}
-                    onToggle={() =>
-                      setClosedGroups((prev) => ({ ...prev, [folder]: !prev[folder] }))
-                    }
-                    onContextMenu={(e) => handleGroupContextMenu(e, folder)}
-                    trailing={<span className="kb-group-count">{items.length}</span>}
-                  >
-                    {items.map((item) => {
-                      const hasPendingOverlay = pendingChanges.some((p) => p.path === item.path)
-                      return (
-                        <SidebarRow
-                          key={item.path}
-                          active={selectedPath === item.path}
-                          className="kb-entry-row"
-                          label={item.title}
-                          meta={item.when || item.path}
-                          title={`${item.path}\n触发条件: ${item.when}`}
-                          trailing={
-                            hasPendingOverlay ? (
-                              <span className="kb-dot-modified" title="工作区有未提交修改" />
-                            ) : undefined
-                          }
-                          onClick={() => handleSelectPath(item.path, item.title, false)}
-                          onContextMenu={(e) => handleHeadEntryContextMenu(e, item)}
-                        />
-                      )
-                    })}
-                  </SidebarGroup>
-                )
-              })
+              <>
+                {tree.rootEntries.map((item) => {
+                  const hasPendingOverlay = pendingPaths.has(item.path)
+                  const kindBadge = item.isIndex
+                    ? '总纲'
+                    : item.kind === 'article'
+                      ? `${item.sections.length}节`
+                      : null
+                  return (
+                    <SidebarRow
+                      key={item.path}
+                      active={selectedPath === item.path}
+                      className={`kb-entry-row${item.isIndex ? ' is-index-row' : ''}`}
+                      label={item.title}
+                      meta={item.when || item.path}
+                      trailing={
+                        hasPendingOverlay ? (
+                          <span className="kb-dot-modified" title="工作区有未提交修改" />
+                        ) : kindBadge ? (
+                          <span className={`kb-kind-chip${item.isIndex ? ' is-index' : ''}`}>
+                            {kindBadge}
+                          </span>
+                        ) : undefined
+                      }
+                      onClick={() => handleSelectPath(item.path, item.title, false)}
+                      onContextMenu={(e) => handleHeadEntryContextMenu(e, item)}
+                    />
+                  )
+                })}
+                {tree.folders.map((folder) => (
+                  <KbFolderTreeSection
+                    key={folder.prefix}
+                    node={folder}
+                    selectedPath={selectedPath}
+                    pendingPaths={pendingPaths}
+                    closedGroups={closedGroups}
+                    onToggleGroup={toggleGroup}
+                    onSelectEntry={(item) => handleSelectPath(item.path, item.title, false)}
+                    onFolderContextMenu={handleFolderContextMenu}
+                    onEntryContextMenu={handleHeadEntryContextMenu}
+                  />
+                ))}
+              </>
             )}
           </div>
         </div>
@@ -449,20 +580,20 @@ export function KbSidebar({
 
       <Dialog
         open={tidyDialogFolder !== null}
-        title={`整理目录 · ${tidyDialogFolder || '全库根目录'}`}
+        title={`整理专题 · ${tidyDialogFolder || '全库根目录'}`}
         onClose={() => setTidyDialogFolder(null)}
-        width={460}
+        width={480}
       >
         <div className="kb-dialog-body">
           <p className="kb-dialog-desc">
-            调用无头 Agent 通读该目录下的词条：合并重叠内容、删减废话、修正超过 150 行的超长文档。整理产生的所有修改均留在「待审变更」中，不会自动 commit。
+            调用无头 Agent 对该专题执行双层归纳整理：把零散词条沉淀出的共性规律升华进 <code>INDEX.md</code> 或体系长文（<code>kind: article</code>），保留现场参数与标准步骤为精悍词条（<code>kind: card</code>）。所有修改均留在「待审变更」等待人工 Approve。
           </p>
           <label className="kb-field-label">
             附加整理意图（可选）
             <input
               type="text"
               className="kb-input"
-              placeholder="例如：把 nm105 相关的零散踩坑合并进主机规程…"
+              placeholder="例如：将近期网关排障词条中的共性原理归纳进 01-architecture.md…"
               value={tidyNote}
               onChange={(e) => setTidyNote(e.target.value)}
             />
@@ -495,7 +626,7 @@ export function KbSidebar({
 }
 
 // ---------------------------------------------------------------------------
-// 主工作区：词条阅读 / Diff 把关 / 行内划线批注返工 / 源码编辑
+// 主工作区：体系长文大纲阅读 / 专题翻页 / Diff 把关 / 行内划线批注返工
 // ---------------------------------------------------------------------------
 
 export function KbWorkspace({
@@ -504,7 +635,7 @@ export function KbWorkspace({
   onOpenConfigDialog,
 }: {
   host: KbModuleHost
-  onOpenCreateDialog: (defaultFolder?: string) => void
+  onOpenCreateDialog: (req: CreateDialogRequest) => void
   onOpenConfigDialog: () => void
 }) {
   const {
@@ -517,8 +648,10 @@ export function KbWorkspace({
     activeTab,
     busyAction,
     currentAnnotations,
+    openEntry,
     controller,
   } = useKbStore()
+  const { select } = useWorkspace()
 
   const [editorText, setEditorText] = useState('')
   const [commitMsg, setCommitMsg] = useState('')
@@ -526,7 +659,6 @@ export function KbWorkspace({
   const [confirmDiscard, setConfirmDiscard] = useState(false)
   const [copiedPrompt, setCopiedPrompt] = useState(false)
 
-  // 切换词条时同步编辑器初值并复位二次确认状态
   useEffect(() => {
     setConfirmDiscard(false)
     setGlobalNote('')
@@ -545,17 +677,32 @@ export function KbWorkspace({
     return entryDetail.head
   }, [entryDetail])
 
+  const siblingNav = useMemo(() => {
+    if (!entryDetail || !overview) return undefined
+    return computeSiblingNavigation(overview.headEntries, entryDetail.path)
+  }, [entryDetail, overview])
+
   const lintIssues = entryDetail?.working?.lintIssues ?? []
   const isDeletedPending = entryDetail?.working?.status === 'D'
   const canApprove =
     Boolean(entryDetail?.working) && (isDeletedPending || lintIssues.length === 0)
   const hasFeedback = currentAnnotations.length > 0 || Boolean(globalNote.trim())
 
+  const articleCount = useMemo(
+    () => (overview?.headEntries ?? []).filter((e) => e.kind === 'article').length,
+    [overview?.headEntries],
+  )
+  const cardCount = useMemo(
+    () => (overview?.headEntries ?? []).filter((e) => e.kind === 'card').length,
+    [overview?.headEntries],
+  )
+
   const handleCopyRevisePrompt = () => {
     if (!entryDetail || !overview) return
     const text = buildRevisePrompt({
       rootDir: overview.rootDir,
       path: entryDetail.path,
+      kind: activeDoc?.kind,
       annotations: currentAnnotations,
       lintIssues,
       globalNote,
@@ -565,6 +712,18 @@ export function KbWorkspace({
       setTimeout(() => setCopiedPrompt(false), 1600)
     })
   }
+
+  const handleNavigateSibling = useCallback(
+    (item: KbCatalogItem) => {
+      openEntry(item.path, 'read')
+      select({
+        kind: KB_ENTRY_KIND,
+        id: item.path,
+        label: `${item.title} (${item.path})`,
+      })
+    },
+    [openEntry, select],
+  )
 
   return (
     <div className="kb-module kb-workspace">
@@ -597,9 +756,9 @@ export function KbWorkspace({
       {!selectedPath ? (
         <div className="kb-home-empty">
           <div className="kb-home-card">
-            <h2 className="kb-serif-title">结构化知识库把关台</h2>
+            <h2 className="kb-serif-title">体系文章 + 原子词条 知识把关台</h2>
             <p className="kb-home-lead">
-              Router Agent 只读取 <code>Git HEAD</code> 中经你确认入库的干净词条；Agent 产出的新知与修改停留在工作区待审区，框选文字即可划线删除或批注返工。
+              用 <strong>专题总纲（INDEX.md）与体系长文（Article）</strong> 立住架构原理，用 <strong>原子词条（Card）</strong> 沉淀现场参数与排障经验；Router Agent 只读 <code>Git HEAD</code> 真知并支持按 <code>#章节</code> 精确切片。
             </p>
             <dl className="kb-home-facts">
               <div>
@@ -611,8 +770,10 @@ export function KbWorkspace({
                 <dd>{overview?.headSha ? overview.headSha.slice(0, 8) : '空仓（尚无提交）'}</dd>
               </div>
               <div>
-                <dt>已入库词条</dt>
-                <dd>{overview?.headEntries.length ?? 0} 篇</dd>
+                <dt>已入库构成</dt>
+                <dd>
+                  长文 {articleCount} 篇 · 词条 {cardCount} 张
+                </dd>
               </div>
               <div>
                 <dt>待审变更</dt>
@@ -623,9 +784,16 @@ export function KbWorkspace({
               <button
                 type="button"
                 className="kb-primary-btn"
-                onClick={() => onOpenCreateDialog('')}
+                onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'article' })}
               >
-                + 新建知识词条
+                + 新建体系长文
+              </button>
+              <button
+                type="button"
+                className="kb-ghost-btn"
+                onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'card' })}
+              >
+                + 新建原子词条
               </button>
               <button
                 type="button"
@@ -641,7 +809,7 @@ export function KbWorkspace({
                   disabled={Boolean(busyAction)}
                   onClick={() => void controller.tidyFolder('')}
                 >
-                  全库整理 (Tidy)
+                  全库归纳整理 (Tidy)
                 </button>
               ) : null}
             </div>
@@ -651,11 +819,20 @@ export function KbWorkspace({
         <div className="kb-loading">正在读取 {selectedPath}…</div>
       ) : (
         <div className="kb-entry-shell">
-          {/* 1. 顶栏：路径状态 + 视图切换 + 自适应决策控件 */}
+          {/* 1. 顶栏：路径、体裁、行数/章节指标 + 自适应决策控件 */}
           <header className="kb-entry-header">
             <div className="kb-entry-header-top">
               <div className="kb-entry-identity">
                 <span className="kb-entry-path">{entryDetail.path}</span>
+                {activeDoc ? (
+                  <span className="kb-pill">
+                    {activeDoc.isIndex
+                      ? '专题总纲 INDEX'
+                      : activeDoc.kind === 'article'
+                        ? `体系长文 ARTICLE · ${activeDoc.sections.length} 节`
+                        : '原子词条 CARD'}
+                  </span>
+                ) : null}
                 {entryDetail.working ? (
                   <span
                     className={`kb-pill is-pending is-${entryDetail.working.status.toLowerCase()}`}
@@ -672,9 +849,13 @@ export function KbWorkspace({
                 )}
                 {activeDoc ? (
                   <span
-                    className={`kb-line-meter${activeDoc.lineCount > 150 ? ' is-over' : ''}`}
+                    className={`kb-line-meter${
+                      activeDoc.kind === 'card' && activeDoc.lineCount > 150 ? ' is-over' : ''
+                    }`}
                   >
-                    {activeDoc.lineCount} / 150 行
+                    {activeDoc.kind === 'article'
+                      ? `${activeDoc.lineCount} 行（单节 ≤ 200 行）`
+                      : `${activeDoc.lineCount} / 150 行`}
                   </span>
                 ) : null}
                 {entryDetail.working && !isDeletedPending ? (
@@ -762,7 +943,7 @@ export function KbWorkspace({
                         type="button"
                         className="kb-ghost-btn"
                         disabled={Boolean(busyAction)}
-                        title="调用 Agent 自动修复缺失的头字段或压缩超长篇幅"
+                        title="调用 Agent 自动修复结构门禁问题"
                         onClick={() => void controller.reviseWithAgent(entryDetail.path)}
                       >
                         {busyAction === 'revise' ? '修复中…' : 'AI 修复格式'}
@@ -846,7 +1027,6 @@ export function KbWorkspace({
               </div>
             </div>
 
-            {/* 2. 元数据摘要行（标题 / Router 触发条件 when / 标签） + 视图标签栏 */}
             <div className="kb-entry-meta-bar">
               <div className="kb-entry-meta-info">
                 <h1 className="kb-entry-title">{activeDoc?.title || entryDetail.path}</h1>
@@ -867,7 +1047,7 @@ export function KbWorkspace({
                 ) : null}
               </div>
 
-              <nav className="kb-view-tabs" aria-label="词条视图切换">
+              <nav className="kb-view-tabs" aria-label="文档视图切换">
                 {entryDetail.working ? (
                   <button
                     type="button"
@@ -919,7 +1099,7 @@ export function KbWorkspace({
             ) : null}
           </header>
 
-          {/* 3. 主画布区 */}
+          {/* 2. 主画布区 */}
           <div className="kb-entry-body">
             {activeTab === 'diff' && entryDetail.working ? (
               <KbDiffView
@@ -933,8 +1113,9 @@ export function KbWorkspace({
               <div className="kb-editor-pane">
                 <div className="kb-editor-toolbar">
                   <span>
-                    直接编辑 Markdown 源码（当前{' '}
-                    {editorText ? editorText.replace(/\r\n/g, '\n').split('\n').length : 0} 行 / 上限 150 行）
+                    编辑 Markdown 源码（当前{' '}
+                    {editorText ? editorText.replace(/\r\n/g, '\n').split('\n').length : 0} 行 ·
+                    词条 ≤ 150 行 / 长文设 <code>kind: article</code> 按 <code>##</code> 分节且单节 ≤ 200 行）
                   </span>
                   <input
                     type="text"
@@ -954,7 +1135,7 @@ export function KbWorkspace({
             ) : activeTab === 'history' ? (
               <div className="kb-history-pane">
                 {entryDetail.commits.length === 0 ? (
-                  <div className="kb-empty-note">该词条尚未提交进 Git HEAD</div>
+                  <div className="kb-empty-note">该文档尚未提交进 Git HEAD</div>
                 ) : (
                   <table className="kb-history-table">
                     <thead>
@@ -978,19 +1159,22 @@ export function KbWorkspace({
               </div>
             ) : activeDoc ? (
               <KbRenderedMarkdownView
+                entryPath={entryDetail.path}
+                kind={activeDoc.kind}
                 raw={activeDoc.raw}
                 body={activeDoc.body}
                 annotations={currentAnnotations}
+                siblingNav={siblingNav}
+                onNavigateEntry={handleNavigateSibling}
                 onAddAnnotation={(ann) =>
                   controller.addAnnotation({ ...ann, path: entryDetail.path })
                 }
               />
             ) : (
-              <div className="kb-empty-note">该词条在工作区已被标记删除，请切换到 Diff 视图确认。</div>
+              <div className="kb-empty-note">该文档在工作区已被标记删除，请切换到 Diff 视图确认。</div>
             )}
           </div>
 
-          {/* 4. 底部待返工批注栏 */}
           {activeTab !== 'edit' && activeTab !== 'history' ? (
             <KbAnnotationTray
               annotations={currentAnnotations}
@@ -1010,18 +1194,18 @@ export function KbWorkspace({
 }
 
 // ---------------------------------------------------------------------------
-// 新建词条与切换知识库根目录模态弹框 + 状态栏
+// 新建文档（支持 Card / Article / INDEX.md 三种预设）与根目录设置弹框
 // ---------------------------------------------------------------------------
 
 function KbDialogs({
   host,
-  createOpenFolder,
+  createReq,
   onCloseCreate,
   configOpen,
   onCloseConfig,
 }: {
   host: KbModuleHost
-  createOpenFolder: string | null
+  createReq: CreateDialogRequest | null
   onCloseCreate: () => void
   configOpen: boolean
   onCloseConfig: () => void
@@ -1029,6 +1213,7 @@ function KbDialogs({
   const { overview, busyAction, controller } = useKbStore()
   const { select } = useWorkspace()
 
+  const [preset, setPreset] = useState<KbTemplatePreset>('card')
   const [newPath, setNewPath] = useState('')
   const [newTitle, setNewTitle] = useState('')
   const [newWhen, setNewWhen] = useState('')
@@ -1039,16 +1224,24 @@ function KbDialogs({
   const [homeInput, setHomeInput] = useState('')
   const [homeErr, setHomeErr] = useState<string | null>(null)
 
+  const defaultPathForPreset = (folderPrefix: string, nextPreset: KbTemplatePreset): string => {
+    const base = folderPrefix || 'topics/'
+    if (nextPreset === 'index') return `${base}INDEX.md`
+    if (nextPreset === 'article') return `${base}01-architecture.md`
+    return `${folderPrefix || 'devices/'}untitled.md`
+  }
+
   useEffect(() => {
-    if (createOpenFolder !== null) {
-      setNewPath(createOpenFolder ? `${createOpenFolder}untitled.md` : 'projects/untitled.md')
+    if (createReq !== null) {
+      setPreset(createReq.preset)
+      setNewPath(defaultPathForPreset(createReq.folderPrefix, createReq.preset))
       setNewTitle('')
       setNewWhen('')
       setNewTags('project:ursi-flow')
       setCommitImmediately(false)
       setFormErr(null)
     }
-  }, [createOpenFolder])
+  }, [createReq])
 
   useEffect(() => {
     if (configOpen) {
@@ -1057,15 +1250,20 @@ function KbDialogs({
     }
   }, [configOpen, overview?.kbHome])
 
+  const handlePresetChange = (next: KbTemplatePreset) => {
+    setPreset(next)
+    setNewPath(defaultPathForPreset(createReq?.folderPrefix ?? '', next))
+  }
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const cleanPath = newPath.trim().replace(/^\/+/, '')
     if (!cleanPath.endsWith('.md')) {
-      setFormErr('词条路径必须以 .md 结尾（如 devices/nm105.md）')
+      setFormErr('文档路径必须以 .md 结尾（如 netops-gateway/01-architecture.md）')
       return
     }
     if (!newTitle.trim() || !newWhen.trim()) {
-      setFormErr('请填写词条标题与 Router 触发条件（when）')
+      setFormErr('请填写标题与 Router 触发条件（when）')
       return
     }
     const tags = newTags
@@ -1077,6 +1275,7 @@ function KbDialogs({
       return
     }
     const content = buildDefaultEntryTemplate({
+      preset,
       title: newTitle,
       when: newWhen,
       tags,
@@ -1113,14 +1312,41 @@ function KbDialogs({
   return (
     <>
       <Dialog
-        open={createOpenFolder !== null}
-        title="新建结构化知识词条"
+        open={createReq !== null}
+        title="新建结构化知识文档"
         onClose={onCloseCreate}
-        width={480}
+        width={520}
       >
         <form className="kb-module kb-dialog-body" onSubmit={(e) => void handleCreateSubmit(e)}>
+          <div className="kb-preset-picker" role="radiogroup" aria-label="选择知识体裁">
+            <button
+              type="button"
+              className={`kb-preset-card${preset === 'card' ? ' is-selected' : ''}`}
+              onClick={() => handlePresetChange('card')}
+            >
+              <strong>原子词条 (Card)</strong>
+              <span>≤150 行 · 设备参数、SOP、排障避坑</span>
+            </button>
+            <button
+              type="button"
+              className={`kb-preset-card${preset === 'article' ? ' is-selected' : ''}`}
+              onClick={() => handlePresetChange('article')}
+            >
+              <strong>体系长文 (Article)</strong>
+              <span>按 ## 分节 · 原理推演、架构与边界</span>
+            </button>
+            <button
+              type="button"
+              className={`kb-preset-card${preset === 'index' ? ' is-selected' : ''}`}
+              onClick={() => handlePresetChange('index')}
+            >
+              <strong>专题总纲 (INDEX.md)</strong>
+              <span>置顶导读 · 全局拓扑与章节路由表</span>
+            </button>
+          </div>
+
           <label className="kb-field-label">
-            相对路径（按目录分类，如 `devices/nm105.md`、`roles/netops.md`）
+            相对路径（支持多级专题目录，如 `netops-gateway/01-architecture.md`）
             <input
               type="text"
               className="kb-input kb-mono"
@@ -1133,7 +1359,13 @@ function KbDialogs({
             <input
               type="text"
               className="kb-input"
-              placeholder="例如：nm105 网关运维与 dae 热加载规程"
+              placeholder={
+                preset === 'article'
+                  ? '例如：网关流量分流原理与链路设计'
+                  : preset === 'index'
+                    ? '例如：内网与边缘网关体系总纲'
+                    : '例如：nm105 网关运维与 dae 热加载规程'
+              }
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
             />
@@ -1143,7 +1375,7 @@ function KbDialogs({
             <input
               type="text"
               className="kb-input"
-              placeholder="例如：当任务涉及 nm105 主机登录、dae 配置修改或断流排查时必读"
+              placeholder="例如：当任务涉及理解网关分流架构或评估规则改动影响时必读"
               value={newWhen}
               onChange={(e) => setNewWhen(e.target.value)}
             />
@@ -1164,7 +1396,7 @@ function KbDialogs({
               checked={commitImmediately}
               onChange={(e) => setCommitImmediately(e.target.checked)}
             />
-            <span>创建后直接提交进正式库 HEAD（不勾选则先进入待审区继续编辑正文）</span>
+            <span>创建后直接提交进正式库 HEAD（不勾选则先进入待审区继续完善正文）</span>
           </label>
           {formErr ? <div className="kb-inline-err">{formErr}</div> : null}
           <div className="kb-dialog-foot">
@@ -1172,7 +1404,7 @@ function KbDialogs({
               取消
             </button>
             <button type="submit" className="kb-primary-btn" disabled={Boolean(busyAction)}>
-              创建词条
+              创建文档
             </button>
           </div>
         </form>
@@ -1254,10 +1486,9 @@ export function createKbModule(
   const host: KbModuleHost = options.host ?? {}
   const controller = createKbController(apiBaseUrl, storageKey, host)
 
-  // 模块内弹框开关（侧栏与工作区共用）
   const dialogListeners = new Set<() => void>()
-  let dialogState: { createFolder: string | null; configOpen: boolean } = {
-    createFolder: null,
+  let dialogState: { createReq: CreateDialogRequest | null; configOpen: boolean } = {
+    createReq: null,
     configOpen: false,
   }
   const setDialogs = (next: Partial<typeof dialogState>) => {
@@ -1278,7 +1509,7 @@ export function createKbModule(
       <KbSidebar
         {...props}
         host={host}
-        onOpenCreateDialog={(folder = '') => setDialogs({ createFolder: folder })}
+        onOpenCreateDialog={(req) => setDialogs({ createReq: req })}
         onOpenConfigDialog={() => setDialogs({ configOpen: true })}
       />
     )
@@ -1297,13 +1528,13 @@ export function createKbModule(
       <>
         <KbWorkspace
           host={host}
-          onOpenCreateDialog={(folder = '') => setDialogs({ createFolder: folder })}
+          onOpenCreateDialog={(req) => setDialogs({ createReq: req })}
           onOpenConfigDialog={() => setDialogs({ configOpen: true })}
         />
         <KbDialogs
           host={host}
-          createOpenFolder={dialogState.createFolder}
-          onCloseCreate={() => setDialogs({ createFolder: null })}
+          createReq={dialogState.createReq}
+          onCloseCreate={() => setDialogs({ createReq: null })}
           configOpen={dialogState.configOpen}
           onCloseConfig={() => setDialogs({ configOpen: false })}
         />
@@ -1317,17 +1548,17 @@ export function createKbModule(
       label: 'Approve 入库',
       appliesTo: (sel) => sel?.kind === KB_ENTRY_KIND,
       disabledReason: (sel) => {
-        if (!sel) return '未选中词条'
+        if (!sel) return '未选中文档'
         const pending = controller
           .getState()
           .overview?.pendingChanges.find((p) => p.path === sel.id)
-        if (!pending) return '该词条已在正式库 HEAD 中，无未提交变更'
+        if (!pending) return '该文档已在正式库 HEAD 中，无未提交变更'
         if (pending.status !== 'D' && pending.lintIssues.length > 0) {
           return `门禁校验未通过：${pending.lintIssues[0]?.message}`
         }
         return null
       },
-      confirm: (sel) => `确认将词条 ${sel.id} 提交进知识库 Git HEAD（对 Router Agent 生效）？`,
+      confirm: (sel) => `确认将文档 ${sel.id} 提交进知识库 Git HEAD（对 Router Agent 生效）？`,
       run: async (sel) => {
         if (!sel) return
         await controller.approveEntry(sel.id)
@@ -1335,7 +1566,7 @@ export function createKbModule(
     },
     {
       id: 'kb.copy-markdown',
-      label: '复制词条全文',
+      label: '复制文档全文',
       appliesTo: (sel) => sel?.kind === KB_ENTRY_KIND,
       run: async (sel) => {
         if (!sel) return

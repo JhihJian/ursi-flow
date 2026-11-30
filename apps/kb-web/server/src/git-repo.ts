@@ -17,9 +17,13 @@ import {
   buildSyntheticDiff,
   countDiffStats,
   filterAndRankCatalog,
+  isIndexPath,
   lintEntry,
   normalizeEntryPath,
   parseEntryContent,
+  sliceDocBySection,
+  splitDocSpec,
+  summarizeSections,
 } from './frontmatter.ts'
 import type {
   KbCatalogItem,
@@ -84,9 +88,6 @@ async function runGit(
   }
 }
 
-/**
- * 校验工作区目标文件严格位于知识库根目录内，拒绝任何符号链接越界。
- */
 function resolveSafeWorkingFile(rootDir: string, rawRelPath: string): {
   relPath: string
   absPath: string
@@ -98,10 +99,9 @@ function resolveSafeWorkingFile(rootDir: string, rawRelPath: string): {
   const realRoot = realpathSync(rootDir)
   const absPath = path.resolve(realRoot, checked.path)
   if (absPath !== realRoot && !absPath.startsWith(`${realRoot}${path.sep}`)) {
-    throw new KbRepoError(400, 'bad_request', '词条路径超出知识库根目录')
+    throw new KbRepoError(400, 'bad_request', '文档路径超出知识库根目录')
   }
 
-  // 逐级检查已有祖先及目标本身不能是符号链接
   const relSegments = checked.path.split('/')
   let cursor = realRoot
   for (const seg of relSegments) {
@@ -109,7 +109,7 @@ function resolveSafeWorkingFile(rootDir: string, rawRelPath: string): {
     if (existsSync(cursor)) {
       const st = lstatSync(cursor)
       if (st.isSymbolicLink()) {
-        throw new KbRepoError(400, 'bad_request', `禁止通过符号链接读写词条: "${checked.path}"`)
+        throw new KbRepoError(400, 'bad_request', `禁止通过符号链接读写文档: "${checked.path}"`)
       }
     }
   }
@@ -143,7 +143,6 @@ interface HeadCacheSnapshot {
 export class KbRepository {
   private initializedRoots = new Set<string>()
   private headCache: HeadCacheSnapshot | null = null
-  /** 串行化 Git 写操作（commit / discard / write），避免并发 index.lock 冲突。 */
   private writeChain: Promise<unknown> = Promise.resolve()
 
   private serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
@@ -191,10 +190,6 @@ export class KbRepository {
     return sha || null
   }
 
-  /**
-   * 读取并按 `(realRoot, headSha)` 缓存 `Git HEAD` 中的全部 `.md` 词条。
-   * 空仓（尚无首次提交）返回空快照。
-   */
   async loadHeadSnapshot(rootDir: string): Promise<{
     headSha: string | null
     docs: KbDocItem[]
@@ -220,7 +215,7 @@ export class KbRepository {
       .split('\0')
       .filter((p) => p.length > 0 && p.toLowerCase().endsWith('.md'))
       .filter((p) => normalizeEntryPath(p).ok)
-      .sort((a, b) => a.localeCompare(b))
+      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
 
     const docs: KbDocItem[] = []
     const byPath = new Map<string, KbDocItem>()
@@ -235,12 +230,15 @@ export class KbRepository {
         const parsed = parseEntryContent(blob.stdout)
         const doc: KbDocItem = {
           path: relPath,
+          kind: parsed.kind,
+          isIndex: isIndexPath(relPath),
           title: parsed.title || relPath,
           when: parsed.when,
           tags: parsed.tags,
           body: parsed.body,
           raw: parsed.raw,
           lineCount: parsed.lineCount,
+          sections: summarizeSections(parsed.sections),
         }
         byPath.set(relPath, doc)
       }),
@@ -271,7 +269,7 @@ export class KbRepository {
   }
 
   /**
-   * Router Agent 专用：严格只查询 `Git HEAD` 目录摘要。
+   * Router Agent 专用：查询 `Git HEAD` 目录（含 `kind`、`isIndex` 与长文章节大纲 `sections`）。
    */
   async queryCatalog(
     rootDir: string,
@@ -287,40 +285,56 @@ export class KbRepository {
   }
 
   /**
-   * Router Agent 专用：严格只读取 `Git HEAD` 指定词条正文。
+   * Router Agent 专用：读取 `Git HEAD` 全文或 `path#章节名` 精确切片。
    */
   async readHeadDocs(
     rootDir: string,
-    rawPaths: string[],
+    rawSpecs: string[],
   ): Promise<{ headSha: string | null; docs: KbDocItem[]; missing: string[] }> {
     const snap = await this.loadHeadSnapshot(rootDir)
     const docs: KbDocItem[] = []
     const missing: string[] = []
     const seen = new Set<string>()
 
-    for (const raw of rawPaths) {
-      const checked = normalizeEntryPath(raw)
+    for (const rawSpec of rawSpecs) {
+      const { pathPart, sectionRef } = splitDocSpec(rawSpec)
+      const checked = normalizeEntryPath(pathPart)
       if (!checked.ok) {
-        missing.push(raw)
+        missing.push(rawSpec)
         continue
       }
-      if (seen.has(checked.path)) continue
-      seen.add(checked.path)
+      const dedupeKey = sectionRef ? `${checked.path}#${sectionRef}` : checked.path
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
 
       const found = snap.byPath.get(checked.path)
-      if (found) {
-        docs.push(found)
+      if (!found) {
+        missing.push(dedupeKey)
+        continue
+      }
+
+      if (!sectionRef) {
+        docs.push({
+          ...found,
+          requestedRef: checked.path,
+          slicedSection: null,
+        })
       } else {
-        missing.push(checked.path)
+        const sliced = sliceDocBySection(found, sectionRef)
+        if (!sliced) {
+          missing.push(dedupeKey)
+        } else {
+          docs.push({
+            ...sliced,
+            requestedRef: dedupeKey,
+          })
+        }
       }
     }
 
     return { headSha: snap.headSha, docs, missing }
   }
 
-  /**
-   * 扫描 Git 工作区所有未提交的 `.md` 变更（新增 / 修改 / 删除）。
-   */
   async listPendingChanges(rootDir: string): Promise<KbPendingChange[]> {
     const realRoot = await this.ensureRepo(rootDir)
     const headSnap = await this.loadHeadSnapshot(realRoot)
@@ -335,14 +349,18 @@ export class KbRepository {
       const xy = entry.slice(0, 2)
       const pathPart = entry.slice(3)
 
-      // 重命名/复制在 porcelain -z 中紧跟一条源路径 token：`XY new_path\0old_path\0`
       if (xy.includes('R') || xy.includes('C')) {
         const oldPath = tokens[i + 1] ?? ''
         i++
         if (normalizeEntryPath(pathPart).ok) {
           changeMap.set(pathPart, headSnap.byPath.has(pathPart) ? 'M' : 'A')
         }
-        if (xy.includes('R') && oldPath && normalizeEntryPath(oldPath).ok && !existsSync(path.join(realRoot, oldPath))) {
+        if (
+          xy.includes('R') &&
+          oldPath &&
+          normalizeEntryPath(oldPath).ok &&
+          !existsSync(path.join(realRoot, oldPath))
+        ) {
           if (headSnap.byPath.has(oldPath)) {
             changeMap.set(oldPath, 'D')
           }
@@ -369,7 +387,9 @@ export class KbRepository {
       }
     }
 
-    const sortedPaths = [...changeMap.keys()].sort((a, b) => a.localeCompare(b))
+    const sortedPaths = [...changeMap.keys()].sort((a, b) =>
+      a.localeCompare(b, undefined, { numeric: true }),
+    )
     const out: KbPendingChange[] = []
 
     for (const relPath of sortedPaths) {
@@ -380,11 +400,14 @@ export class KbRepository {
         const syn = buildSyntheticDiff(relPath, headDoc?.raw ?? '', null)
         out.push({
           path: relPath,
+          kind: headDoc?.kind ?? 'card',
+          isIndex: isIndexPath(relPath),
           status: 'D',
           title: headDoc?.title ?? relPath,
           when: headDoc?.when ?? '',
           tags: headDoc?.tags ?? [],
           lineCount: 0,
+          sections: [],
           addedLines: 0,
           removedLines: syn.removedLines,
           lintIssues: [],
@@ -410,11 +433,14 @@ export class KbRepository {
 
       out.push({
         path: relPath,
+        kind: parsed.kind,
+        isIndex: isIndexPath(relPath),
         status,
         title: parsed.title || relPath,
         when: parsed.when,
         tags: parsed.tags,
         lineCount: parsed.lineCount,
+        sections: summarizeSections(parsed.sections),
         addedLines,
         removedLines,
         lintIssues: issues,
@@ -433,10 +459,13 @@ export class KbRepository {
 
     const headEntries: KbCatalogItem[] = headSnap.docs.map((d) => ({
       path: d.path,
+      kind: d.kind,
+      isIndex: d.isIndex,
       title: d.title,
       when: d.when,
       tags: d.tags,
       lineCount: d.lineCount,
+      sections: d.sections,
     }))
 
     return {
@@ -463,7 +492,7 @@ export class KbRepository {
     const existsOnDisk = existsSync(absCandidate)
 
     if (!headDoc && !existsOnDisk) {
-      throw new KbRepoError(404, 'not_found', `词条不存在: "${relPath}"`)
+      throw new KbRepoError(404, 'not_found', `文档不存在: "${relPath}"`)
     }
 
     let working: KbEntryDetail['working'] = null
@@ -472,12 +501,15 @@ export class KbRepository {
       const syn = buildSyntheticDiff(relPath, headDoc.raw, null)
       working = {
         status: 'D',
+        kind: headDoc.kind,
+        isIndex: isIndexPath(relPath),
         raw: '',
         title: headDoc.title,
         when: headDoc.when,
         tags: headDoc.tags,
         body: '',
         lineCount: 0,
+        sections: [],
         addedLines: 0,
         removedLines: syn.removedLines,
         diff: syn.diff,
@@ -487,17 +519,21 @@ export class KbRepository {
       const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
       const diskRaw = readFileSync(absPath, 'utf8')
       const { parsed, issues } = lintEntry(relPath, diskRaw)
+      const sectionSummaries = summarizeSections(parsed.sections)
 
       if (!headDoc) {
         const syn = buildSyntheticDiff(relPath, null, parsed.raw)
         working = {
           status: 'A',
+          kind: parsed.kind,
+          isIndex: isIndexPath(relPath),
           raw: parsed.raw,
           title: parsed.title || relPath,
           when: parsed.when,
           tags: parsed.tags,
           body: parsed.body,
           lineCount: parsed.lineCount,
+          sections: sectionSummaries,
           addedLines: syn.addedLines,
           removedLines: 0,
           diff: syn.diff,
@@ -508,12 +544,15 @@ export class KbRepository {
         const stats = countDiffStats(diffRes.stdout)
         working = {
           status: 'M',
+          kind: parsed.kind,
+          isIndex: isIndexPath(relPath),
           raw: parsed.raw,
           title: parsed.title || relPath,
           when: parsed.when,
           tags: parsed.tags,
           body: parsed.body,
           lineCount: parsed.lineCount,
+          sections: sectionSummaries,
           addedLines: stats.addedLines,
           removedLines: stats.removedLines,
           diff: diffRes.stdout,
@@ -572,7 +611,7 @@ export class KbRepository {
           throw new KbRepoError(
             422,
             'lint_failed',
-            `词条未通过结构门禁校验（共 ${issues.length} 项）`,
+            `文档未通过结构门禁校验（共 ${issues.length} 项）`,
             issues,
           )
         }
@@ -604,7 +643,7 @@ export class KbRepository {
       const onDisk = existsSync(absPath)
 
       if (!inHead && !onDisk) {
-        throw new KbRepoError(404, 'not_found', `词条不存在: "${relPath}"`)
+        throw new KbRepoError(404, 'not_found', `文档不存在: "${relPath}"`)
       }
 
       if (onDisk) {
@@ -635,7 +674,7 @@ export class KbRepository {
     return this.serializeWrite(async () => {
       const realRoot = await this.ensureRepo(rootDir)
       if (rawPaths.length === 0) {
-        throw new KbRepoError(400, 'bad_request', '请指定要 Approve 入库的词条路径')
+        throw new KbRepoError(400, 'bad_request', '请指定要 Approve 入库的文档路径')
       }
 
       const normalizedPaths: string[] = []
@@ -657,7 +696,7 @@ export class KbRepository {
       for (const relPath of normalizedPaths) {
         const item = pendingByPath.get(relPath)
         if (!item) {
-          throw new KbRepoError(409, 'conflict', `词条没有待审变更: "${relPath}"`)
+          throw new KbRepoError(409, 'conflict', `文档没有待审变更: "${relPath}"`)
         }
         if (item.status !== 'D') {
           const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
@@ -667,7 +706,7 @@ export class KbRepository {
             throw new KbRepoError(
               422,
               'lint_failed',
-              `词条 "${relPath}" 未通过门禁校验：${issues.map((i) => i.message).join('；')}`,
+              `文档 "${relPath}" 未通过门禁校验：${issues.map((i) => i.message).join('；')}`,
               issues,
             )
           }
@@ -714,9 +753,6 @@ export class KbRepository {
     })
   }
 
-  /**
-   * 单路径精确提交：保证即使工作区或暂存区里存在其它未审阅改动，也绝不被连带提交。
-   */
   private async commitPathsInternal(
     realRoot: string,
     relPaths: string[],
@@ -725,12 +761,11 @@ export class KbRepository {
     const headShaBefore = await this.getHeadSha(realRoot)
 
     if (!headShaBefore) {
-      // 首次提交（unborn HEAD）：先清空暂存区，只暂存目标路径再提交，防止误带其它已暂存文件
       await runGit(realRoot, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '.'])
       await runGit(realRoot, ['add', '-A', '--', ...relPaths])
       const msg =
         customMessage?.trim() ||
-        (relPaths.length === 1 ? `kb: 入库 ${relPaths[0]}` : `kb: 入库 ${relPaths.length} 篇词条`)
+        (relPaths.length === 1 ? `kb: 入库 ${relPaths[0]}` : `kb: 入库 ${relPaths.length} 篇文档`)
       await runGit(realRoot, ['commit', '-q', '-m', msg])
     } else {
       await runGit(realRoot, ['add', '-A', '--', ...relPaths])
@@ -744,7 +779,7 @@ export class KbRepository {
       }
       const msg =
         customMessage?.trim() ||
-        (relPaths.length === 1 ? `kb: 更新 ${relPaths[0]}` : `kb: 更新 ${relPaths.length} 篇词条`)
+        (relPaths.length === 1 ? `kb: 更新 ${relPaths[0]}` : `kb: 更新 ${relPaths.length} 篇文档`)
       await runGit(realRoot, ['commit', '-q', '--only', '-m', msg, '--', ...relPaths])
     }
 

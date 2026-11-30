@@ -2,12 +2,38 @@ import type {
   KbCatalogItem,
   KbCatalogQuery,
   KbDocItem,
+  KbEntryKind,
   KbLintIssue,
   KbParsedEntry,
+  KbSectionOutline,
+  KbSectionSummary,
 } from './types.ts'
 
-/** 单篇知识最大行数上限：强制原子化与精炼表达。 */
-export const MAX_ENTRY_LINES = 150
+/** 原子词条（card）单篇最大行数上限。 */
+export const MAX_CARD_LINES = 150
+/** 向后兼容别名。 */
+export const MAX_ENTRY_LINES = MAX_CARD_LINES
+/** 体系长文（article）单个 `##` 二级章节的最大行数上限。 */
+export const MAX_SECTION_LINES = 200
+
+/** 判断路径是否为某个专题目录的总纲入口 `INDEX.md`。 */
+export function isIndexPath(relPath: string): boolean {
+  const base = relPath.split('/').pop() ?? relPath
+  return base.toUpperCase() === 'INDEX.MD'
+}
+
+/**
+ * 生成稳定的标题锚点 slug（保留中英文与数字，空白折成短横线）。
+ */
+export function slugifyHeading(rawHeading: string): string {
+  return rawHeading
+    .trim()
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/[*_~[\]()]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '-')
+    .replace(/^-+|-+$/g, '')
+}
 
 /**
  * 规范化并校验知识库内相对路径：
@@ -17,15 +43,15 @@ export const MAX_ENTRY_LINES = 150
 export function normalizeEntryPath(rawPath: string): { ok: true; path: string } | { ok: false; message: string } {
   const trimmed = rawPath.trim().replace(/^\/+/, '')
   if (!trimmed) {
-    return { ok: false, message: '词条路径不能为空' }
+    return { ok: false, message: '文档路径不能为空' }
   }
   if (rawPath.startsWith('/') || rawPath.includes('\\') || /[\x00-\x1f]/.test(rawPath)) {
-    return { ok: false, message: '词条路径必须是使用正斜杠的相对路径' }
+    return { ok: false, message: '文档路径必须是使用正斜杠的相对路径' }
   }
   const segments = trimmed.split('/')
   for (const seg of segments) {
     if (!seg || seg === '.' || seg === '..') {
-      return { ok: false, message: `词条路径包含非法段: "${rawPath}"` }
+      return { ok: false, message: `文档路径包含非法段: "${rawPath}"` }
     }
     if (seg === '.git' || seg.startsWith('.kb-')) {
       return { ok: false, message: `禁止访问受保护目录: "${seg}"` }
@@ -33,7 +59,7 @@ export function normalizeEntryPath(rawPath: string): { ok: true; path: string } 
   }
   const normalized = segments.join('/')
   if (!normalized.toLowerCase().endsWith('.md')) {
-    return { ok: false, message: '知识词条必须是 .md 文件' }
+    return { ok: false, message: '知识文档必须是 .md 文件' }
   }
   return { ok: true, path: normalized }
 }
@@ -97,7 +123,6 @@ export function countLines(text: string): number {
   if (!text) return 0
   const normalized = text.replace(/\r\n/g, '\n')
   const parts = normalized.split('\n')
-  // 末尾常规换行不额外多算一行空行
   if (parts.length > 1 && parts[parts.length - 1] === '') {
     return parts.length - 1
   }
@@ -105,7 +130,108 @@ export function countLines(text: string): number {
 }
 
 /**
- * 解析知识词条的 YAML Frontmatter（title / when / tags）与正文。
+ * 提取正文中的 `##` / `###` 章节结构（自动跳过围栏代码块内部）。
+ */
+export function extractMarkdownSections(
+  body: string,
+  bodyStartLine = 1,
+): KbSectionOutline[] {
+  const normalized = body.replace(/\r\n/g, '\n')
+  if (!normalized.trim()) return []
+  const lines = normalized.split('\n')
+  const rawHeadings: Array<{
+    heading: string
+    slug: string
+    level: 2 | 3
+    lineIndex: number
+  }> = []
+
+  let activeFence: string | null = null
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed)
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!
+      if (!activeFence) {
+        activeFence = marker
+      } else if (trimmed.startsWith(activeFence.repeat(3))) {
+        activeFence = null
+      }
+      continue
+    }
+    if (activeFence) continue
+
+    const hMatch = /^(#{2,3})\s+(.+)$/.exec(trimmed)
+    if (hMatch) {
+      const level = hMatch[1]!.length as 2 | 3
+      const heading = hMatch[2]!.replace(/\s+#+\s*$/, '').trim()
+      if (heading) {
+        rawHeadings.push({
+          heading,
+          slug: slugifyHeading(heading),
+          level,
+          lineIndex: i,
+        })
+      }
+    }
+  }
+
+  return rawHeadings.map((item, idx) => {
+    let endLineIndex = lines.length - 1
+    for (let j = idx + 1; j < rawHeadings.length; j++) {
+      if (rawHeadings[j]!.level <= item.level) {
+        endLineIndex = rawHeadings[j]!.lineIndex - 1
+        break
+      }
+    }
+    // 去掉章节末尾多余空行以反映真实章节跨度
+    while (endLineIndex > item.lineIndex && lines[endLineIndex]?.trim() === '') {
+      endLineIndex--
+    }
+    const startLine = bodyStartLine + item.lineIndex
+    const endLine = bodyStartLine + endLineIndex
+    return {
+      heading: item.heading,
+      slug: item.slug,
+      level: item.level,
+      startLine,
+      endLine,
+      lineCount: endLine - startLine + 1,
+    }
+  })
+}
+
+/**
+ * 将详细大纲压缩为 `/api/catalog` 友好的二级章节目录摘要（附带子标题列表）。
+ */
+export function summarizeSections(sections: KbSectionOutline[]): KbSectionSummary[] {
+  const result: KbSectionSummary[] = []
+  for (const sec of sections) {
+    if (sec.level === 2) {
+      result.push({
+        heading: sec.heading,
+        slug: sec.slug,
+        lineCount: sec.lineCount,
+      })
+    } else if (sec.level === 3) {
+      const lastH2 = result[result.length - 1]
+      if (lastH2) {
+        if (!lastH2.subheadings) lastH2.subheadings = []
+        lastH2.subheadings.push(sec.heading)
+      } else {
+        result.push({
+          heading: sec.heading,
+          slug: sec.slug,
+          lineCount: sec.lineCount,
+        })
+      }
+    }
+  }
+  return result
+}
+
+/**
+ * 解析知识文档的 YAML Frontmatter（kind / title / when / tags）、正文与章节大纲。
  */
 export function parseEntryContent(raw: string): KbParsedEntry {
   const normalized = raw.replace(/\r\n/g, '\n')
@@ -113,13 +239,18 @@ export function parseEntryContent(raw: string): KbParsedEntry {
   const lines = normalized.split('\n')
 
   if (lines[0]?.trim() !== '---') {
+    const body = normalized.trim()
     return {
+      kind: 'card',
+      rawKind: null,
       title: '',
       when: '',
       tags: [],
-      body: normalized.trim(),
+      body,
       raw: normalized,
       lineCount,
+      bodyStartLine: 1,
+      sections: extractMarkdownSections(body, 1),
       hasFrontmatter: false,
     }
   }
@@ -133,17 +264,23 @@ export function parseEntryContent(raw: string): KbParsedEntry {
   }
 
   if (endIdx === -1) {
+    const body = normalized.trim()
     return {
+      kind: 'card',
+      rawKind: null,
       title: '',
       when: '',
       tags: [],
-      body: normalized.trim(),
+      body,
       raw: normalized,
       lineCount,
+      bodyStartLine: 1,
+      sections: extractMarkdownSections(body, 1),
       hasFrontmatter: false,
     }
   }
 
+  let rawKind: string | null = null
   let title = ''
   let when = ''
   const rawTags: string[] = []
@@ -171,7 +308,9 @@ export function parseEntryContent(raw: string): KbParsedEntry {
     const rest = kvMatch[2]!.trim()
     activeListKey = null
 
-    if (key === 'title') {
+    if (key === 'kind' || key === 'type') {
+      rawKind = unquoteScalar(rest).toLowerCase()
+    } else if (key === 'title') {
       title = unquoteScalar(rest)
     } else if (key === 'when') {
       when = unquoteScalar(rest)
@@ -181,7 +320,6 @@ export function parseEntryContent(raw: string): KbParsedEntry {
       } else if (rest.startsWith('[') && rest.endsWith(']')) {
         rawTags.push(...parseInlineList(rest))
       } else {
-        // 兼容逗号或空格分隔简写
         for (const piece of rest.split(',')) {
           const v = unquoteScalar(piece)
           if (v) rawTags.push(v)
@@ -190,23 +328,34 @@ export function parseEntryContent(raw: string): KbParsedEntry {
     }
   }
 
-  const body = lines.slice(endIdx + 1).join('\n').replace(/^\n+/, '').trimEnd()
+  let firstBodyLineIdx = endIdx + 1
+  while (firstBodyLineIdx < lines.length && lines[firstBodyLineIdx]?.trim() === '') {
+    firstBodyLineIdx++
+  }
+  const bodyStartLine = firstBodyLineIdx + 1
+  const body = lines.slice(firstBodyLineIdx).join('\n').trimEnd()
+  const kind: KbEntryKind = rawKind === 'article' ? 'article' : 'card'
 
   return {
+    kind,
+    rawKind,
     title,
     when,
     tags: dedupeTags(rawTags),
     body,
     raw: normalized,
     lineCount,
+    bodyStartLine,
+    sections: extractMarkdownSections(body, bodyStartLine),
     hasFrontmatter: true,
   }
 }
 
 /**
- * 序列化标准词条 Markdown。
+ * 序列化标准知识 Markdown（支持 card 与 article 两种体裁）。
  */
 export function serializeEntry(input: {
+  kind?: KbEntryKind
   title: string
   when: string
   tags: string[]
@@ -221,8 +370,11 @@ export function serializeEntry(input: {
   }
   const tagsText = input.tags.map((t) => quoteIfNeeded(t.trim())).filter(Boolean).join(', ')
   const cleanBody = input.body.replace(/\r\n/g, '\n').replace(/^\n+/, '').trimEnd()
-  return [
-    '---',
+  const headerLines = ['---']
+  if (input.kind === 'article') {
+    headerLines.push('kind: article')
+  }
+  headerLines.push(
     `title: ${quoteIfNeeded(input.title)}`,
     `when: ${quoteIfNeeded(input.when)}`,
     `tags: [${tagsText}]`,
@@ -230,11 +382,14 @@ export function serializeEntry(input: {
     '',
     cleanBody,
     '',
-  ].join('\n')
+  )
+  return headerLines.join('\n')
 }
 
 /**
- * 门禁校验器：不满足结构规范的知识禁止合入 Git HEAD。
+ * 双体裁门禁校验器：
+ * - `card`（默认）：单篇总行数 ≤ 150 行
+ * - `article`（体系长文）：不限总行数，但必须包含 `##` 逻辑章节且每个 `##` 章节 ≤ 200 行
  */
 export function lintEntry(relPath: string, rawContent: string): {
   parsed: KbParsedEntry
@@ -255,6 +410,13 @@ export function lintEntry(relPath: string, rawContent: string): {
       line: 1,
     })
   } else {
+    if (parsed.rawKind !== null && parsed.rawKind !== '' && parsed.rawKind !== 'card' && parsed.rawKind !== 'article') {
+      issues.push({
+        code: 'invalid_kind',
+        message: `Frontmatter kind "${parsed.rawKind}" 非法：仅支持 card（原子词条）或 article（体系长文）`,
+        line: 1,
+      })
+    }
     if (!parsed.title) {
       issues.push({
         code: 'missing_title',
@@ -283,24 +445,104 @@ export function lintEntry(relPath: string, rawContent: string): {
       code: 'empty_body',
       message: '知识正文不能为空',
     })
+    return { parsed, issues }
   }
 
-  if (parsed.lineCount > MAX_ENTRY_LINES) {
-    issues.push({
-      code: 'too_long',
-      message: `篇幅超过 ${MAX_ENTRY_LINES} 行上限（当前 ${parsed.lineCount} 行），请拆分或删减冗余背景`,
-      line: MAX_ENTRY_LINES + 1,
-    })
+  if (parsed.kind === 'card') {
+    if (parsed.lineCount > MAX_CARD_LINES) {
+      issues.push({
+        code: 'too_long',
+        message: `原子词条（card）超过 ${MAX_CARD_LINES} 行上限（当前 ${parsed.lineCount} 行）：请精简拆分，或将体系化长文声明为 kind: article 并按 ## 章节组织`,
+        line: MAX_CARD_LINES + 1,
+      })
+    }
+  } else {
+    const h2Sections = parsed.sections.filter((s) => s.level === 2)
+    if (h2Sections.length === 0) {
+      issues.push({
+        code: 'article_missing_sections',
+        message: '体系长文（kind: article）必须使用 `## ` 二级标题划分逻辑章节，以便生成大纲并支持 Router 按节切片',
+        line: parsed.bodyStartLine,
+      })
+    } else {
+      const firstH2 = h2Sections[0]!
+      const preambleLines = firstH2.startLine - parsed.bodyStartLine
+      if (preambleLines > MAX_SECTION_LINES) {
+        issues.push({
+          code: 'section_too_long',
+          message: `长文导言部分超过 ${MAX_SECTION_LINES} 行上限（当前 ${preambleLines} 行），请尽早用 ## 划分章节`,
+          line: parsed.bodyStartLine,
+        })
+      }
+      for (const sec of h2Sections) {
+        if (sec.lineCount > MAX_SECTION_LINES) {
+          issues.push({
+            code: 'section_too_long',
+            message: `章节「${sec.heading}」超过 ${MAX_SECTION_LINES} 行上限（当前 ${sec.lineCount} 行），请拆分为更细的 ## 章节`,
+            line: sec.startLine,
+          })
+        }
+      }
+    }
   }
 
   return { parsed, issues }
 }
 
 /**
- * 标签匹配规则：
- * - 查询 `device:nm105` 精确匹配 `device:nm105`（大小写不敏感）
- * - 查询裸词 `nm105` 可匹配 `nm105` 或任意 `<prefix>:nm105`
+ * 拆分 `path/to/doc.md#章节名` 请求描述符。
  */
+export function splitDocSpec(rawSpec: string): { pathPart: string; sectionRef: string | null } {
+  const trimmed = rawSpec.trim()
+  const hashIdx = trimmed.indexOf('#')
+  if (hashIdx === -1) {
+    return { pathPart: trimmed, sectionRef: null }
+  }
+  const pathPart = trimmed.slice(0, hashIdx).trim()
+  const sectionRef = trimmed.slice(hashIdx + 1).trim()
+  return { pathPart, sectionRef: sectionRef || null }
+}
+
+/**
+ * 按 `#章节标题` 或 `#slug` 从完整文档中精确切出目标章节（附带简短导言，保留完整元信息）。
+ */
+export function sliceDocBySection(doc: KbDocItem, sectionQuery: string): KbDocItem | null {
+  const parsed = parseEntryContent(doc.raw)
+  if (parsed.sections.length === 0) return null
+
+  const targetLower = sectionQuery.trim().toLowerCase()
+  const targetSlug = slugifyHeading(sectionQuery)
+
+  const matched =
+    parsed.sections.find((s) => s.heading.toLowerCase() === targetLower) ??
+    parsed.sections.find((s) => s.slug === targetSlug && targetSlug.length > 0) ??
+    parsed.sections.find((s) => s.heading.toLowerCase().includes(targetLower))
+
+  if (!matched) return null
+
+  const rawLines = parsed.raw.split('\n')
+  const sectionSlice = rawLines.slice(matched.startLine - 1, matched.endLine).join('\n').trimEnd()
+
+  // 若文章首个 ## 之前有一段简短导言（≤ 25 行），一并附上避免丢失顶层前提
+  const firstHeadingLine = parsed.sections[0]!.startLine
+  let preamble = ''
+  if (firstHeadingLine > parsed.bodyStartLine) {
+    const preLines = rawLines.slice(parsed.bodyStartLine - 1, firstHeadingLine - 1)
+    if (preLines.length <= 25) {
+      const cleaned = preLines.join('\n').trim()
+      if (cleaned) preamble = `${cleaned}\n\n`
+    }
+  }
+
+  const slicedBody = `${preamble}${sectionSlice}`
+  return {
+    ...doc,
+    body: slicedBody,
+    lineCount: countLines(slicedBody),
+    slicedSection: matched.heading,
+  }
+}
+
 export function entryMatchesTag(entryTags: string[], queryTag: string): boolean {
   const needle = queryTag.trim().toLowerCase()
   if (!needle) return true
@@ -317,7 +559,7 @@ export function entryMatchesTag(entryTags: string[], queryTag: string): boolean 
 }
 
 /**
- * 在内存中的 HEAD 词条集合上执行结构化目录过滤与相关性排序。
+ * 在内存中的 HEAD 知识集合上执行结构化过滤与相关性排序（含章节大纲匹配与 INDEX.md 总纲优先）。
  */
 export function filterAndRankCatalog(docs: KbDocItem[], query: KbCatalogQuery): KbCatalogItem[] {
   const prefix = query.prefix ? query.prefix.trim().replace(/^\/+/, '') : ''
@@ -332,6 +574,7 @@ export function filterAndRankCatalog(docs: KbDocItem[], query: KbCatalogQuery): 
   const scored: Array<{ item: KbCatalogItem; score: number }> = []
 
   for (const doc of docs) {
+    if (query.kind && doc.kind !== query.kind) continue
     if (prefix && !doc.path.startsWith(prefix)) continue
 
     let matchedTagCount = 0
@@ -349,12 +592,17 @@ export function filterAndRankCatalog(docs: KbDocItem[], query: KbCatalogQuery): 
       const titleLower = doc.title.toLowerCase()
       const whenLower = doc.when.toLowerCase()
       const tagsLower = doc.tags.join(' ').toLowerCase()
+      const sectionsLower = doc.sections
+        .map((s) => `${s.heading} ${(s.subheadings ?? []).join(' ')}`)
+        .join(' ')
+        .toLowerCase()
       const bodyLower = doc.body.toLowerCase()
 
       let allHit = true
       for (const kw of keywords) {
         let hitScore = 0
         if (titleLower.includes(kw)) hitScore += 8
+        if (sectionsLower.includes(kw)) hitScore += 7
         if (whenLower.includes(kw)) hitScore += 6
         if (tagsLower.includes(kw)) hitScore += 6
         if (pathLower.includes(kw)) hitScore += 5
@@ -368,29 +616,32 @@ export function filterAndRankCatalog(docs: KbDocItem[], query: KbCatalogQuery): 
       if (!allHit) continue
     }
 
+    const indexBonus = doc.isIndex ? 3 : 0
+
     scored.push({
       item: {
         path: doc.path,
+        kind: doc.kind,
+        isIndex: doc.isIndex,
         title: doc.title || doc.path,
         when: doc.when,
         tags: doc.tags,
         lineCount: doc.lineCount,
+        sections: doc.sections,
       },
-      score: matchedTagCount * 20 + kwScore,
+      score: matchedTagCount * 20 + kwScore + indexBonus,
     })
   }
 
   scored.sort((a, b) => {
     if (b.score !== a.score) return b.score - a.score
-    return a.item.path.localeCompare(b.item.path)
+    if (a.item.isIndex !== b.item.isIndex) return a.item.isIndex ? -1 : 1
+    return a.item.path.localeCompare(b.item.path, undefined, { numeric: true })
   })
 
   return scored.map((s) => s.item)
 }
 
-/**
- * 为未跟踪新增（A）或整篇删除（D）构造统一的 unified diff 文本，并统计增删行数。
- */
 export function buildSyntheticDiff(
   relPath: string,
   oldText: string | null,

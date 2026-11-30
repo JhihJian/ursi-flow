@@ -1,11 +1,16 @@
+export type KbEntryKind = 'card' | 'article'
+
 export type KbLintCode =
   | 'invalid_path'
   | 'missing_frontmatter'
+  | 'invalid_kind'
   | 'missing_title'
   | 'missing_when'
   | 'missing_tags'
   | 'empty_body'
   | 'too_long'
+  | 'article_missing_sections'
+  | 'section_too_long'
 
 export interface KbLintIssue {
   code: KbLintCode
@@ -13,38 +18,66 @@ export interface KbLintIssue {
   line?: number
 }
 
+export interface KbSectionOutline {
+  heading: string
+  slug: string
+  level: 2 | 3
+  startLine: number
+  endLine: number
+  lineCount: number
+}
+
+export interface KbSectionSummary {
+  heading: string
+  slug: string
+  lineCount: number
+  subheadings?: string[]
+}
+
 export interface KbParsedEntry {
+  kind: KbEntryKind
+  rawKind: string | null
   title: string
   when: string
   tags: string[]
   body: string
   raw: string
   lineCount: number
+  bodyStartLine: number
+  sections: KbSectionOutline[]
   hasFrontmatter: boolean
 }
 
 export interface KbCatalogItem {
   path: string
+  kind: KbEntryKind
+  isIndex: boolean
   title: string
   when: string
   tags: string[]
   lineCount: number
+  sections: KbSectionSummary[]
 }
 
 export interface KbDocItem extends KbCatalogItem {
   body: string
   raw: string
+  requestedRef?: string
+  slicedSection?: string | null
 }
 
 export type KbChangeStatus = 'A' | 'M' | 'D'
 
 export interface KbPendingChange {
   path: string
+  kind: KbEntryKind
+  isIndex: boolean
   status: KbChangeStatus
   title: string
   when: string
   tags: string[]
   lineCount: number
+  sections: KbSectionSummary[]
   addedLines: number
   removedLines: number
   lintIssues: KbLintIssue[]
@@ -59,12 +92,15 @@ export interface KbCommitRecord {
 
 export interface KbEntryWorkingDetail {
   status: KbChangeStatus
+  kind: KbEntryKind
+  isIndex: boolean
   raw: string
   title: string
   when: string
   tags: string[]
   body: string
   lineCount: number
+  sections: KbSectionSummary[]
   addedLines: number
   removedLines: number
   diff: string
@@ -94,6 +130,7 @@ export interface KbOverviewResponse {
 }
 
 export interface KbCatalogQuery {
+  kind?: KbEntryKind
   tags?: string[]
   match?: 'any' | 'all'
   prefix?: string

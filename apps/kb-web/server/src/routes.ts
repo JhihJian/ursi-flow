@@ -131,30 +131,38 @@ export function createApiHandler(deps: { configStore: KbConfigStore; repo: KbRep
             if (piece.trim()) tags.push(piece.trim())
           }
         }
+        const rawKind = searchParams.get('kind')
+        if (rawKind && rawKind !== 'card' && rawKind !== 'article') {
+          sendError(res, 400, 'bad_request', '查询参数 kind 仅支持 card 或 article')
+          return true
+        }
+        const kind = rawKind === 'card' || rawKind === 'article' ? rawKind : undefined
         const match = searchParams.get('match') === 'all' ? 'all' : 'any'
         const prefix = searchParams.get('prefix') ?? undefined
         const q = searchParams.get('q') ?? undefined
 
-        const result = await repo.queryCatalog(rootDir, { tags, match, prefix, q })
+        const result = await repo.queryCatalog(rootDir, { kind, tags, match, prefix, q })
         sendJson(res, 200, result)
         return true
       }
 
       if (pathname === '/api/docs' && method === 'GET') {
         const { rootDir } = configStore.get()
-        const paths: string[] = []
-        for (const group of [searchParams.getAll('paths'), searchParams.getAll('path')]) {
-          for (const item of group) {
-            for (const piece of item.split(',')) {
-              if (piece.trim()) paths.push(piece.trim())
-            }
+        const specs: string[] = []
+        // 单独的 ?path=... 参数不按逗号拆，允许章节标题包含逗号；?paths=a.md,b.md 支持逗号分隔批量读取
+        for (const single of searchParams.getAll('path')) {
+          if (single.trim()) specs.push(single.trim())
+        }
+        for (const batch of searchParams.getAll('paths')) {
+          for (const piece of batch.split(',')) {
+            if (piece.trim()) specs.push(piece.trim())
           }
         }
-        if (paths.length === 0) {
-          sendError(res, 400, 'bad_request', '请通过 paths 参数指定至少一个词条路径')
+        if (specs.length === 0) {
+          sendError(res, 400, 'bad_request', '请通过 paths 或 path 参数指定至少一个文档路径（支持 path.md#章节名）')
           return true
         }
-        const result = await repo.readHeadDocs(rootDir, paths)
+        const result = await repo.readHeadDocs(rootDir, specs)
         sendJson(res, 200, result)
         return true
       }
