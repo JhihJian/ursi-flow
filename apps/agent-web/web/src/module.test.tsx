@@ -99,8 +99,20 @@ let root: Root
 beforeEach(() => {
   EventSourceStub.all = []
   ;(globalThis as { EventSource?: unknown }).EventSource = EventSourceStub
-  globalThis.fetch = (async () =>
-    new Response(
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url.includes('/api/agy')) {
+      return new Response(
+        JSON.stringify({
+          epoch: 'e-agy',
+          revision: 1,
+          heartbeatDetected: true,
+          sessions: [],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }
+    return new Response(
       JSON.stringify({
         epoch: 'e1',
         revision: 1,
@@ -108,7 +120,8 @@ beforeEach(() => {
         sessions: [SAMPLE_WAIT_SESSION, SAMPLE_OUTPUT_SESSION],
       }),
       { status: 200, headers: { 'Content-Type': 'application/json' } },
-    )) as typeof fetch
+    )
+  }) as typeof fetch
 
   container = document.createElement('div')
   document.body.append(container)

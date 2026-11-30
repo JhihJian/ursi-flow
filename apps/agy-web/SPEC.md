@@ -1,0 +1,68 @@
+---
+parent: ../../SPEC.md
+references:
+  - HTTP.md
+  - ../agent-web/SPEC.md
+  - ../pi-web/SPEC.md
+  - ../tmux-web/SPEC.md
+  - ../../packages/workspace-shell/MODULE-CONTRACT.md
+  - ../../packages/location/SPEC.md
+---
+
+# Agy Web（Antigravity CLI 工作台）
+
+## 功能意图
+
+Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（Antigravity 会话 ID）为唯一身份，直接复用 `agy` 原生 CLI TUI 处理多轮交互、斜杠命令、子 Agent 与工具权限确认，同时在服务端旁路直读 `~/.gemini/antigravity-cli` 的进程锁（`presence/*.lock`）、会话摘要库（`conversation_summaries.db`）与轨迹日志（`brain/<id>/.system_generated/logs/transcript.jsonl`），向工作台侧栏与 `agent-web` 观察台提供细粒度实时会话卡片流，并通过无头模式（`agy --print`）提供一次性 Agent 任务 `prompt()` 接口。
+
+遵循「基座是契约不是服务」原则：
+
+- 会话事实留在 `~/.gemini/antigravity-cli`（`AGY_HOME`），`agy-web` 不另建数据库复制会话，也不要求安装额外心跳插件。
+- 目录浏览与新建复用组合根注入的 `fs-web` 能力（`DirCompleter`），产物查看（`brain/<id>`）与代码文件链接通过组合根注入的 `fs-web` `openLocation` 打开。
+- 运行中会话卡片接口（`GET /api/sessions` 与 `GET /api/sessions/events` SSE 集合流）与 `pi-web` 保持同构，供 `agent-web` 直接消费并支持双击卡片一键跳转打开对应的 `agy` TUI 会话。
+
+交付形态：
+
+- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃/历史会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器，以及基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接。
+- `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组展示活跃与近期会话，主工作区提供会话顶栏（项目目录、模型/模式/力度选择、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
+
+## 关键功能与验收
+
+### 活跃会话探测与遥测投影
+
+#### 验收
+
+- 服务端直读 `AGY_HOME`（默认 `~/.gemini/antigravity-cli`）：
+  1. **进程锁探测（`presence/<conversationId>.lock`）**：扫描 `/proc/[0-9]*/fd/*` 符号链接，精确识别当前持有 `.lock` 文件的活跃 `agy` 进程 `pid`，并从 `/proc/<pid>/environ` 提取 `TMUX_PANE`（如 `%3`）与从 `/proc/<pid>/cwd` 提取进程工作目录兜底。
+  2. **生命周期心跳插件合流（`plugin/agy-session-heartbeat` -> `state/running-sessions/<conversationId>.json`）**：提供与 `pi-session-heartbeat.ts` 同构的 v2 Antigravity 插件（通过 `hooks.json` 的 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop` 钩子原子写出实时 `phase` 与 `tokens`），并提供 `GET /api/plugin` 与 `POST /api/plugin/install` 一键部署到 `~/.gemini/config/plugins/agy-session-heartbeat`。
+  3. **元数据合并（`conversation_summaries.db`）**：只读查询 `conversation_summaries` 表，提取 `title`、`preview`、`workspace_uris`（位置契约 URI 数组，如 `["file:///data/dev/ursi-flow"]`）、`status`、`parent_conversation_id`、`step_count`、`last_modified_time`、`last_user_input_time`。
+  4. **实时轨迹遥测（`brain/<id>/.system_generated/logs/transcript.jsonl`）**：读取活跃会话的 `transcript.jsonl`，提取首条用户提问 `firstMessage`、最新一轮用户指令 `latestMessage`（自动剥离 `<USER_REQUEST>` 等系统包装标签）、已完成回合数 `completedTurns`、模型名 `model`、累计 Token（`input`、`output`、`cacheRead`、`total`）与当前上下文水位 `contextTokens`，并推导细粒度阶段 `phase`：
+     - `output`（`thinking` | `talking` | `tool_calling`）：附带 `inputTokens`、`outputTps` 与 `streamingOutputTokens`。
+     - `wait`（`wait_tool` | `wait_user` | `wait_llm`）：工具执行期间展示 `toolName` 与参数摘要 `toolDetail`（如 `toolSummary`、`Path` 或 `CommandLine`）；调用 `ask_question` 时标记 `wait_user`（`interactionKind: 'select'`）。
+- `GET /api/sessions` 与 `GET /api/sessions/events`（SSE）返回与 `pi-web` 同构的会话投影列表；默认只返回当前活跃会话（持有 `presence` 锁、本服务正在运行的无头任务或本服务打开中的 TUI 会话），传 `includeHistory=1` 时附带最近更新的历史会话供侧栏快速恢复。
+
+### 专职化 TUI 终端封装
+
+#### 验收
+
+- 所有终端会话以 `conversationId` 寻址（新建会话时支持传 `new` 或由 `POST /api/sessions` 预建会话分配标识）：
+  - 远端/本机有 `tmux` 时，每个会话映射到确定性的 tmux 会话名 `agy-<id前8位>`：
+    - 若该会话已在某个 tmux pane 中运行（`tmuxPane` 非空），WebSocket 直接 attach 到该进程所在的 tmux 会话，实现桌面终端与 Web 端无缝共享同一 `agy` TUI。
+    - 若该会话未在运行，执行 `tmux new-session -A -s agy-<shortId> -c <cwd> -- agy --conversation <id>`（新建会话时带 `--model`、`--mode`、`--effort` 或 `-i <initialPrompt>`），直接以 `agy` 作为窗口主进程，退出 TUI 即自动结束 tmux 会话。
+  - 本机无 `tmux` 时自动回退为直接在本机 PTY 中启动 `agy`。
+  - 若该会话正被非 tmux 的外部终端进程或后台无头任务占用（`occupied: true && !tmuxPane`），前端展示占用提示与实时轨迹摘要，避免双开冲突，并在任务结束后允许一键切换为交互式 TUI。
+- 主工作区顶栏提供 Agent 语义快捷操作：切换/定位项目目录（`DirCompleter`）、查看实时 Token 与阶段胶囊、一键向 TUI 发送 `/plan`、`/compact`、`Esc`（中断当前输出），以及一键在右侧 `fs-web` 文件栏打开该会话的 `brain/<id>` 产物目录。
+- 终端面板采用 xterm.js（亮/暗双主题灰阶印刷色板、选中即复制、Ctrl/Cmd+F 搜索、ResizeObserver 防抖同步尺寸），声明 `keepMounted: true` 保证折叠或切换模块时不丢失终端状态。
+
+### 无头一次性任务与 `prompt()` 接口
+
+#### 验收
+
+- `POST /api/session-tasks` 接收 `{ instruct, cwd?, model?, effort?, mode?, agent?, jsonSchema?, timeoutMs?, wait? }`：
+  - 校验 `instruct` 非空，`cwd` 只接受本机位置（`file:///abs/path`、裸绝对路径或 `~`），拒绝 `ssh://` 远程位置（400）。
+  - 在目标 `cwd` 下通过 `agy --print "<instruct>" --output-format json`（或 `stream-json`）启动无头子进程，默认 `--mode auto --dangerously-skip-permissions`，支持传入 `--model`、`--effort`、`--agent` 与 `--json-schema`。
+  - 任务运行期间自动注册进活跃会话表（`kind: 'task'`），实时同步到 `GET /api/sessions/events`，在 `agent-web` 观察台中以 `AGY · TASK` 卡片展示进度。
+  - `wait: true` 时等待任务完成并返回 `{ session, task }`（含 `answer` 与解析后的 `structured` JSON）；`wait: false`（默认）时立即返回 201 `{ session, task }`，调用方可通过 `GET /api/session-tasks/:id` 查询或 `POST /api/sessions/:id/abort` 取消。
+- 模块工厂 `createAgyModule` 导出 `commands`：
+  - `openSession({ sessionId, cwd? })`：供 `agent-web` 双击卡片或点「在 Agy 打开会话」一键跳转到 `agy` 模块并连接对应 TUI。
+  - `prompt(options)`：供工作区其他模块以函数调用方式发起一次无头 `agy` Agent 任务并拿到回复结果。

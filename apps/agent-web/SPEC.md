@@ -12,7 +12,7 @@ references:
 
 在工作区主区域以卡片列表平铺展示当前所有活跃的 Agent 会话（如 `pi`、`agy` 等），帮助用户一眼看清全局 Agent 的执行意图、所在项目、对话轮次、Token 消耗与实时输出/等待状态。
 
-遵循「基座是契约不是服务」原则：本模块不持有自己的后端服务或数据库，也不复制会话事实。各 Agent 的活跃会话事实留在其归属模块（首个接入的数据源是 `pi-web` 的 `/api/sessions` 与 `/api/sessions/events` 集合流），跨模块跳转（在 `pi` 打开对话、在 `fs-web` 定位项目目录、在 `tmux-web` 打开终端）全部由组合根 `shell-web/src/registry.tsx` 注入。
+遵循「基座是契约不是服务」原则：本模块不持有自己的后端服务或数据库，也不复制会话事实。各 Agent 的活跃会话事实留在其归属模块（已接入 `pi-web` 与 `agy-web` 的 `/api/sessions` 与 `/api/sessions/events` 集合流），跨模块跳转（在 `pi` 打开对话、在 `agy` 打开 TUI 会话、在 `fs-web` 定位项目目录、在 `tmux-web` 打开终端）全部由组合根 `shell-web/src/registry.tsx` 注入。
 
 ## 关键功能与验收
 
@@ -42,5 +42,5 @@ references:
 - 导出 `@ursi/agent-web/module` 与 `@ursi/agent-web/module.css`，模块 `id` 为 `'agent-web'`，选中类型 `context.kind` 为 `'agent.session'`。
 - 侧边栏（`AgentSidebar`）：按当前设计要求主体留空，仅通过 `SidebarFrame` 在折叠窄条上提供活跃会话数与输出中数量摘要。
 - 主工作区（`AgentWorkspace`）：顶栏提供总活跃数、输出中（Output）、等待中（Wait）、累计 Token 汇总及状态筛选（全部 / 输出中 / 等待中）与关键词搜索；主体以响应式 CSS Grid 平铺展示活跃会话卡片，卡片列表按会话启动时间（`startedAt`）降序排列，保持卡片位置固定、不随运行状态切换而跳动。
-- 点击卡片选中会话并发布到外壳全局选中（`agent.session`）；双击卡片或点卡片上的「打开对话」通过组合根注入的 `host.openPiSession` 跳转到 `pi` 模块对应会话；点项目目录或右侧控制面板动作可通过 `host.openInFiles` / `host.openTerminal` 联动文件管理器与终端。
+- 点击卡片选中会话并发布到外壳全局选中（`agent.session`）；双击卡片或点卡片上的「打开会话」通过组合根注入的 `host.openPiSession` / `host.openAgySession` 跳转到 `pi` 或 `agy` 模块对应会话；点项目目录或右侧控制面板动作可通过 `host.openInFiles` / `host.openTerminal` 联动文件管理器与终端。
 - 样式全部包裹在 `.agent-module` 容器作用域下，沿用工作区纯灰度、直角、衬线标题 + 等宽数据的视觉契约。

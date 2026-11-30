@@ -1,0 +1,5 @@
+{
+  "name": "agy-session-heartbeat",
+  "author": "ursi-flow",
+  "description": "Write live Antigravity session telemetry and execution phase to state/running-sessions/<conversationId>.json (v2 format)."
+}

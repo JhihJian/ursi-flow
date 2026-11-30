@@ -1,0 +1,944 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { copyText } from '@ursi/clipboard'
+import { DirCompleter, type CreateDirFn, type ListDirFn } from '@ursi/directory-picker'
+import { build, parse } from '@ursi/location'
+import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
+import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
+import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
+import { version } from '../package.json'
+import { AgyProvider, createAgyController, useAgyStore } from './store'
+import {
+  agyTerminalBackground,
+  openAgyTerminalBridge,
+  type AgyTerminalBridge,
+} from './terminal-bridge'
+import {
+  formatPhaseSummary,
+  formatTokenCount,
+  type AgyPromptOptions,
+  type AgySession,
+  type AgySessionTaskResult,
+  type AgyTerminalTab,
+} from './types'
+
+export type { AgyPromptOptions, AgySession, AgySessionPhase, AgySessionTaskResult } from './types'
+export { formatPhaseSummary, formatTokenCount } from './types'
+
+/** 本模块发布的全局选中类型。 */
+export const AGY_SESSION_KIND = 'agy.session'
+
+export interface AgyModuleHost {
+  /** 目录浏览器数据源（来自 fs-web commands.browse） */
+  listDir?: ListDirFn
+  /** 新建目录（来自 fs-web commands.createDir） */
+  createDir?: CreateDirFn
+  /** 在右侧常驻 fs-web 文件管理器中打开项目目录或 brain/<id> 产物目录 */
+  openInFiles?: (target: {
+    uri: string
+    source?: string
+    label?: string
+    filePath?: string
+  }) => Promise<void>
+}
+
+export interface AgyCommands {
+  /** 打开或跳转到指定的 Antigravity 会话 TUI 标签 */
+  openSession: (target: { sessionId: string; cwd?: string }) => void
+  /** 通过无头模式 (`agy --print`) 发起一次 Agent 任务 */
+  prompt: (options: AgyPromptOptions) => Promise<{
+    sessionId: string
+    answer: string | null
+    structured: unknown | null
+    task: AgySessionTaskResult
+  }>
+}
+
+export interface AgyModuleOptions {
+  apiBaseUrl?: string
+  storageKey?: string
+  host?: AgyModuleHost
+}
+
+/** 模块级会话映射，供右侧控制面板的 actions 按 selection.id 读取。 */
+const sessionsById = new Map<string, AgySession>()
+
+// ---------------------------------------------------------------------------
+// 侧边栏组件：按项目目录分组展示活跃与近期会话 + 底部「+ 新建 TUI 会话」
+// ---------------------------------------------------------------------------
+
+export function AgySidebar({
+  collapsed,
+  collapse,
+  expand,
+  host,
+}: ModuleSidebarProps & { host: AgyModuleHost }) {
+  const {
+    sessions,
+    activeSessions,
+    activeSessionId,
+    openSessionTab,
+    createNewSessionTab,
+    closeSessionTab,
+    setSelectedCwd,
+    reloadSessions,
+  } = useAgyStore()
+  const { select } = useWorkspace()
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [query, setQuery] = useState('')
+  const [menu, setMenu] = useState<MenuState | null>(null)
+  const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return sessions
+    return sessions.filter((s) => {
+      const hay = [
+        s.id,
+        s.title ?? '',
+        s.firstMessage ?? '',
+        s.latestMessage ?? '',
+        s.cwd,
+        s.projectName,
+        s.model?.modelId ?? '',
+      ]
+        .join(' ')
+        .toLowerCase()
+      return hay.includes(q)
+    })
+  }, [sessions, query])
+
+  const grouped = useMemo(() => {
+    const groups = new Map<string, { cwd: string; projectName: string; items: AgySession[] }>()
+    for (const s of filtered) {
+      const key = s.cwd || '/'
+      const existing = groups.get(key)
+      if (existing) {
+        existing.items.push(s)
+      } else {
+        groups.set(key, {
+          cwd: key,
+          projectName: s.projectName || key.split('/').filter(Boolean).pop() || key,
+          items: [s],
+        })
+      }
+    }
+    return [...groups.values()]
+  }, [filtered])
+
+  const handleSelectSession = useCallback(
+    (s: AgySession) => {
+      openSessionTab({
+        sessionId: s.id,
+        cwd: s.cwd,
+        title: s.title ?? s.firstMessage ?? `Agy #${s.id.slice(0, 8)}`,
+        isNew: false,
+      })
+      select({
+        kind: AGY_SESSION_KIND,
+        id: s.id,
+        label: `${s.title ?? s.id.slice(0, 8)} (${formatPhaseSummary(s.telemetry.phase)})`,
+      })
+    },
+    [openSessionTab, select],
+  )
+
+  const handleContextMenu = useCallback(
+    (e: React.MouseEvent, s: AgySession) => {
+      e.preventDefault()
+      const container = containerRef.current
+      if (!container) return
+      const rect = container.getBoundingClientRect()
+      const items: MenuState['items'] = [
+        {
+          label: '打开 TUI 会话',
+          onSelect: () => handleSelectSession(s),
+        },
+        {
+          label: '复制会话 ID',
+          onSelect: () => {
+            void copyText(s.id)
+          },
+        },
+        {
+          label: '在文件栏打开项目目录',
+          disabled: !host.openInFiles || !s.cwd,
+          onSelect: () => {
+            if (host.openInFiles && s.cwd) {
+              void host.openInFiles({
+                uri: s.locationUri,
+                source: 'Agy',
+                label: s.projectName,
+              })
+            }
+          },
+        },
+        {
+          label: '在文件栏查看 Brain 产物',
+          disabled: !host.openInFiles || !s.disk?.brainDir,
+          onSelect: () => {
+            if (host.openInFiles && s.disk?.brainDir) {
+              const uri = build('file', s.disk.brainDir).uri
+              void host.openInFiles({
+                uri,
+                source: 'Agy Brain',
+                label: `brain/${s.id.slice(0, 8)}`,
+              })
+            }
+          },
+        },
+        {
+          label: '关闭受管 TUI 进程',
+          onSelect: () => {
+            void closeSessionTab(s.id, true)
+          },
+        },
+      ]
+      setMenu({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        items,
+      })
+    },
+    [closeSessionTab, handleSelectSession, host],
+  )
+
+  return (
+    <div className="agy-module agy-sidebar" ref={containerRef}>
+      <SidebarFrame
+        title="Antigravity"
+        collapsed={collapsed}
+        collapse={collapse}
+        expand={expand}
+        items={[
+          { label: '活跃', value: String(activeSessions.length) },
+          { label: '会话', value: String(sessions.length) },
+        ]}
+      >
+        <div className="agy-sidebar-inner">
+          <div className="agy-sidebar-search-bar">
+            <input
+              type="search"
+              className="agy-sidebar-search"
+              placeholder="搜索会话标题、项目或 ID…"
+              aria-label="搜索 Antigravity 会话"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            <button
+              type="button"
+              className="agy-icon-btn"
+              title="刷新会话清单"
+              onClick={() => void reloadSessions()}
+            >
+              ↻
+            </button>
+          </div>
+
+          <div className="agy-sidebar-list">
+            {grouped.length === 0 ? (
+              <div className="agy-sidebar-empty">暂无会话，点击下方按钮启动新 TUI</div>
+            ) : (
+              grouped.map((group) => {
+                const isOpen = !closedGroups[group.cwd]
+                return (
+                  <SidebarGroup
+                    key={group.cwd}
+                    label={group.projectName}
+                    trailing={<span>{group.items.length}</span>}
+                    open={isOpen}
+                    onToggle={() => {
+                      setClosedGroups((prev) => ({ ...prev, [group.cwd]: !prev[group.cwd] }))
+                      setSelectedCwd(group.cwd)
+                    }}
+                  >
+                    {group.items.map((s) => {
+                      const isLive = s.runtimes.length > 0 || s.state === 'running'
+                      const isOutput = s.telemetry.phase.category === 'output'
+                      const isSelected = activeSessionId === s.id
+                      const detail = isLive
+                        ? formatPhaseSummary(s.telemetry.phase)
+                        : `${s.telemetry.completedTurns} 轮 · ${formatTokenCount(s.telemetry.tokens.total)}`
+                      return (
+                        <SidebarRow
+                          key={s.id}
+                          active={isSelected}
+                          className={[
+                            'agy-session-row',
+                            isSelected ? 'is-selected' : '',
+                            isLive ? 'is-live' : '',
+                            isOutput ? 'is-output' : '',
+                          ]
+                            .filter(Boolean)
+                            .join(' ')}
+                          label={s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
+                          meta={detail}
+                          onClick={() => handleSelectSession(s)}
+                          onContextMenu={(e) => handleContextMenu(e, s)}
+                        />
+                      )
+                    })}
+                  </SidebarGroup>
+                )
+              })
+            )}
+          </div>
+
+          <div className="agy-sidebar-footer">
+            <button
+              type="button"
+              className="agy-primary-btn"
+              onClick={() => void createNewSessionTab()}
+            >
+              + 新建 TUI 会话
+            </button>
+          </div>
+        </div>
+      </SidebarFrame>
+      <ContextMenu state={menu} onClose={() => setMenu(null)} container={containerRef.current} />
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 单个 TUI 终端面板（常驻挂载，visibility 切换保持 PTY 尺寸与状态）
+// ---------------------------------------------------------------------------
+
+function AgyTerminalPane({
+  tab,
+  active,
+  apiBaseUrl,
+  light,
+  onBridgeReady,
+  onStatusChange,
+}: {
+  tab: AgyTerminalTab
+  active: boolean
+  apiBaseUrl: string
+  light: boolean
+  onBridgeReady: (sessionId: string, bridge: AgyTerminalBridge | null) => void
+  onStatusChange: (sessionId: string, status: AgyTerminalTab['status']) => void
+}) {
+  const hostRef = useRef<HTMLDivElement>(null)
+  const bridgeRef = useRef<AgyTerminalBridge | null>(null)
+  const [banner, setBanner] = useState<string | null>(null)
+
+  useEffect(() => {
+    const hostEl = hostRef.current
+    if (!hostEl) return
+
+    const buildWsUrl = (cols: number, rows: number) => {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const prefix = apiBaseUrl.replace(/\/+$/, '')
+      const params = new URLSearchParams({
+        cols: String(cols),
+        rows: String(rows),
+      })
+      if (tab.isNew) params.set('new', '1')
+      if (tab.cwd) params.set('cwd', tab.cwd)
+      if (tab.model) params.set('model', tab.model)
+      if (tab.mode) params.set('mode', tab.mode)
+      if (tab.effort) params.set('effort', tab.effort)
+      if (tab.initialPrompt) params.set('prompt', tab.initialPrompt)
+      return `${proto}//${window.location.host}${prefix}/api/sessions/${encodeURIComponent(tab.sessionId)}/terminal?${params.toString()}`
+    }
+
+    let bridge: AgyTerminalBridge
+    try {
+      bridge = openAgyTerminalBridge({
+        host: hostEl,
+        wsUrl: buildWsUrl,
+        light,
+        onState: (state, msg) => {
+          onStatusChange(tab.sessionId, state)
+          if (state === 'ended' || state === 'error') {
+            setBanner(msg ?? (state === 'error' ? '终端连接异常' : '会话已结束'))
+          } else {
+            setBanner(null)
+          }
+        },
+      })
+    } catch (err) {
+      onStatusChange(tab.sessionId, 'error')
+      setBanner(err instanceof Error ? err.message : String(err))
+      return
+    }
+
+    bridgeRef.current = bridge
+    onBridgeReady(tab.sessionId, bridge)
+
+    return () => {
+      bridgeRef.current = null
+      onBridgeReady(tab.sessionId, null)
+      bridge.dispose()
+    }
+    // 仅在 tab.sessionId 变化时建立一次 WS
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab.sessionId, apiBaseUrl])
+
+  useEffect(() => {
+    bridgeRef.current?.setTheme(light)
+  }, [light])
+
+  useEffect(() => {
+    if (active) bridgeRef.current?.focus()
+  }, [active])
+
+  return (
+    <div
+      className={`agy-terminal-pane${light ? ' is-light' : ' is-dark'}`}
+      style={{
+        background: agyTerminalBackground(light),
+        visibility: active ? 'visible' : 'hidden',
+      }}
+    >
+      <div className="agy-terminal-host" ref={hostRef} />
+      {banner ? <div className="agy-terminal-banner">{banner}</div> : null}
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 主工作区：顶部会话标签栏 + Agent 控制与遥测栏 + xterm.js TUI / 快速新建引导页
+// ---------------------------------------------------------------------------
+
+export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
+  const {
+    apiBaseUrl,
+    sessions,
+    tabs,
+    activeSessionId,
+    setActiveSessionId,
+    selectedCwd,
+    setSelectedCwd,
+    selectedModel,
+    setSelectedModel,
+    selectedMode,
+    setSelectedMode,
+    selectedEffort,
+    setSelectedEffort,
+    terminalLight,
+    toggleTerminalLight,
+    openSessionTab,
+    createNewSessionTab,
+    closeSessionTab,
+    updateTabStatus,
+    runPromptTask,
+  } = useAgyStore()
+
+  const { select } = useWorkspace()
+  const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
+  const [dirPickerOpen, setDirPickerOpen] = useState(false)
+  const [dirError, setDirError] = useState<string | null>(null)
+  const [taskModalOpen, setTaskModalOpen] = useState(false)
+  const [taskPrompt, setTaskPrompt] = useState('')
+  const [taskRunning, setTaskRunning] = useState(false)
+  const [taskResult, setTaskResult] = useState<string | null>(null)
+
+  useEffect(() => {
+    sessionsById.clear()
+    for (const s of sessions) {
+      sessionsById.set(s.id, s)
+    }
+  }, [sessions])
+
+  const activeSession = useMemo(
+    () => sessions.find((s) => s.id === activeSessionId) ?? null,
+    [sessions, activeSessionId],
+  )
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.sessionId === activeSessionId) ?? null,
+    [tabs, activeSessionId],
+  )
+
+  const handleBridgeReady = useCallback(
+    (sessionId: string, bridge: AgyTerminalBridge | null) => {
+      if (bridge) bridgesRef.current.set(sessionId, bridge)
+      else bridgesRef.current.delete(sessionId)
+    },
+    [],
+  )
+
+  const sendTuiCommand = useCallback(
+    (cmdText: string) => {
+      if (!activeSessionId) return
+      const bridge = bridgesRef.current.get(activeSessionId)
+      bridge?.sendInput(cmdText)
+      bridge?.focus()
+    },
+    [activeSessionId],
+  )
+
+  const handleOpenBrainDir = useCallback(() => {
+    if (!host.openInFiles || !activeSession?.disk?.brainDir) return
+    const uri = build('file', activeSession.disk.brainDir).uri
+    void host.openInFiles({
+      uri,
+      source: 'Agy Brain',
+      label: `brain/${activeSession.id.slice(0, 8)}`,
+    })
+  }, [activeSession, host])
+
+  const handleOpenProjectDir = useCallback(() => {
+    const cwd = activeSession?.cwd || activeTab?.cwd || selectedCwd
+    if (!host.openInFiles || !cwd) return
+    const uri = build('file', cwd).uri
+    void host.openInFiles({
+      uri,
+      source: 'Agy',
+      label: cwd.split('/').filter(Boolean).pop() || cwd,
+    })
+  }, [activeSession, activeTab, host, selectedCwd])
+
+  const handleRunHeadlessPrompt = async (e: React.FormEvent) => {
+    e.preventDefault()
+    if (!taskPrompt.trim() || taskRunning) return
+    setTaskRunning(true)
+    setTaskResult(null)
+    try {
+      const res = await runPromptTask({
+        instruct: taskPrompt.trim(),
+        cwd: selectedCwd,
+        model: selectedModel,
+        mode: selectedMode,
+        effort: selectedEffort,
+        wait: true,
+      })
+      setTaskResult(res.answer || `任务已完成 (sessionId: ${res.sessionId})`)
+    } catch (err) {
+      setTaskResult(`错误: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setTaskRunning(false)
+    }
+  }
+
+  return (
+    <div className="agy-module agy-workspace">
+      {/* 1. 顶部多会话标签栏 + 全局配置与快速动作栏 */}
+      <header className="agy-header">
+        <div className="agy-tab-strip" role="tablist" aria-label="打开的 Antigravity TUI 会话">
+          {tabs.map((tab) => {
+            const isCurrent = tab.sessionId === activeSessionId
+            const sessionEntity = sessions.find((s) => s.id === tab.sessionId)
+            const phaseCategory = sessionEntity?.telemetry.phase.category ?? 'wait'
+            return (
+              <div
+                key={tab.sessionId}
+                role="tab"
+                aria-selected={isCurrent}
+                className={`agy-tab${isCurrent ? ' is-active' : ''}`}
+                onClick={() => {
+                  setActiveSessionId(tab.sessionId)
+                  select({
+                    kind: AGY_SESSION_KIND,
+                    id: tab.sessionId,
+                    label: tab.title,
+                  })
+                }}
+              >
+                <span className="agy-tab-dot" data-category={phaseCategory} data-status={tab.status} />
+                <span className="agy-tab-title" title={`${tab.title} (${tab.cwd})`}>
+                  {sessionEntity?.title || tab.title}
+                </span>
+                <button
+                  type="button"
+                  className="agy-tab-close"
+                  title="关闭标签（后台 tmux 会话保持运行）"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void closeSessionTab(tab.sessionId, false)
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+            )
+          })}
+          <button
+            type="button"
+            className="agy-tab-add"
+            title="在当前目录新建 Antigravity TUI 会话"
+            onClick={() => void createNewSessionTab()}
+          >
+            + 新会话
+          </button>
+        </div>
+
+        {/* 2. 第二行：Agent 语义控制栏（工作目录 + 实时遥测胶囊 + 快捷 TUI 命令） */}
+        <div className="agy-control-bar">
+          <div className="agy-control-left">
+            <button
+              type="button"
+              className="agy-cwd-pill"
+              title="点击选择或切换本机项目目录"
+              onClick={() => {
+                setDirError(null)
+                setDirPickerOpen((v) => !v)
+              }}
+            >
+              <span className="agy-cwd-label">CWD</span>
+              <span className="agy-cwd-path">
+                {activeSession?.cwd || activeTab?.cwd || selectedCwd}
+              </span>
+            </button>
+
+            {host.openInFiles ? (
+              <button
+                type="button"
+                className="agy-ghost-btn"
+                title="在右侧文件栏打开当前项目目录"
+                onClick={handleOpenProjectDir}
+              >
+                打开目录
+              </button>
+            ) : null}
+
+            <select
+              className="agy-select"
+              aria-label="模型选择"
+              value={selectedModel}
+              onChange={(e) => setSelectedModel(e.target.value)}
+            >
+              <option value="pro">Model: pro</option>
+              <option value="flash">Model: flash</option>
+              <option value="flash_lite">Model: flash_lite</option>
+            </select>
+
+            <select
+              className="agy-select"
+              aria-label="执行模式"
+              value={selectedMode}
+              onChange={(e) =>
+                setSelectedMode(e.target.value as 'auto' | 'accept-edits' | 'plan')
+              }
+            >
+              <option value="auto">Mode: auto</option>
+              <option value="accept-edits">Mode: accept-edits</option>
+              <option value="plan">Mode: plan</option>
+            </select>
+
+            <select
+              className="agy-select"
+              aria-label="思考力度"
+              value={selectedEffort}
+              onChange={(e) =>
+                setSelectedEffort(
+                  e.target.value as 'low' | 'medium' | 'high' | 'xhigh' | 'max',
+                )
+              }
+            >
+              <option value="low">Effort: low</option>
+              <option value="medium">Effort: medium</option>
+              <option value="high">Effort: high</option>
+              <option value="xhigh">Effort: xhigh</option>
+              <option value="max">Effort: max</option>
+            </select>
+          </div>
+
+          <div className="agy-control-right">
+            {activeSession ? (
+              <div className="agy-telemetry-pill" data-category={activeSession.telemetry.phase.category}>
+                <span>{formatPhaseSummary(activeSession.telemetry.phase)}</span>
+                <span className="agy-sep">·</span>
+                <span>{activeSession.telemetry.completedTurns} 轮</span>
+                <span className="agy-sep">·</span>
+                <span>{formatTokenCount(activeSession.telemetry.tokens.total)} tok</span>
+              </div>
+            ) : null}
+
+            {activeTab ? (
+              <div className="agy-tui-shortcuts" role="group" aria-label="TUI 快捷指令">
+                <button
+                  type="button"
+                  className="agy-ghost-btn"
+                  title="向 TUI 发送 /plan"
+                  onClick={() => sendTuiCommand('/plan\r')}
+                >
+                  /plan
+                </button>
+                <button
+                  type="button"
+                  className="agy-ghost-btn"
+                  title="向 TUI 发送 /compact 压缩上下文"
+                  onClick={() => sendTuiCommand('/compact\r')}
+                >
+                  /compact
+                </button>
+                <button
+                  type="button"
+                  className="agy-ghost-btn"
+                  title="向 TUI 发送 Esc 中断当前输出"
+                  onClick={() => sendTuiCommand('\x1b')}
+                >
+                  Esc
+                </button>
+              </div>
+            ) : null}
+
+            {host.openInFiles && activeSession?.disk?.brainDir ? (
+              <button
+                type="button"
+                className="agy-ghost-btn"
+                title="在右侧文件栏查看该会话生成的 Brain Artifacts 产物"
+                onClick={handleOpenBrainDir}
+              >
+                Artifacts
+              </button>
+            ) : null}
+
+            <button
+              type="button"
+              className="agy-ghost-btn"
+              title="发起一次无头 prompt() Agent 任务"
+              onClick={() => setTaskModalOpen((v) => !v)}
+            >
+              prompt() 任务
+            </button>
+
+            <button
+              type="button"
+              className="agy-ghost-btn"
+              title="切换终端亮/暗主题"
+              onClick={toggleTerminalLight}
+            >
+              {terminalLight ? '暗色' : '亮色'}
+            </button>
+          </div>
+        </div>
+
+        {/* 3. 可展开的目录选择器面板 */}
+        {dirPickerOpen ? (
+          <div className="agy-popover-panel">
+            {host.listDir ? (
+              <DirCompleter
+                initial={
+                  selectedCwd.startsWith('file://') ? selectedCwd : `file://${selectedCwd}`
+                }
+                listDir={host.listDir}
+                createDir={host.createDir}
+                submitLabel="设为当前工作目录"
+                error={dirError}
+                onPick={(uri: string) => {
+                  if (uri.startsWith('ssh://')) {
+                    setDirError('Antigravity CLI 只能在本机目录运行，请选择本机位置')
+                    return
+                  }
+                  try {
+                    const loc = parse(uri)
+                    setSelectedCwd(loc.path)
+                    setDirPickerOpen(false)
+                    setDirError(null)
+                  } catch (err) {
+                    setDirError(err instanceof Error ? err.message : String(err))
+                  }
+                }}
+                onCancel={() => setDirPickerOpen(false)}
+              />
+            ) : (
+              <div className="agy-inline-dir-form">
+                <input
+                  type="text"
+                  className="agy-text-input"
+                  value={selectedCwd}
+                  onChange={(e) => setSelectedCwd(e.target.value)}
+                  placeholder="输入本机绝对路径，如 /data/dev/ursi-flow"
+                />
+                <button
+                  type="button"
+                  className="agy-primary-btn"
+                  onClick={() => setDirPickerOpen(false)}
+                >
+                  确定
+                </button>
+              </div>
+            )}
+          </div>
+        ) : null}
+
+        {/* 4. 可展开的无头 prompt() 任务面板 */}
+        {taskModalOpen ? (
+          <form className="agy-popover-panel agy-task-panel" onSubmit={handleRunHeadlessPrompt}>
+            <div className="agy-task-head">
+              <strong>发起无头 Agent 任务 (`agy --print`)</strong>
+              <button
+                type="button"
+                className="agy-icon-btn"
+                onClick={() => setTaskModalOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+            <div className="agy-task-row">
+              <input
+                type="text"
+                className="agy-text-input"
+                placeholder="输入一次性任务指令（将在当前 CWD 下以 --print --mode auto 执行，并同步到 agent-web 卡片）…"
+                value={taskPrompt}
+                onChange={(e) => setTaskPrompt(e.target.value)}
+              />
+              <button type="submit" className="agy-primary-btn" disabled={taskRunning}>
+                {taskRunning ? '执行中…' : '执行 prompt()'}
+              </button>
+            </div>
+            {taskResult ? <pre className="agy-task-output">{taskResult}</pre> : null}
+          </form>
+        ) : null}
+      </header>
+
+      {/* 5. 主体区：常驻堆叠的 xterm.js TUI 面板或引导空态 */}
+      <div className="agy-stage">
+        {tabs.length === 0 ? (
+          <div className="agy-empty-stage">
+            <div className="agy-empty-card">
+              <h3>Antigravity CLI 工作台</h3>
+              <p>
+                直接复用原生 <code>agy</code> CLI TUI（完整支持 <code>/plan</code>、
+                <code>/goal</code>、<code>/compact</code>、子 Agent 与工具权限审批），通过本机{' '}
+                <code>tmux</code> 持久化会话，切换页面或刷新不中断运行。
+              </p>
+              <div className="agy-empty-actions">
+                <button
+                  type="button"
+                  className="agy-primary-btn"
+                  onClick={() => void createNewSessionTab()}
+                >
+                  在 {selectedCwd} 启动新 TUI 会话
+                </button>
+              </div>
+              {sessions.length > 0 ? (
+                <div className="agy-recent-list">
+                  <h4>活跃与最近会话（点击立即在 TUI 中打开 / 接管）</h4>
+                  {sessions.slice(0, 6).map((s) => (
+                    <button
+                      key={s.id}
+                      type="button"
+                      className="agy-recent-item"
+                      onClick={() =>
+                        openSessionTab({
+                          sessionId: s.id,
+                          cwd: s.cwd,
+                          title: s.title ?? s.firstMessage ?? `Agy #${s.id.slice(0, 8)}`,
+                        })
+                      }
+                    >
+                      <span className="agy-recent-title">
+                        {s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
+                      </span>
+                      <span className="agy-recent-meta">
+                        {s.projectName} · {formatPhaseSummary(s.telemetry.phase)} ·{' '}
+                        {formatTokenCount(s.telemetry.tokens.total)} tok
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          </div>
+        ) : (
+          tabs.map((tab) => (
+            <AgyTerminalPane
+              key={tab.sessionId}
+              tab={tab}
+              active={tab.sessionId === activeSessionId}
+              apiBaseUrl={apiBaseUrl}
+              light={terminalLight}
+              onBridgeReady={handleBridgeReady}
+              onStatusChange={updateTabStatus}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  )
+}
+
+function AgyStatus() {
+  const { activeSessions, sessions, activeSessionId } = useAgyStore()
+  const current = sessions.find((s) => s.id === activeSessionId)
+  return (
+    <span>
+      Agy 活跃 {activeSessions.length} / 共 {sessions.length}
+      {current ? ` · 当前: ${current.title ?? current.id.slice(0, 8)}` : ''}
+    </span>
+  )
+}
+
+export function createAgyModule(
+  options: AgyModuleOptions = {},
+): WorkspaceModule & { commands: AgyCommands } {
+  const apiBaseUrl = options.apiBaseUrl ?? '/api/agy'
+  const storageKey = options.storageKey ?? 'ursi.agy'
+  const host: AgyModuleHost = options.host ?? {}
+  const controller = createAgyController(apiBaseUrl, storageKey)
+
+  const actions: WorkspaceAction[] = [
+    {
+      id: 'agy.open-files',
+      label: '在文件栏打开项目目录',
+      appliesTo: (sel) => sel?.kind === AGY_SESSION_KIND,
+      disabledReason: (sel) => {
+        if (!host.openInFiles) return '未注入文件模块能力'
+        const s = sel ? sessionsById.get(sel.id) : null
+        if (!s?.cwd) return '该会话没有关联本机目录'
+        return null
+      },
+      run: async (sel) => {
+        if (!sel || !host.openInFiles) return
+        const s = sessionsById.get(sel.id)
+        if (!s?.cwd) return
+        await host.openInFiles({
+          uri: s.locationUri,
+          source: 'Agy',
+          label: s.projectName,
+        })
+      },
+    },
+    {
+      id: 'agy.open-brain',
+      label: '在文件栏查看 Brain 产物',
+      appliesTo: (sel) => sel?.kind === AGY_SESSION_KIND,
+      disabledReason: (sel) => {
+        if (!host.openInFiles) return '未注入文件模块能力'
+        const s = sel ? sessionsById.get(sel.id) : null
+        if (!s?.disk?.brainDir) return '该会话尚无落盘的 Brain 产物目录'
+        return null
+      },
+      run: async (sel, shell) => {
+        if (!sel || !host.openInFiles) return
+        const s = sessionsById.get(sel.id)
+        if (!s?.disk?.brainDir) return
+        const uri = build('file', s.disk.brainDir).uri
+        await host.openInFiles({
+          uri,
+          source: 'Agy Brain',
+          label: `brain/${s.id.slice(0, 8)}`,
+        })
+        if (shell.enabled('fs-web')) shell.reveal('fs-web')
+      },
+    },
+  ]
+
+  return {
+    id: 'agy',
+    title: 'Agy',
+    version,
+    Provider: ({ children }) => (
+      <AgyProvider controller={controller}>{children}</AgyProvider>
+    ),
+    Sidebar: (props) => <AgySidebar {...props} host={host} />,
+    Workspace: () => <AgyWorkspace host={host} />,
+    context: {
+      kind: AGY_SESSION_KIND,
+      summary: (selection) => selection.label ?? selection.id,
+      Status: AgyStatus,
+    },
+    actions,
+    keepMounted: true,
+    collapsedSidebarSize: 32,
+    minSidebarSize: 240,
+    commands: {
+      openSession: (target) => controller.openSession(target),
+      prompt: (req) => controller.prompt(req),
+    },
+  }
+}

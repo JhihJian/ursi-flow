@@ -15,17 +15,20 @@ export type {
 } from './types'
 export { formatDuration, formatIoTps, formatTokenCount, phaseBadgeLabel } from './types'
 export { toPiSessionCard } from './pi-source'
+export { toAgySessionCard } from './agy-source'
 
 /** 本模块对外发布的全局选中类型。 */
 export const AGENT_SESSION_KIND = 'agent.session'
 
 /**
  * 宿主由组合根注入的跨模块能力。
- * 模块之间不互相 import，组合根把 pi-web / fs-web / tmux-web 的具名 commands 接进来。
+ * 模块之间不互相 import，组合根把 pi-web / agy-web / fs-web / tmux-web 的具名 commands 接进来。
  */
 export interface AgentModuleHost {
   /** 在 pi-web 中打开指定会话 */
   openPiSession?: (target: { sessionId: string; cwd?: string }) => void
+  /** 在 agy-web 中打开指定 Antigravity TUI 会话 */
+  openAgySession?: (target: { sessionId: string; cwd?: string }) => void
   /** 在 fs-web 右侧文件管理器中定位目录 */
   openInFiles?: (target: { uri: string; source?: string; label?: string }) => Promise<void>
   /** 在 tmux-web 中打开该目录终端 */
@@ -35,6 +38,8 @@ export interface AgentModuleHost {
 export interface AgentModuleOptions {
   /** pi-web 的接口前缀（工作台中默认 `/api/pi`） */
   piApiBaseUrl?: string
+  /** agy-web 的接口前缀（工作台中默认 `/api/agy`） */
+  agyApiBaseUrl?: string
   /** 预留注入其它 Agent 的会话卡片 */
   extraCards?: AgentSessionCardModel[]
   /** 跨模块联动能力 */
@@ -123,6 +128,9 @@ function AgentWorkspace({ host }: { host: AgentModuleHost }) {
       if (card.agentType === 'pi' && host.openPiSession) {
         host.openPiSession({ sessionId: card.sessionId, cwd: card.cwd || undefined })
         if (shell?.enabled('pi')) shell.reveal('pi')
+      } else if (card.agentType === 'agy' && host.openAgySession) {
+        host.openAgySession({ sessionId: card.sessionId, cwd: card.cwd || undefined })
+        if (shell?.enabled('agy')) shell.reveal('agy')
       }
     },
     [host, shell],
@@ -145,7 +153,9 @@ function AgentWorkspace({ host }: { host: AgentModuleHost }) {
       <AgentCardBoard
         selectedId={selectedId}
         onSelect={handleSelect}
-        onOpenSession={host.openPiSession ? handleOpenSession : undefined}
+        onOpenSession={
+          host.openPiSession || host.openAgySession ? handleOpenSession : undefined
+        }
         onOpenDirectory={host.openInFiles ? handleOpenDirectory : undefined}
       />
     </div>
@@ -154,26 +164,44 @@ function AgentWorkspace({ host }: { host: AgentModuleHost }) {
 
 export function createAgentModule(options: AgentModuleOptions = {}): WorkspaceModule {
   const piApiBaseUrl = options.piApiBaseUrl ?? '/api/pi'
+  const agyApiBaseUrl = options.agyApiBaseUrl ?? '/api/agy'
   const host: AgentModuleHost = options.host ?? {}
 
   const actions: WorkspaceAction[] = [
     {
       id: 'agent.open-session',
-      label: '在 Pi 打开会话',
+      label: '打开 Agent 会话',
       appliesTo: (sel) => sel?.kind === AGENT_SESSION_KIND,
       disabledReason: (sel, shell) => {
-        if (!host.openPiSession) return '未注入 Pi 会话打开能力'
-        if (!shell.enabled('pi')) return 'Pi 模块未在当前 profile 中启用'
         const card = sel ? activeCardsById.get(sel.id) : null
-        if (card && card.agentType !== 'pi') return `暂不支持打开 ${card.agentType} 会话`
-        return null
+        const agentType = card?.agentType ?? (sel?.id.startsWith('agy:') ? 'agy' : 'pi')
+        if (agentType === 'agy') {
+          if (!host.openAgySession) return '未注入 Agy 会话打开能力'
+          if (!shell.enabled('agy')) return 'Agy 模块未在当前 profile 中启用'
+          return null
+        }
+        if (agentType === 'pi') {
+          if (!host.openPiSession) return '未注入 Pi 会话打开能力'
+          if (!shell.enabled('pi')) return 'Pi 模块未在当前 profile 中启用'
+          return null
+        }
+        return `暂不支持打开 ${agentType} 会话`
       },
       run: async (sel, shell) => {
-        if (!sel || !host.openPiSession) return
+        if (!sel) return
         const card = activeCardsById.get(sel.id)
-        const sessionId = card?.sessionId ?? sel.id.replace(/^pi:/, '')
-        host.openPiSession({ sessionId, cwd: card?.cwd || undefined })
-        shell.reveal('pi')
+        const agentType = card?.agentType ?? (sel.id.startsWith('agy:') ? 'agy' : 'pi')
+        if (agentType === 'agy' && host.openAgySession) {
+          const sessionId = card?.sessionId ?? sel.id.replace(/^agy:/, '')
+          host.openAgySession({ sessionId, cwd: card?.cwd || undefined })
+          shell.reveal('agy')
+          return
+        }
+        if (agentType === 'pi' && host.openPiSession) {
+          const sessionId = card?.sessionId ?? sel.id.replace(/^pi:/, '')
+          host.openPiSession({ sessionId, cwd: card?.cwd || undefined })
+          shell.reveal('pi')
+        }
       },
     },
     {
@@ -223,7 +251,11 @@ export function createAgentModule(options: AgentModuleOptions = {}): WorkspaceMo
     title: 'Agents',
     version,
     Provider: ({ children }) => (
-      <AgentProvider piApiBaseUrl={piApiBaseUrl} extraCards={options.extraCards}>
+      <AgentProvider
+        piApiBaseUrl={piApiBaseUrl}
+        agyApiBaseUrl={agyApiBaseUrl}
+        extraCards={options.extraCards}
+      >
         {children}
       </AgentProvider>
     ),

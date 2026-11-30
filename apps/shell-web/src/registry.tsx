@@ -7,6 +7,7 @@ import { createFsModule } from '@ursi/fs-web/module'
 import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
+import { createAgyModule } from '@ursi/agy-web/module'
 import { createReviewModule } from '@ursi/review-web/module'
 import { createAgentModule } from '@ursi/agent-web/module'
 import '@ursi/sidebar/style.css'
@@ -14,6 +15,7 @@ import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
+import '@ursi/agy-web/module.css'
 import '@ursi/review-web/module.css'
 import '@ursi/agent-web/module.css'
 import '@ursi/flow-web/styles.css'
@@ -52,6 +54,7 @@ const SOURCES: Record<string, string> = {
   'sandbox': '@ursi/sandbox-web/module',
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
+  'agy': '@ursi/agy-web/module',
   'review-web': '@ursi/review-web/module',
   'agent-web': '@ursi/agent-web/module',
 }
@@ -246,6 +249,16 @@ const piModule = createPiModule({
   },
 })
 
+const agyModule = createAgyModule({
+  apiBaseUrl: '/api/agy',
+  storageKey: 'ursi.agy',
+  host: {
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    openInFiles: files.commands.openLocation,
+  },
+})
+
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
   // todo 的项目目录可以是远程设备：浏览与设备清单都走 fs，终端走 tmux-web。
@@ -270,10 +283,13 @@ const MODULES: WorkspaceModule[] = [
   tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
+  agyModule,
   createAgentModule({
     piApiBaseUrl: '/api/pi',
+    agyApiBaseUrl: '/api/agy',
     host: {
       openPiSession: piModule.commands.openSession,
+      openAgySession: agyModule.commands.openSession,
       openInFiles: files.commands.openLocation,
       openTerminal: tmux.commands.openTerminal,
     },
@@ -314,6 +330,18 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   {
     from: 'agent-web',
+    to: 'agy',
+    capability:
+      'host.openAgySession → agy.commands.openSession；实时消费 /api/agy/api/sessions 与 /api/agy/api/sessions/events 活跃会话流',
+  },
+  {
+    from: 'agy',
+    to: 'fs-web',
+    capability:
+      'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
+  },
+  {
+    from: 'agent-web',
     to: 'fs-web',
     capability: 'host.openInFiles → fs.commands.openLocation',
   },
@@ -326,12 +354,12 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、tmux-web、pi、agent-web；
+ * 工作 profile 是日常入口，装 todo、tmux-web、pi、agy、agent-web；
  * 其余模块（沙箱、Flow、Review）各留一个单模块 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi', 'agent-web'] },
-  { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi'] },
+  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi', 'agy'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
   { id: 'flow', title: 'Flow', modules: ['flow'] },
   { id: 'review', title: 'Review', modules: ['review-web'] },

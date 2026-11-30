@@ -9,6 +9,12 @@ import {
   type ReactNode,
 } from 'react'
 import {
+  applyAgyCollectionFrame,
+  parseAgyCollectionFrame,
+  toAgySessionCard,
+  type AgyRawSession,
+} from './agy-source'
+import {
   applyPiCollectionFrame,
   parsePiCollectionFrame,
   toPiSessionCard,
@@ -42,16 +48,21 @@ const AgentStoreContext = createContext<AgentStoreValue | null>(null)
 
 export function AgentProvider({
   piApiBaseUrl = '/api/pi',
+  agyApiBaseUrl = '/api/agy',
   extraCards = [],
   children,
 }: {
   piApiBaseUrl?: string
-  /** 预留给其它 Agent 数据源（如 agy）注入的卡片列表 */
+  agyApiBaseUrl?: string
+  /** 预留给其它 Agent 数据源注入的卡片列表 */
   extraCards?: AgentSessionCardModel[]
   children: ReactNode
 }) {
-  const base = piApiBaseUrl.replace(/\/+$/, '')
+  const piBase = piApiBaseUrl.replace(/\/+$/, '')
+  const agyBase = agyApiBaseUrl.replace(/\/+$/, '')
+
   const [piCards, setPiCards] = useState<AgentSessionCardModel[]>([])
+  const [agyCards, setAgyCards] = useState<AgentSessionCardModel[]>([])
   const [heartbeatDetected, setHeartbeatDetected] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -61,23 +72,26 @@ export function AgentProvider({
   const [agentFilter, setAgentFilter] = useState<string>('all')
   const [query, setQuery] = useState('')
 
-  const collectionRef = useRef<PiCollectionState | null>(null)
-  const revisionRef = useRef<number | undefined>(undefined)
-  const streamingRef = useRef(false)
-  const [polling, setPolling] = useState(false)
+  const piCollectionRef = useRef<PiCollectionState | null>(null)
+  const piRevisionRef = useRef<number | undefined>(undefined)
+  const piStreamingRef = useRef(false)
+  const [piPolling, setPiPolling] = useState(false)
 
-  const fetchSnapshot = useCallback(
+  const agyCollectionRef = useRef<PiCollectionState | null>(null)
+  const agyRevisionRef = useRef<number | undefined>(undefined)
+  const agyStreamingRef = useRef(false)
+  const [agyPolling, setAgyPolling] = useState(false)
+
+  const fetchPiSnapshot = useCallback(
     async (background = false) => {
       if (!background) setLoading(true)
       try {
         const sinceQuery =
-          background && revisionRef.current !== undefined ? `?since=${revisionRef.current}` : ''
-        const res = await fetch(`${base}/api/sessions${sinceQuery}`, {
+          background && piRevisionRef.current !== undefined ? `?since=${piRevisionRef.current}` : ''
+        const res = await fetch(`${piBase}/api/sessions${sinceQuery}`, {
           headers: { Accept: 'application/json' },
         })
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`)
-        }
+        if (!res.ok) throw new Error(`HTTP ${res.status}`)
         const payload = (await res.json()) as {
           notModified?: boolean
           revision?: number
@@ -86,7 +100,7 @@ export function AgentProvider({
         }
         setError(null)
         if (payload.notModified) return
-        revisionRef.current = payload.revision ?? 0
+        piRevisionRef.current = payload.revision ?? 0
         setHeartbeatDetected(payload.heartbeatDetected === true)
         const list = (payload.sessions ?? []).map(toPiSessionCard)
         setPiCards(list)
@@ -99,37 +113,68 @@ export function AgentProvider({
         if (!background) setLoading(false)
       }
     },
-    [base],
+    [piBase],
+  )
+
+  const fetchAgySnapshot = useCallback(
+    async (background = false) => {
+      if (!agyBase) return
+      try {
+        const sinceQuery =
+          background && agyRevisionRef.current !== undefined
+            ? `?since=${agyRevisionRef.current}`
+            : ''
+        const res = await fetch(`${agyBase}/api/sessions${sinceQuery}`, {
+          headers: { Accept: 'application/json' },
+        })
+        if (!res.ok) return
+        const payload = (await res.json()) as {
+          notModified?: boolean
+          revision?: number
+          sessions?: AgyRawSession[]
+        }
+        if (payload.notModified) return
+        agyRevisionRef.current = payload.revision ?? 0
+        const list = (payload.sessions ?? []).map(toAgySessionCard)
+        setAgyCards(list)
+      } catch {
+        // agy-web 未启动时静默降级，不阻塞 pi-web 卡片展示
+      }
+    },
+    [agyBase],
   )
 
   useEffect(() => {
-    void fetchSnapshot(false)
-  }, [fetchSnapshot])
+    void fetchPiSnapshot(false)
+    void fetchAgySnapshot(false)
+  }, [fetchPiSnapshot, fetchAgySnapshot])
 
   useEffect(() => {
-    if (!polling) return
+    if (!piPolling && !agyPolling) return
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') {
-        void fetchSnapshot(true)
+        if (piPolling) void fetchPiSnapshot(true)
+        if (agyPolling) void fetchAgySnapshot(true)
       }
     }, POLL_INTERVAL_MS)
     return () => clearInterval(timer)
-  }, [polling, fetchSnapshot])
+  }, [piPolling, agyPolling, fetchPiSnapshot, fetchAgySnapshot])
 
+  // Pi SSE 集合流订阅
   useEffect(() => {
     if (typeof EventSource === 'undefined') {
-      setPolling(true)
+      setPiPolling(true)
       return
     }
-    const es = new EventSource(`${base}/api/sessions/events`)
+    const es = new EventSource(`${piBase}/api/sessions/events`)
     let gotSnapshot = false
     const timeout = setTimeout(() => {
-      if (!gotSnapshot) setPolling(true)
+      if (!gotSnapshot) setPiPolling(true)
     }, FIRST_FRAME_TIMEOUT_MS)
 
     es.onerror = () => {
-      streamingRef.current = false
-      setPolling(true)
+      piStreamingRef.current = false
+      setPiPolling(true)
     }
 
     es.onmessage = (event: MessageEvent<string>) => {
@@ -138,16 +183,16 @@ export function AgentProvider({
       if (frame.type === 'snapshot') {
         gotSnapshot = true
         clearTimeout(timeout)
-        streamingRef.current = true
-        setPolling(false)
+        piStreamingRef.current = true
+        setPiPolling(false)
         setError(null)
         setLoading(false)
       }
-      if (!streamingRef.current && frame.type !== 'snapshot') return
-      const next = applyPiCollectionFrame(collectionRef.current, frame)
+      if (!piStreamingRef.current && frame.type !== 'snapshot') return
+      const next = applyPiCollectionFrame(piCollectionRef.current, frame)
       if (!next) return
-      collectionRef.current = next
-      revisionRef.current = next.revision
+      piCollectionRef.current = next
+      piRevisionRef.current = next.revision
       setHeartbeatDetected(next.heartbeatDetected)
       setPiCards([...next.byId.values()])
       setSourceMode('stream')
@@ -156,13 +201,54 @@ export function AgentProvider({
     return () => {
       clearTimeout(timeout)
       es.close()
-      streamingRef.current = false
+      piStreamingRef.current = false
     }
-  }, [base])
+  }, [piBase])
+
+  // Agy SSE 集合流订阅
+  useEffect(() => {
+    if (!agyBase || typeof EventSource === 'undefined') {
+      setAgyPolling(true)
+      return
+    }
+    const es = new EventSource(`${agyBase}/api/sessions/events`)
+    let gotSnapshot = false
+    const timeout = setTimeout(() => {
+      if (!gotSnapshot) setAgyPolling(true)
+    }, FIRST_FRAME_TIMEOUT_MS)
+
+    es.onerror = () => {
+      agyStreamingRef.current = false
+      setAgyPolling(true)
+    }
+
+    es.onmessage = (event: MessageEvent<string>) => {
+      const frame = parseAgyCollectionFrame(event.data)
+      if (!frame) return
+      if (frame.type === 'snapshot') {
+        gotSnapshot = true
+        clearTimeout(timeout)
+        agyStreamingRef.current = true
+        setAgyPolling(false)
+      }
+      if (!agyStreamingRef.current && frame.type !== 'snapshot') return
+      const next = applyAgyCollectionFrame(agyCollectionRef.current, frame)
+      if (!next) return
+      agyCollectionRef.current = next
+      agyRevisionRef.current = next.revision
+      setAgyCards([...next.byId.values()])
+    }
+
+    return () => {
+      clearTimeout(timeout)
+      es.close()
+      agyStreamingRef.current = false
+    }
+  }, [agyBase])
 
   const cards = useMemo(
-    () => sortSessionCards([...piCards, ...extraCards]),
-    [piCards, extraCards],
+    () => sortSessionCards([...piCards, ...agyCards, ...extraCards]),
+    [piCards, agyCards, extraCards],
   )
 
   const filteredCards = useMemo(() => {
@@ -192,8 +278,9 @@ export function AgentProvider({
   }, [cards, filter, agentFilter, query])
 
   const reload = useCallback(() => {
-    void fetchSnapshot(false)
-  }, [fetchSnapshot])
+    void fetchPiSnapshot(false)
+    void fetchAgySnapshot(false)
+  }, [fetchPiSnapshot, fetchAgySnapshot])
 
   const value = useMemo<AgentStoreValue>(
     () => ({

@@ -1,0 +1,18 @@
+{
+  "name": "@ursi/agy-web-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "description": "agy-web 服务端：Antigravity CLI 活跃会话探测、无头 prompt() 任务与 TUI PTY WebSocket 桥接",
+  "dependencies": {
+    "@ursi/location": "*"
+  }
+}
