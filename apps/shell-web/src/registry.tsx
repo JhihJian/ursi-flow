@@ -1,5 +1,5 @@
 import type { WorkspaceModule, WorkspaceProfile, WorkspaceView } from '@ursi/workspace-shell'
-import { ProfilesEditor, createProfilesStore, useProfiles } from '@ursi/workspace-shell'
+import { ProfilesEditor, createProfilesStore, useProfiles, useWorkspace } from '@ursi/workspace-shell'
 import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
 import { createFlowModule } from '@ursi/flow-web/module'
@@ -56,11 +56,37 @@ const SOURCES: Record<string, string> = {
   'review-web': '@ursi/review-web/module',
 }
 
+function BackToWorkspaceButton() {
+  const { select } = useWorkspace()
+  return (
+    <button type="button" className="ws-profiles-button" onClick={() => select(null)}>
+      <svg width="11" height="11" viewBox="0 0 12 12" fill="none" aria-hidden="true">
+        <path
+          d="M7.75 2.5L4.25 6L7.75 9.5"
+          stroke="currentColor"
+          strokeWidth="1.35"
+          strokeLinecap="square"
+          strokeLinejoin="miter"
+        />
+      </svg>
+      返回工作区
+    </button>
+  )
+}
+
 function SettingsView() {
   return (
     <div className="app-page">
-      <h2 className="app-page-title">Settings</h2>
-      <p>全局设置占位：后续放服务地址、执行器修订、主题与快捷键。</p>
+      <div className="app-page-inner">
+        <div className="app-page-head">
+          <h2 className="app-page-title">Settings</h2>
+          <div className="app-page-actions">
+            <BackToWorkspaceButton />
+          </div>
+        </div>
+        <p className="app-page-hint">全局工作区设定，后续收敛服务地址、执行器修订与快捷键。</p>
+        <div className="app-settings-card">全局设置占位：后续放服务地址、执行器修订、主题与快捷键。</div>
+      </div>
     </div>
   )
 }
@@ -80,74 +106,87 @@ function RegistryView({
   const allModules = rightModule ? [...modules, rightModule] : modules
   return (
     <div className="app-page" {...region('registry')}>
-      <h2 className="app-page-title">Registry</h2>
-      <p>组合根登记的模块。profile 只决定左侧启用哪些模块与顺序；右侧辅助模块跨 profile 常驻可用。</p>
-      {wires.map((wire) => (
-        <div key={`${wire.from}:${wire.to}`} className="app-registry-item">
-          <div className="app-registry-head">
-            <span className="app-registry-title">跨模块依赖</span>
-            <span className="app-registry-id">
-              {wire.from} → {wire.to}
-            </span>
-          </div>
-          <div className="app-registry-row">
-            <dt>capability</dt>
-            <dd>{wire.capability}</dd>
+      <div className="app-page-inner">
+        <div className="app-page-head">
+          <h2 className="app-page-title">Registry</h2>
+          <div className="app-page-actions">
+            <BackToWorkspaceButton />
           </div>
         </div>
-      ))}
-      {allModules.map((module) => {
-        const isRight = rightModule?.id === module.id
-        const enabledIn = isRight
-          ? '全部（右侧常驻）'
-          : profiles
-              .filter((profile) => profile.modules.includes(module.id))
-              .map((profile) => profile.title)
-              .join('、')
-        return (
-          <div key={module.id} className="app-registry-item">
+        <p className="app-page-hint">
+          组合根登记的模块。profile 只决定左侧启用哪些模块与顺序；右侧辅助模块跨 profile 常驻可用。
+        </p>
+
+        <h3 className="app-page-section-title">跨模块依赖 · {wires.length}</h3>
+        {wires.map((wire) => (
+          <div key={`${wire.from}:${wire.to}`} className="app-registry-item">
             <div className="app-registry-head">
-              <span className="app-registry-title">{module.title}</span>
-              <span className="app-registry-id">
-                {module.id} · v{module.version}
+              <span className="app-registry-title">
+                {wire.from} → {wire.to}
               </span>
+              <span className="app-registry-id">injected commands</span>
             </div>
-            <div className="app-registry-row">
-              <dt>source</dt>
-              <dd>{SOURCES[module.id] ?? '未登记来源'}</dd>
-            </div>
-            <div className="app-registry-row">
-              <dt>selection</dt>
-              <dd>{module.context.kind ?? '-'}</dd>
-            </div>
-            <div className="app-registry-row">
-              <dt>statusbar</dt>
-              <dd>{module.context.Status ? '组件' : module.context.summary ? '摘要' : '-'}</dd>
-            </div>
-            <div className="app-registry-row">
-              <dt>sidebar</dt>
-              <dd>
-                {isRight ? '右侧常驻 · ' : `折叠条 ${module.collapsedSidebarSize ?? 32}px · `}
-                最小宽度 {module.minSidebarSize ?? 200}px ·
-                默认{module.defaultExpanded ? '展开' : '折叠'} · 工作区
-                {isRight ? '伴随分屏/独显' : module.keepMounted ? '常驻' : '折叠即卸载'}
-              </dd>
-            </div>
-            <div className="app-registry-row">
-              <dt>actions</dt>
-              <dd>
-                {module.actions?.length
-                  ? module.actions.map((action) => action.label).join('、')
-                  : '-'}
-              </dd>
-            </div>
-            <div className="app-registry-row">
-              <dt>profiles</dt>
-              <dd>{enabledIn || '-'}</dd>
-            </div>
+            <dl className="app-registry-row">
+              <dt>capability</dt>
+              <dd>{wire.capability}</dd>
+            </dl>
           </div>
-        )
-      })}
+        ))}
+
+        <h3 className="app-page-section-title">已登记模块 · {allModules.length}</h3>
+        {allModules.map((module) => {
+          const isRight = rightModule?.id === module.id
+          const enabledIn = isRight
+            ? '全部（右侧常驻）'
+            : profiles
+                .filter((profile) => profile.modules.includes(module.id))
+                .map((profile) => profile.title)
+                .join('、')
+          return (
+            <div key={module.id} className="app-registry-item">
+              <div className="app-registry-head">
+                <span className="app-registry-title">{module.title}</span>
+                <span className="app-registry-id">
+                  {module.id} · v{module.version}
+                </span>
+              </div>
+              <dl className="app-registry-row">
+                <dt>source</dt>
+                <dd>{SOURCES[module.id] ?? '未登记来源'}</dd>
+              </dl>
+              <dl className="app-registry-row">
+                <dt>selection</dt>
+                <dd>{module.context.kind ?? '-'}</dd>
+              </dl>
+              <dl className="app-registry-row">
+                <dt>statusbar</dt>
+                <dd>{module.context.Status ? '组件' : module.context.summary ? '摘要' : '-'}</dd>
+              </dl>
+              <dl className="app-registry-row">
+                <dt>sidebar</dt>
+                <dd>
+                  {isRight ? '右侧常驻 · ' : `折叠条 ${module.collapsedSidebarSize ?? 32}px · `}
+                  最小宽度 {module.minSidebarSize ?? 200}px ·
+                  默认{module.defaultExpanded ? '展开' : '折叠'} · 工作区
+                  {isRight ? '伴随分屏/独显' : module.keepMounted ? '常驻' : '折叠即卸载'}
+                </dd>
+              </dl>
+              <dl className="app-registry-row">
+                <dt>actions</dt>
+                <dd>
+                  {module.actions?.length
+                    ? module.actions.map((action) => action.label).join('、')
+                    : '-'}
+                </dd>
+              </dl>
+              <dl className="app-registry-row">
+                <dt>profiles</dt>
+                <dd>{enabledIn || '-'}</dd>
+              </dl>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

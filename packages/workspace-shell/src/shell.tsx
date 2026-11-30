@@ -11,6 +11,7 @@ import type {
   WorkspaceView,
 } from './contracts'
 import { ShellProvider, useWorkspace, WorkspaceProvider } from './context'
+import { ChevronIcon } from './icons'
 import {
   ModuleHost,
   Slot,
@@ -199,40 +200,44 @@ function ControlPanel({
             aria-label="折叠控制面板"
             onClick={onCollapse}
           >
-            ▶
+            <ChevronIcon direction="right" />
           </button>
         ) : null}
       </div>
-      <p className="ws-control-selection">{summary}</p>
-      <div className="ws-control-list">
-        {applicable.length === 0 ? (
-          <span className="ws-control-empty">当前选中没有可用操作。</span>
-        ) : (
-          applicable.map(({ module, action }) => {
-            const reason = selection ? (action.disabledReason?.(selection, shell) ?? null) : null
-            return (
-              <button
-                key={`${module.id}:${action.id}`}
-                type="button"
-                className="ws-action"
-                disabled={Boolean(reason) || busy !== null}
-                title={reason ?? undefined}
-                onClick={() => {
-                  if (!selection) return
-                  const confirmText =
-                    typeof action.confirm === 'function'
-                      ? action.confirm(selection, shell)
-                      : action.confirm
-                  if (confirmText && !window.confirm(confirmText)) return
-                  void run(action.id, () => action.run(selection, shell))
-                }}
-              >
-                {busy === action.id ? '进行中…' : action.label}
-              </button>
-            )
-          })
-        )}
-        {error ? <span className="ws-control-error">{error}</span> : null}
+      <div className="ws-control-body">
+        <p className={selection ? 'ws-control-selection' : 'ws-control-selection ws-control-selection--empty'}>
+          {summary}
+        </p>
+        <div className="ws-control-list">
+          {applicable.length === 0 ? (
+            <span className="ws-control-empty">当前选中没有可用操作。</span>
+          ) : (
+            applicable.map(({ module, action }) => {
+              const reason = selection ? (action.disabledReason?.(selection, shell) ?? null) : null
+              return (
+                <button
+                  key={`${module.id}:${action.id}`}
+                  type="button"
+                  className="ws-action"
+                  disabled={Boolean(reason) || busy !== null}
+                  title={reason ?? undefined}
+                  onClick={() => {
+                    if (!selection) return
+                    const confirmText =
+                      typeof action.confirm === 'function'
+                        ? action.confirm(selection, shell)
+                        : action.confirm
+                    if (confirmText && !window.confirm(confirmText)) return
+                    void run(action.id, () => action.run(selection, shell))
+                  }}
+                >
+                  {busy === action.id ? '进行中…' : action.label}
+                </button>
+              )
+            })
+          )}
+          {error ? <span className="ws-control-error">{error}</span> : null}
+        </div>
       </div>
     </div>
   )
@@ -273,7 +278,7 @@ function MainWorkspaceContent({
   if (!module) {
     return (
       <div className="ws-placeholder">
-        <span className="ws-placeholder-title">Work space</span>
+        <span className="ws-placeholder-title">Workspace</span>
         <span className="ws-placeholder-text">展开左侧任一模块的侧边栏以显示它的工作区。</span>
       </div>
     )
@@ -322,7 +327,7 @@ function WorkspaceArea({
         panelRef={mainPanelRef}
         collapsible
         collapsedSize={0}
-        minSize={240}
+        minSize={200}
         className={hideMain ? 'ws-workspace-main ws-workspace-main--hidden' : 'ws-workspace-main'}
       >
         <div className="ws-workspace-main-inner" aria-hidden={hideMain || undefined}>
@@ -332,7 +337,7 @@ function WorkspaceArea({
       {showCompanion ? (
         <>
           <Separator className={hideMain ? 'ws-separator ws-separator--hidden' : 'ws-separator'} />
-          <Panel id="workspace-companion" minSize={260} defaultSize="48%" className="ws-workspace-companion">
+          <Panel id="workspace-companion" minSize={220} defaultSize="48%" className="ws-workspace-companion">
             <Slot name={workspaceSlotName(rightModule.id)} className="ws-slot" />
           </Panel>
         </>
@@ -434,8 +439,11 @@ function Surface({
     setExpandedId((previous) => (expanded ? moduleId : previous === moduleId ? null : previous))
   }, [])
 
-  const { selection, select, companionOpen } = useWorkspace()
+  const { selection, select, companionOpen, companionMode } = useWorkspace()
   const view = findView(views, selection)
+  const companionSplitActive = Boolean(
+    rightModule && companionOpen && !view && companionMode === 'split',
+  )
   const expandedModule = view ? null : (enabled.find((module) => module.id === expandedId) ?? null)
   const visibleIds = new Set(expandedModule ? [expandedModule.id] : [])
 
@@ -500,7 +508,7 @@ function Surface({
               onClick={() => setSidebarCollapsed(false)}
             >
               <span className="ws-sidebar-rail-toggle" aria-hidden="true">
-                ▶
+                <ChevronIcon direction="right" />
               </span>
               <span className="ws-sidebar-rail-title">侧边栏</span>
             </button>
@@ -525,7 +533,7 @@ function Surface({
                       aria-label="折叠侧边栏"
                       onClick={() => setSidebarCollapsed(true)}
                     >
-                      ◀
+                      <ChevronIcon direction="left" />
                     </button>
                   </div>
                   <SidebarStack modules={enabled} expandedId={expandedId} />
@@ -534,10 +542,9 @@ function Surface({
               <Separator className="ws-separator" />
             </>
           )}
-          <Panel id="workspace" className="ws-workspace" minSize={320}>
+          <Panel id="workspace" className="ws-workspace" minSize={companionSplitActive ? 420 : 320}>
             <WorkspaceArea module={expandedModule} views={views} rightModule={rightModule} />
           </Panel>
-          <Separator className="ws-separator" />
           {rightModule ? (
             rightCollapsed ? (
               <button
@@ -549,38 +556,41 @@ function Surface({
                 onClick={() => setRightCollapsed(false)}
               >
                 <span className="ws-control-rail-toggle" aria-hidden="true">
-                  ◀
+                  <ChevronIcon direction="left" />
                 </span>
                 <span className="ws-control-rail-title">{rightModule.title}</span>
               </button>
             ) : (
-              <Panel
-                id="right-sidebar"
-                className="ws-right-panel"
-                defaultSize={Math.max(rightSize, rightMinSize)}
-                minSize={rightMinSize}
-                maxSize={640}
-                groupResizeBehavior="preserve-pixel-size"
-                onResize={(size) => saveRightSize(size.inPixels)}
-              >
-                <div className="ws-right-sidebar">
-                  <div className="ws-sidebar-head">
-                    <span className="ws-sidebar-title">{rightModule.title}</span>
-                    <button
-                      type="button"
-                      className="ws-sidebar-toggle"
-                      title={`折叠${rightModule.title}`}
-                      aria-label={`折叠${rightModule.title}`}
-                      onClick={() => setRightCollapsed(true)}
-                    >
-                      ▶
-                    </button>
+              <>
+                <Separator className="ws-separator" />
+                <Panel
+                  id="right-sidebar"
+                  className="ws-right-panel"
+                  defaultSize={Math.max(rightSize, rightMinSize)}
+                  minSize={rightMinSize}
+                  maxSize={640}
+                  groupResizeBehavior="preserve-pixel-size"
+                  onResize={(size) => saveRightSize(size.inPixels)}
+                >
+                  <div className="ws-right-sidebar">
+                    <div className="ws-sidebar-head">
+                      <span className="ws-sidebar-title">{rightModule.title}</span>
+                      <button
+                        type="button"
+                        className="ws-sidebar-toggle"
+                        title={`折叠${rightModule.title}`}
+                        aria-label={`折叠${rightModule.title}`}
+                        onClick={() => setRightCollapsed(true)}
+                      >
+                        <ChevronIcon direction="right" />
+                      </button>
+                    </div>
+                    <div className="ws-right-sidebar-body">
+                      <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
+                    </div>
                   </div>
-                  <div className="ws-right-sidebar-body">
-                    <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
-                  </div>
-                </div>
-              </Panel>
+                </Panel>
+              </>
             )
           ) : controlCollapsed ? (
             <button
@@ -592,27 +602,30 @@ function Surface({
               onClick={() => setControlCollapsed(false)}
             >
               <span className="ws-control-rail-toggle" aria-hidden="true">
-                ◀
+                <ChevronIcon direction="left" />
               </span>
               <span className="ws-control-rail-title">控制</span>
             </button>
           ) : (
-            <Panel
-              id="control"
-              className="ws-control-panel"
-              defaultSize={controlSize}
-              minSize={200}
-              maxSize={420}
-              groupResizeBehavior="preserve-pixel-size"
-              onResize={(size) => saveControlSize(size.inPixels)}
-            >
-              <ControlPanel
-                modules={enabled}
-                shell={shell}
-                onError={onError}
-                onCollapse={() => setControlCollapsed(true)}
-              />
-            </Panel>
+            <>
+              <Separator className="ws-separator" />
+              <Panel
+                id="control"
+                className="ws-control-panel"
+                defaultSize={controlSize}
+                minSize={200}
+                maxSize={420}
+                groupResizeBehavior="preserve-pixel-size"
+                onResize={(size) => saveControlSize(size.inPixels)}
+              >
+                <ControlPanel
+                  modules={enabled}
+                  shell={shell}
+                  onError={onError}
+                  onCollapse={() => setControlCollapsed(true)}
+                />
+              </Panel>
+            </>
           )}
         </Group>
         <div className="ws-hidden-hosts" aria-hidden="true">
@@ -663,7 +676,7 @@ function Surface({
             <Slot name={statusSlotName(rightModule.id)} />
           </span>
         ) : null}
-        <span className="ws-status-extra">{status}</span>
+        {status ? <span className="ws-status-extra">{status}</span> : null}
         <span className="ws-status-versions" title="启用模块的版本号">
           {allActiveModules.map((module) => `${module.id} ${module.version}`).join(' · ')}
         </span>

@@ -23,23 +23,57 @@ body {
   overflow-y: auto;
   font-family: var(--ws-mono);
   font-size: 12px;
-  color: #666666;
+  line-height: 1.5;
+  color: var(--ws-dim);
+}
+
+.app-page-inner {
+  max-width: 840px;
+}
+
+.app-page-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 
 .app-page-title {
-  margin: 0 0 12px;
+  margin: 0;
   font-family: var(--ws-serif);
   font-size: 18px;
   font-weight: 400;
-  color: #1a1a1a;
+  color: var(--ws-ink);
+}
+
+.app-page-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.app-page-hint {
+  margin: 0 0 16px;
+  max-width: 640px;
+  line-height: 1.6;
+  color: var(--ws-muted);
+}
+
+.app-page-section-title {
+  margin: 20px 0 8px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ws-muted);
 }
 
 .app-registry-item {
   margin: 0 0 14px;
   padding: 12px 14px;
-  border: 1px solid #e0e0e0;
-  border-radius: 4px;
-  background: #fafafa;
+  border: 1px solid var(--ws-line);
+  background: var(--ws-wash);
 }
 
 .app-registry-head {
@@ -52,33 +86,42 @@ body {
 .app-registry-title {
   font-family: var(--ws-serif);
   font-size: 14px;
-  color: #1a1a1a;
+  color: var(--ws-ink);
 }
 
 .app-registry-id {
   font-family: var(--ws-mono);
   font-size: 11px;
-  color: #999999;
+  color: var(--ws-muted);
 }
 
 .app-registry-row {
   display: flex;
   gap: 10px;
-  padding: 2px 0;
+  padding: 3px 0;
 }
 
 .app-registry-row dt {
-  width: 72px;
+  width: 78px;
   flex-shrink: 0;
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  color: #999999;
+  color: var(--ws-muted);
 }
 
 .app-registry-row dd {
   margin: 0;
   font-family: var(--ws-mono);
   font-size: 11px;
-  color: #1a1a1a;
+  color: var(--ws-ink);
+  overflow-wrap: anywhere;
+}
+
+.app-settings-card {
+  padding: 14px 16px;
+  border: 1px dashed var(--ws-line-strong);
+  background: var(--ws-wash);
+  font-size: 12px;
+  color: var(--ws-dim);
 }

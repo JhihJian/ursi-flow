@@ -56,7 +56,8 @@ function HostButton() {
   return (
     <button
       type="button"
-      className="ws-settings"
+      className={active ? 'ws-settings is-active' : 'ws-settings'}
+      aria-pressed={active}
       onClick={() => select(active ? null : SELECTED)}
     >
       {active ? '返回模块' : '宿主页面'}

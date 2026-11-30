@@ -1,5 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react'
+import { useOptionalWorkspace } from './context'
 import type { WorkspaceModule, WorkspaceProfile } from './contracts'
+import { ChevronIcon, CloseIcon } from './icons'
 
 /**
  * profile 的可配置版本：宿主用 `createProfilesStore` 建一份存储（默认值 + localStorage），
@@ -121,6 +123,7 @@ function nextProfileId(profiles: WorkspaceProfile[]): string {
  */
 export function ProfilesEditor({ modules, store }: ProfilesEditorProps) {
   const profiles = useProfiles(store)
+  const workspace = useOptionalWorkspace()
   const moduleById = useMemo(
     () => new Map(modules.map((module) => [module.id, module])),
     [modules],
@@ -135,137 +138,149 @@ export function ProfilesEditor({ modules, store }: ProfilesEditorProps) {
 
   return (
     <div className="ws-profiles">
-      <div className="ws-profiles-head">
-        <h2 className="ws-profiles-title">Profiles</h2>
-        <div className="ws-profiles-actions">
-          <button
-            type="button"
-            className="ws-profiles-button"
-            onClick={() =>
-              store.replace([
-                ...profiles,
-                {
-                  id: nextProfileId(profiles),
-                  title: '新 profile',
-                  modules: modules.map((module) => module.id),
-                },
-              ])
-            }
-          >
-            新建 profile
-          </button>
-          <button
-            type="button"
-            className="ws-profiles-button"
-            onClick={() => {
-              if (window.confirm('恢复默认 profile 配置？当前自定义的 profile 会被覆盖。')) {
-                store.reset()
-              }
-            }}
-          >
-            恢复默认
-          </button>
-        </div>
-      </div>
-      <p className="ws-profiles-hint">
-        profile 只声明启用哪些模块与顺序：列表自上而下就是侧边栏堆叠顺序。改动立即保存到本机，
-        标题栏切换器同步更新。
-      </p>
-
-      {profiles.map((profile, index) => {
-        const enabledIds = profile.modules.filter((id) => moduleById.has(id))
-        const disabled = modules.filter((module) => !enabledIds.includes(module.id))
-        const move = (from: number, to: number) => {
-          if (to < 0 || to >= enabledIds.length) return
-          const next = [...enabledIds]
-          const [moved] = next.splice(from, 1)
-          next.splice(to, 0, moved)
-          setModules(index, next)
-        }
-        return (
-          <section key={profile.id} className="ws-profile-card">
-            <div className="ws-profiles-card-head">
-              <input
-                className="ws-profile-name"
-                value={profile.title}
-                aria-label={`profile ${profile.id} 名称`}
-                onChange={(event) => patch(index, { title: event.target.value })}
-              />
-              <span className="ws-profile-id">{profile.id}</span>
+      <div className="ws-profiles-inner">
+        <div className="ws-profiles-head">
+          <h2 className="ws-profiles-title">Profiles</h2>
+          <div className="ws-profiles-actions">
+            {workspace?.selection ? (
               <button
                 type="button"
                 className="ws-profiles-button"
-                disabled={profiles.length <= 1}
-                title={profiles.length <= 1 ? '至少保留一个 profile' : undefined}
-                onClick={() => store.replace(profiles.filter((_, current) => current !== index))}
+                onClick={() => workspace.select(null)}
               >
-                删除
+                <ChevronIcon direction="left" size={11} />
+                返回工作区
               </button>
-            </div>
-
-            <div className="ws-profile-group-title">启用模块 · {enabledIds.length}</div>
-            {enabledIds.length === 0 ? (
-              <p className="ws-profiles-empty">还没有启用任何模块，从下面的未启用列表里添加。</p>
-            ) : (
-              <ol className="ws-profile-modules">
-                {enabledIds.map((moduleId, position) => (
-                  <li key={moduleId} className="ws-profile-module">
-                    <span className="ws-profile-order">{position + 1}</span>
-                    <span className="ws-profile-module-title">
-                      {moduleById.get(moduleId)?.title ?? moduleId}
-                    </span>
-                    <span className="ws-profile-module-id">{moduleId}</span>
-                    <button
-                      type="button"
-                      className="ws-profile-icon"
-                      aria-label={`上移 ${moduleId}`}
-                      disabled={position === 0}
-                      onClick={() => move(position, position - 1)}
-                    >
-                      ↑
-                    </button>
-                    <button
-                      type="button"
-                      className="ws-profile-icon"
-                      aria-label={`下移 ${moduleId}`}
-                      disabled={position === enabledIds.length - 1}
-                      onClick={() => move(position, position + 1)}
-                    >
-                      ↓
-                    </button>
-                    <button
-                      type="button"
-                      className="ws-profile-icon"
-                      aria-label={`移除 ${moduleId}`}
-                      onClick={() => setModules(index, enabledIds.filter((id) => id !== moduleId))}
-                    >
-                      ×
-                    </button>
-                  </li>
-                ))}
-              </ol>
-            )}
-
-            {disabled.length ? (
-              <>
-                <div className="ws-profile-group-title">未启用</div>
-                <div className="ws-profile-add">
-                  {disabled.map((module) => (
-                    <button
-                      key={module.id}
-                      type="button"
-                      className="ws-profiles-button"
-                      onClick={() => setModules(index, [...enabledIds, module.id])}
-                    >
-                      ＋ {module.title}
-                    </button>
-                  ))}
-                </div>
-              </>
             ) : null}
-          </section>
-        )
-      })}
+            <button
+              type="button"
+              className="ws-profiles-button"
+              onClick={() =>
+                store.replace([
+                  ...profiles,
+                  {
+                    id: nextProfileId(profiles),
+                    title: '新 profile',
+                    modules: modules.map((module) => module.id),
+                  },
+                ])
+              }
+            >
+              新建 profile
+            </button>
+            <button
+              type="button"
+              className="ws-profiles-button"
+              onClick={() => {
+                if (window.confirm('恢复默认 profile 配置？当前自定义的 profile 会被覆盖。')) {
+                  store.reset()
+                }
+              }}
+            >
+              恢复默认
+            </button>
+          </div>
+        </div>
+        <p className="ws-profiles-hint">
+          profile 只声明启用哪些模块与顺序：列表自上而下就是侧边栏堆叠顺序。改动立即保存到本机，
+          标题栏切换器同步更新。
+        </p>
+
+        {profiles.map((profile, index) => {
+          const enabledIds = profile.modules.filter((id) => moduleById.has(id))
+          const disabled = modules.filter((module) => !enabledIds.includes(module.id))
+          const move = (from: number, to: number) => {
+            if (to < 0 || to >= enabledIds.length) return
+            const next = [...enabledIds]
+            const [moved] = next.splice(from, 1)
+            next.splice(to, 0, moved)
+            setModules(index, next)
+          }
+          return (
+            <section key={profile.id} className="ws-profile-card">
+              <div className="ws-profiles-card-head">
+                <input
+                  className="ws-profile-name"
+                  value={profile.title}
+                  aria-label={`profile ${profile.id} 名称`}
+                  onChange={(event) => patch(index, { title: event.target.value })}
+                />
+                <span className="ws-profile-id">{profile.id}</span>
+                <button
+                  type="button"
+                  className="ws-profiles-button"
+                  disabled={profiles.length <= 1}
+                  title={profiles.length <= 1 ? '至少保留一个 profile' : undefined}
+                  onClick={() => store.replace(profiles.filter((_, current) => current !== index))}
+                >
+                  删除
+                </button>
+              </div>
+
+              <div className="ws-profile-group-title">启用模块 · {enabledIds.length}</div>
+              {enabledIds.length === 0 ? (
+                <p className="ws-profiles-empty">还没有启用任何模块，从下面的未启用列表里添加。</p>
+              ) : (
+                <ol className="ws-profile-modules">
+                  {enabledIds.map((moduleId, position) => (
+                    <li key={moduleId} className="ws-profile-module">
+                      <span className="ws-profile-order">{position + 1}</span>
+                      <span className="ws-profile-module-title">
+                        {moduleById.get(moduleId)?.title ?? moduleId}
+                      </span>
+                      <span className="ws-profile-module-id">{moduleId}</span>
+                      <button
+                        type="button"
+                        className="ws-profile-icon"
+                        aria-label={`上移 ${moduleId}`}
+                        disabled={position === 0}
+                        onClick={() => move(position, position - 1)}
+                      >
+                        <ChevronIcon direction="up" size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-profile-icon"
+                        aria-label={`下移 ${moduleId}`}
+                        disabled={position === enabledIds.length - 1}
+                        onClick={() => move(position, position + 1)}
+                      >
+                        <ChevronIcon direction="down" size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-profile-icon"
+                        aria-label={`移除 ${moduleId}`}
+                        onClick={() => setModules(index, enabledIds.filter((id) => id !== moduleId))}
+                      >
+                        <CloseIcon size={11} />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+
+              {disabled.length ? (
+                <>
+                  <div className="ws-profile-group-title">未启用</div>
+                  <div className="ws-profile-add">
+                    {disabled.map((module) => (
+                      <button
+                        key={module.id}
+                        type="button"
+                        className="ws-profiles-button"
+                        onClick={() => setModules(index, [...enabledIds, module.id])}
+                      >
+                        ＋ {module.title}
+                      </button>
+                    ))}
+                  </div>
+                </>
+              ) : null}
+            </section>
+          )
+        })}
+      </div>
     </div>
   )
 }

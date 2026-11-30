@@ -3,9 +3,15 @@ import { WorkspaceShell, useWorkspace } from '@ursi/workspace-shell'
 import { useShellRegistry, PROFILES, REGISTRY, SETTINGS, STORAGE_KEY } from './registry'
 
 function HostButton({ kind, label }: { kind: { kind: string; id: string }; label: string }) {
-  const { select } = useWorkspace()
+  const { selection, select } = useWorkspace()
+  const active = selection?.kind === kind.kind
   return (
-    <button type="button" className="ws-settings" onClick={() => select(kind)}>
+    <button
+      type="button"
+      className={active ? 'ws-settings is-active' : 'ws-settings'}
+      aria-pressed={active}
+      onClick={() => select(active ? null : kind)}
+    >
       {label}
     </button>
   )

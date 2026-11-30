@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { ChevronIcon } from './icons'
 import './shell.css'
 
 export interface SidebarFrameProps {
@@ -38,7 +39,7 @@ export function SidebarFrame({
         onClick={expand}
       >
         <span className="ws-section-rail-toggle" aria-hidden="true">
-          ↓
+          <ChevronIcon direction="down" />
         </span>
         <span className="ws-section-rail-title">{title}</span>
         {items.map((item) => (
@@ -63,7 +64,7 @@ export function SidebarFrame({
           aria-label={`折叠 ${title}`}
           onClick={collapse}
         >
-          ↑
+          <ChevronIcon direction="up" />
         </button>
       </header>
       <div className="ws-section-body">{children}</div>
