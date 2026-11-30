@@ -1,0 +1,31 @@
+/* 独立入口：只有这里允许写 html/body 复位，模块样式全部来自 module.css。 */
+@import './module.css';
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  height: 100dvh;
+  font-family: "SF Mono", "Menlo", "Monaco", "Courier New", monospace;
+  color: #1a1a1a;
+  background: #ffffff;
+}
+
+button,
+input,
+select {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}

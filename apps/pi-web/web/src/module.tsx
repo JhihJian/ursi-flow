@@ -27,6 +27,11 @@ export interface PiModuleOptions {
   host?: PiHost
 }
 
+export interface PiCommands {
+  /** 在 Pi 对话页打开指定会话（若传入 cwd 则同步工作目录）。 */
+  openSession: (target: { sessionId: string; cwd?: string }) => void
+}
+
 /**
  * home 一变：当前目录清空（别的 home 下的目录对这里没有意义），页面回到空对话页。
  */
@@ -105,14 +110,48 @@ function SessionsLayer({
   )
 }
 
-export function createPiModule(options: PiModuleOptions = {}): WorkspaceModule {
+export function createPiModule(
+  options: PiModuleOptions = {},
+): WorkspaceModule & { commands: PiCommands } {
   const apiBaseUrl = options.apiBaseUrl ?? ''
   const storageKey = options.storageKey ?? 'ursi.pi'
   const host: PiHost = options.host ?? {}
 
+  let pendingOpen: { sessionId: string; cwd?: string } | null = null
+  let navBridge: { toChat: (id: string) => void; setCwd: (cwd: string | null) => void } | null = null
+
+  function CommandBridge() {
+    const { toChat, setCwd } = usePiNav()
+    useEffect(() => {
+      navBridge = { toChat, setCwd }
+      if (pendingOpen) {
+        const target = pendingOpen
+        pendingOpen = null
+        if (target.cwd) setCwd(target.cwd)
+        toChat(target.sessionId)
+      }
+      return () => {
+        navBridge = null
+      }
+    }, [toChat, setCwd])
+    return null
+  }
+
+  const commands: PiCommands = {
+    openSession: ({ sessionId, cwd }) => {
+      if (navBridge) {
+        if (cwd) navBridge.setCwd(cwd)
+        navBridge.toChat(sessionId)
+      } else {
+        pendingOpen = { sessionId, cwd }
+      }
+    },
+  }
+
   const Provider = ({ children }: { children: ReactNode }) => (
     <PiProvider apiBaseUrl={apiBaseUrl} onApiBase={configureApiBase}>
       <PiNavProvider>
+        <CommandBridge />
         <PiHostContext.Provider value={host}>
           <ManagerProvider storageKey={`${storageKey}.config`}>
             <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
@@ -126,6 +165,7 @@ export function createPiModule(options: PiModuleOptions = {}): WorkspaceModule {
   )
 
   return {
+    commands,
     id: 'pi',
     title: 'Pi',
     version,

@@ -104,7 +104,14 @@
   id, identitySource: 'minted' | 'header',
   origin: { kind: 'home', homeId, homePath } | { kind: 'external', rootPath },
   kind: 'chat' | 'task' | 'cli' | 'subagent',
-  persistence: 'memory' | 'file', filePath, cwd, title,
+  persistence: 'memory' | 'file', filePath, cwd, title, firstMessage, latestMessage,
+  telemetry: {
+    startedAt, completedTurns, tmuxPane,
+    tokens: { input, output, cacheRead, cacheWrite, total, contextTokens },
+    phase:
+      | { category: 'output', substate: 'thinking' | 'talking' | 'tool_calling', since, toolName?, metrics: { inputTokens, outputTps, streamingOutputTokens } }
+      | { category: 'wait', substate: 'wait_tool' | 'wait_user' | 'wait_llm', since, toolName?, toolDetail?, interactionKind? }
+  },
   /** 分叉链：父会话文件的绝对路径（pi 会话头 parentSession 或心跳 hint parentSessionFile）；非分叉为 null。前端由父文件名内嵌 uuid 推导 parentId。 */
   parentFile,
   disk: { size, mtime, format: 'pi', firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,

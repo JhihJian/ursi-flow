@@ -2,7 +2,13 @@ import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, s
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { homes } from '../config/registry.ts'
-import { noteHeartbeatSync, syncProcessRuntimes } from '../sessions/registry.ts'
+import {
+  defaultTelemetry,
+  noteHeartbeatSync,
+  syncProcessRuntimes,
+  type SessionPhase,
+  type SessionTokens,
+} from '../sessions/registry.ts'
 
 /**
  * 跨进程会话运行态：读心跳扩展写在 home 里的文件。
@@ -28,11 +34,15 @@ export interface LiveSession {
   cwd: string
   name: string | null
   firstMessage: string | null
+  latestMessage: string | null
   mode: string
   model: string | null
   status: 'running' | 'idle'
   startedAt: number
   updatedAt: number
+  completedTurns: number
+  tokens: SessionTokens
+  phase: SessionPhase
   host: string
   pid: number
   /** 心跳来自本机时为 true，跨机条目只能按 updatedAt 判活。 */
@@ -151,6 +161,68 @@ function readHeadSummary(sessionFile: string | null): { name: string | null; fir
   return { name, firstMessage }
 }
 
+function asNumber(value: unknown, fallback = 0): number {
+  return typeof value === 'number' && Number.isFinite(value) ? value : fallback
+}
+
+function parseTokens(raw: unknown): SessionTokens {
+  if (!raw || typeof raw !== 'object') {
+    return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null }
+  }
+  const obj = raw as Record<string, unknown>
+  const input = asNumber(obj.input, 0)
+  const output = asNumber(obj.output, 0)
+  const cacheRead = asNumber(obj.cacheRead, 0)
+  const cacheWrite = asNumber(obj.cacheWrite, 0)
+  const total = asNumber(obj.total, input + output + cacheRead + cacheWrite)
+  const contextTokens =
+    typeof obj.contextTokens === 'number' && Number.isFinite(obj.contextTokens) ? obj.contextTokens : null
+  return { input, output, cacheRead, cacheWrite, total, contextTokens }
+}
+
+function parsePhase(raw: unknown, status: 'running' | 'idle', fallbackTime: number): SessionPhase {
+  if (raw && typeof raw === 'object') {
+    const obj = raw as Record<string, unknown>
+    const since = asTime(obj.since) ?? fallbackTime
+    if (obj.category === 'output') {
+      const sub = obj.substate
+      const substate: 'thinking' | 'talking' | 'tool_calling' =
+        sub === 'thinking' || sub === 'tool_calling' ? sub : 'talking'
+      const m = (obj.metrics && typeof obj.metrics === 'object' ? obj.metrics : {}) as Record<string, unknown>
+      return {
+        category: 'output',
+        substate,
+        since,
+        ...(typeof obj.toolName === 'string' && obj.toolName ? { toolName: obj.toolName } : {}),
+        metrics: {
+          inputTokens: asNumber(m.inputTokens, 0),
+          outputTps: typeof m.outputTps === 'number' && Number.isFinite(m.outputTps) ? m.outputTps : null,
+          streamingOutputTokens: asNumber(m.streamingOutputTokens, 0),
+        },
+      }
+    }
+    if (obj.category === 'wait') {
+      const sub = obj.substate
+      const substate: 'wait_tool' | 'wait_user' | 'wait_llm' =
+        sub === 'wait_tool' || sub === 'wait_llm' ? sub : 'wait_user'
+      const kind = obj.interactionKind
+      const interactionKind =
+        kind === 'confirm' || kind === 'select' || kind === 'input' || kind === 'editor' || kind === 'custom' || kind === 'idle'
+          ? kind
+          : undefined
+      return {
+        category: 'wait',
+        substate,
+        since,
+        ...(typeof obj.toolName === 'string' && obj.toolName ? { toolName: obj.toolName } : {}),
+        ...(typeof obj.toolDetail === 'string' ? { toolDetail: obj.toolDetail } : {}),
+        ...(interactionKind ? { interactionKind } : {}),
+      }
+    }
+  }
+  return defaultTelemetry(fallbackTime, status === 'running').phase
+}
+
 /** 只接受心跳扩展写出的形状；坏文件计入 stale 警告，不阻塞其余条目。 */
 function parseBeat(home: string, path: string, text: string): LiveSession {
   const raw = JSON.parse(text) as Record<string, unknown>
@@ -173,6 +245,11 @@ function parseBeat(home: string, path: string, text: string): LiveSession {
     name = head.name
     firstMessage = head.firstMessage
   }
+  const latestMessage = asString(raw.latestMessage) ?? firstMessage
+  const startedAt = asTime(raw.startedAt) ?? updatedAt
+  const completedTurns = Math.max(0, Math.floor(asNumber(raw.completedTurns, 0)))
+  const tokens = parseTokens(raw.tokens)
+  const phase = parsePhase(raw.phase, status, updatedAt)
   return {
     home,
     sessionId,
@@ -182,19 +259,23 @@ function parseBeat(home: string, path: string, text: string): LiveSession {
     cwd: asString(raw.cwd) ?? '',
     name,
     firstMessage,
+    latestMessage,
     mode: asString(raw.mode) ?? 'unknown',
     model: asString(raw.model),
     status,
-    startedAt: asTime(raw.startedAt) ?? updatedAt,
+    startedAt,
     updatedAt,
+    completedTurns,
+    tokens,
+    phase,
     host,
     pid,
     sameHost: host === HOST,
   }
 }
 
-/** 心跳合流的间隔：心跳本身 15 秒续写一次，合流比它快一拍就够。 */
-export const HEARTBEAT_SYNC_MS = 12_000
+/** 心跳合流的间隔：流式期间心跳扩展每 800ms 刷新 TPS，2 秒合流一次让跨进程会话卡片也实时可见。 */
+export const HEARTBEAT_SYNC_MS = 2_000
 
 /**
  * 定时把心跳合流进会话实体，初次立即执行一次。返回 stop，退出时调用。
@@ -233,10 +314,15 @@ export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
         cwd: session.cwd,
         name: session.name,
         firstMessage: session.firstMessage,
+        latestMessage: session.latestMessage,
         model: session.model,
         startedAt: session.startedAt,
         updatedAt: session.updatedAt,
         parentSessionFile: session.parentSessionFile,
+        tmuxPane: session.tmuxPane,
+        completedTurns: session.completedTurns,
+        tokens: session.tokens,
+        phase: session.phase,
       },
       fact: {
         instanceId: `process:${session.host}:${session.pid}:${session.sessionId}`,

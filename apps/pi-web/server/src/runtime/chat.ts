@@ -13,6 +13,8 @@ import {
   syncRuntime,
   transition,
   type RuntimeActivity,
+  type SessionPhase,
+  type SessionTokens,
 } from '../sessions/registry.ts'
 import { loadSdk } from '../shared/sdk.ts'
 import { catalogCwd, readCachedCatalog } from '../config/models-runtime.ts'
@@ -77,6 +79,8 @@ interface UiRequest {
 export interface ChatRecord extends ChatInfo {
   /** 最近一次收到的用户消息：还没名字的会话在 agent_start 时拿它命名。 */
   lastPrompt: string
+  /** 首条用户消息摘要。 */
+  firstPrompt: string | null
   /** 运行时实例标识：心跳与释放都按它比对，同一会话不同实例互不干扰。 */
   instanceId: string
   /** 从哪条会话分叉来的；不是分叉的为 null。续接接口靠它做幂等：源会话再续接拿回这一份。 */
@@ -93,6 +97,14 @@ export interface ChatRecord extends ChatInfo {
   streamSeq: number
   streamMessageKey: string | null
   flushTimer: NodeJS.Timeout | null
+  telemetryTimer: NodeJS.Timeout | null
+  lastTelemetrySyncAt: number
+  streamStartedAt: number | null
+  streamingOutputTokens: number
+  currentToolCallName: string | null
+  completedTurns: number
+  tokens: SessionTokens
+  phase: SessionPhase
   /** 中止扩展 UI 对话框：按 Esc 不该被一个等确认的扩展拖住两分钟。 */
   stopController: AbortController
   lastActivity: number
@@ -119,6 +131,166 @@ const MAX_CHATS = MAX_CHATS_VALUE
 const IDLE_MS = CHAT_IDLE_MS
 const UI_TIMEOUT_MS = CHAT_UI_TIMEOUT_MS
 const DELTA_FLUSH_MS = 50
+const TELEMETRY_SYNC_THROTTLE_MS = 800
+
+const CJK_PATTERN = /[\u3000-\u30ff\u3400-\u9fff\uf900-\ufaff\u{20000}-\u{2fa1f}\uac00-\ud7af]/u
+
+function estimateChunkTokens(text: string): number {
+  let cjk = 0
+  let rest = 0
+  for (const ch of text) {
+    if (CJK_PATTERN.test(ch)) cjk++
+    else rest++
+  }
+  return cjk + rest / 4
+}
+
+function normalizePromptSummary(raw: string): string | null {
+  const compact = raw.replace(/\s+/g, ' ').trim()
+  if (!compact) return null
+  return compact.length > 120 ? `${compact.slice(0, 120).trimEnd()}…` : compact
+}
+
+function extractUserContentText(content: unknown): string | null {
+  if (typeof content === 'string') return normalizePromptSummary(content)
+  if (!Array.isArray(content)) return null
+  const parts: string[] = []
+  for (const item of content) {
+    if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'text') {
+      const text = (item as { text?: unknown }).text
+      if (typeof text === 'string' && text.trim()) parts.push(text.trim())
+    }
+  }
+  return normalizePromptSummary(parts.join(' '))
+}
+
+function summarizeAgentSession(session: AgentSession): {
+  firstPrompt: string | null
+  latestPrompt: string | null
+  completedTurns: number
+  tokens: SessionTokens
+  startedAt: number | null
+} {
+  let firstPrompt: string | null = null
+  let latestPrompt: string | null = null
+  let completedTurns = 0
+  let input = 0
+  let output = 0
+  let cacheRead = 0
+  let cacheWrite = 0
+  let total = 0
+  let contextTokens: number | null = null
+  let startedAt: number | null = null
+
+  try {
+    const header = session.sessionManager.getHeader()
+    if (header?.timestamp) {
+      const parsed = Date.parse(header.timestamp)
+      if (Number.isFinite(parsed)) startedAt = parsed
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    const usage = session.getContextUsage?.()
+    if (usage && typeof usage.tokens === 'number' && Number.isFinite(usage.tokens)) {
+      contextTokens = usage.tokens
+    }
+  } catch {
+    /* ignore */
+  }
+
+  try {
+    let hasAssistantInTurn = false
+    for (const entry of session.sessionManager.getEntries()) {
+      if (entry.type !== 'message') continue
+      const message = (entry as { message?: { role?: unknown; content?: unknown; usage?: unknown } }).message
+      if (!message) continue
+      if (message.role === 'user') {
+        if (hasAssistantInTurn) {
+          completedTurns += 1
+          hasAssistantInTurn = false
+        }
+        const text = extractUserContentText(message.content)
+        if (text) {
+          if (!firstPrompt) firstPrompt = text
+          latestPrompt = text
+        }
+      } else if (message.role === 'assistant') {
+        hasAssistantInTurn = true
+        const u = message.usage as
+          | { input?: number; output?: number; cacheRead?: number; cacheWrite?: number; totalTokens?: number }
+          | undefined
+        if (u && typeof u === 'object') {
+          const uIn = typeof u.input === 'number' && Number.isFinite(u.input) ? u.input : 0
+          const uOut = typeof u.output === 'number' && Number.isFinite(u.output) ? u.output : 0
+          const uCr = typeof u.cacheRead === 'number' && Number.isFinite(u.cacheRead) ? u.cacheRead : 0
+          const uCw = typeof u.cacheWrite === 'number' && Number.isFinite(u.cacheWrite) ? u.cacheWrite : 0
+          const uTot =
+            typeof u.totalTokens === 'number' && Number.isFinite(u.totalTokens) && u.totalTokens > 0
+              ? u.totalTokens
+              : uIn + uOut + uCr + uCw
+          input += uIn
+          output += uOut
+          cacheRead += uCr
+          cacheWrite += uCw
+          total += uTot
+          if (uIn + uCr + uCw > 0) contextTokens = uIn + uCr + uCw
+        }
+      }
+    }
+    if (hasAssistantInTurn && !session.isStreaming) {
+      completedTurns += 1
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return {
+    firstPrompt,
+    latestPrompt: latestPrompt ?? firstPrompt,
+    completedTurns,
+    tokens: { input, output, cacheRead, cacheWrite, total, contextTokens },
+    startedAt,
+  }
+}
+
+function refreshChatStats(chat: ChatRecord): void {
+  const stats = summarizeAgentSession(chat.session)
+  if (stats.firstPrompt && !chat.firstPrompt) chat.firstPrompt = stats.firstPrompt
+  if (stats.latestPrompt && !chat.lastPrompt) chat.lastPrompt = stats.latestPrompt
+  chat.completedTurns = stats.completedTurns
+  chat.tokens = stats.tokens
+}
+
+function computeChatOutputTps(chat: ChatRecord, now: number): number | null {
+  if (chat.streamStartedAt === null || chat.streamingOutputTokens <= 0) return null
+  const elapsedSec = (now - chat.streamStartedAt) / 1000
+  if (elapsedSec < 0.4) return null
+  return Math.round((chat.streamingOutputTokens / elapsedSec) * 10) / 10
+}
+
+function scheduleTelemetrySync(chat: ChatRecord): void {
+  const now = Date.now()
+  const elapsed = now - chat.lastTelemetrySyncAt
+  if (elapsed >= TELEMETRY_SYNC_THROTTLE_MS) {
+    if (chat.telemetryTimer) {
+      clearTimeout(chat.telemetryTimer)
+      chat.telemetryTimer = null
+    }
+    chat.lastTelemetrySyncAt = now
+    syncEntity(chat)
+    return
+  }
+  if (chat.telemetryTimer) return
+  chat.telemetryTimer = setTimeout(() => {
+    chat.telemetryTimer = null
+    chat.lastTelemetrySyncAt = Date.now()
+    syncEntity(chat)
+  }, TELEMETRY_SYNC_THROTTLE_MS - elapsed)
+  chat.telemetryTimer.unref?.()
+}
 
 const chats = new Map<string, ChatRecord>()
 
@@ -160,6 +332,8 @@ function setChatState(chat: ChatRecord, next: ChatState): void {
 
 /** 把运行时快照写进会话实体：state、队列、模型、错误都由这里同步。 */
 function syncEntity(chat: ChatRecord): void {
+  const latestSummary = chat.lastPrompt ? normalizePromptSummary(chat.lastPrompt) : null
+  const firstSummary = chat.firstPrompt ?? latestSummary
   syncRuntime({
     sessionId: chat.sessionId,
     kind: 'chat',
@@ -168,7 +342,14 @@ function syncEntity(chat: ChatRecord): void {
     cwd: chat.cwd,
     parentFile: chat.parentFile,
     title: chat.name,
-    firstMessage: chat.lastPrompt ? chat.lastPrompt.replace(/\s+/g, ' ').slice(0, 120).trim() : null,
+    firstMessage: firstSummary,
+    latestMessage: latestSummary ?? firstSummary,
+    telemetry: {
+      startedAt: chat.startedAt,
+      completedTurns: chat.completedTurns,
+      tokens: chat.tokens,
+      phase: chat.phase,
+    },
     toState: chat.state === 'running' ? 'running' : chat.state === 'error' ? 'failed' : 'ready',
     model: parseModelRef(chat.model, chat.thinkingLevel),
     queue: chat.pendingCount,
@@ -447,6 +628,30 @@ function createUiContext(getChatId: () => string | null) {
         chat.uiPending.delete(requestId)
         clearTimeout(pending.timer)
         if (pending.onAbort) pending.signal?.removeEventListener('abort', pending.onAbort)
+        if (chat.uiPending.size === 0) {
+          const [tool] = chat.activity.tools.values()
+          chat.phase =
+            chat.state === 'running'
+              ? tool
+                ? {
+                    category: 'wait',
+                    substate: 'wait_tool',
+                    since: tool.startedAt,
+                    toolName: tool.name,
+                    toolDetail: tool.detail,
+                  }
+                : { category: 'wait', substate: 'wait_llm', since: Date.now() }
+              : { category: 'wait', substate: 'wait_user', since: Date.now(), interactionKind: 'idle' }
+        } else {
+          const [nextPending] = chat.uiPending.values()
+          chat.phase = {
+            category: 'wait',
+            substate: 'wait_user',
+            since: Date.now(),
+            interactionKind: nextPending.kind,
+          }
+        }
+        syncEntity(chat)
         broadcast(chat, { type: 'extension_ui_closed', requestId })
         resolve(value)
       }
@@ -465,6 +670,13 @@ function createUiContext(getChatId: () => string | null) {
       signal.addEventListener('abort', onAbort, { once: true })
       const frame = { type: 'extension_ui_request', requestId, kind, title, timeoutMs, ...payload }
       chat.uiPending.set(requestId, { kind, frame, resolve: finish, timer, signal, onAbort })
+      chat.phase = {
+        category: 'wait',
+        substate: 'wait_user',
+        since: Date.now(),
+        interactionKind: kind,
+      }
+      syncEntity(chat)
       broadcast(chat, frame)
     })
   }
@@ -589,6 +801,8 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
   // 界面发起的对话：这次真的开了一份新会话文件，记一笔来源，侧栏行与会话页据此打标。
   // 续聊已有文件不记（发起来源不因后来续聊而改变），占用分叉出的新会话要记。
   if (!options.sessionFile) markWebOriginated(assembled.sessionId)
+  const initialStats = summarizeAgentSession(assembled.session)
+  const now = Date.now()
   const chat: ChatRecord = {
     instanceId: randomUUID(),
     sessionId: assembled.sessionId,
@@ -600,16 +814,17 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     forkedFrom: options.forkFrom?.sessionId ?? null,
     /** 分叉链：装配好的会话头里有就用，syncEntity 靠它给实体补 parentFile。 */
     parentFile: parentFileOfSession(assembled.session),
-    name: null,
-    lastPrompt: '',
+    name: assembled.session.sessionManager.getSessionName() ?? null,
+    firstPrompt: initialStats.firstPrompt,
+    lastPrompt: initialStats.latestPrompt ?? '',
     state: 'idle',
     isStreaming: false,
     partial: '',
     partialThinking: '',
     pendingCount: 0,
     error: null,
-    startedAt: Date.now(),
-    updatedAt: Date.now(),
+    startedAt: initialStats.startedAt ?? now,
+    updatedAt: now,
     /** 占位：ChatInfo 契约要求此字段；真源是 activity，publicInfo 每次重新投影。 */
     tools: [],
     session: assembled.session,
@@ -622,8 +837,16 @@ export async function createChat(options: CreateChatOptions): Promise<ChatInfo> 
     streamSeq: 0,
     streamMessageKey: null,
     flushTimer: null,
+    telemetryTimer: null,
+    lastTelemetrySyncAt: now,
+    streamStartedAt: null,
+    streamingOutputTokens: 0,
+    currentToolCallName: null,
+    completedTurns: initialStats.completedTurns,
+    tokens: initialStats.tokens,
+    phase: { category: 'wait', substate: 'wait_user', since: now, interactionKind: 'idle' },
     stopController: new AbortController(),
-    lastActivity: Date.now(),
+    lastActivity: now,
     activity: { tools: new Map(), retry: null, compacting: false },
   }
   chat.unsubscribe = assembled.session.subscribe((event) => handleEvent(chat, event))
@@ -661,26 +884,44 @@ function sessionIdOfFile(filePath: string): string {
 // ---------------------------------------------------------------------------
 
 function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, unknown>): void {
-  chat.updatedAt = Date.now()
-  chat.lastActivity = chat.updatedAt
+  const now = Date.now()
+  chat.updatedAt = now
+  chat.lastActivity = now
   switch (event.type) {
     case 'agent_start':
       setChatState(chat, 'running')
       chat.error = null
+      chat.streamStartedAt = null
+      chat.streamingOutputTokens = 0
+      chat.currentToolCallName = null
+      if (!chat.firstPrompt && chat.lastPrompt) {
+        chat.firstPrompt = normalizePromptSummary(chat.lastPrompt)
+      }
+      chat.phase = { category: 'wait', substate: 'wait_llm', since: now }
       nameIfUnnamed(chat)
+      refreshChatStats(chat)
       syncEntity(chat)
       broadcast(chat, { type: 'agent_start' })
       break
     case 'agent_settled':
       flushDelta(chat)
+      if (chat.telemetryTimer) {
+        clearTimeout(chat.telemetryTimer)
+        chat.telemetryTimer = null
+      }
       setChatState(chat, 'idle')
       chat.partial = ''
       chat.partialThinking = ''
       chat.streamMessageKey = null
+      chat.streamStartedAt = null
+      chat.streamingOutputTokens = 0
+      chat.currentToolCallName = null
       // 被中止的工具不会再发 end：回合结束就是进展清零的地方。
       chat.activity.tools.clear()
       chat.activity.retry = null
       chat.activity.compacting = false
+      chat.phase = { category: 'wait', substate: 'wait_user', since: now, interactionKind: 'idle' }
+      refreshChatStats(chat)
       refreshTranscript(chat)
       syncEntity(chat)
       broadcast(chat, { type: 'agent_settled', aborted: event.aborted === true })
@@ -693,7 +934,13 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       if (isAssistant) {
         chat.partial = ''
         chat.partialThinking = ''
+        chat.streamStartedAt = null
+        chat.streamingOutputTokens = 0
+        chat.currentToolCallName = null
         chat.streamMessageKey = `${chat.sessionId}:${++chat.streamSeq}`
+      } else if (message?.role === 'user') {
+        refreshChatStats(chat)
+        syncEntity(chat)
       }
       broadcast(chat, {
         type: 'message_start',
@@ -704,17 +951,82 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
     }
     case 'message_update': {
       const assistant = event.assistantMessageEvent as
-        | { type?: string; delta?: string; contentIndex?: number; [key: string]: unknown }
+        | {
+            type?: string
+            delta?: string
+            contentIndex?: number
+            toolCall?: { name?: string }
+            partial?: { content?: Array<{ type?: string; name?: string }> }
+            [key: string]: unknown
+          }
         | undefined
-      if (assistant?.type && typeof assistant.delta === 'string') {
-        if (assistant.type === 'text_delta') {
-          chat.partial += assistant.delta
-          chat.pendingDelta += assistant.delta
-        } else if (assistant.type === 'thinking_delta') {
-          chat.partialThinking += assistant.delta
-          chat.pendingThinkingDelta += assistant.delta
+      if (assistant?.type) {
+        let nextSubstate: 'thinking' | 'talking' | 'tool_calling' | null = null
+        if (assistant.type === 'text_delta' || assistant.type === 'text_start') {
+          nextSubstate = 'talking'
+          if (assistant.type === 'text_delta' && typeof assistant.delta === 'string') {
+            chat.partial += assistant.delta
+            chat.pendingDelta += assistant.delta
+            chat.streamStartedAt ??= now
+            chat.streamingOutputTokens += estimateChunkTokens(assistant.delta)
+            scheduleDelta(chat)
+          }
+        } else if (assistant.type === 'thinking_delta' || assistant.type === 'thinking_start') {
+          nextSubstate = 'thinking'
+          if (assistant.type === 'thinking_delta' && typeof assistant.delta === 'string') {
+            chat.partialThinking += assistant.delta
+            chat.pendingThinkingDelta += assistant.delta
+            chat.streamStartedAt ??= now
+            chat.streamingOutputTokens += estimateChunkTokens(assistant.delta)
+            scheduleDelta(chat)
+          }
+        } else if (
+          assistant.type === 'toolcall_start' ||
+          assistant.type === 'toolcall_delta' ||
+          assistant.type === 'toolcall_end'
+        ) {
+          nextSubstate = 'tool_calling'
+          if (assistant.type === 'toolcall_delta' && typeof assistant.delta === 'string') {
+            chat.streamStartedAt ??= now
+            chat.streamingOutputTokens += estimateChunkTokens(assistant.delta)
+          }
+          if (assistant.type === 'toolcall_end' && typeof assistant.toolCall?.name === 'string') {
+            chat.currentToolCallName = assistant.toolCall.name
+          } else if (Array.isArray(assistant.partial?.content)) {
+            for (let i = assistant.partial.content.length - 1; i >= 0; i--) {
+              const block = assistant.partial.content[i]
+              if (block?.type === 'toolCall' && typeof block.name === 'string' && block.name) {
+                chat.currentToolCallName = block.name
+                break
+              }
+            }
+          }
         }
-        scheduleDelta(chat)
+
+        if (nextSubstate) {
+          const substateChanged =
+            chat.phase.category !== 'output' || chat.phase.substate !== nextSubstate
+          const since = substateChanged ? now : chat.phase.since
+          chat.phase = {
+            category: 'output',
+            substate: nextSubstate,
+            since,
+            ...(nextSubstate === 'tool_calling' && chat.currentToolCallName
+              ? { toolName: chat.currentToolCallName }
+              : {}),
+            metrics: {
+              inputTokens: chat.tokens.contextTokens ?? chat.tokens.input,
+              outputTps: computeChatOutputTps(chat, now),
+              streamingOutputTokens: Math.round(chat.streamingOutputTokens),
+            },
+          }
+          if (substateChanged) {
+            chat.lastTelemetrySyncAt = now
+            syncEntity(chat)
+          } else {
+            scheduleTelemetrySync(chat)
+          }
+        }
       }
       // 去掉 `partial`：它每个 delta 都带一遍完整半截消息，文本流会变成 O(n²) 带宽。
       if (assistant) {
@@ -728,16 +1040,24 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
       chat.partial = ''
       chat.partialThinking = ''
       chat.streamMessageKey = null
+      chat.streamStartedAt = null
+      chat.streamingOutputTokens = 0
+      chat.currentToolCallName = null
+      refreshChatStats(chat)
       refreshTranscript(chat)
+      syncEntity(chat)
       broadcast(chat, { type: 'message_end' })
       break
     case 'turn_end':
+      refreshChatStats(chat)
       refreshTranscript(chat)
+      syncEntity(chat)
       broadcast(chat, { type: 'turn_end' })
       break
     case 'entry_appended':
       // SDK 目前并不总是发这个事件，落盘后仍以 refreshTranscript 的整段回放为准。
       flushDelta(chat)
+      refreshChatStats(chat)
       refreshTranscript(chat)
       break
     case 'queue_update': {
@@ -765,12 +1085,32 @@ function handleEvent(chat: ChatRecord, event: { type: string } & Record<string, 
     case 'compaction_start':
     case 'compaction_end':
     case 'auto_retry_start':
-    case 'auto_retry_end':
+    case 'auto_retry_end': {
       applyActivity(chat.activity, event)
+      const [firstTool] = chat.activity.tools.values()
+      if (firstTool) {
+        chat.phase = {
+          category: 'wait',
+          substate: 'wait_tool',
+          since: firstTool.startedAt,
+          toolName: firstTool.name,
+          toolDetail: firstTool.detail,
+        }
+      } else if (chat.state === 'running') {
+        chat.phase = {
+          category: 'wait',
+          substate: 'wait_llm',
+          since: now,
+        }
+      }
+      if (event.type === 'compaction_end') {
+        refreshChatStats(chat)
+        refreshTranscript(chat)
+      }
       syncEntity(chat)
-      if (event.type === 'compaction_end') refreshTranscript(chat)
       broadcast(chat, { ...event })
       break
+    }
     default:
       // 工具的 update 与摘要重试事件平铺转发：前端要 toolName、toolCallId 与
       // durationMs，多套一层 `event` 没有意义。它们不改变实体上的进展。
@@ -988,13 +1328,22 @@ export async function abortChat(sessionId: string): Promise<{ steering: string[]
   if (!chat.session.isStreaming && chat.state === 'running') {
     // 兜底：若底层会话已结束流式但状态仍停在 running（如异常中断未触发 agent_settled），立即收敛到 idle。
     flushDelta(chat)
+    if (chat.telemetryTimer) {
+      clearTimeout(chat.telemetryTimer)
+      chat.telemetryTimer = null
+    }
     setChatState(chat, 'idle')
     chat.partial = ''
     chat.partialThinking = ''
     chat.streamMessageKey = null
+    chat.streamStartedAt = null
+    chat.streamingOutputTokens = 0
+    chat.currentToolCallName = null
     chat.activity.tools.clear()
     chat.activity.retry = null
     chat.activity.compacting = false
+    chat.phase = { category: 'wait', substate: 'wait_user', since: Date.now(), interactionKind: 'idle' }
+    refreshChatStats(chat)
     refreshTranscript(chat)
     broadcast(chat, { type: 'agent_settled', aborted: true })
   }
@@ -1052,6 +1401,7 @@ async function disposeChat(chat: ChatRecord): Promise<void> {
   }
   chat.uiPending.clear()
   if (chat.flushTimer) clearTimeout(chat.flushTimer)
+  if (chat.telemetryTimer) clearTimeout(chat.telemetryTimer)
   chat.unsubscribe()
   for (const subscriber of chat.subscribers) {
     try {

@@ -48,7 +48,8 @@ pi coding agent 的浏览器端对话与配置工作台：专注实时对话推�
 - 侧栏活跃会话按项目（`cwd`）平铺分组，默认展开立即可见；不再提供按日筛选条形（`DayFilter`）与分叉链树（均已迁至 `review-web`）。
 - 状态机只有一个迁移入口 `registry.transition(sessionId, to, opts)`：按合法迁移表校验，非法迁移 409，同状态重复迁移是幂等 no-op。可达路径：`discovered → loading → ready ⇄ running`，`loading → failed`（装配失败），`failed → loading`（重装）/ `failed → running`（回合重试，运行时可复用），`ready`/`running`/`failed → evicted`，`evicted → loading`（重装）。
 - `GET /api/sessions/:id/trajectory` 保留单路径只读正文（canonicalize 后文本，或本地运行时的权威文本），专供 `ChatPage` 在惰性分叉（`occupied`）预览阶段拉取前文；`/trajectory/index` 与 `/trajectory/range` 索引分页路由已迁至 `review-web`。
-- 集合流与列表接口用瘦投影 `projectRow`，只带侧栏读的字段；单实体接口仍用 `project` 展开整个实体，对话页要读 `error`、`queue`、`origin`。
+- 集合流与列表接口用瘦投影 `projectRow`，除侧栏读的基础字段外，还携带 `latestMessage`（最近一轮用户意图摘要）与 `telemetry`（`startedAt`、`completedTurns`、`tokens` 累计及上下文水位、细粒度 `phase` 状态 `output(thinking/talking/tool_calling)` / `wait(wait_tool/wait_user/wait_llm)` 与实时 I/O TPS 指标），供 `agent-web` 活跃会话卡片直接消费；单实体接口仍用 `project` 展开整个实体，对话页要读 `error`、`queue`、`origin`。
+- 模块工厂 `createPiModule` 导出 `commands.openSession({ sessionId, cwd? })`，供组合根注入给 `agent-web` 等模块一键跳转打开对应会话。
 - 实体带 `originated`：`'web'` 表示从 pi-web 界面发起，`null` 表示未知。事实归 `sessions/origins.ts` 的清单（`$URSI_HOME/pi-web/sessions/origins.json`，最多 5000 条）。
 - 集合流 `GET /api/sessions/events`：连接即推 `snapshot`（订阅时刻的完整集合，带 `epoch` 与 `revision`），之后推 `upserted` / `removed` / `meta`，15 秒一帧 `heartbeat` 保活；按 `home=` 或 `root=` 只收该作用域。重连不做增量补发，每次连接必推快照。
 - 续接归 runtime 域：`POST /api/sessions/:id/runtime` 给已有会话装配本地运行时，`POST /api/sessions` 只新建，`POST /api/session-tasks` 起一次性任务。续接幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不出现并行追加同一份 JSONL。被别的进程占用时（`capabilities.occupied`）走 `SessionManager.forkFrom(源文件, cwd, 源目录)` 复制历史成新会话再装配，返回 `forked: true`，原文件不动。

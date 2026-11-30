@@ -8,12 +8,14 @@ import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
 import { createReviewModule } from '@ursi/review-web/module'
+import { createAgentModule } from '@ursi/agent-web/module'
 import '@ursi/sidebar/style.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/review-web/module.css'
+import '@ursi/agent-web/module.css'
 import '@ursi/flow-web/styles.css'
 // 轨迹组件库的样式是全局前缀类（dsw- / trajectory-*），在这里引一次即可。
 import 'pi-agent-trajectory-viewer/style.css'
@@ -51,6 +53,7 @@ const SOURCES: Record<string, string> = {
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
   'review-web': '@ursi/review-web/module',
+  'agent-web': '@ursi/agent-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -267,6 +270,14 @@ const MODULES: WorkspaceModule[] = [
   tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
+  createAgentModule({
+    piApiBaseUrl: '/api/pi',
+    host: {
+      openPiSession: piModule.commands.openSession,
+      openInFiles: files.commands.openLocation,
+      openTerminal: tmux.commands.openTerminal,
+    },
+  }),
   // 只读回看：数据全部经 /api/review 转发到 review-web 服务，shell 不持有任何会话状态。
   createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
@@ -295,15 +306,32 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     capability:
       '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；服务端：经 FS_WEB_API 查设备清单与 ssh 参数',
   },
+  {
+    from: 'agent-web',
+    to: 'pi',
+    capability:
+      'host.openPiSession → pi.commands.openSession；实时消费 /api/pi/api/sessions 与 /api/pi/api/sessions/events 活跃会话流',
+  },
+  {
+    from: 'agent-web',
+    to: 'fs-web',
+    capability: 'host.openInFiles → fs.commands.openLocation',
+  },
+  {
+    from: 'agent-web',
+    to: 'tmux-web',
+    capability: 'host.openTerminal → tmux.commands.openTerminal',
+  },
 ]
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、tmux-web、pi；
+ * 工作 profile 是日常入口，装 todo、tmux-web、pi、agent-web；
  * 其余模块（沙箱、Flow、Review）各留一个单模块 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi'] },
+  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi', 'agent-web'] },
+  { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
   { id: 'flow', title: 'Flow', modules: ['flow'] },
   { id: 'review', title: 'Review', modules: ['review-web'] },

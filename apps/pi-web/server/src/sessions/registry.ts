@@ -52,6 +52,44 @@ export interface RuntimeActivity {
   compacting: boolean
 }
 
+export type SessionPhase =
+  | {
+      category: 'output'
+      substate: 'thinking' | 'talking' | 'tool_calling'
+      since: number
+      toolName?: string | null
+      metrics: {
+        inputTokens: number
+        outputTps: number | null
+        streamingOutputTokens: number
+      }
+    }
+  | {
+      category: 'wait'
+      substate: 'wait_tool' | 'wait_user' | 'wait_llm'
+      since: number
+      toolName?: string | null
+      toolDetail?: string | null
+      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
+    }
+
+export interface SessionTokens {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+  contextTokens: number | null
+}
+
+export interface SessionTelemetry {
+  startedAt: number
+  completedTurns: number
+  tokens: SessionTokens
+  phase: SessionPhase
+  tmuxPane: string | null
+}
+
 export interface DiskFacts {
   size: number
   mtime: number
@@ -96,6 +134,8 @@ export interface PiSession {
   cwd: string
   title: string | null
   firstMessage: string | null
+  latestMessage: string | null
+  telemetry: SessionTelemetry
   disk: DiskFacts | null
   state: SessionState
   stateSince: number
@@ -123,6 +163,8 @@ export interface RuntimeSnapshot {
   cwd: string
   title?: string | null
   firstMessage?: string | null
+  latestMessage?: string | null
+  telemetry?: Partial<SessionTelemetry>
   /** 分叉链：会话头里的 `parentSession`，只在实体首次创建或缺失时补写；不传表示非分叉。 */
   parentFile?: string | null
   /** 目标状态：只声明运行时能直接到达的那几种，其余（loading / evicted）走 transition 与 detachRuntime。 */
@@ -285,11 +327,61 @@ export function transition(
   return entity
 }
 
+/** 默认遥测状态：还没拿到具体指标时按等待用户输入或等待 LLM 兜底。 */
+export function defaultTelemetry(startedAt = Date.now(), isRunning = false): SessionTelemetry {
+  return {
+    startedAt,
+    completedTurns: 0,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null },
+    phase: isRunning
+      ? { category: 'wait', substate: 'wait_llm', since: startedAt }
+      : { category: 'wait', substate: 'wait_user', since: startedAt, interactionKind: 'idle' },
+    tmuxPane: null,
+  }
+}
+
+function mergeTelemetry(
+  current: SessionTelemetry,
+  patch: Partial<SessionTelemetry> | undefined,
+  fallbackRunning: boolean,
+): SessionTelemetry {
+  if (!patch) {
+    // 没显式给 phase 时，若主状态已切到 running 而旧 phase 还停在 idle wait_user，同步推到 wait_llm
+    if (
+      fallbackRunning &&
+      current.phase.category === 'wait' &&
+      current.phase.substate === 'wait_user' &&
+      current.phase.interactionKind === 'idle'
+    ) {
+      return {
+        ...current,
+        phase: { category: 'wait', substate: 'wait_llm', since: Date.now() },
+      }
+    }
+    if (!fallbackRunning && current.phase.category !== 'wait') {
+      return {
+        ...current,
+        phase: { category: 'wait', substate: 'wait_user', since: Date.now(), interactionKind: 'idle' },
+      }
+    }
+    return current
+  }
+  return {
+    startedAt: patch.startedAt ?? current.startedAt,
+    completedTurns: patch.completedTurns ?? current.completedTurns,
+    tokens: patch.tokens ?? current.tokens,
+    phase: patch.phase ?? current.phase,
+    tmuxPane: patch.tmuxPane !== undefined ? patch.tmuxPane : current.tmuxPane,
+  }
+}
+
 /** 运行时字段的唯一写者：对话、任务都从这里同步。状态则统一走 `transition`。 */
 export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
   const origin = homeOrigin(snapshot.homePath)
   let entity = entities.get(snapshot.sessionId)
+  const now = Date.now()
   if (!entity) {
+    const baseTelemetry = defaultTelemetry(now, snapshot.toState === 'running')
     // 新实体直接落成运行时给的目标状态：它没有前一个状态可迁移。
     entity = {
       id: snapshot.sessionId,
@@ -302,9 +394,11 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       cwd: snapshot.cwd,
       title: snapshot.title ?? null,
       firstMessage: snapshot.firstMessage ?? null,
+      latestMessage: snapshot.latestMessage ?? snapshot.firstMessage ?? null,
+      telemetry: mergeTelemetry(baseTelemetry, snapshot.telemetry, snapshot.toState === 'running'),
       disk: null,
       state: snapshot.toState,
-      stateSince: Date.now(),
+      stateSince: now,
       error: snapshot.error ?? null,
       runtimes: [],
       model: snapshot.model ?? null,
@@ -313,12 +407,19 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       execution: snapshot.execution ?? null,
       profileRevision: snapshot.profileRevision ?? 0,
       originated: isWebOriginated(snapshot.sessionId) ? 'web' : null,
-      seenAt: Date.now(),
+      seenAt: now,
     }
     entities.set(entity.id, entity)
     bump(entity.id)
   } else {
     const stateChanged = entity.state !== snapshot.toState
+    const nextTelemetry = mergeTelemetry(
+      entity.telemetry,
+      snapshot.telemetry,
+      snapshot.toState === 'running',
+    )
+    const nextLatest = snapshot.latestMessage ?? entity.latestMessage ?? snapshot.firstMessage ?? entity.firstMessage
+    const telemetryChanged = JSON.stringify(entity.telemetry) !== JSON.stringify(nextTelemetry)
     const changed =
       stateChanged
       || entity.error?.message !== snapshot.error?.message
@@ -326,6 +427,8 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       || entity.filePath !== snapshot.filePath
       || (snapshot.title != null && snapshot.title !== entity.title)
       || (snapshot.firstMessage != null && snapshot.firstMessage !== entity.firstMessage)
+      || nextLatest !== entity.latestMessage
+      || telemetryChanged
       || JSON.stringify(entity.runtimes.find((item) => item.instanceId === snapshot.instanceId)?.activity ?? null)
         !== JSON.stringify(snapshot.activity ?? null)
     entity.error = snapshot.error ?? null
@@ -334,6 +437,8 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     entity.cwd = snapshot.cwd || entity.cwd
     entity.title = snapshot.title ?? entity.title
     entity.firstMessage = snapshot.firstMessage ?? entity.firstMessage
+    entity.latestMessage = nextLatest
+    entity.telemetry = nextTelemetry
     entity.model = snapshot.model ?? entity.model
     // 分叉链与 cwd 同口径：缺失时补上，已有时不覆盖（文件头事实不变）。
     if (!entity.parentFile && snapshot.parentFile) entity.parentFile = snapshot.parentFile
@@ -345,13 +450,12 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     // modified 相同，列表排序退化成注册顺序，刚发消息的新会话排不到前面。
     if (changed) {
       entity.seenAt = Date.now()
-      bump()
+      bump(entity.id)
     }
     // 状态走唯一入口：非法迁移直接抛冲突，不会静默把实体写成别的样子。
     transition(entity.id, snapshot.toState, { instanceId: snapshot.instanceId })
   }
 
-  const now = Date.now()
   // 本进程的工具开始时刻就是事件时刻，已经是 epoch；跨进程只对齐一次时钟，避免逐帧加偏移。
   const activity = snapshot.activity
     ? snapshot.activity.toolStartedAt != null && snapshot.activity.toolStartedAt > now
@@ -401,12 +505,17 @@ export interface ProcessSessionHint {
   cwd: string
   name?: string | null
   firstMessage?: string | null
+  latestMessage?: string | null
   /** 心跳里的模型引用 `provider/model`，只给侧栏显示用。 */
   model?: string | null
   startedAt?: number | null
   updatedAt?: number | null
   /** 心跳里的分叉链：subagent 子会话指向父会话文件；主会话为 null。 */
   parentSessionFile?: string | null
+  tmuxPane?: string | null
+  completedTurns?: number
+  tokens?: SessionTokens
+  phase?: SessionPhase
 }
 
 function originForHeartbeat(hint: ProcessSessionHint | undefined): SessionOrigin {
@@ -414,6 +523,27 @@ function originForHeartbeat(hint: ProcessSessionHint | undefined): SessionOrigin
   if (hint?.homePath) return homeOrigin(hint.homePath)
   if (filePath) return originOfSessionFile(filePath)
   return externalOrigin('')
+}
+
+function telemetryFromHint(
+  hint: ProcessSessionHint | undefined,
+  current: SessionTelemetry | null,
+  isRunning: boolean,
+): SessionTelemetry {
+  const startedAt = hint?.startedAt ?? current?.startedAt ?? hint?.updatedAt ?? Date.now()
+  const base = current ?? defaultTelemetry(startedAt, isRunning)
+  const fallbackPhase: SessionPhase = isRunning
+    ? base.phase.category === 'wait' && base.phase.substate === 'wait_user' && base.phase.interactionKind === 'idle'
+      ? { category: 'wait', substate: 'wait_llm', since: hint?.updatedAt ?? Date.now() }
+      : base.phase
+    : { category: 'wait', substate: 'wait_user', since: hint?.updatedAt ?? Date.now(), interactionKind: 'idle' }
+  return {
+    startedAt,
+    completedTurns: hint?.completedTurns ?? base.completedTurns,
+    tokens: hint?.tokens ?? base.tokens,
+    phase: hint?.phase ?? fallbackPhase,
+    tmuxPane: hint?.tmuxPane !== undefined ? hint.tmuxPane : base.tmuxPane,
+  }
 }
 
 /**
@@ -447,23 +577,30 @@ export function syncProcessRuntimes(
     entity.runtimes = next
     const hint = hints.get(entity.id)
     if (local.length === 0 && hint) {
+      const isRunning = processFacts.some((f) => f.status === 'running')
       const nextTitle = hint.name ?? entity.title
       const nextFirstMessage = hint.firstMessage ?? entity.firstMessage
+      const nextLatestMessage = hint.latestMessage ?? entity.latestMessage ?? nextFirstMessage
       const nextModel = hint.model !== undefined ? modelOf(hint.model) : entity.model
       const nextCwd = hint.cwd || entity.cwd
       const nextFile = hint.sessionFile ?? entity.filePath
+      const nextTelemetry = telemetryFromHint(hint, entity.telemetry, isRunning)
       if (
         nextTitle !== entity.title ||
         nextFirstMessage !== entity.firstMessage ||
+        nextLatestMessage !== entity.latestMessage ||
         JSON.stringify(nextModel) !== JSON.stringify(entity.model) ||
         nextCwd !== entity.cwd ||
-        nextFile !== entity.filePath
+        nextFile !== entity.filePath ||
+        JSON.stringify(nextTelemetry) !== JSON.stringify(entity.telemetry)
       ) {
         entity.title = nextTitle
         entity.firstMessage = nextFirstMessage
+        entity.latestMessage = nextLatestMessage
         entity.model = nextModel
         entity.cwd = nextCwd
         entity.filePath = nextFile
+        entity.telemetry = nextTelemetry
         entity.persistence = entity.filePath ? 'file' : 'memory'
         if (hint.updatedAt) entity.seenAt = hint.updatedAt
         changed = true
@@ -475,6 +612,7 @@ export function syncProcessRuntimes(
     if (entities.has(sessionId)) continue
     const hint = hints.get(sessionId)
     const filePath = hint?.sessionFile ?? null
+    const isRunning = list.some((f) => f.status === 'running')
     const entity: PiSession = {
       id: sessionId,
       identitySource: 'header',
@@ -486,6 +624,8 @@ export function syncProcessRuntimes(
       cwd: hint?.cwd ?? '',
       title: hint?.name ?? null,
       firstMessage: hint?.firstMessage ?? null,
+      latestMessage: hint?.latestMessage ?? hint?.firstMessage ?? null,
+      telemetry: telemetryFromHint(hint, null, isRunning),
       disk: null,
       state: 'discovered',
       stateSince: Date.now(),
@@ -648,11 +788,39 @@ export function project(entity: PiSession): PiSession & { capabilities: PiSessio
  */
 export type SessionRowProjection = Pick<
   PiSession,
-  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'firstMessage' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model' | 'originated'
+  | 'id'
+  | 'kind'
+  | 'filePath'
+  | 'cwd'
+  | 'title'
+  | 'firstMessage'
+  | 'latestMessage'
+  | 'telemetry'
+  | 'parentFile'
+  | 'disk'
+  | 'state'
+  | 'runtimes'
+  | 'model'
+  | 'originated'
 > & { capabilities: PiSessionCapabilities }
 
 export function projectRow(entity: PiSession): SessionRowProjection {
-  const { id, kind, filePath, cwd, title, firstMessage, parentFile, disk, state, runtimes, model, originated } = entity
+  const {
+    id,
+    kind,
+    filePath,
+    cwd,
+    title,
+    firstMessage,
+    latestMessage,
+    telemetry,
+    parentFile,
+    disk,
+    state,
+    runtimes,
+    model,
+    originated,
+  } = entity
   return {
     id,
     kind,
@@ -660,6 +828,8 @@ export function projectRow(entity: PiSession): SessionRowProjection {
     cwd,
     title,
     firstMessage,
+    latestMessage,
+    telemetry,
     parentFile,
     disk,
     state,

@@ -7,7 +7,7 @@ import { gunzipSync } from 'node:zlib'
 import test from 'node:test'
 import { createStaticHandler } from '../src/http/static.ts'
 import { createSessionService } from '../src/sessions/service.ts'
-import type { PiSession } from '../src/sessions/registry.ts'
+import { defaultTelemetry, type PiSession } from '../src/sessions/registry.ts'
 import { HomeError } from '../src/shared/pi-home.ts'
 
 function makeSession(filePath: string | null): PiSession {
@@ -22,6 +22,8 @@ function makeSession(filePath: string | null): PiSession {
     cwd: '/tmp',
     title: null,
     firstMessage: null,
+    latestMessage: null,
+    telemetry: defaultTelemetry(),
     disk: null,
     state: 'discovered',
     stateSince: Date.now(),

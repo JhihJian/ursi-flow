@@ -47,6 +47,44 @@ export interface SessionActivity {
   compacting: boolean
 }
 
+export type SessionPhase =
+  | {
+      category: 'output'
+      substate: 'thinking' | 'talking' | 'tool_calling'
+      since: number
+      toolName?: string | null
+      metrics: {
+        inputTokens: number
+        outputTps: number | null
+        streamingOutputTokens: number
+      }
+    }
+  | {
+      category: 'wait'
+      substate: 'wait_tool' | 'wait_user' | 'wait_llm'
+      since: number
+      toolName?: string | null
+      toolDetail?: string | null
+      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
+    }
+
+export interface SessionTokens {
+  input: number
+  output: number
+  cacheRead: number
+  cacheWrite: number
+  total: number
+  contextTokens: number | null
+}
+
+export interface SessionTelemetry {
+  startedAt: number
+  completedTurns: number
+  tokens: SessionTokens
+  phase: SessionPhase
+  tmuxPane: string | null
+}
+
 export interface SessionRow {
   id: string
   /** 实体种类：chat / task / cli / subagent；轨迹页按它决定能否订阅会话流。 */
@@ -60,6 +98,8 @@ export interface SessionRow {
   parentFile: string | null
   name?: string
   firstMessage: string
+  latestMessage: string
+  telemetry: SessionTelemetry
   created: number
   modified: number
   size: number
@@ -103,6 +143,8 @@ export interface SessionEntity {
   cwd: string
   title: string | null
   firstMessage?: string | null
+  latestMessage?: string | null
+  telemetry?: SessionTelemetry
   /** 分叉链：父会话文件的绝对路径；非分叉为 null。 */
   parentFile: string | null
   /** 从 pi-web 界面发起的会话；`null` 表示未知。 */
@@ -129,8 +171,33 @@ export interface SessionEntity {
   runtimes: SessionRuntime[]
 }
 
+function fallbackTelemetry(entity: SessionEntity): SessionTelemetry {
+  const startedAt = entity.disk?.createdAt ?? entity.seenAt ?? Date.now()
+  const localAct = entity.runtimes.find((r) => r.origin === 'local')?.activity
+  const isRunning = entity.state === 'running' || entity.runtimes.some((r) => r.status === 'running')
+  const phase: SessionPhase = localAct?.tool
+    ? {
+        category: 'wait',
+        substate: 'wait_tool',
+        since: localAct.toolStartedAt ?? startedAt,
+        toolName: localAct.tool,
+        toolDetail: localAct.toolDetail ?? null,
+      }
+    : isRunning
+      ? { category: 'wait', substate: 'wait_llm', since: startedAt }
+      : { category: 'wait', substate: 'wait_user', since: startedAt, interactionKind: 'idle' }
+  return {
+    startedAt,
+    completedTurns: 0,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null },
+    phase,
+    tmuxPane: null,
+  }
+}
+
 /** 实体投影成侧栏要的行：界面不需要知道实体内部结构。 */
 export function toRow(entity: SessionEntity): SessionRow {
+  const firstMessage = entity.firstMessage ?? entity.disk?.firstMessage ?? ''
   return {
     id: entity.id,
     kind: entity.kind,
@@ -141,7 +208,9 @@ export function toRow(entity: SessionEntity): SessionRow {
     cwd: entity.cwd,
     parentFile: entity.parentFile ?? null,
     ...(entity.title ? { name: entity.title } : {}),
-    firstMessage: entity.firstMessage ?? entity.disk?.firstMessage ?? '',
+    firstMessage,
+    latestMessage: entity.latestMessage ?? firstMessage,
+    telemetry: entity.telemetry ?? fallbackTelemetry(entity),
     created: entity.disk?.createdAt ?? entity.seenAt,
     // 与服务端 modifiedOf 同一口径：活动时间看文件修改时间，还没落盘的新会话才用注册时刻，
     // 这样既不会被日期筛掉，也不会和刚扫描过的老会话并列。

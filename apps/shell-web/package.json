@@ -18,6 +18,7 @@
     "@demand/react": "*",
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-virtual": "^3.14.28",
+    "@ursi/agent-web": "*",
     "@ursi/flow-web": "*",
     "@ursi/fs-web": "*",
     "@ursi/pi-web": "*",
