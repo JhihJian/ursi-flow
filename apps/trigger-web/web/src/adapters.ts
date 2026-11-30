@@ -7,16 +7,10 @@ import type {
 
 export const SOURCE_KIND_LABELS: Record<TriggerSourceKind, string> = {
   github: 'GitHub Issues / PR',
-  feishu: '飞书 / IM 值班群',
-  alert: '设备巡检告警',
-  webhook: '手工 / Webhook 导入',
 }
 
 export const SOURCE_KIND_SHORT: Record<TriggerSourceKind, string> = {
   github: 'GitHub',
-  feishu: '飞书值班',
-  alert: '设备告警',
-  webhook: 'Webhook',
 }
 
 export const PRIORITY_LABELS: Record<TriggerPriority, string> = {
@@ -37,65 +31,11 @@ export const DEFAULT_ADAPTERS: TriggerSourceAdapter[] = [
     defaultLocationUri: 'file:///data/dev/ursi-flow',
     defaultTags: ['ursi-flow', 'github', 'dev'],
   },
-  {
-    id: 'adapter-feishu-oncall',
-    name: '飞书运维值班群 (@ops)',
-    kind: 'feishu',
-    description: '汇聚飞书研发与运维值班群 @ops 报障、变更申请与配置协查',
-    enabled: true,
-    endpoint: 'feishu://chat-ops/oncall-netops',
-    defaultProjectName: 'edge-gateway',
-    defaultLocationUri: 'ssh://nm105/etc/dae',
-    defaultTags: ['feishu', 'oncall', 'netops'],
-  },
-  {
-    id: 'adapter-device-alert',
-    name: '边缘设备与 Prometheus 巡检告警',
-    kind: 'alert',
-    description: '监控网关节点 ssh://nm105 断流、eBPF 丢包、证书到期与磁盘水位告警',
-    enabled: true,
-    endpoint: 'alertmanager://edge-nodes/alerts',
-    defaultProjectName: 'edge-gateway',
-    defaultLocationUri: 'ssh://nm105/etc/dae',
-    defaultTags: ['nm105', 'alert', 'netops'],
-  },
-  {
-    id: 'adapter-webhook-manual',
-    name: '手工录入 / Webhook JSON 载荷',
-    kind: 'webhook',
-    description: '接收外部脚本投递或手工粘贴的 JSON 批量工单载荷',
-    enabled: true,
-    endpoint: 'webhook://local/ingest',
-    defaultProjectName: 'ursi-flow',
-    defaultLocationUri: 'file:///data/dev/ursi-flow',
-    defaultTags: ['webhook'],
-  },
 ]
 
 const BASE_TIME = 1764500000000
 
 export const INITIAL_WORK_ITEMS: TriggerWorkItem[] = [
-  {
-    id: 'trg-alert-nm105-01',
-    externalId: 'ALERT-NM105-01',
-    adapterId: 'adapter-device-alert',
-    sourceKind: 'alert',
-    title: 'nm105 边缘网关 dae 透明代理 DNS 偶发断流与 fallback 超时',
-    rawBody: [
-      '[Prometheus Alertmanager] FIRING · severity=critical',
-      '实例: ssh://nm105 (10.10.0.105)',
-      '服务: dae.service (eBPF transparent proxy)',
-      '现象: 近 15 分钟海外 upstream DNS (tcp+udp://8.8.8.8:53) 探测连续超时 6 次，/etc/dae/config.dae 中 routing fallback 未切入备用节点。',
-      '建议动作: 检查 ssh://nm105/etc/dae/config.dae 的 dns.routing 策略与内核日志，先执行 dae validate 验证再 reload。',
-    ].join('\n'),
-    requester: 'prometheus-edge-probe',
-    priority: 'high',
-    tags: ['nm105', 'dae', 'netops', 'dns'],
-    projectName: 'edge-gateway',
-    locationUri: 'ssh://nm105/etc/dae',
-    status: 'pending',
-    createdAt: BASE_TIME - 1000 * 60 * 18,
-  },
   {
     id: 'trg-gh-402',
     externalId: 'GH-402',
@@ -116,25 +56,6 @@ export const INITIAL_WORK_ITEMS: TriggerWorkItem[] = [
     locationUri: 'file:///data/dev/ursi-flow',
     status: 'pending',
     createdAt: BASE_TIME - 1000 * 60 * 42,
-  },
-  {
-    id: 'trg-feishu-8819',
-    externalId: 'FEISHU-8819',
-    adapterId: 'adapter-feishu-oncall',
-    sourceKind: 'feishu',
-    title: '值班群报障：研发内网拉取容器镜像走错直连出口导致超时',
-    rawBody: [
-      '【飞书群：基础设施值班群】@ops 报障人：王工 (研发平台组)',
-      '消息原文：',
-      '“今天上午 CI 节点拉取 ghcr.io 和 registry-1.docker.io 镜像全部卡死超时，怀疑 nm105 网关上的域名分流规则漏了 ghcr.io，麻烦帮忙核对一下 /etc/dae 分流表并补一条代理规则。”',
-    ].join('\n'),
-    requester: 'feishu:王工(研发平台组)',
-    priority: 'medium',
-    tags: ['feishu', 'nm105', 'dae', 'container-registry'],
-    projectName: 'edge-gateway',
-    locationUri: 'ssh://nm105/etc/dae',
-    status: 'pending',
-    createdAt: BASE_TIME - 1000 * 60 * 75,
   },
   {
     id: 'trg-gh-409',
@@ -158,42 +79,9 @@ export const INITIAL_WORK_ITEMS: TriggerWorkItem[] = [
 ]
 
 /**
- * 点击「同步拉取（Sync）」时，各适配器可按批次发现的模拟增量外部工单池。
- * 这样在无外部网络依赖的本地或测试环境下，点击 Sync 也能真实拉出增量工单并验证去重。
+ * 点击「同步拉取（Sync）」时，GitHub 适配器按批次发现的模拟增量外部工单池。
  */
 export const ADAPTER_SYNC_FEED_POOL: Array<Omit<TriggerWorkItem, 'id' | 'status' | 'createdAt'>> = [
-  {
-    externalId: 'ALERT-NM105-02',
-    adapterId: 'adapter-device-alert',
-    sourceKind: 'alert',
-    title: 'nm105 节点 /var/log/journal 磁盘占用超过 85% 水位告警',
-    rawBody: [
-      '[Prometheus Alertmanager] FIRING · severity=warning',
-      '实例: ssh://nm105 (/var/log)',
-      '详情: journald 日志目录已占用 6.8GB (87%)，请核查是否有高频报错刷屏并执行 journalctl --vacuum-size=1G。',
-    ].join('\n'),
-    requester: 'prometheus-node-exporter',
-    priority: 'medium',
-    tags: ['nm105', 'disk-usage', 'journald', 'netops'],
-    projectName: 'edge-gateway',
-    locationUri: 'ssh://nm105/var/log',
-  },
-  {
-    externalId: 'FEISHU-8825',
-    adapterId: 'adapter-feishu-oncall',
-    sourceKind: 'feishu',
-    title: '值班群变更申请：为新入网测试机 10.10.0.218 开通直连白名单',
-    rawBody: [
-      '【飞书群：基础设施值班群】@ops 申请人：李工 (测试部)',
-      '消息原文：',
-      '“测试机 10.10.0.218 需要跑国内外双栈延迟基线对比，请帮忙在 nm105 的 dae 规则里把源 IP 10.10.0.218 临时切为 must_direct。”',
-    ].join('\n'),
-    requester: 'feishu:李工(测试部)',
-    priority: 'low',
-    tags: ['feishu', 'nm105', 'dae', 'acl'],
-    projectName: 'edge-gateway',
-    locationUri: 'ssh://nm105/etc/dae',
-  },
   {
     externalId: 'GH-415',
     adapterId: 'adapter-github-main',
@@ -209,6 +97,22 @@ export const ADAPTER_SYNC_FEED_POOL: Array<Omit<TriggerWorkItem, 'id' | 'status'
     projectName: 'ursi-flow',
     locationUri: 'file:///data/dev/ursi-flow',
   },
+  {
+    externalId: 'GH-418',
+    adapterId: 'adapter-github-main',
+    sourceKind: 'github',
+    title: 'Issue #418: nm105 网关 dae 配置变更前需先校验语法再 reload',
+    rawBody: [
+      'GitHub Issue #418 · opened by @netops-oncall',
+      '目标位置: ssh://nm105/etc/dae',
+      '说明: 变更 /etc/dae/config.dae 后严禁直接 kill -9 主进程，必须先执行 dae validate 并使用 dae reload 平滑重载。',
+    ].join('\n'),
+    requester: 'github:@netops-oncall',
+    priority: 'high',
+    tags: ['nm105', 'dae', 'netops'],
+    projectName: 'edge-gateway',
+    locationUri: 'ssh://nm105/etc/dae',
+  },
 ]
 
 /**
@@ -220,7 +124,7 @@ export function formatTriggerItemForTodoLog(item: TriggerWorkItem): string {
   return [
     `### 外部工单来源 (${item.externalId})`,
     `- **平台适配器**: ${kindLabel} (\`${item.adapterId}\`)`,
-    `- **发起人 / 告警源**: ${item.requester}`,
+    `- **发起人**: ${item.requester}`,
     `- **目标项目**: ${item.projectName || '未指定'}`,
     `- **位置契约 URI**: \`${item.locationUri || 'file:///data/dev/ursi-flow'}\``,
     `- **自由标签**: ${tagLine}`,
@@ -233,11 +137,11 @@ export function formatTriggerItemForTodoLog(item: TriggerWorkItem): string {
 }
 
 /**
- * 解析粘贴的 Webhook JSON 载荷（支持单对象或数组）。
+ * 解析粘贴的 GitHub JSON 工单载荷（支持单对象或数组）。
  */
 export function parseWebhookJsonPayload(
   rawJson: string,
-  fallbackAdapterId = 'adapter-webhook-manual',
+  fallbackAdapterId = 'adapter-github-main',
 ): Array<Partial<TriggerWorkItem> & { title: string }> {
   const parsed = JSON.parse(rawJson) as unknown
   const list = Array.isArray(parsed) ? parsed : [parsed]
@@ -255,14 +159,7 @@ export function parseWebhookJsonPayload(
       priorityRaw === 'high' || priorityRaw === 'medium' || priorityRaw === 'low'
         ? priorityRaw
         : 'medium'
-    const sourceKindRaw = typeof obj.sourceKind === 'string' ? obj.sourceKind : 'webhook'
-    const sourceKind: TriggerSourceKind =
-      sourceKindRaw === 'github' ||
-      sourceKindRaw === 'feishu' ||
-      sourceKindRaw === 'alert' ||
-      sourceKindRaw === 'webhook'
-        ? sourceKindRaw
-        : 'webhook'
+    const sourceKind: TriggerSourceKind = 'github'
 
     const tags = Array.isArray(obj.tags)
       ? obj.tags.map((t) => String(t).trim()).filter(Boolean)
@@ -271,13 +168,13 @@ export function parseWebhookJsonPayload(
             .split(/[,，\s]+/)
             .map((t) => t.trim())
             .filter(Boolean)
-        : ['webhook']
+        : ['github']
 
     results.push({
       externalId:
         typeof obj.externalId === 'string' && obj.externalId.trim()
           ? obj.externalId.trim()
-          : `WH-${Math.floor(1000 + Math.random() * 9000)}`,
+          : `GH-${Math.floor(1000 + Math.random() * 9000)}`,
       adapterId:
         typeof obj.adapterId === 'string' && obj.adapterId.trim()
           ? obj.adapterId.trim()
@@ -293,7 +190,7 @@ export function parseWebhookJsonPayload(
       requester:
         typeof obj.requester === 'string' && obj.requester.trim()
           ? obj.requester.trim()
-          : 'webhook-client',
+          : 'github:manual',
       priority,
       tags,
       projectName:

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText } from '@ursi/clipboard'
-import { DirCompleter, type CreateDirFn, type ListDirFn } from '@ursi/directory-picker'
+import {
+  DirCompleter,
+  type CreateDirFn,
+  type DeviceOption,
+  type ListDirFn,
+} from '@ursi/directory-picker'
 import { build, parse } from '@ursi/location'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
@@ -45,6 +50,10 @@ export interface AgyModuleHost {
   listDir?: ListDirFn
   /** 新建目录（来自 fs-web commands.createDir） */
   createDir?: CreateDirFn
+  /** 可用远程设备清单（来自 fs-web commands.listDevices） */
+  devices?: () => Promise<DeviceOption[]>
+  /** 获取设备连接命令 */
+  deviceCommandOf?: (device: string) => string | Promise<string | undefined> | undefined
   /** 在右侧常驻 fs-web 文件管理器中打开项目目录或 brain/<id> 产物目录 */
   openInFiles?: (target: {
     uri: string
@@ -566,7 +575,22 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
   const [dirPickerOpen, setDirPickerOpen] = useState(false)
   const [dirError, setDirError] = useState<string | null>(null)
+  const [devices, setDevices] = useState<DeviceOption[]>([])
   const [taskModalOpen, setTaskModalOpen] = useState(false)
+
+  useEffect(() => {
+    if (!dirPickerOpen || !host.devices) return
+    let cancelled = false
+    host
+      .devices()
+      .then((list) => {
+        if (!cancelled) setDevices(list)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [dirPickerOpen, host.devices])
   const [taskPrompt, setTaskPrompt] = useState('')
   const [taskRunning, setTaskRunning] = useState(false)
   const [taskResult, setTaskResult] = useState<string | null>(null)
@@ -900,20 +924,27 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             {host.listDir ? (
               <DirCompleter
                 initial={
-                  selectedCwd.startsWith('file://') ? selectedCwd : `file://${selectedCwd}`
+                  selectedCwd.startsWith('ssh://') || selectedCwd.startsWith('file://')
+                    ? selectedCwd
+                    : `file://${selectedCwd}`
                 }
                 listDir={host.listDir}
                 createDir={host.createDir}
+                devices={devices}
+                deviceCommandOf={
+                  host.deviceCommandOf
+                    ? (d) => {
+                        const r = host.deviceCommandOf?.(d)
+                        return typeof r === 'string' ? r : undefined
+                      }
+                    : undefined
+                }
                 submitLabel="设为当前工作目录"
                 error={dirError}
                 onPick={(uri: string) => {
-                  if (uri.startsWith('ssh://')) {
-                    setDirError('Antigravity CLI 只能在本机目录运行，请选择本机位置')
-                    return
-                  }
                   try {
                     const loc = parse(uri)
-                    setSelectedCwd(loc.path)
+                    setSelectedCwd(loc.scheme === 'ssh' ? loc.uri : loc.path)
                     setDirPickerOpen(false)
                     setDirError(null)
                   } catch (err) {

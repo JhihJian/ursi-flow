@@ -1,13 +1,15 @@
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use napi::bindgen_prelude::*;
+use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use ursi_resource_core::error::ResourceError;
 use ursi_resource_core::types::{
-    EntryType, GitBranchNodeDto, GitBranchNodeKind, GitChangeKind, ResourceTarget, WriteOptions,
+    EntryType, GitBranchNodeDto, GitBranchNodeKind, GitChangeKind, ResourceTarget, SqlValue,
+    StreamEvent, WatchEventKind, WriteOptions,
 };
-use ursi_resource_core::ResourceEngine;
+use ursi_resource_core::{PtyHandle, ResourceEngine, WatchHandle};
 
 fn to_napi_err(err: ResourceError) -> Error {
     Error::new(
@@ -436,6 +438,141 @@ impl NativeResourceEngine {
     }
 
     #[napi]
+    pub async fn sqlite_query(
+        &self,
+        target: JsTarget,
+        segments: Vec<String>,
+        sql: String,
+        params_json: Option<String>,
+    ) -> Result<String> {
+        let t = ResourceTarget::try_from(target)?;
+        let params: Vec<SqlValue> = match params_json {
+            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
+                .map_err(|e| Error::new(Status::InvalidArg, format!("invalid params json: {e}")))?,
+            _ => Vec::new(),
+        };
+        let out = self
+            .inner
+            .sqlite_query(&t, segments, sql, params)
+            .await
+            .map_err(to_napi_err)?;
+        serde_json::to_string(&out).map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
+    }
+
+    #[napi]
+    pub async fn watch(
+        &self,
+        target: JsTarget,
+        segments: Vec<String>,
+        recursive: bool,
+        on_event: ThreadsafeFunction<JsWatchEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsWatchHandle> {
+        let t = ResourceTarget::try_from(target)?;
+        let mut handle = self
+            .inner
+            .watch(&t, segments, recursive)
+            .await
+            .map_err(to_napi_err)?;
+        let mut rx = std::mem::replace(
+            &mut handle.events,
+            tokio::sync::mpsc::unbounded_channel().1,
+        );
+        let pump = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let js_ev = match ev {
+                    StreamEvent::Watch(w) => JsWatchEvent {
+                        kind: match w.kind {
+                            WatchEventKind::Create => "create".to_string(),
+                            WatchEventKind::Modify => "modify".to_string(),
+                            WatchEventKind::Remove => "remove".to_string(),
+                            WatchEventKind::Other => "other".to_string(),
+                        },
+                        paths: w.paths,
+                        error: None,
+                    },
+                    StreamEvent::Error(msg) => JsWatchEvent {
+                        kind: "error".to_string(),
+                        paths: Vec::new(),
+                        error: Some(msg),
+                    },
+                    _ => continue,
+                };
+                on_event.call(js_ev, ThreadsafeFunctionCallMode::NonBlocking);
+            }
+        });
+        Ok(JsWatchHandle {
+            inner: Arc::new(Mutex::new(Some((handle, pump)))),
+        })
+    }
+
+    #[napi]
+    pub async fn open_pty(
+        &self,
+        target: JsTarget,
+        segments: Vec<String>,
+        options: JsPtyOptions,
+        on_event: ThreadsafeFunction<JsPtyEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsPtyHandle> {
+        let t = ResourceTarget::try_from(target)?;
+        let env = options
+            .env
+            .unwrap_or_default()
+            .into_iter()
+            .map(|e| (e.key, e.value))
+            .collect();
+        let mut handle = self
+            .inner
+            .open_pty(
+                &t,
+                segments,
+                options.command,
+                options.args.unwrap_or_default(),
+                options.cols.clamp(2, u16::MAX as u32) as u16,
+                options.rows.clamp(2, u16::MAX as u32) as u16,
+                env,
+            )
+            .await
+            .map_err(to_napi_err)?;
+        let mut rx = std::mem::replace(
+            &mut handle.events,
+            tokio::sync::mpsc::unbounded_channel().1,
+        );
+        let pump = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                let is_exit = matches!(ev, StreamEvent::PtyExit(_));
+                let js_ev = match ev {
+                    StreamEvent::PtyData(data) => JsPtyEvent {
+                        kind: "data".to_string(),
+                        data: Some(Buffer::from(data)),
+                        exit_code: None,
+                        error: None,
+                    },
+                    StreamEvent::PtyExit(code) => JsPtyEvent {
+                        kind: "exit".to_string(),
+                        data: None,
+                        exit_code: code,
+                        error: None,
+                    },
+                    StreamEvent::Error(msg) => JsPtyEvent {
+                        kind: "error".to_string(),
+                        data: None,
+                        exit_code: None,
+                        error: Some(msg),
+                    },
+                    _ => continue,
+                };
+                on_event.call(js_ev, ThreadsafeFunctionCallMode::NonBlocking);
+                if is_exit {
+                    break;
+                }
+            }
+        });
+        Ok(JsPtyHandle {
+            inner: Arc::new(Mutex::new(Some((handle, pump)))),
+        })
+    }
+
+    #[napi]
     pub async fn ping(&self, target: JsTarget) -> Result<JsPingResult> {
         let t = ResourceTarget::try_from(target)?;
         let (rtt_ms, hs) = self.inner.ping(&t).await.map_err(to_napi_err)?;
@@ -452,5 +589,90 @@ impl NativeResourceEngine {
     pub async fn shutdown(&self) -> Result<()> {
         self.inner.shutdown().await;
         Ok(())
+    }
+}
+
+#[napi(object)]
+pub struct JsWatchEvent {
+    pub kind: String,
+    pub paths: Vec<String>,
+    pub error: Option<String>,
+}
+
+#[napi]
+pub struct JsWatchHandle {
+    inner: Arc<Mutex<Option<(WatchHandle, tokio::task::JoinHandle<()>)>>>,
+}
+
+#[napi]
+impl JsWatchHandle {
+    #[napi]
+    pub fn close(&self) {
+        if let Some((handle, pump)) = self.inner.lock().unwrap().take() {
+            pump.abort();
+            handle.close();
+        }
+    }
+}
+
+#[napi(object)]
+pub struct JsPtyEnvVar {
+    pub key: String,
+    pub value: String,
+}
+
+#[napi(object)]
+pub struct JsPtyOptions {
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    pub cols: u32,
+    pub rows: u32,
+    pub env: Option<Vec<JsPtyEnvVar>>,
+}
+
+#[napi(object)]
+pub struct JsPtyEvent {
+    pub kind: String,
+    pub data: Option<Buffer>,
+    pub exit_code: Option<i32>,
+    pub error: Option<String>,
+}
+
+#[napi]
+pub struct JsPtyHandle {
+    inner: Arc<Mutex<Option<(PtyHandle, tokio::task::JoinHandle<()>)>>>,
+}
+
+#[napi]
+impl JsPtyHandle {
+    #[napi]
+    pub fn write(&self, data: Buffer) -> Result<()> {
+        let guard = self.inner.lock().unwrap();
+        let Some((handle, _)) = guard.as_ref() else {
+            return Err(Error::new(Status::GenericFailure, "PTY handle closed"));
+        };
+        handle.write(data.to_vec()).map_err(to_napi_err)
+    }
+
+    #[napi]
+    pub fn resize(&self, cols: u32, rows: u32) -> Result<()> {
+        let guard = self.inner.lock().unwrap();
+        let Some((handle, _)) = guard.as_ref() else {
+            return Err(Error::new(Status::GenericFailure, "PTY handle closed"));
+        };
+        handle
+            .resize(
+                cols.clamp(2, u16::MAX as u32) as u16,
+                rows.clamp(2, u16::MAX as u32) as u16,
+            )
+            .map_err(to_napi_err)
+    }
+
+    #[napi]
+    pub fn close(&self) {
+        if let Some((handle, pump)) = self.inner.lock().unwrap().take() {
+            pump.abort();
+            handle.close();
+        }
     }
 }

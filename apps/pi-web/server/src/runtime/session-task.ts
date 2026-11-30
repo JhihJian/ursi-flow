@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   THINKING_LEVELS,
   assembleSession,
@@ -6,6 +7,7 @@ import {
   resolveSubagent,
   type AgentSession,
 } from './session-runtime.ts'
+import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
 import { HomeError } from '../shared/pi-home.ts'
 import { loadSdk } from '../shared/sdk.ts'
 import { profileRevisionOf } from '../config/registry.ts'
@@ -128,6 +130,60 @@ export async function startSessionTask(options: StartOptions): Promise<SessionTa
     )
   }
   if (options.subagent) resolveSubagent(options.home, options.subagent)
+
+  if (options.cwd && options.cwd.trim().startsWith('ssh://')) {
+    const resolved = resolvePiCwdUri(options.cwd)
+    const sessionId = randomUUID()
+    const task: SessionTask = {
+      sessionId,
+      agent: options.agent,
+      home: options.home,
+      subagent: options.subagent ? options.subagent.replace(/\.md$/i, '') : null,
+      instruct,
+      cwd: resolved.locationUri,
+      state: 'running',
+      startedAt: Date.now(),
+      finishedAt: null,
+      answer: null,
+      error: null,
+      sessionFile: null,
+      textLength: 0,
+    }
+    tasks.set(task.sessionId, task)
+    syncTaskEntity(task)
+
+    const piArgs = ['-p', instruct]
+    if (options.model) piArgs.push('--model', options.model)
+    if (options.thinkingLevel) piArgs.push('--thinking', options.thinkingLevel)
+    let cancelled = false
+    live.set(task.sessionId, {
+      abort: async () => {
+        cancelled = true
+      },
+      dispose: async () => {},
+    })
+
+    void getResourceEngine()
+      .exec(resolved.locationUri, [], process.env.PI_BIN ?? 'pi', piArgs, DEFAULT_TIMEOUT_MS)
+      .then((res) => {
+        if (cancelled) return
+        if (res.timedOut) {
+          finish(task, 'error', `远程一次性任务超过 ${DEFAULT_TIMEOUT_MS}ms 未完成`)
+        } else if (res.exitCode !== 0) {
+          finish(task, 'error', res.stderr.trim() || res.stdout.trim() || `pi 退出码 ${res.exitCode}`)
+        } else {
+          task.textLength = res.stdout.trim().length
+          finish(task, 'done', null, res.stdout.trim())
+        }
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          finish(task, 'error', err instanceof Error ? err.message : String(err))
+        }
+      })
+
+    return task
+  }
 
   // 会话创建放在返回前：agent 不存在、模型不存在、凭据缺失都能立刻报给调用方。
   const assembled = await assembleSession({

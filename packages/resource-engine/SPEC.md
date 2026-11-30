@@ -34,3 +34,7 @@
 - **FS**：`realize`、`browse`、`createDir`、`list`、`read`、`download`、`write`、`stat`、`mkdir`、`rename`、`delete`
 - **Git**：`gitStatus`、`gitBranches`、`gitPush`、`gitPull`、`gitDiff`、`gitStage`、`gitUnstage`、`gitCommit`
 - **Exec**：`exec(rootUri, segments, command, args?, timeoutMs?)`
+- **SQLite 只读查询**：`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` + `query_only = true`）
+- **流式能力（`StreamEvent` / `StreamInput` 帧多路复用）**：
+  - `watch(rootUri, segments, recursive, onEvent)`：基于 `notify` 的目录/文件变更推送流，通过 `Cancel` 帧关闭。
+  - `openPty(rootUri, segments, options, onEvent)`：基于 `portable-pty` 的交互式 PTY 终端流，支持实时 `write`、`resize` 与 `exit` 事件。

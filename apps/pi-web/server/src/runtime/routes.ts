@@ -17,8 +17,10 @@ import {
   isTmuxAvailable,
   killManagedTmuxSession,
   removeHeartbeatFile,
+  tmuxSessionNameOf,
   tuiInstanceIdOf,
 } from './pty-bridge.ts'
+import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
 import { abortSessionTask, startSessionTask } from './session-task.ts'
 
 /**
@@ -67,10 +69,11 @@ route('POST', '/api/sessions', 'none', async ({ body }) => {
   }
   const home = await resolveHome(payload.home ?? payload.homeId)
   const rawCwd = text(payload.cwd) ?? process.cwd()
-  const cwd = localPathOf(rawCwd, 'invalid_cwd')
-  if (!existsSync(cwd)) {
-    throw new HomeError(`工作目录不存在：${cwd}`, 409, 'cwd_missing', { cwd })
+  const resolved = resolvePiCwdUri(rawCwd)
+  if (resolved.kind === 'local' && !existsSync(resolved.cwd)) {
+    throw new HomeError(`工作目录不存在：${resolved.cwd}`, 409, 'cwd_missing', { cwd: resolved.cwd })
   }
+  const cwd = resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd
 
   const sessionId = randomUUID()
   const model = text(payload.model)
@@ -121,7 +124,21 @@ route('POST', '/api/sessions/:id/abort', 'none', async ({ params }) => {
   if (entity.originated !== 'web') {
     throw new HomeError('外部终端会话受保护，请在原终端操作', 409, 'external_session_protected')
   }
-  const killed = killManagedTmuxSession(entity.id)
+  let killed = killManagedTmuxSession(entity.id)
+  if (!killed && entity.cwd.startsWith('ssh://')) {
+    try {
+      const res = await getResourceEngine().exec(
+        entity.cwd,
+        [],
+        'tmux',
+        ['kill-session', '-t', tmuxSessionNameOf(entity.id)],
+        4_000,
+      )
+      killed = res.exitCode === 0
+    } catch {
+      // ignore
+    }
+  }
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
   removeHeartbeatFile(homePath, entity.id)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
@@ -139,7 +156,21 @@ route('POST', '/api/sessions/:id/evict', 'none', async ({ params }) => {
   if (entity.originated !== 'web') {
     return { ok: false, externalProtected: true }
   }
-  const killedTmux = killManagedTmuxSession(entity.id)
+  let killedTmux = killManagedTmuxSession(entity.id)
+  if (!killedTmux && entity.cwd.startsWith('ssh://')) {
+    try {
+      const res = await getResourceEngine().exec(
+        entity.cwd,
+        [],
+        'tmux',
+        ['kill-session', '-t', tmuxSessionNameOf(entity.id)],
+        4_000,
+      )
+      killedTmux = res.exitCode === 0
+    } catch {
+      // ignore
+    }
+  }
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
   removeHeartbeatFile(homePath, entity.id)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))

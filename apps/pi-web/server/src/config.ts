@@ -41,3 +41,7 @@ export const TASK_TIMEOUT_MS = num(process.env.PI_WEB_TASK_TIMEOUT_MS, 600_000)
 
 /** 正文上限。 */
 export const MAX_TEXT_BYTES = num(process.env.PI_WEB_MAX_TEXT_BYTES, 64 * 1024 * 1024)
+
+/** fs-web 设备服务地址（未配置时只跑本机）。 */
+export const FS_WEB_API =
+  (process.env.FS_WEB_API ?? '').trim().replace(/\/+$/, '') || null

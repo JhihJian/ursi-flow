@@ -10,13 +10,67 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use error::{ResourceError, Result};
-use local::dispatch_local;
+use local::{dispatch_local, open_pty_local, open_watch_local};
+use mux::MuxClient;
 use protocol::{Request, Response};
 use ssh::SshHub;
+use tokio::sync::mpsc;
 use types::{
     AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, ReadOutput, ResourceTarget, WriteOptions, WriteOutput,
+    GitStatusDto, ReadOutput, ResourceTarget, SqlValue, SqliteQueryOutput, StreamEvent,
+    StreamInput, WriteOptions, WriteOutput,
 };
+
+pub struct WatchHandle {
+    pub events: mpsc::UnboundedReceiver<StreamEvent>,
+    cancel_fn: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl WatchHandle {
+    pub fn close(mut self) {
+        if let Some(f) = self.cancel_fn.take() {
+            f();
+        }
+    }
+}
+
+impl Drop for WatchHandle {
+    fn drop(&mut self) {
+        if let Some(f) = self.cancel_fn.take() {
+            f();
+        }
+    }
+}
+
+pub struct PtyHandle {
+    pub events: mpsc::UnboundedReceiver<StreamEvent>,
+    write_fn: Arc<dyn Fn(StreamInput) -> Result<()> + Send + Sync>,
+    cancel_fn: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl PtyHandle {
+    pub fn write(&self, data: Vec<u8>) -> Result<()> {
+        (self.write_fn)(StreamInput::PtyWrite(data))
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        (self.write_fn)(StreamInput::PtyResize { cols, rows })
+    }
+
+    pub fn close(mut self) {
+        if let Some(f) = self.cancel_fn.take() {
+            f();
+        }
+    }
+}
+
+impl Drop for PtyHandle {
+    fn drop(&mut self) {
+        if let Some(f) = self.cancel_fn.take() {
+            f();
+        }
+    }
+}
 
 /// Unified performance-sensitive resource engine routing `Local` to native syscalls
 /// and `Ssh` to a persistent multiplexed `ursi-agent --stdio` channel.
@@ -411,6 +465,134 @@ impl ResourceEngine {
             _ => Err(ResourceError::io(500, "unexpected response variant")),
         }
     }
+
+    pub async fn sqlite_query(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+        sql: String,
+        params: Vec<SqlValue>,
+    ) -> Result<SqliteQueryOutput> {
+        match self
+            .execute(
+                target,
+                Request::SqliteQuery {
+                    root: target.root().to_string(),
+                    segments,
+                    sql,
+                    params,
+                },
+            )
+            .await?
+        {
+            Response::SqliteQuery(out) => Ok(out),
+            _ => Err(ResourceError::io(500, "unexpected response variant")),
+        }
+    }
+
+    pub async fn watch(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+        recursive: bool,
+    ) -> Result<WatchHandle> {
+        match target {
+            ResourceTarget::Local { root } => {
+                let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+                let handle = open_watch_local(root, &segments, recursive, ev_tx)?;
+                Ok(WatchHandle {
+                    events: ev_rx,
+                    cancel_fn: Some(Box::new(move || handle.abort())),
+                })
+            }
+            ResourceTarget::Ssh {
+                device,
+                ssh_args,
+                root,
+            } => {
+                let client: Arc<MuxClient> = self.ssh.client_for(device, ssh_args).await?;
+                let (stream_id, ev_rx) = client
+                    .open_stream(Request::WatchOpen {
+                        root: root.clone(),
+                        segments,
+                        recursive,
+                    })
+                    .await?;
+                Ok(WatchHandle {
+                    events: ev_rx,
+                    cancel_fn: Some(Box::new(move || {
+                        tokio::spawn(async move {
+                            client.cancel(stream_id).await;
+                        });
+                    })),
+                })
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn open_pty(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+        command: String,
+        args: Vec<String>,
+        cols: u16,
+        rows: u16,
+        env: Vec<(String, String)>,
+    ) -> Result<PtyHandle> {
+        match target {
+            ResourceTarget::Local { root } => {
+                let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+                let (in_tx, handle) =
+                    open_pty_local(root, &segments, &command, &args, cols, rows, &env, ev_tx)?;
+                Ok(PtyHandle {
+                    events: ev_rx,
+                    write_fn: Arc::new(move |input| {
+                        in_tx
+                            .send(input)
+                            .map_err(|_| ResourceError::io(500, "PTY 已关闭"))
+                    }),
+                    cancel_fn: Some(Box::new(move || handle.abort())),
+                })
+            }
+            ResourceTarget::Ssh {
+                device,
+                ssh_args,
+                root,
+            } => {
+                let client: Arc<MuxClient> = self.ssh.client_for(device, ssh_args).await?;
+                let (stream_id, ev_rx) = client
+                    .open_stream(Request::PtyOpen {
+                        root: root.clone(),
+                        segments,
+                        command,
+                        args,
+                        cols,
+                        rows,
+                        env,
+                    })
+                    .await?;
+                let client_w = Arc::clone(&client);
+                let client_c = Arc::clone(&client);
+                Ok(PtyHandle {
+                    events: ev_rx,
+                    write_fn: Arc::new(move |input| {
+                        let c = Arc::clone(&client_w);
+                        tokio::spawn(async move {
+                            let _ = c.send_stream_input(stream_id, input).await;
+                        });
+                        Ok(())
+                    }),
+                    cancel_fn: Some(Box::new(move || {
+                        tokio::spawn(async move {
+                            client_c.cancel(stream_id).await;
+                        });
+                    })),
+                })
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -560,6 +742,128 @@ mod tests {
         };
         assert_eq!(exec_out.exit_code, 0);
         assert_eq!(exec_out.stdout.trim(), "ok");
+
+        drop(client);
+        let _ = server_task.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn mux_roundtrip_sqlite_watch_and_pty() {
+        let dir = std::env::temp_dir().join(format!("ursi-res-stream-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let root = std::fs::canonicalize(&dir)
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+
+        // Create a SQLite database in temp dir
+        let db_path = dir.join("test.db");
+        {
+            let conn = rusqlite::Connection::open(&db_path).unwrap();
+            conn.execute(
+                "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO items (id, name) VALUES (1, 'alpha')", [])
+                .unwrap();
+        }
+
+        let (c_stream, s_stream) = tokio::io::duplex(256 * 1024);
+        let (c_read, c_write) = tokio::io::split(c_stream);
+        let (s_read, s_write) = tokio::io::split(s_stream);
+
+        let server_task = tokio::spawn(async move {
+            let _ = serve_stdio(s_read, s_write).await;
+        });
+
+        let client = MuxClient::connect(c_read, c_write).await.unwrap();
+
+        // 1. SqliteQuery via mux
+        let sql_res = match client
+            .call(Request::SqliteQuery {
+                root: root.clone(),
+                segments: vec!["test.db".to_string()],
+                sql: "SELECT id, name FROM items WHERE id = ?1".to_string(),
+                params: vec![SqlValue::Int(1)],
+            })
+            .await
+            .unwrap()
+        {
+            Response::SqliteQuery(q) => q,
+            _ => panic!("expected sqlite query"),
+        };
+        assert_eq!(sql_res.columns, vec!["id", "name"]);
+        assert_eq!(sql_res.rows.len(), 1);
+        assert_eq!(sql_res.rows[0][0], SqlValue::Int(1));
+        assert_eq!(sql_res.rows[0][1], SqlValue::Text("alpha".to_string()));
+
+        // Read-only enforcement: write statement should fail
+        let write_err = client
+            .call(Request::SqliteQuery {
+                root: root.clone(),
+                segments: vec!["test.db".to_string()],
+                sql: "INSERT INTO items (id, name) VALUES (2, 'beta')".to_string(),
+                params: vec![],
+            })
+            .await;
+        assert!(write_err.is_err());
+
+        // 2. Watch via mux
+        let (watch_id, mut watch_rx) = client
+            .open_stream(Request::WatchOpen {
+                root: root.clone(),
+                segments: vec![],
+                recursive: false,
+            })
+            .await
+            .unwrap();
+
+        std::fs::write(dir.join("watched.txt"), b"hi").unwrap();
+        let watch_ev = tokio::time::timeout(std::time::Duration::from_secs(3), watch_rx.recv())
+            .await
+            .expect("watch event timeout")
+            .expect("watch channel closed");
+        assert!(matches!(watch_ev, StreamEvent::Watch(_)));
+        client.cancel(watch_id).await;
+
+        // 3. PTY via mux
+        let (pty_id, mut pty_rx) = client
+            .open_stream(Request::PtyOpen {
+                root: root.clone(),
+                segments: vec![],
+                command: "sh".to_string(),
+                args: vec!["-c".to_string(), "read line && echo GOT:$line".to_string()],
+                cols: 80,
+                rows: 24,
+                env: vec![],
+            })
+            .await
+            .unwrap();
+        client
+            .send_stream_input(pty_id, StreamInput::PtyWrite(b"hello-pty\n".to_vec()))
+            .await
+            .unwrap();
+
+        let mut output = Vec::new();
+        let mut exit_code = None;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(3);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_secs(1), pty_rx.recv()).await {
+                Ok(Some(StreamEvent::PtyData(bytes))) => output.extend_from_slice(&bytes),
+                Ok(Some(StreamEvent::PtyExit(code))) => {
+                    exit_code = code;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break,
+            }
+        }
+        let text = String::from_utf8_lossy(&output);
+        assert!(text.contains("GOT:hello-pty"), "unexpected pty output: {text}");
+        assert_eq!(exit_code, Some(0));
 
         drop(client);
         let _ = server_task.await;

@@ -1,6 +1,7 @@
 import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
+import { build } from '@ursi/location'
 import { homes } from '../config/registry.ts'
 import {
   defaultTelemetry,
@@ -9,6 +10,12 @@ import {
   type SessionPhase,
   type SessionTokens,
 } from '../sessions/registry.ts'
+import {
+  getResourceEngine,
+  isRemoteEnabled,
+  listRegisteredDevices,
+  resolveRemotePiHome,
+} from './remote.ts'
 
 /**
  * 跨进程会话运行态：读心跳扩展写在 home 里的文件。
@@ -283,6 +290,145 @@ export const HEARTBEAT_SYNC_MS = 2_000
  * 会话清单不再自己触发合流：读接口只管读，运行态的刷新由运行时域按固定节拍做。
  * 有效 home 从配置注册表取，不依赖调用方传进来。
  */
+const remoteWatchers = new Map<string, { close: () => void }>()
+const remoteSessionsByDevice = new Map<string, LiveSession[]>()
+
+async function ensureRemotePiWatch(device: string, remoteHomePath: string): Promise<void> {
+  if (remoteWatchers.has(device)) return
+  try {
+    const engine = getResourceEngine()
+    const handle = await engine.watch(
+      build('ssh', device, remoteHomePath).uri,
+      ['state', 'running-sessions'],
+      false,
+      () => {
+        void syncRemotePiDevice(device)
+      },
+    )
+    remoteWatchers.set(device, handle)
+  } catch {
+    // ignore if remote running-sessions does not exist yet
+  }
+}
+
+export async function syncRemotePiDevice(device: string): Promise<void> {
+  if (!isRemoteEnabled()) return
+  const engine = getResourceEngine()
+  let remoteHomePath: string
+  try {
+    remoteHomePath = await resolveRemotePiHome(device)
+  } catch {
+    return
+  }
+  const remoteHomeUri = build('ssh', device, remoteHomePath).uri
+  void ensureRemotePiWatch(device, remoteHomePath)
+
+  const entries = await engine
+    .list(remoteHomeUri, ['state', 'running-sessions'])
+    .catch(() => [])
+  const now = Date.now()
+  const found: LiveSession[] = []
+
+  await Promise.all(
+    entries
+      .filter((e) => e.type === 'file' && e.name.endsWith('.json'))
+      .map(async (entry) => {
+        try {
+          const file = await engine.read(remoteHomeUri, ['state', 'running-sessions', entry.name])
+          const raw = JSON.parse(file.content) as Record<string, unknown>
+          const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : ''
+          const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : null
+          if (!sessionId || updatedAt === null) return
+          if (now - updatedAt > 60_000) return
+          const rawCwd = typeof raw.cwd === 'string' && raw.cwd.trim() ? raw.cwd.trim() : '/'
+          const cwdUri = rawCwd.startsWith('ssh://')
+            ? rawCwd
+            : build('ssh', device, rawCwd.startsWith('/') ? rawCwd : `/${rawCwd}`).uri
+          const rawPhase = (raw.phase && typeof raw.phase === 'object' ? raw.phase : {}) as Record<
+            string,
+            unknown
+          >
+          const rawTokens = (
+            raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}
+          ) as Record<string, unknown>
+          const tIn = Number(rawTokens.input ?? 0) || 0
+          const tOut = Number(rawTokens.output ?? 0) || 0
+          const tCr = Number(rawTokens.cacheRead ?? 0) || 0
+          const tCw = Number(rawTokens.cacheWrite ?? 0) || 0
+          const phase: SessionPhase =
+            rawPhase.category === 'output'
+              ? {
+                  category: 'output',
+                  substate:
+                    rawPhase.substate === 'thinking' ||
+                    rawPhase.substate === 'talking' ||
+                    rawPhase.substate === 'tool_calling'
+                      ? rawPhase.substate
+                      : 'talking',
+                  since: Number(rawPhase.since ?? updatedAt) || updatedAt,
+                  metrics: { inputTokens: tIn, outputTps: null, streamingOutputTokens: tOut },
+                }
+              : {
+                  category: 'wait',
+                  substate:
+                    rawPhase.substate === 'wait_tool' ||
+                    rawPhase.substate === 'wait_user' ||
+                    rawPhase.substate === 'wait_llm'
+                      ? rawPhase.substate
+                      : 'wait_user',
+                  since: Number(rawPhase.since ?? updatedAt) || updatedAt,
+                }
+          found.push({
+            sessionId,
+            home: remoteHomeUri,
+            host: typeof raw.host === 'string' && raw.host ? raw.host : device,
+            pid: Number(raw.pid ?? 0) || 0,
+            sessionFile: typeof raw.sessionFile === 'string' ? raw.sessionFile : null,
+            parentSessionFile:
+              typeof raw.parentSessionFile === 'string' ? raw.parentSessionFile : null,
+            tmuxPane: typeof raw.tmuxPane === 'string' ? raw.tmuxPane : null,
+            cwd: cwdUri,
+            name: typeof raw.name === 'string' ? raw.name : null,
+            firstMessage: typeof raw.firstMessage === 'string' ? raw.firstMessage : null,
+            latestMessage: typeof raw.latestMessage === 'string' ? raw.latestMessage : null,
+            model: null,
+            mode: typeof raw.mode === 'string' ? raw.mode : 'tui',
+            sameHost: false,
+            status: raw.status === 'running' ? 'running' : 'idle',
+            startedAt: Number(raw.startedAt ?? updatedAt) || updatedAt,
+            updatedAt,
+            completedTurns: Number(raw.completedTurns ?? 0) || 0,
+            tokens: {
+              input: tIn,
+              output: tOut,
+              cacheRead: tCr,
+              cacheWrite: tCw,
+              total: Number(rawTokens.total ?? 0) || tIn + tOut + tCr + tCw,
+              contextTokens:
+                typeof rawTokens.contextTokens === 'number' ? rawTokens.contextTokens : null,
+            },
+            phase,
+          })
+        } catch {
+          // ignore
+        }
+      }),
+  )
+
+  remoteSessionsByDevice.set(device, found)
+  const paths: string[] = []
+  for (const entry of homes.list()) {
+    if (entry.valid && !paths.includes(entry.path)) paths.push(entry.path)
+  }
+  syncLiveSessions(paths)
+}
+
+export async function syncAllRemotePiDevices(): Promise<void> {
+  if (!isRemoteEnabled()) return
+  const devices = await listRegisteredDevices()
+  await Promise.all(devices.map((dev) => syncRemotePiDevice(dev)))
+}
+
 export function startHeartbeatSync(intervalMs = HEARTBEAT_SYNC_MS): () => void {
   const run = (): void => {
     const paths: string[] = []
@@ -294,7 +440,22 @@ export function startHeartbeatSync(intervalMs = HEARTBEAT_SYNC_MS): () => void {
   run()
   const timer = setInterval(run, intervalMs)
   timer.unref?.()
-  return () => clearInterval(timer)
+
+  let remoteTimer: NodeJS.Timeout | null = null
+  if (isRemoteEnabled()) {
+    void syncAllRemotePiDevices()
+    remoteTimer = setInterval(() => {
+      void syncAllRemotePiDevices()
+    }, Math.max(4_000, intervalMs * 2))
+    remoteTimer.unref?.()
+  }
+
+  return () => {
+    clearInterval(timer)
+    if (remoteTimer) clearInterval(remoteTimer)
+    for (const w of remoteWatchers.values()) w.close()
+    remoteWatchers.clear()
+  }
 }
 
 /**
@@ -304,9 +465,13 @@ export function startHeartbeatSync(intervalMs = HEARTBEAT_SYNC_MS): () => void {
  */
 export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
   const listing = readLiveSessionsAllHomes(homePaths)
+  const allLive = [...listing.sessions]
+  for (const devSessions of remoteSessionsByDevice.values()) {
+    allLive.push(...devSessions)
+  }
   noteHeartbeatSync(listing.pluginDetected)
   syncProcessRuntimes(
-    listing.sessions.map((session) => ({
+    allLive.map((session) => ({
       sessionId: session.sessionId,
       hint: {
         homePath: session.home,

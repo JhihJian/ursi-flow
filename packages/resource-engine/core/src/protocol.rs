@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ResourceError, Result};
 use crate::types::{
     AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, ReadOutput, WriteOptions, WriteOutput,
+    GitStatusDto, ReadOutput, SqlValue, SqliteQueryOutput, WriteOptions, WriteOutput,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -23,6 +23,8 @@ pub enum FrameKind {
     Cancel = 6,
     Ping = 7,
     Pong = 8,
+    StreamEvent = 9,
+    StreamInput = 10,
 }
 
 impl FrameKind {
@@ -36,6 +38,8 @@ impl FrameKind {
             6 => Ok(Self::Cancel),
             7 => Ok(Self::Ping),
             8 => Ok(Self::Pong),
+            9 => Ok(Self::StreamEvent),
+            10 => Ok(Self::StreamInput),
             other => Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("unknown frame kind: {other}"),
@@ -183,6 +187,26 @@ pub enum Request {
         args: Vec<String>,
         timeout_ms: Option<u64>,
     },
+    SqliteQuery {
+        root: String,
+        segments: Vec<String>,
+        sql: String,
+        params: Vec<SqlValue>,
+    },
+    WatchOpen {
+        root: String,
+        segments: Vec<String>,
+        recursive: bool,
+    },
+    PtyOpen {
+        root: String,
+        segments: Vec<String>,
+        command: String,
+        args: Vec<String>,
+        cols: u16,
+        rows: u16,
+        env: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -202,6 +226,8 @@ pub enum Response {
     GitBranches(GitBranchesDto),
     GitDiff(GitDiffDto),
     Exec(ExecOutput),
+    SqliteQuery(SqliteQueryOutput),
+    StreamOpened,
     Handshake(AgentHandshake),
 }
 

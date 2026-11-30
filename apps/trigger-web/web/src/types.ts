@@ -1,6 +1,6 @@
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 
-export type TriggerSourceKind = 'github' | 'feishu' | 'alert' | 'webhook'
+export type TriggerSourceKind = 'github'
 
 export type TriggerPriority = 'high' | 'medium' | 'low'
 

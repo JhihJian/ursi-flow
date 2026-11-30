@@ -201,7 +201,7 @@ export function createTriggerController(storageKey: string, host: TriggerModuleH
     partial: Partial<TriggerWorkItem> & { title: string },
   ): string {
     const now = Date.now()
-    const sourceKind: TriggerSourceKind = partial.sourceKind ?? 'webhook'
+    const sourceKind: TriggerSourceKind = 'github'
     const matchedAdapter =
       state.adapters.find((a) => a.id === partial.adapterId) ??
       state.adapters.find((a) => a.kind === sourceKind) ??
@@ -210,12 +210,12 @@ export function createTriggerController(storageKey: string, host: TriggerModuleH
     const id = partial.id?.trim() || `trg-${now}-${idSeq++}`
     const externalId =
       partial.externalId?.trim() ||
-      `${sourceKind.toUpperCase()}-${Math.floor(100 + Math.random() * 900)}`
+      `GH-${Math.floor(100 + Math.random() * 900)}`
 
     const newItem: TriggerWorkItem = {
       id,
       externalId,
-      adapterId: partial.adapterId || matchedAdapter?.id || 'adapter-webhook-manual',
+      adapterId: partial.adapterId || matchedAdapter?.id || 'adapter-github-main',
       sourceKind,
       title: partial.title.trim(),
       rawBody: partial.rawBody ?? partial.title.trim(),

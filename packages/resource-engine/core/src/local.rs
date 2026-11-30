@@ -1,10 +1,15 @@
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use notify::{EventKind, RecursiveMode, Watcher};
+use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+use rusqlite::{types::ValueRef, Connection, OpenFlags};
 use tokio::process::Command;
+use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 use crate::error::{ResourceError, Result};
@@ -16,7 +21,8 @@ use crate::protocol::{Request, Response};
 use crate::types::{
     BrowseOutput, DownloadOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto,
     GitBranchNodeKind, GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto,
-    ReadOutput, WriteOptions, WriteOutput,
+    ReadOutput, SqlValue, SqliteQueryOutput, StreamEvent, StreamInput, WatchEventDto,
+    WatchEventKind, WriteOptions, WriteOutput,
 };
 
 const TEXT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
@@ -1039,5 +1045,249 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
         } => Ok(Response::Exec(
             exec_local(&root, &segments, &command, &args, timeout_ms).await?,
         )),
+        Request::SqliteQuery {
+            root,
+            segments,
+            sql,
+            params,
+        } => {
+            let out = tokio::task::spawn_blocking(move || {
+                sqlite_query_sync(&root, &segments, &sql, &params)
+            })
+            .await
+            .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::SqliteQuery(out))
+        }
+        Request::WatchOpen { .. } | Request::PtyOpen { .. } => Err(ResourceError::bad_request(
+            "流式请求必须通过 open_stream 调用",
+        )),
     }
+}
+
+pub fn sqlite_query_sync(
+    root: &str,
+    segments: &[String],
+    sql: &str,
+    params: &[SqlValue],
+) -> Result<SqliteQueryOutput> {
+    if sql.trim().is_empty() {
+        return Err(ResourceError::bad_request("SQL 不能为空"));
+    }
+    let (_, target) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&target).map_err(|e| map_io_error(&e, segments))?;
+    if !meta.is_file() {
+        return Err(ResourceError::bad_request("SQLite 目标必须是文件"));
+    }
+    let conn = Connection::open_with_flags(
+        &target,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|e| ResourceError::io(500, format!("打开 SQLite 失败：{e}")))?;
+    let _ = conn.busy_timeout(Duration::from_millis(2000));
+    let _ = conn.pragma_update(None, "query_only", true);
+
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| ResourceError::bad_request(format!("SQL 语法或表错误：{e}")))?;
+    let col_count = stmt.column_count();
+    let columns: Vec<String> = (0..col_count)
+        .map(|i| stmt.column_name(i).unwrap_or("").to_string())
+        .collect();
+
+    let rusqlite_params: Vec<rusqlite::types::Value> = params
+        .iter()
+        .map(|p| match p {
+            SqlValue::Null => rusqlite::types::Value::Null,
+            SqlValue::Int(i) => rusqlite::types::Value::Integer(*i),
+            SqlValue::Float(f) => rusqlite::types::Value::Real(*f),
+            SqlValue::Text(s) => rusqlite::types::Value::Text(s.clone()),
+            SqlValue::Blob(b) => rusqlite::types::Value::Blob(b.clone()),
+        })
+        .collect();
+
+    let mut rows_iter = stmt
+        .query(rusqlite::params_from_iter(rusqlite_params.iter()))
+        .map_err(|e| ResourceError::io(500, format!("执行 SQL 查询失败：{e}")))?;
+
+    let mut rows = Vec::new();
+    while let Some(row) = rows_iter
+        .next()
+        .map_err(|e| ResourceError::io(500, format!("读取 SQL 行失败：{e}")))?
+    {
+        let mut cells = Vec::with_capacity(col_count);
+        for i in 0..col_count {
+            let val = match row.get_ref(i) {
+                Ok(ValueRef::Null) => SqlValue::Null,
+                Ok(ValueRef::Integer(n)) => SqlValue::Int(n),
+                Ok(ValueRef::Real(f)) => SqlValue::Float(f),
+                Ok(ValueRef::Text(bytes)) => {
+                    SqlValue::Text(String::from_utf8_lossy(bytes).into_owned())
+                }
+                Ok(ValueRef::Blob(bytes)) => SqlValue::Blob(bytes.to_vec()),
+                Err(_) => SqlValue::Null,
+            };
+            cells.push(val);
+        }
+        rows.push(cells);
+    }
+
+    Ok(SqliteQueryOutput { columns, rows })
+}
+
+pub fn open_watch_local(
+    root: &str,
+    segments: &[String],
+    recursive: bool,
+    tx: mpsc::UnboundedSender<StreamEvent>,
+) -> Result<tokio::task::JoinHandle<()>> {
+    let (_, target) = resolve_inside_root(root, segments)?;
+    let _meta = fs::metadata(&target).map_err(|e| map_io_error(&e, segments))?;
+    let base_for_rel = target.clone();
+    let tx_cb = tx.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        match res {
+            Ok(ev) => {
+                let kind = match ev.kind {
+                    EventKind::Create(_) => WatchEventKind::Create,
+                    EventKind::Modify(_) => WatchEventKind::Modify,
+                    EventKind::Remove(_) => WatchEventKind::Remove,
+                    _ => WatchEventKind::Other,
+                };
+                let paths = ev
+                    .paths
+                    .iter()
+                    .map(|p| {
+                        p.strip_prefix(&base_for_rel)
+                            .map(|rel| rel.to_string_lossy().into_owned())
+                            .unwrap_or_else(|_| p.to_string_lossy().into_owned())
+                    })
+                    .collect();
+                let _ = tx_cb.send(StreamEvent::Watch(WatchEventDto { kind, paths }));
+            }
+            Err(err) => {
+                let _ = tx_cb.send(StreamEvent::Error(format!("watch error: {err}")));
+            }
+        }
+    })
+    .map_err(|e| ResourceError::io(500, format!("创建文件监听失败：{e}")))?;
+
+    let mode = if recursive {
+        RecursiveMode::Recursive
+    } else {
+        RecursiveMode::NonRecursive
+    };
+    watcher
+        .watch(&target, mode)
+        .map_err(|e| ResourceError::io(500, format!("启动文件监听失败：{e}")))?;
+
+    let handle = tokio::spawn(async move {
+        let _keep_watcher_alive = watcher;
+        tx.closed().await;
+    });
+    Ok(handle)
+}
+
+pub fn open_pty_local(
+    root: &str,
+    segments: &[String],
+    command: &str,
+    args: &[String],
+    cols: u16,
+    rows: u16,
+    env: &[(String, String)],
+    tx: mpsc::UnboundedSender<StreamEvent>,
+) -> Result<(mpsc::UnboundedSender<StreamInput>, tokio::task::JoinHandle<()>)> {
+    if command.trim().is_empty() {
+        return Err(ResourceError::bad_request("command 不能为空"));
+    }
+    let (_, cwd) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&cwd).map_err(|e| map_io_error(&e, segments))?;
+    if !meta.is_dir() {
+        return Err(ResourceError::not_dir("PTY 工作目录必须是目录"));
+    }
+
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: rows.max(2),
+            cols: cols.max(2),
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .map_err(|e| ResourceError::io(500, format!("创建 PTY 失败：{e}")))?;
+
+    let mut cmd = CommandBuilder::new(command);
+    cmd.args(args);
+    cmd.cwd(&cwd);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+
+    let mut child = pair
+        .slave
+        .spawn_command(cmd)
+        .map_err(|e| ResourceError::io(500, format!("在 PTY 中启动命令失败：{e}")))?;
+    drop(pair.slave);
+
+    let mut killer = child.clone_killer();
+    let mut reader = pair
+        .master
+        .try_clone_reader()
+        .map_err(|e| ResourceError::io(500, format!("获取 PTY 读取端失败：{e}")))?;
+    let mut writer = pair
+        .master
+        .take_writer()
+        .map_err(|e| ResourceError::io(500, format!("获取 PTY 写入端失败：{e}")))?;
+    let master = pair.master;
+
+    let tx_read = tx.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 8192];
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if tx_read.send(StreamEvent::PtyData(buf[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+
+    let tx_wait = tx.clone();
+    std::thread::spawn(move || {
+        let code = child
+            .wait()
+            .ok()
+            .map(|status| status.exit_code() as i32);
+        let _ = tx_wait.send(StreamEvent::PtyExit(code));
+    });
+
+    let (input_tx, mut input_rx) = mpsc::unbounded_channel::<StreamInput>();
+    let handle = tokio::spawn(async move {
+        let _master_keep = master;
+        while let Some(msg) = input_rx.recv().await {
+            match msg {
+                StreamInput::PtyWrite(data) => {
+                    if writer.write_all(&data).is_err() {
+                        break;
+                    }
+                    let _ = writer.flush();
+                }
+                StreamInput::PtyResize { cols, rows } => {
+                    let _ = _master_keep.resize(PtySize {
+                        rows: rows.max(2),
+                        cols: cols.max(2),
+                        pixel_width: 0,
+                        pixel_height: 0,
+                    });
+                }
+            }
+        }
+        let _ = killer.kill();
+    });
+
+    Ok((input_tx, handle))
 }

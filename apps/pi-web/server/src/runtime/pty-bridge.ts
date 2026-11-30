@@ -15,6 +15,7 @@ import {
   syncRuntime,
 } from '../sessions/registry.ts'
 import { detectPlugin } from './live-sessions.ts'
+import { getResourceEngine, resolvePiCwdUri, shellQuote } from './remote.ts'
 
 /**
  * 零外部依赖的 RFC 6455 WebSocket 升级与帧编解码 + 本机 PTY (python3 pty + tmux) 桥接。
@@ -134,8 +135,11 @@ function resolveLocalCwd(rawCwd?: string | null, fallbackCwd?: string | null): s
   return cwd
 }
 
-/** 构造专职化的 pi CLI TUI 启动命令参数（支持 tmux 持久化包装与无 tmux 回退）。 */
+/** 构造专职化的 pi CLI TUI 启动命令参数（支持本机与远程 ssh:// + tmux 持久化包装）。 */
 export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): {
+  kind: 'local' | 'ssh'
+  device: string | null
+  locationUri: string
   command: string[]
   tmuxSession: string | null
   cwd: string
@@ -144,7 +148,39 @@ export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): {
   const existing = getEntity(spec.sessionId)
   const entityHome = existing?.origin.kind === 'home' ? existing.origin.homePath : null
   const homePath = resolveHomePath(spec.home, entityHome)
+  const rawCwd = spec.cwd || existing?.cwd || ''
+
+  if (rawCwd.startsWith('ssh://')) {
+    const resolved = resolvePiCwdUri(rawCwd)
+    const piCmd: string[] = [PI_BIN, '--session-id', spec.sessionId]
+    if (spec.model?.trim()) {
+      piCmd.push('--model', spec.model.trim())
+    }
+    if (spec.thinkingLevel?.trim()) {
+      piCmd.push('--thinking', spec.thinkingLevel.trim())
+    }
+    if (spec.initialPrompt?.trim()) {
+      piCmd.push('--', spec.initialPrompt.trim())
+    }
+    const tmuxSession = tmuxSessionNameOf(spec.sessionId)
+    const quotedPi = piCmd.map(shellQuote).join(' ')
+    const paneTarget = existing?.telemetry.tmuxPane?.trim()
+    const remoteScript = paneTarget
+      ? `if command -v tmux >/dev/null 2>&1; then S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then exec tmux attach-session -t "$S"; fi; exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${shellQuote(resolved.cwd)} -- ${quotedPi}; else cd ${shellQuote(resolved.cwd)} && exec ${quotedPi}; fi`
+      : `if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${shellQuote(resolved.cwd)} -- ${quotedPi}; else cd ${shellQuote(resolved.cwd)} && exec ${quotedPi}; fi`
+    return {
+      kind: 'ssh',
+      device: resolved.device,
+      locationUri: resolved.locationUri,
+      command: ['sh', '-lc', remoteScript],
+      tmuxSession,
+      cwd: resolved.cwd,
+      homePath,
+    }
+  }
+
   const cwd = resolveLocalCwd(spec.cwd, existing?.cwd)
+  const locationUri = resolvePiCwdUri(cwd).locationUri
 
   const piCmd: string[] = [PI_BIN]
   if (!spec.isNew && existing?.filePath && existsSync(existing.filePath)) {
@@ -171,7 +207,15 @@ export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): {
   }
 
   if (!isTmuxAvailable()) {
-    return { command: piCmd, tmuxSession: null, cwd, homePath }
+    return {
+      kind: 'local',
+      device: null,
+      locationUri,
+      command: piCmd,
+      tmuxSession: null,
+      cwd,
+      homePath,
+    }
   }
 
   // 若该会话已经在某个 tmux pane 中运行，直接 attach
@@ -179,6 +223,9 @@ export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): {
   const activePaneSession = resolveTmuxSessionByPane(activePane)
   if (activePaneSession) {
     return {
+      kind: 'local',
+      device: null,
+      locationUri,
       command: ['tmux', 'attach-session', '-t', activePaneSession],
       tmuxSession: activePaneSession,
       cwd,
@@ -188,6 +235,9 @@ export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): {
 
   const tmuxSession = tmuxSessionNameOf(spec.sessionId)
   return {
+    kind: 'local',
+    device: null,
+    locationUri,
     command: [
       'tmux',
       'new-session',
@@ -471,6 +521,153 @@ export function handleTerminalUpgrade(
       '\r\n',
     ].join('\r\n'),
   )
+
+  if (launch.kind === 'ssh') {
+    const sendSafe = (frame: Buffer) => {
+      if (!socket.destroyed && socket.writable) {
+        try {
+          socket.write(frame)
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    const existing = getEntity(sessionId)
+    if (!existing || existing.originated === 'web' || isNew) {
+      markWebOriginated(sessionId)
+    }
+    syncRuntime({
+      sessionId,
+      instanceId: tuiInstanceIdOf(sessionId),
+      homePath: launch.homePath,
+      kind: 'chat',
+      filePath: existing?.filePath ?? null,
+      cwd: launch.locationUri,
+      title: existing?.title ?? null,
+      firstMessage: initialPrompt ?? existing?.firstMessage ?? null,
+      toState: 'ready',
+      ...(model ? { model: { provider: '', modelId: model, thinkingLevel: thinkingLevel ?? '' } } : {}),
+    })
+
+    sendSafe(
+      encodeWsText(
+        JSON.stringify({
+          type: 'meta',
+          sessionId,
+          tmuxSession: launch.tmuxSession,
+          cwd: launch.locationUri,
+          homePath: launch.homePath,
+        }),
+      ),
+    )
+
+    let clientDetached = false
+    let ptyHandle: { write: (d: Buffer | string) => void; resize: (c: number, r: number) => void; close: () => void } | null = null
+    let incomingBuf = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
+
+    const processIncoming = (chunk: Buffer) => {
+      incomingBuf = incomingBuf.length > 0 ? Buffer.concat([incomingBuf, chunk]) : chunk
+      const { frames, remainder } = decodeWsFrames(incomingBuf)
+      incomingBuf = remainder
+
+      for (const frame of frames) {
+        if (frame.opcode === 0x08) {
+          clientDetached = true
+          ptyHandle?.close()
+          socket.end(encodeWsFrame(0x08, Buffer.alloc(0)))
+          return
+        }
+        if (frame.opcode === 0x09) {
+          sendSafe(encodeWsFrame(0x0a, frame.payload))
+          continue
+        }
+        if (frame.opcode === 0x01 || frame.opcode === 0x02) {
+          try {
+            const parsed = JSON.parse(frame.payload.toString('utf8')) as {
+              type?: string
+              data?: string
+              cols?: number
+              rows?: number
+            }
+            if (parsed.type === 'input' && typeof parsed.data === 'string' && parsed.data.length <= 65536) {
+              ptyHandle?.write(parsed.data)
+            } else if (parsed.type === 'resize') {
+              const c = clampDim(Number(parsed.cols ?? cols), cols)
+              const r = clampDim(Number(parsed.rows ?? rows), rows)
+              ptyHandle?.resize(c, r)
+            }
+          } catch {
+            // ignore
+          }
+        }
+      }
+    }
+
+    socket.on('data', processIncoming)
+    const cleanup = () => {
+      clientDetached = true
+      ptyHandle?.close()
+    }
+    socket.on('close', cleanup)
+    socket.on('error', cleanup)
+
+    void getResourceEngine()
+      .openPty(
+        launch.locationUri,
+        [],
+        {
+          command: launch.command[0],
+          args: launch.command.slice(1),
+          cols,
+          rows,
+          env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        },
+        (ev) => {
+          if (ev.kind === 'data' && ev.data) {
+            sendSafe(encodeWsBinary(ev.data))
+          } else if (ev.kind === 'exit') {
+            if (!clientDetached && launch.tmuxSession) {
+              void getResourceEngine()
+                .exec(launch.locationUri, [], 'tmux', ['kill-session', '-t', launch.tmuxSession], 4_000)
+                .catch(() => {})
+              detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
+            }
+            sendSafe(
+              encodeWsText(
+                JSON.stringify({
+                  type: 'closed',
+                  message: `远程 Pi TUI 会话已结束 (exit code ${ev.exitCode ?? 0})`,
+                }),
+              ),
+            )
+            if (!socket.destroyed) {
+              try {
+                socket.end(encodeWsFrame(0x08, Buffer.alloc(0)))
+              } catch {
+                socket.destroy()
+              }
+            }
+          } else if (ev.kind === 'error') {
+            sendSafe(encodeWsText(JSON.stringify({ type: 'error', message: ev.error ?? 'PTY 异常' })))
+          }
+        },
+      )
+      .then((handle) => {
+        if (clientDetached || socket.destroyed) {
+          handle.close()
+          return
+        }
+        ptyHandle = handle
+        if (incomingBuf.length > 0) processIncoming(Buffer.alloc(0))
+      })
+      .catch((err) => {
+        const msg = err instanceof Error ? err.message : String(err)
+        sendSafe(encodeWsText(JSON.stringify({ type: 'error', message: `启动远程 PTY 失败: ${msg}` })))
+        socket.end(encodeWsFrame(0x08, Buffer.alloc(0)))
+      })
+    return
+  }
 
   let ptyChild: ChildProcess | null = null
   try {

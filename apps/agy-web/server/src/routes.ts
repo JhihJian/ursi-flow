@@ -12,13 +12,15 @@ import {
   installHeartbeatPlugin,
   listAgySessions,
   listBrainArtifacts,
+  listBrainArtifactsRemote,
   onCollectionChange,
   registerLocalSession,
   removeHeartbeatFile,
   removeLocalSession,
-  resolveLocalCwd,
+  resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
+import { getResourceEngine } from './remote.ts'
 import { isTmuxAvailable, killManagedTmuxSession } from './pty-bridge.ts'
 import {
   abortAgySessionTask,
@@ -235,13 +237,13 @@ export async function handleApiRequest(
         effort?: string
         initialPrompt?: string
       }>(req)
-      const { cwd } = resolveLocalCwd(body.cwd)
+      const resolved = resolveCwdUri(body.cwd)
       const id = randomUUID()
       const now = Date.now()
       registerLocalSession({
         id,
         kind: 'chat',
-        cwd,
+        cwd: resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd,
         title: body.title?.trim() || null,
         firstMessage: body.initialPrompt?.trim() || null,
         model: body.model?.trim() || null,
@@ -266,7 +268,13 @@ export async function handleApiRequest(
       if (!session) {
         throw new AgyError(`找不到会话：${id}`, 404, 'session_not_found')
       }
-      const artifacts = listBrainArtifacts(AGY_HOME, id)
+      let artifacts: ReturnType<typeof listBrainArtifacts>
+      if (session.locationUri.startsWith('ssh://')) {
+        const device = session.locationUri.slice('ssh://'.length).split('/')[0] ?? ''
+        artifacts = device ? await listBrainArtifactsRemote(device, id) : []
+      } else {
+        artifacts = listBrainArtifacts(AGY_HOME, id)
+      }
       sendJson(res, 200, {
         session,
         artifacts,
@@ -288,7 +296,21 @@ export async function handleApiRequest(
         return true
       }
       abortAgySessionTask(id)
-      const killedTmux = killManagedTmuxSession(id)
+      let killedTmux = killManagedTmuxSession(id)
+      if (!killedTmux && existing?.locationUri.startsWith('ssh://')) {
+        try {
+          const res = await getResourceEngine().exec(
+            existing.locationUri,
+            [],
+            'tmux',
+            ['kill-session', '-t', existing.capabilities.tmuxSession ?? `agy-${id.slice(0, 12)}`],
+            4_000,
+          )
+          killedTmux = res.exitCode === 0
+        } catch {
+          // ignore
+        }
+      }
       removeHeartbeatFile(id)
       removeLocalSession(id)
       sendJson(res, 200, { id, killedTmux, removed: true })

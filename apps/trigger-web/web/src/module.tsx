@@ -142,7 +142,7 @@ export function TriggerSidebar({
   )
 
   const groupedByKind = useMemo(() => {
-    const order: TriggerSourceKind[] = ['alert', 'github', 'feishu', 'webhook']
+    const order: TriggerSourceKind[] = ['github']
     return order
       .map((kind) => ({
         kind,
@@ -256,7 +256,7 @@ export function TriggerSidebar({
             <button
               type="button"
               className="trigger-icon-btn"
-              title="手工录入或导入 Webhook JSON 工单"
+              title="手工录入或导入 GitHub JSON 工单"
               onClick={onOpenIngestDialog}
             >
               +
@@ -297,9 +297,6 @@ export function TriggerSidebar({
                 [
                   ['all', '全部源'],
                   ['github', 'GitHub'],
-                  ['feishu', '飞书值班'],
-                  ['alert', '设备告警'],
-                  ['webhook', 'Webhook'],
                 ] as const
               ).map(([k, label]) => (
                 <button
@@ -518,7 +515,7 @@ export function TriggerWorkspace({
           <div className="trigger-empty-card">
             <h2 className="trigger-serif-title">Source &amp; Trigger · 外部平台工单接入台</h2>
             <p className="trigger-empty-lead">
-              汇聚 GitHub Issues/PR、飞书值班群 <code>@ops</code> 报障、边缘设备巡检告警与 Webhook 工单；在入列前完成自由标签、关联项目与位置契约 URI（<code>file://</code> 或 <code>ssh://</code>）校准，一键送入 <strong>Todo</strong> 跟踪或转交 <strong>Router</strong> 富化派发。
+              汇聚 GitHub Issues / PR Reviews 工单；在入列前完成自由标签、关联项目与位置契约 URI（<code>file://</code> 或 <code>ssh://</code>）校准，一键送入 <strong>Todo</strong> 跟踪或转交 <strong>Router</strong> 富化派发。
             </p>
             <div className="trigger-empty-actions">
               <button
@@ -702,7 +699,7 @@ export function TriggerWorkspace({
                   <dd className="trigger-mono">{selectedItem.externalId}</dd>
                 </div>
                 <div>
-                  <dt>发起人 / 告警探针</dt>
+                  <dt>发起人</dt>
                   <dd className="trigger-mono">{selectedItem.requester}</dd>
                 </div>
                 <div>
@@ -951,9 +948,9 @@ function TriggerDialogs({
   const { adapters, controller } = useTriggerStore()
   const [ingestMode, setIngestMode] = useState<'form' | 'json'>('form')
   const [extId, setExtId] = useState('')
-  const [sourceKind, setSourceKind] = useState<TriggerSourceKind>('feishu')
+  const [sourceKind, setSourceKind] = useState<TriggerSourceKind>('github')
   const [title, setTitle] = useState('')
-  const [requester, setRequester] = useState('feishu:oncall-user')
+  const [requester, setRequester] = useState('github:@oncall-user')
   const [priority, setPriority] = useState<TriggerPriority>('high')
   const [projectName, setProjectName] = useState('edge-gateway')
   const [locationUri, setLocationUri] = useState('ssh://nm105/etc/dae')
@@ -963,15 +960,15 @@ function TriggerDialogs({
     JSON.stringify(
       [
         {
-          externalId: 'WH-901',
-          sourceKind: 'webhook',
+          externalId: 'GH-901',
+          sourceKind: 'github',
           title: 'nm105 网关定时配置备份校验异常',
-          requester: 'cron-backup-agent',
+          requester: 'github:@ops-bot',
           priority: 'medium',
           projectName: 'edge-gateway',
           locationUri: 'ssh://nm105/etc/dae',
           tags: ['nm105', 'backup', 'netops'],
-          rawBody: '定时巡检脚本检测到 /etc/dae/config.dae 权限非 0600，需修正权限并核对配置。',
+          rawBody: 'GitHub Issue: 检测到 /etc/dae/config.dae 权限非 0600，需修正权限并核对配置。',
         },
       ],
       null,
@@ -980,13 +977,13 @@ function TriggerDialogs({
   )
   const [formError, setFormError] = useState<string | null>(null)
 
-  // 新增自定义适配器表单
+  // 新增自定义 GitHub 适配器表单
   const [newAdapterName, setNewAdapterName] = useState('')
-  const [newAdapterKind, setNewAdapterKind] = useState<TriggerSourceKind>('webhook')
+  const [newAdapterKind, setNewAdapterKind] = useState<TriggerSourceKind>('github')
   const [newAdapterEndpoint, setNewAdapterEndpoint] = useState('')
   const [newAdapterProject, setNewAdapterProject] = useState('ursi-flow')
   const [newAdapterUri, setNewAdapterUri] = useState('file:///data/dev/ursi-flow')
-  const [newAdapterTags, setNewAdapterTags] = useState('custom, webhook')
+  const [newAdapterTags, setNewAdapterTags] = useState('github, ursi-flow')
 
   const handleIngestSubmit = (e: React.FormEvent) => {
     e.preventDefault()
@@ -1048,7 +1045,7 @@ function TriggerDialogs({
     <>
       <Dialog
         open={ingestOpen}
-        title="录入外部工单 / Webhook JSON 批量导入"
+        title="录入 GitHub 工单 / JSON 批量导入"
         onClose={onCloseIngest}
         width={600}
       >
@@ -1066,7 +1063,7 @@ function TriggerDialogs({
               className={`trigger-tab-btn${ingestMode === 'json' ? ' is-active' : ''}`}
               onClick={() => setIngestMode('json')}
             >
-              Webhook JSON 载荷导入
+              JSON 载荷导入
             </button>
           </div>
 
@@ -1081,9 +1078,6 @@ function TriggerDialogs({
                     onChange={(e) => setSourceKind(e.target.value as TriggerSourceKind)}
                   >
                     <option value="github">{SOURCE_KIND_LABELS.github}</option>
-                    <option value="feishu">{SOURCE_KIND_LABELS.feishu}</option>
-                    <option value="alert">{SOURCE_KIND_LABELS.alert}</option>
-                    <option value="webhook">{SOURCE_KIND_LABELS.webhook}</option>
                   </select>
                 </label>
                 <label className="trigger-field-label">
@@ -1091,7 +1085,7 @@ function TriggerDialogs({
                   <input
                     type="text"
                     className="trigger-input trigger-mono"
-                    placeholder="如 GH-512 / FEISHU-9001"
+                    placeholder="如 GH-512"
                     value={extId}
                     onChange={(e) => setExtId(e.target.value)}
                   />
@@ -1165,11 +1159,11 @@ function TriggerDialogs({
               </label>
 
               <label className="trigger-field-label">
-                原始工单报文 / 群聊上下文 (Raw Body)
+                原始工单报文 (Raw Body)
                 <textarea
                   className="trigger-textarea trigger-mono"
                   rows={5}
-                  placeholder="粘贴报错堆栈、Prometheus 告警详情或飞书群报障原文…"
+                  placeholder="粘贴 GitHub Issue / PR 详情或报错堆栈…"
                   value={rawBody}
                   onChange={(e) => setRawBody(e.target.value)}
                 />
@@ -1266,10 +1260,7 @@ function TriggerDialogs({
                   value={newAdapterKind}
                   onChange={(e) => setNewAdapterKind(e.target.value as TriggerSourceKind)}
                 >
-                  <option value="github">GitHub / Git 托管</option>
-                  <option value="feishu">飞书 / IM 群聊</option>
-                  <option value="alert">设备 / 监控告警</option>
-                  <option value="webhook">自定义 HTTP JSON / Webhook</option>
+                  <option value="github">GitHub Issues / PR</option>
                 </select>
               </label>
             </div>
@@ -1279,7 +1270,7 @@ function TriggerDialogs({
                 <input
                   type="text"
                   className="trigger-input trigger-mono"
-                  placeholder="https://... 或 webhook://..."
+                  placeholder="github://org/repo/issues"
                   value={newAdapterEndpoint}
                   onChange={(e) => setNewAdapterEndpoint(e.target.value)}
                 />

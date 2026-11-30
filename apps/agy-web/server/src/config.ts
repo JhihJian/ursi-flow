@@ -7,6 +7,8 @@ export const AGY_HOME = resolve(
   process.env.AGY_HOME ?? join(homedir(), '.gemini', 'antigravity-cli'),
 )
 export const AGY_BIN = process.env.AGY_BIN ?? 'agy'
+export const FS_WEB_API =
+  (process.env.FS_WEB_API ?? '').trim().replace(/\/+$/, '') || null
 export const STATIC_DIR = resolve(
   process.env.AGY_WEB_STATIC_DIR ?? join(import.meta.dirname, '..', '..', 'web', 'dist'),
 )

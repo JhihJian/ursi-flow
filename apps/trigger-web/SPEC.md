@@ -9,7 +9,7 @@ depends-on:
 
 ## 功能意图
 
-作为 `ursi-flow` 的 **Source & Trigger（外部触发源与工单接入层）**，负责汇聚多平台外部工作单（GitHub Issues / PR Reviews、飞书 / IM 值班群 `@ops` 报障、设备巡检告警 Prometheus / SSH 探针、自定义 Webhook JSON 载荷），在**入列前完成人工校准（自由标签、优先级、关联项目与位置契约 URI `file://` / `ssh://`）**，随后按需**一键加入 `todo-web` 跟踪**或**转交 `router-web` 富化并派发执行**。
+作为 `ursi-flow` 的 **Source & Trigger（外部触发源与工单接入层）**，负责对接 **GitHub Issues / PR Reviews** 外部工作单，在**入列前完成人工校准（自由标签、优先级、关联项目与位置契约 URI `file://` / `ssh://`）**，随后按需**一键加入 `todo-web` 跟踪**或**转交 `router-web` 富化并派发执行**。
 
 遵循「基座是契约不是服务、一个模块只做一件事」原则：
 
@@ -23,20 +23,17 @@ depends-on:
 
 ## 关键功能与验收
 
-### 1. 多源外部平台适配器（Source Adapters）与同步拉取
+### 1. GitHub 平台适配器（Source Adapter）与同步拉取
 
-内置四类外部触发源适配器，支持启用/禁用、编辑模拟/远端 HTTP JSON 数据源或新增自定义适配器：
+仅保留 **GitHub Issues / PR Reviews Adapter (`github`)**，支持启用/禁用、编辑模拟/远端 GitHub 仓库数据源或新增自定义 GitHub 仓库适配器：
 
-1. **GitHub Issues / PR Reviews Adapter (`github`)**：代码仓 Bug 报告、PR 审查请求、CI 流水线失败单；
-2. **飞书 / IM 值班群工单 Adapter (`feishu`)**：运维值班群 `@ops` 报障、变更申请、研发协同请求；
-3. **运维设备巡检告警 Adapter (`alert`)**：边缘网关（如 `ssh://nm105`）断流、证书到期、磁盘水位告警；
-4. **手工 / Webhook JSON 批量导入 (`webhook`)**：接收外部脚本或 Webhook 投递的原始 JSON 工单载荷。
+1. **GitHub Issues / PR Reviews Adapter (`github`)**：代码仓 Bug 报告、PR 审查请求、CI 流水线失败单。
 
 #### 验收
 
-- 点击侧边栏「同步拉取（Sync）」或单个适配器的同步按钮时，从已启用的适配器拉取最新外部工单（按 `externalId` 去重，不覆盖已入列或已忽略的工单状态）。
-- 支持通过「+ 录入 / Webhook 导入」弹窗手工录入单条外部工单，或粘贴 JSON 数组批量导入多条外部工单。
-- 支持在「适配器配置（Adapters）」弹窗中查看各平台适配器状态、切换启用开关、新增自定义 HTTP JSON / 模拟适配器。
+- 点击侧边栏「同步拉取（Sync）」或单个适配器的同步按钮时，从已启用的 GitHub 适配器拉取最新外部工单（按 `externalId` 去重，不覆盖已入列或已忽略的工单状态）。
+- 支持通过「+ 录入 / JSON 导入」弹窗手工录入单条 GitHub 工单，或粘贴 JSON 数组批量导入多条工单。
+- 支持在「适配器配置（Adapters）」弹窗中查看各 GitHub 适配器状态、切换启用开关、新增自定义 GitHub 仓库适配器。
 
 ### 2. 入列前校准（Pre-enqueue Calibration）与位置契约绑定
 

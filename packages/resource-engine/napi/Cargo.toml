@@ -13,6 +13,7 @@ crate-type = ["cdylib"]
 ursi-resource-core = { workspace = true }
 napi = { version = "2", default-features = false, features = ["napi4", "async"] }
 napi-derive = "2"
+serde_json.workspace = true
 tokio.workspace = true
 
 [build-dependencies]

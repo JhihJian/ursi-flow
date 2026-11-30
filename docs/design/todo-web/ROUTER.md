@@ -19,7 +19,7 @@ references:
 
 | 领域层 (`dsh-superagent` / `plannotator`) | 归属模块 | 职责与唯一暴露契约 |
 | --- | --- | --- |
-| **Source & Trigger**（外部平台工单接入） | [`trigger-web`](../../../apps/trigger-web/SPEC.md) | 对接外部平台适配器（GitHub Issues/PR、飞书值班群、运维设备告警、Webhook），清洗并校准项目位置 URI（`file://` 或 `ssh://`），经组合根注入的 `todo.commands.enqueueTask` 一键加入 `todo-web` 跟踪，或经 `router.commands.ingestTrigger` 直送路由台。 |
+| **Source & Trigger**（外部平台工单接入） | [`trigger-web`](../../../apps/trigger-web/SPEC.md) | 对接 GitHub Issues/PR 适配器，清洗并校准项目位置 URI（`file://` 或 `ssh://`），经组合根注入的 `todo.commands.enqueueTask` 一键加入 `todo-web` 跟踪，或经 `router.commands.ingestTrigger` 直送路由台。 |
 | **Task Tracking**（待办看板与状态机） | [`todo-web`](../../../apps/todo-web/SPEC.md) | 持有本机 SQLite 待办库（`todo.db`）。选中任务点「转交 Router 丰富并执行」调用 `router.commands.ingestTask`；对外导出 `commands.enqueueTask` 与 `commands.updateTaskOutcome` 供上下游闭环回写。 |
 | **Knowledge Base**（只读真知检索） | [`kb-web`](../../../apps/kb-web/SPEC.md) | 持有本机 Git 知识库（`$URSI_HOME/kb`）。与 `router-web` 之间**只保留唯一的一个检索接口抽象** `kb.commands.search({ query, limit })`（对应 `GET /api/search?q=...`，严格只读 `Git HEAD`，不绑定固定三维标签，自动返回原子词条全文或体系长文 `#章节` 切片）。 |
 | **Eval, Mandate & Plannotator Audit**（意图识别、知识丰富与产出把关） | [`router-web`](../../../apps/router-web/SPEC.md) | 持有路由工单（`RouterTicket`）生命周期：<br>1. **Eval & Mandate（事前丰富与把关）**：调用 `kb.commands.search` 提取关联知识，将简短任务单丰富为上下文清晰的 **Mandate**（背景、知识规程引用、边界约束、验收口径、目标 Executor）。支持在 Mandate 上像 Plannotator Plan Review 一样直接框选划线（Redline）或批注（Comment）重写，或一键 `Approve & Dispatch`。<br>2. **Plannotator Audit（事后产出把关与打回返工）**：Agent 执行返回报告或代码/配置 Diff 后，绝不盲信直用；人在同一张 Ticket 的 Audit 视图上对照 Mandate 框选文字或 Diff 行添加 Redline / Comment，点 `Send Feedback & Revise` 打回给 Agent 返工，满意后点 `Approve & Deliver` 回写 `todo-web` 标为 `done`。 |
@@ -38,7 +38,7 @@ references:
 ## 4. 全链路流转图
 
 ```text
-[外部平台: GitHub / 飞书 / 巡检告警 / Webhook]
+[外部平台: GitHub Issues / PR Reviews]
        │
        ▼ (Source Adapter 拉取与位置 URI 校准)
   trigger-web (Triggers)

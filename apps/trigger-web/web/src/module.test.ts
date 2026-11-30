@@ -25,10 +25,11 @@ describe('trigger-web 外部平台工单接入台', () => {
     expect(typeof mod.commands.openItem).toBe('function')
 
     const initialItems = mod.controller.getState().items
-    expect(initialItems.length).toBeGreaterThanOrEqual(4)
+    expect(initialItems.length).toBeGreaterThanOrEqual(2)
+    expect(initialItems.every((x) => x.sourceKind === 'github')).toBe(true)
   })
 
-  it('支持从平台适配器同步拉取增量工单、按状态/类别/关键词筛选以及 Webhook JSON 解析', () => {
+  it('支持从 GitHub 适配器同步拉取增量工单、按状态/类别/关键词筛选以及 JSON 解析', () => {
     const mod = createTriggerModule({ storageKey: 'test.trigger.sync' })
     const beforeCount = mod.controller.getState().items.length
 
@@ -41,9 +42,9 @@ describe('trigger-web 外部平台工单接入台', () => {
     expect(secondSync.addedCount).toBe(0)
 
     // 筛选测试
-    mod.controller.setKindFilter('alert')
-    const alertItems = mod.controller.getFilteredItems()
-    expect(alertItems.every((x) => x.sourceKind === 'alert')).toBe(true)
+    mod.controller.setKindFilter('github')
+    const ghItems = mod.controller.getFilteredItems()
+    expect(ghItems.every((x) => x.sourceKind === 'github')).toBe(true)
 
     mod.controller.setKindFilter('all')
     mod.controller.setSearchQuery('nm105')
@@ -59,12 +60,12 @@ describe('trigger-web 外部平台工单接入台', () => {
       ),
     ).toBe(true)
 
-    // 解析 Webhook JSON 载荷
+    // 解析 JSON 载荷
     const parsed = parseWebhookJsonPayload(
       JSON.stringify([
         {
-          externalId: 'WH-777',
-          title: '边缘节点证书续期告警',
+          externalId: 'GH-777',
+          title: '边缘节点证书续期问题',
           priority: 'high',
           tags: ['nm105', 'tls'],
           projectName: 'edge-gateway',
@@ -73,7 +74,8 @@ describe('trigger-web 外部平台工单接入台', () => {
       ]),
     )
     expect(parsed).toHaveLength(1)
-    expect(parsed[0]?.externalId).toBe('WH-777')
+    expect(parsed[0]?.externalId).toBe('GH-777')
+    expect(parsed[0]?.sourceKind).toBe('github')
     expect(parsed[0]?.locationUri).toBe('ssh://nm105/etc/dae')
   })
 
@@ -89,13 +91,13 @@ describe('trigger-web 外部平台工单接入台', () => {
     })
 
     const targetId = mod.commands.ingestExternalItem({
-      externalId: 'FEISHU-9901',
-      sourceKind: 'feishu',
-      title: '原始群报障标题',
-      rawBody: '群聊报障原文：nm105 网关 DNS 解析异常',
-      requester: 'feishu:zhangsan',
+      externalId: 'GH-9901',
+      sourceKind: 'github',
+      title: '原始 Issue 标题',
+      rawBody: 'Issue 原文：nm105 网关 DNS 解析异常',
+      requester: 'github:@zhangsan',
       priority: 'medium',
-      tags: ['feishu'],
+      tags: ['github'],
       projectName: 'edge-gateway',
       locationUri: 'ssh://nm105/etc/dae',
     })
@@ -113,7 +115,7 @@ describe('trigger-web 外部平台工单接入台', () => {
     expect(enqueueTodoTask).toHaveBeenCalledTimes(1)
     expect(enqueueTodoTask).toHaveBeenCalledWith(
       expect.objectContaining({
-        title: '[FEISHU-9901] 校准后：排查 nm105 网关 dae DNS 分流策略',
+        title: '[GH-9901] 校准后：排查 nm105 网关 dae DNS 分流策略',
         priority: 'high',
         tags: ['nm105', 'dae', 'netops'],
         projectName: 'edge-gateway',
@@ -149,9 +151,9 @@ describe('trigger-web 外部平台工单接入台', () => {
     })
 
     const itemId = mod.commands.ingestExternalItem({
-      externalId: 'ALERT-NM105-99',
-      sourceKind: 'alert',
-      title: 'nm105 eBPF 丢包告警',
+      externalId: 'GH-999',
+      sourceKind: 'github',
+      title: 'nm105 eBPF 丢包修复',
       rawBody: 'interface eth0 drop rate > 5%',
       priority: 'high',
       tags: ['nm105', 'ebpf'],
@@ -166,8 +168,8 @@ describe('trigger-web 外部平台工单接入台', () => {
     })
     expect(routeTrigger).toHaveBeenCalledWith(
       expect.objectContaining({
-        sourceId: 'ALERT-NM105-99',
-        title: 'nm105 eBPF 丢包告警',
+        sourceId: 'GH-999',
+        title: 'nm105 eBPF 丢包修复',
         locationUri: 'ssh://nm105/etc/dae',
         todoTaskId: 'todo-task-202',
       }),

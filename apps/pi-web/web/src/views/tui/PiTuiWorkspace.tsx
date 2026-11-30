@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DirCompleter } from '@ursi/directory-picker'
+import { DirCompleter, type DeviceOption } from '@ursi/directory-picker'
 import { build, parse } from '@ursi/location'
 import { usePiHost } from '../../host'
 import { usePi } from '../../pi-context'
@@ -168,6 +168,21 @@ export function PiTuiWorkspace({
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [selectedThinking, setSelectedThinking] = useState<string>('')
   const [dirPickerOpen, setDirPickerOpen] = useState(false)
+  const [devices, setDevices] = useState<DeviceOption[]>([])
+
+  useEffect(() => {
+    if (!dirPickerOpen || !host.devices) return
+    let cancelled = false
+    host
+      .devices()
+      .then((list) => {
+        if (!cancelled) setDevices(list)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [dirPickerOpen, host.devices])
   const [dirError, setDirError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
@@ -474,23 +489,28 @@ export function PiTuiWorkspace({
               <DirCompleter
                 initial={
                   effectiveCwd
-                    ? effectiveCwd.startsWith('file://')
+                    ? effectiveCwd.startsWith('ssh://') || effectiveCwd.startsWith('file://')
                       ? effectiveCwd
                       : `file://${effectiveCwd}`
                     : 'file:///'
                 }
                 listDir={host.listDir}
                 createDir={host.createDir}
+                devices={devices}
+                deviceCommandOf={
+                  host.deviceCommandOf
+                    ? (d) => {
+                        const r = host.deviceCommandOf?.(d)
+                        return typeof r === 'string' ? r : undefined
+                      }
+                    : undefined
+                }
                 submitLabel="设为当前工作目录"
                 error={dirError}
                 onPick={(uri: string) => {
-                  if (uri.startsWith('ssh://')) {
-                    setDirError('Pi CLI 只能在本机目录运行，请选择本机位置')
-                    return
-                  }
                   try {
                     const loc = parse(uri)
-                    setCwd(loc.path)
+                    setCwd(loc.scheme === 'ssh' ? loc.uri : loc.path)
                     setDirPickerOpen(false)
                     setDirError(null)
                   } catch (err) {

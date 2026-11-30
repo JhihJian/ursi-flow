@@ -4,9 +4,10 @@ import { AGY_BIN, AgyError, MAX_TASKS, TASK_TIMEOUT_MS } from './config.ts'
 import {
   getAgySession,
   registerLocalSession,
-  resolveLocalCwd,
+  resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
+import { getResourceEngine } from './remote.ts'
 
 /**
  * 一次性无头 Agent 任务：通过 `agy --print` 执行单次任务并支持结构化 JSON 输出。
@@ -135,7 +136,9 @@ export async function startAgySessionTask(
     )
   }
 
-  const { cwd, locationUri } = resolveLocalCwd(options.cwd)
+  const resolved = resolveCwdUri(options.cwd)
+  const cwd = resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd
+  const locationUri = resolved.locationUri
   const sessionId = randomUUID()
   const now = Date.now()
   const timeoutMs =
@@ -190,6 +193,27 @@ export async function startAgySessionTask(
     cwd: targetCwd,
     onChunk,
   }) => {
+    if (targetCwd.startsWith('ssh://')) {
+      let cancelled = false
+      const promise = getResourceEngine()
+        .exec(targetCwd, [], cmd, cArgs, timeoutMs)
+        .then((res) => {
+          if (res.stdout) onChunk(res.stdout)
+          return {
+            stdout: res.stdout,
+            stderr: res.stderr,
+            exitCode: res.timedOut ? 124 : res.exitCode,
+          }
+        })
+      return {
+        promise,
+        pid: process.pid,
+        kill: () => {
+          cancelled = true
+          void cancelled
+        },
+      }
+    }
     let child: ChildProcess | null = null
     const promise = new Promise<{ stdout: string; stderr: string; exitCode: number }>(
       (resolvePromise, rejectPromise) => {

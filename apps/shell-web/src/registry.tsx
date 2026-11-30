@@ -265,6 +265,8 @@ const agyModule = createAgyModule({
   host: {
     listDir: files.commands.browse,
     createDir: files.commands.createDir,
+    devices: files.commands.listDevices,
+    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
     openInFiles: files.commands.openLocation,
   },
 })

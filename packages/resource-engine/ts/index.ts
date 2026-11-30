@@ -102,6 +102,44 @@ export interface PingResult {
   git: boolean
 }
 
+export type SqlParam = null | number | string | Uint8Array
+
+export interface SqliteQueryResult {
+  columns: string[]
+  rows: (null | number | string | number[])[][]
+}
+
+export interface WatchEvent {
+  kind: 'create' | 'modify' | 'remove' | 'other' | 'error'
+  paths: string[]
+  error?: string
+}
+
+export interface WatchHandle {
+  close(): void
+}
+
+export interface PtyOptions {
+  command: string
+  args?: string[]
+  cols: number
+  rows: number
+  env?: Record<string, string>
+}
+
+export interface PtyEvent {
+  kind: 'data' | 'exit' | 'error'
+  data?: Buffer
+  exitCode?: number
+  error?: string
+}
+
+export interface PtyHandle {
+  write(data: Buffer | string): void
+  resize(cols: number, rows: number): void
+  close(): void
+}
+
 export class ResourceEngineError extends Error {
   code: string
   status: number
@@ -140,6 +178,30 @@ interface NativeBinding {
       args: string[],
       timeoutMs?: number,
     ): Promise<ExecResult>
+    sqliteQuery(
+      target: ResourceTargetInput,
+      segments: string[],
+      sql: string,
+      paramsJson?: string,
+    ): Promise<string>
+    watch(
+      target: ResourceTargetInput,
+      segments: string[],
+      recursive: boolean,
+      onEvent: (ev: WatchEvent) => void,
+    ): Promise<WatchHandle>
+    openPty(
+      target: ResourceTargetInput,
+      segments: string[],
+      options: {
+        command: string
+        args?: string[]
+        cols: number
+        rows: number
+        env?: { key: string; value: string }[]
+      },
+      onEvent: (ev: PtyEvent) => void,
+    ): Promise<PtyHandle>
     ping(target: ResourceTargetInput): Promise<PingResult>
     shutdown(): Promise<void>
   }
@@ -353,6 +415,88 @@ export class ResourceEngine {
   ): Promise<ExecResult> {
     const { input } = await this.toTarget(rootUri)
     return this.call(() => this.native.exec(input, segments, command, args, timeoutMs))
+  }
+
+  async sqliteQuery(
+    rootUri: string,
+    segments: string[],
+    sql: string,
+    params: SqlParam[] = [],
+  ): Promise<SqliteQueryResult> {
+    const { input } = await this.toTarget(rootUri)
+    const encodedParams = params.map((p) => {
+      if (p === null) return 'Null'
+      if (typeof p === 'number') {
+        return Number.isInteger(p) ? { Int: p } : { Float: p }
+      }
+      if (typeof p === 'string') return { Text: p }
+      return { Blob: Array.from(p) }
+    })
+    const raw = await this.call(() =>
+      this.native.sqliteQuery(input, segments, sql, JSON.stringify(encodedParams)),
+    )
+    const parsed = JSON.parse(raw) as {
+      columns: string[]
+      rows: (string | { Int?: number; Float?: number; Text?: string; Blob?: number[] })[][]
+    }
+    return {
+      columns: parsed.columns,
+      rows: parsed.rows.map((row) =>
+        row.map((cell) => {
+          if (cell === 'Null' || cell === null) return null
+          if (typeof cell !== 'object') return null
+          if ('Int' in cell && cell.Int !== undefined) return cell.Int
+          if ('Float' in cell && cell.Float !== undefined) return cell.Float
+          if ('Text' in cell && cell.Text !== undefined) return cell.Text
+          if ('Blob' in cell && cell.Blob !== undefined) return cell.Blob
+          return null
+        }),
+      ),
+    }
+  }
+
+  async watch(
+    rootUri: string,
+    segments: string[],
+    recursive: boolean,
+    onEvent: (ev: WatchEvent) => void,
+  ): Promise<WatchHandle> {
+    const { input } = await this.toTarget(rootUri)
+    return this.call(() => this.native.watch(input, segments, recursive, onEvent))
+  }
+
+  async openPty(
+    rootUri: string,
+    segments: string[],
+    options: PtyOptions,
+    onEvent: (ev: PtyEvent) => void,
+  ): Promise<PtyHandle> {
+    const { input } = await this.toTarget(rootUri)
+    const envList = options.env
+      ? Object.entries(options.env).map(([key, value]) => ({ key, value }))
+      : undefined
+    const nativeHandle = await this.call(() =>
+      this.native.openPty(
+        input,
+        segments,
+        {
+          command: options.command,
+          args: options.args,
+          cols: options.cols,
+          rows: options.rows,
+          env: envList,
+        },
+        onEvent,
+      ),
+    )
+    return {
+      write: (data: Buffer | string) => {
+        const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
+        nativeHandle.write(buf)
+      },
+      resize: (cols: number, rows: number) => nativeHandle.resize(cols, rows),
+      close: () => nativeHandle.close(),
+    }
   }
 
   async ping(rootOrDeviceUri: string): Promise<PingResult> {

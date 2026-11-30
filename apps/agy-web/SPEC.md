@@ -23,7 +23,7 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 
 交付形态：
 
-- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器、基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接，以及基于 `agy -p /usage` 的账号额度查询。
+- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器、基于本机 PTY + `tmux` 或 `@ursi/resource-engine` 远程 PTY 流的 `WS /api/sessions/:id/terminal` TUI 桥接，以及基于 `agy -p /usage` 的账号额度查询。配置 `FS_WEB_API` 后自动通过 `@ursi/resource-engine` 发现已登记设备上的远程活跃会话（只读 `sqliteQuery`、心跳 `watch`、`presence` 锁与 `transcript.jsonl`）并支持在 `ssh://` 目录发起远程 TUI 与无头任务。
 - `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组仅展示当前活跃会话（支持在项目目录或会话右键菜单直接在对应目录新建 TUI 会话，从 tmux 退出 `agy` 进程或点击关闭时自动停止对应 tmux 窗口并从侧边栏移除会话），主工作区不设顶部标签栏，直接提供会话顶栏（项目目录、模型/模式/力度选择、账号额度胶囊、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
 
 ## 关键功能与验收

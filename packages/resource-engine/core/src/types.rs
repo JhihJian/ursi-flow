@@ -144,3 +144,47 @@ pub struct AgentHandshake {
     pub arch: String,
     pub git: bool,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum SqlValue {
+    Null,
+    Int(i64),
+    Float(f64),
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SqliteQueryOutput {
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<SqlValue>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WatchEventKind {
+    Create,
+    Modify,
+    Remove,
+    Other,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WatchEventDto {
+    pub kind: WatchEventKind,
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum StreamEvent {
+    Watch(WatchEventDto),
+    PtyData(Vec<u8>),
+    PtyExit(Option<i32>),
+    Error(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum StreamInput {
+    PtyWrite(Vec<u8>),
+    PtyResize { cols: u16, rows: u16 },
+}

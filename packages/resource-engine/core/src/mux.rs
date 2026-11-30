@@ -8,11 +8,11 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::error::{ResourceError, Result};
-use crate::local::dispatch_local;
+use crate::local::{dispatch_local, open_pty_local, open_watch_local};
 use crate::protocol::{
     decode, encode, read_frame, write_frame, Frame, FrameKind, Request, Response, PROTOCOL_VERSION,
 };
-use crate::types::AgentHandshake;
+use crate::types::{AgentHandshake, StreamEvent, StreamInput};
 
 /// Full-duplex multiplexed client over any async stream (SSH stdio pipe or duplex channel).
 pub struct MuxClient {
@@ -20,6 +20,7 @@ pub struct MuxClient {
     tx: mpsc::Sender<Frame>,
     pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Result<Response>>>>>,
     ping_pending: Arc<Mutex<HashMap<u32, oneshot::Sender<()>>>>,
+    streams: Arc<Mutex<HashMap<u32, mpsc::UnboundedSender<StreamEvent>>>>,
     closed: Arc<AtomicBool>,
     pub handshake: AgentHandshake,
 }
@@ -61,12 +62,15 @@ impl MuxClient {
             Arc::new(Mutex::new(HashMap::new()));
         let ping_pending: Arc<Mutex<HashMap<u32, oneshot::Sender<()>>>> =
             Arc::new(Mutex::new(HashMap::new()));
+        let streams: Arc<Mutex<HashMap<u32, mpsc::UnboundedSender<StreamEvent>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
         let closed = Arc::new(AtomicBool::new(false));
 
         // Writer task
         let closed_w = Arc::clone(&closed);
         let pending_w = Arc::clone(&pending);
         let ping_w = Arc::clone(&ping_pending);
+        let streams_w = Arc::clone(&streams);
         tokio::spawn(async move {
             while let Some(frame) = rx.recv().await {
                 if write_frame(&mut writer, &frame).await.is_err() {
@@ -77,12 +81,14 @@ impl MuxClient {
             closed_w.store(true, Ordering::SeqCst);
             fail_all_pending(&pending_w, "远端写通道已断开");
             ping_w.lock().unwrap().clear();
+            streams_w.lock().unwrap().clear();
         });
 
         // Reader task (uses WeakSender so dropping MuxClient closes tx and shuts down writer/stream)
         let closed_r = Arc::clone(&closed);
         let pending_r = Arc::clone(&pending);
         let ping_r = Arc::clone(&ping_pending);
+        let streams_r = Arc::clone(&streams);
         let tx_r = tx.downgrade();
         tokio::spawn(async move {
             loop {
@@ -122,6 +128,19 @@ impl MuxClient {
                                     .await;
                             }
                         }
+                        FrameKind::StreamEvent => {
+                            let ev = decode::<StreamEvent>(&frame.payload);
+                            if let Ok(event) = ev {
+                                let is_exit = matches!(event, StreamEvent::PtyExit(_));
+                                let sender = streams_r.lock().unwrap().get(&frame.stream_id).cloned();
+                                if let Some(sender) = sender {
+                                    let _ = sender.send(event);
+                                }
+                                if is_exit {
+                                    streams_r.lock().unwrap().remove(&frame.stream_id);
+                                }
+                            }
+                        }
                         _ => {}
                     },
                     Ok(None) | Err(_) => break,
@@ -130,6 +149,7 @@ impl MuxClient {
             closed_r.store(true, Ordering::SeqCst);
             fail_all_pending(&pending_r, "远端连接已断开");
             ping_r.lock().unwrap().clear();
+            streams_r.lock().unwrap().clear();
         });
 
         Ok(Arc::new(Self {
@@ -137,6 +157,7 @@ impl MuxClient {
             tx,
             pending,
             ping_pending,
+            streams,
             closed,
             handshake,
         }))
@@ -177,6 +198,7 @@ impl MuxClient {
     }
 
     pub async fn cancel(&self, stream_id: u32) {
+        self.streams.lock().unwrap().remove(&stream_id);
         let _ = self
             .tx
             .send(Frame {
@@ -186,6 +208,69 @@ impl MuxClient {
                 payload: Vec::new(),
             })
             .await;
+    }
+
+    pub async fn open_stream(
+        &self,
+        req: Request,
+    ) -> Result<(u32, mpsc::UnboundedReceiver<StreamEvent>)> {
+        if self.is_closed() {
+            return Err(ResourceError::ssh_unavailable("远端连接已关闭"));
+        }
+        let stream_id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let payload = encode(&req)?;
+        let (resp_tx, resp_rx) = oneshot::channel();
+        let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+        self.pending.lock().unwrap().insert(stream_id, resp_tx);
+        self.streams.lock().unwrap().insert(stream_id, ev_tx);
+
+        if self
+            .tx
+            .send(Frame {
+                stream_id,
+                kind: FrameKind::Request,
+                flags: 0,
+                payload,
+            })
+            .await
+            .is_err()
+        {
+            self.pending.lock().unwrap().remove(&stream_id);
+            self.streams.lock().unwrap().remove(&stream_id);
+            return Err(ResourceError::ssh_unavailable("发送流请求失败：连接已断开"));
+        }
+
+        match resp_rx.await {
+            Ok(Ok(Response::StreamOpened)) => Ok((stream_id, ev_rx)),
+            Ok(Ok(_)) => {
+                self.streams.lock().unwrap().remove(&stream_id);
+                Err(ResourceError::io(500, "unexpected response variant"))
+            }
+            Ok(Err(e)) => {
+                self.streams.lock().unwrap().remove(&stream_id);
+                Err(e)
+            }
+            Err(_) => {
+                self.streams.lock().unwrap().remove(&stream_id);
+                Err(ResourceError::ssh_unavailable("等待流响应时连接中断"))
+            }
+        }
+    }
+
+    pub async fn send_stream_input(&self, stream_id: u32, input: StreamInput) -> Result<()> {
+        if self.is_closed() {
+            return Err(ResourceError::ssh_unavailable("远端连接已关闭"));
+        }
+        let payload = encode(&input)?;
+        self.tx
+            .send(Frame {
+                stream_id,
+                kind: FrameKind::StreamInput,
+                flags: 0,
+                payload,
+            })
+            .await
+            .map_err(|_| ResourceError::ssh_unavailable("发送流输入失败：连接已断开"))
     }
 
     pub async fn ping(&self) -> Result<u64> {
@@ -278,6 +363,8 @@ where
     });
 
     let tasks: Arc<Mutex<HashMap<u32, JoinHandle<()>>>> = Arc::new(Mutex::new(HashMap::new()));
+    let stream_inputs: Arc<Mutex<HashMap<u32, mpsc::UnboundedSender<StreamInput>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
 
     while let Some(frame) = read_frame(&mut reader).await? {
         match frame.kind {
@@ -285,39 +372,174 @@ where
                 let stream_id = frame.stream_id;
                 let tx_resp = tx.clone();
                 let tasks_ref = Arc::clone(&tasks);
+                let inputs_ref = Arc::clone(&stream_inputs);
                 let handle = tokio::spawn(async move {
-                    let result = match decode::<Request>(&frame.payload) {
-                        Ok(req) => dispatch_local(req).await,
-                        Err(e) => Err(e),
+                    let req = match decode::<Request>(&frame.payload) {
+                        Ok(r) => r,
+                        Err(e) => {
+                            let _ = tx_resp
+                                .send(Frame {
+                                    stream_id,
+                                    kind: FrameKind::ResponseErr,
+                                    flags: 0,
+                                    payload: encode(&e).unwrap_or_default(),
+                                })
+                                .await;
+                            tasks_ref.lock().unwrap().remove(&stream_id);
+                            return;
+                        }
                     };
-                    let out_frame = match result {
-                        Ok(resp) => match encode(&resp) {
-                            Ok(payload) => Frame {
-                                stream_id,
-                                kind: FrameKind::ResponseOk,
-                                flags: 0,
-                                payload,
-                            },
-                            Err(e) => Frame {
-                                stream_id,
-                                kind: FrameKind::ResponseErr,
-                                flags: 0,
-                                payload: encode(&e).unwrap_or_default(),
-                            },
-                        },
-                        Err(err) => Frame {
-                            stream_id,
-                            kind: FrameKind::ResponseErr,
-                            flags: 0,
-                            payload: encode(&err).unwrap_or_default(),
-                        },
-                    };
-                    let _ = tx_resp.send(out_frame).await;
-                    tasks_ref.lock().unwrap().remove(&stream_id);
+
+                    match req {
+                        Request::WatchOpen {
+                            root,
+                            segments,
+                            recursive,
+                        } => {
+                            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+                            match open_watch_local(&root, &segments, recursive, ev_tx) {
+                                Ok(watch_handle) => {
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseOk,
+                                            flags: 0,
+                                            payload: encode(&Response::StreamOpened).unwrap_or_default(),
+                                        })
+                                        .await;
+                                    while let Some(ev) = ev_rx.recv().await {
+                                        if let Ok(payload) = encode(&ev) {
+                                            if tx_resp
+                                                .send(Frame {
+                                                    stream_id,
+                                                    kind: FrameKind::StreamEvent,
+                                                    flags: 0,
+                                                    payload,
+                                                })
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    watch_handle.abort();
+                                }
+                                Err(err) => {
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseErr,
+                                            flags: 0,
+                                            payload: encode(&err).unwrap_or_default(),
+                                        })
+                                        .await;
+                                }
+                            }
+                            tasks_ref.lock().unwrap().remove(&stream_id);
+                            return;
+                        }
+                        Request::PtyOpen {
+                            root,
+                            segments,
+                            command,
+                            args,
+                            cols,
+                            rows,
+                            env,
+                        } => {
+                            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+                            match open_pty_local(
+                                &root, &segments, &command, &args, cols, rows, &env, ev_tx,
+                            ) {
+                                Ok((in_tx, pty_handle)) => {
+                                    inputs_ref.lock().unwrap().insert(stream_id, in_tx);
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseOk,
+                                            flags: 0,
+                                            payload: encode(&Response::StreamOpened).unwrap_or_default(),
+                                        })
+                                        .await;
+                                    while let Some(ev) = ev_rx.recv().await {
+                                        let is_exit = matches!(ev, StreamEvent::PtyExit(_));
+                                        if let Ok(payload) = encode(&ev) {
+                                            if tx_resp
+                                                .send(Frame {
+                                                    stream_id,
+                                                    kind: FrameKind::StreamEvent,
+                                                    flags: 0,
+                                                    payload,
+                                                })
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                        if is_exit {
+                                            break;
+                                        }
+                                    }
+                                    inputs_ref.lock().unwrap().remove(&stream_id);
+                                    pty_handle.abort();
+                                }
+                                Err(err) => {
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseErr,
+                                            flags: 0,
+                                            payload: encode(&err).unwrap_or_default(),
+                                        })
+                                        .await;
+                                }
+                            }
+                            tasks_ref.lock().unwrap().remove(&stream_id);
+                            return;
+                        }
+                        other => {
+                            let result = dispatch_local(other).await;
+                            let out_frame = match result {
+                                Ok(resp) => match encode(&resp) {
+                                    Ok(payload) => Frame {
+                                        stream_id,
+                                        kind: FrameKind::ResponseOk,
+                                        flags: 0,
+                                        payload,
+                                    },
+                                    Err(e) => Frame {
+                                        stream_id,
+                                        kind: FrameKind::ResponseErr,
+                                        flags: 0,
+                                        payload: encode(&e).unwrap_or_default(),
+                                    },
+                                },
+                                Err(err) => Frame {
+                                    stream_id,
+                                    kind: FrameKind::ResponseErr,
+                                    flags: 0,
+                                    payload: encode(&err).unwrap_or_default(),
+                                },
+                            };
+                            let _ = tx_resp.send(out_frame).await;
+                            tasks_ref.lock().unwrap().remove(&stream_id);
+                        }
+                    }
                 });
                 tasks.lock().unwrap().insert(stream_id, handle);
             }
+            FrameKind::StreamInput => {
+                if let Ok(input) = decode::<StreamInput>(&frame.payload) {
+                    let sender = stream_inputs.lock().unwrap().get(&frame.stream_id).cloned();
+                    if let Some(sender) = sender {
+                        let _ = sender.send(input);
+                    }
+                }
+            }
             FrameKind::Cancel => {
+                stream_inputs.lock().unwrap().remove(&frame.stream_id);
                 if let Some(handle) = tasks.lock().unwrap().remove(&frame.stream_id) {
                     handle.abort();
                 }
