@@ -240,6 +240,7 @@ start_services() {
 
 build() {
   log "构建"
+  # 没装过，或锁文件比已装的新，都要重装。-nt 在目标不存在时为假，所以先判目录。
   if [ ! -d "$ROOT/node_modules" ] ||
     [ "$ROOT/package-lock.json" -nt "$ROOT/node_modules/.package-lock.json" ]; then
     (cd "$ROOT" && npm ci)
