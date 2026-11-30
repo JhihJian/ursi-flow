@@ -32,6 +32,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 ## 模块关系
 
 - **查看待办。** SUMM-Todo 看板由自己的 Rust 服务托管 React 页面并提供同源 API，读写 `~/.ursi/todo/todo.db`。项目路径是[位置契约](packages/location/SPEC.md)的 URI，可以指向远程设备。看板自己不访问文件系统：选目录器的数据来自 fs-web 的 `browse`，设备清单来自 fs-web 的 `listDevices`，「在此打开终端」来自 tmux-web，都由组合根注入，它的服务端没有浏览路由也没有 ssh 调用。
+- **路由一个任务。** SUMM-Todo 看板 pending 任务的 `route` 动作经组合根注入的 `routePrompt`（agy 的无头 `prompt()`）发起 Router Agent：按任务标签检索 kb-web 的只读知识、把简短任务单丰富为上下文清晰的任务单，再派发给指定 Agent（agy / pi 的无头一次性任务）执行，结果与状态写回 todo 闭环。Router 是 agent 角色不是服务：检索协议与完成契约写在 agent 定义里，过程记录写进任务 `log`，执行会话引用写进 `artifacts`，设计见[任务路由](docs/design/todo-web/ROUTER.md)。
 - **连上主机。** tmux 终端由自己的 Rust 服务托管页面并提供同源 API 与 WS 桥，服务端不留连接表，设备清单与 ssh 参数经 fs-web 的 HTTP 路由取得（未配 `FS_WEB_API` 时涉及设备的操作报 503）。它也以 `@ursi/tmux-web/module` 接入 [工作区外壳](packages/workspace-shell/SPEC.md) 成为独立一栏。
 - **回看一天的会话。** review-web 由自己的 Rust 服务托管页面并提供同源只读 API，读本机 pi 会话目录，不持有任何存储。按日筛选用区间重叠而不是文件名日期，因为文件名时间是 UTC 创建时刻而会话可以跨日。它既能独立打开，也以 `@ursi/review-web/module` 接入[工作区外壳](packages/workspace-shell/SPEC.md)：页面自托管，接口由组合根注入 `/api/review` 转发到同一个服务，会话选中发到外壳的全局选中。见[页面设计](docs/design/review-web/PAGE-LAYOUT.md)。
 - **扫会话目录。** pi-web 侧栏的会话清单与 review-web 的按日筛选扫的是同一个目录，由 `apps/review-web/catalog` 这一个 Rust crate 提供：review-web 的服务直接调，pi-web 经 Node 原生模块调。pi-web 不依赖 review-web 这个服务，只多一个 `.node` 文件。清单只产磁盘事实，「正在进行中」靠 pi 运行时与心跳，留在 pi-web。设计见 [会话清单扫描](docs/design/review-web/SESSION-CATALOG.md)。
@@ -50,7 +51,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | 主题 | 设计文档 |
 | --- | --- |
 | 位置契约 | [URI 形态、基座边界与分步落地](docs/design/location/URI-CONTRACT.md) |
-| SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) |
+| SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | Agy Web | [功能与验收规格](apps/agy-web/SPEC.md) · [HTTP 与 WebSocket 接口契约](apps/agy-web/HTTP.md) |
