@@ -283,6 +283,8 @@ function groupWorkspaces(workspaces: WorkspaceInfo[]): WorkspaceGroup[] {
 
 interface WorkspaceListProps {
   onRemove: (workspaceId: string, wasActive: boolean) => void
+  /** 停靠在右侧常驻栏时列表在最右，展开/收起箭头跟着换向。 */
+  dock?: 'left' | 'right'
   /** 折叠 rail 由宿主（standalone 或窄右侧栏）控制；缺省不渲染。 */
   collapsed?: boolean
   onExpand?: () => void
@@ -290,7 +292,10 @@ interface WorkspaceListProps {
 }
 
 /** 一级侧栏：按设备分组的目录列表。头部添加目录与设备管理，行右键重命名/说明/移除。 */
-export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: WorkspaceListProps) {
+export function WorkspaceList({ onRemove, dock = 'left', collapsed, onExpand, onCollapse }: WorkspaceListProps) {
+  // 列表在面板右侧时，展开出现的新内容在左边，收起方向在右边，箭头随之反向。
+  const ExpandIcon = dock === 'right' ? ChevronsLeft : ChevronsRight
+  const CollapseIcon = dock === 'right' ? ChevronsRight : ChevronsLeft
   const workspaces = useTreeStore((state) => state.workspaces)
   const pinnedWorkspaces = useMemo(() => workspaces.filter((workspace) => !workspace.ephemeral), [workspaces])
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
@@ -311,7 +316,7 @@ export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: Wor
     return (
       <div className="wsx-wslist-collapsed">
         <button type="button" className="wsx-rail-toggle" title="展开目录列表" aria-label="展开目录列表" onClick={onExpand}>
-          <ChevronsRight size={12} aria-hidden="true" />
+          <ExpandIcon size={12} aria-hidden="true" />
         </button>
         <button
           type="button"
@@ -365,7 +370,7 @@ export function WorkspaceList({ onRemove, collapsed, onExpand, onCollapse }: Wor
               aria-label="收起目录列表"
               onClick={onCollapse}
             >
-              <ChevronsLeft size={12} aria-hidden="true" />
+              <CollapseIcon size={12} aria-hidden="true" />
             </button>
           ) : null}
         </span>

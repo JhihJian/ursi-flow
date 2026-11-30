@@ -99,6 +99,11 @@ export interface FileExplorerProps {
   onFileDeleted: (key: string) => void
   /** 移除 workspace 后的清理：关闭编辑器、清外壳选中与 git 快照。 */
   onWorkspaceRemoved: (workspaceId: string, wasActive: boolean) => void
+  /**
+   * 停靠位置：右侧常驻栏里文件树在前、目录列表靠右，让树紧贴左侧编辑区；
+   * 左侧手风琴里目录列表在前（缺省）。
+   */
+  dock?: 'left' | 'right'
   /** 一级列表折叠态；未受控时内部支持点击折叠按钮与窄栏自适应。 */
   listCollapsed?: boolean
   onExpandList?: () => void
@@ -114,6 +119,7 @@ export function FileExplorer({
   onOpenFile,
   onFileDeleted,
   onWorkspaceRemoved,
+  dock = 'left',
   listCollapsed: controlledCollapsed,
   onExpandList,
   onCollapseList,
@@ -153,12 +159,19 @@ export function FileExplorer({
 
   return (
     <div
-      className={listCollapsed ? 'wsx-explorer wsx-explorer--list-collapsed' : 'wsx-explorer'}
+      className={[
+        'wsx-explorer',
+        dock === 'right' ? 'wsx-explorer--dock-right' : '',
+        listCollapsed ? 'wsx-explorer--list-collapsed' : '',
+      ]
+        .filter(Boolean)
+        .join(' ')}
       ref={setMenuContainer}
     >
       <MenuContainerProvider value={menuContainer}>
         <WorkspaceList
           onRemove={onWorkspaceRemoved}
+          dock={dock}
           collapsed={listCollapsed}
           onExpand={handleExpandList}
           onCollapse={handleCollapseList}
@@ -187,7 +200,7 @@ export function FileExplorer({
               <GitSyncStatus />
             </>
           ) : (
-            <div className="wsx-explorer-empty">从左侧选择目录，或用左侧「+」添加</div>
+            <div className="wsx-explorer-empty">从目录列表选择目录，或用「+」添加</div>
           )}
         </div>
       </MenuContainerProvider>

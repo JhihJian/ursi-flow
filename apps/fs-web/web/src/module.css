@@ -827,6 +827,29 @@ button.wsx-git-sync-status {
   user-select: none;
 }
 
+/* 右侧常驻栏：文件树在前（贴面板左侧，紧邻左侧编辑区），按设备分组的目录列表退到面板最右。
+   只换列序与分隔线，列宽、折叠行为不变；左侧手风琴保持目录列表在前的默认顺序。 */
+.wsx-explorer--dock-right .wsx-tree-pane {
+  order: 1;
+}
+
+.wsx-explorer--dock-right .wsx-wslist,
+.wsx-explorer--dock-right .wsx-wslist-collapsed {
+  order: 2;
+}
+
+.wsx-explorer--dock-right .wsx-wslist {
+  border-right: 0;
+  border-left: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  padding-right: 0;
+  padding-left: var(--wsx-space-sm, 8px);
+}
+
+.wsx-explorer--dock-right .wsx-wslist-collapsed {
+  border-right: 0;
+  border-left: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+}
+
 .wsx-wslist-head {
   display: flex;
   align-items: center;

@@ -85,6 +85,7 @@ export function FsSidebar({
     <div className={dock === 'right' ? 'wsx-panel wsx-panel-fill wsx-panel-right' : 'wsx-panel wsx-panel-fill'}>
       <FileExplorer
         api={api}
+        dock={dock === 'right' ? 'right' : 'left'}
         onOpenFile={onOpenFile}
         onFileDeleted={onFileDeleted}
         onWorkspaceRemoved={onWorkspaceRemoved}
