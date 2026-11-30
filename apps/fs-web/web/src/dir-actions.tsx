@@ -1,27 +1,36 @@
 import { useEffect, useState } from 'react'
-import { keyName, keyToParent } from './api.ts'
+import { keyName } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
 
+export type CreatingMode = 'file' | 'dir' | null
+
 interface DirActionsProps {
-  /** 当前选中目录 key（含根）。 */
-  selectedDirKey: string | null
-  /** 受控的新建文件夹模式：true 时显示内联输入。 */
-  creating?: boolean
-  /** 新建输入关闭时回调（独立入口右键菜单触发时同步状态）。 */
+  /** 当前新建目标父目录 key（含根）。 */
+  targetDirKey: string | null
+  /** 受控的新建模式：'file' 为新建文件，'dir' 为新建目录，null 时隐藏。 */
+  creating?: CreatingMode
+  /** 新建文件成功后的回调（宿主打开新文件编辑器）。 */
+  onFileCreated?: (key: string) => void
+  /** 新建输入关闭时回调（右键菜单触发时同步状态）。 */
   onCreatingDone?: () => void
 }
 
-/** 选中目录的新建文件夹输入条：输入一律内联，不用 prompt。
- *  常驻按钮条已并入树右键菜单，这里只承载新建文件夹的内联输入。 */
-export function DirActions({ selectedDirKey, creating = false, onCreatingDone }: DirActionsProps) {
+/** 选中目录的新建文件/目录输入条：输入一律内联，不用 prompt。 */
+export function DirActions({
+  targetDirKey,
+  creating = null,
+  onFileCreated,
+  onCreatingDone,
+}: DirActionsProps) {
   const createDir = useTreeStore((state) => state.createDir)
+  const createFile = useTreeStore((state) => state.createFile)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
-  const active = creating && selectedDirKey !== null
+  const active = creating !== null && targetDirKey !== null
 
   useEffect(() => {
     if (creating) setName('')
-  }, [creating])
+  }, [creating, targetDirKey])
 
   if (!active) return null
 
@@ -31,15 +40,23 @@ export function DirActions({ selectedDirKey, creating = false, onCreatingDone }:
   }
 
   const submit = async (): Promise<void> => {
-    if (!name.trim() || busy || !selectedDirKey) return
+    const trimmed = name.trim()
+    if (!trimmed || busy || !targetDirKey) return
     setBusy(true)
     try {
-      await createDir(selectedDirKey, name.trim())
+      if (creating === 'file') {
+        const fileKey = await createFile(targetDirKey, trimmed)
+        if (fileKey) onFileCreated?.(fileKey)
+      } else {
+        await createDir(targetDirKey, trimmed)
+      }
       close()
     } finally {
       setBusy(false)
     }
   }
+
+  const label = creating === 'file' ? '新建文件' : '新建目录'
 
   return (
     <div className="wsx-diractions">
@@ -47,7 +64,7 @@ export function DirActions({ selectedDirKey, creating = false, onCreatingDone }:
         <input
           value={name}
           autoFocus
-          placeholder={`在「${selectedDirKey ? keyName(selectedDirKey) : ''}」下新建文件夹`}
+          placeholder={`在「${keyName(targetDirKey)}」下${label}`}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') void submit()

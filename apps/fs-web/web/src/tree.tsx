@@ -11,12 +11,13 @@ import {
   FolderOpen,
   Loader2,
 } from 'lucide-react'
-import { keyName, keySegments } from './api.ts'
-import { flattenOpen, useTreeStore } from './tree-store.ts'
-import { badgeMapOf, useGitStore } from './git-store.ts'
+import { copyText } from '@ursi/clipboard'
 import { ContextMenu, type MenuItem, type MenuState } from '@ursi/sidebar'
-import type { TreeRowData } from './tree-store.ts'
+import { keyName, keySegments, keyToParent, makeKey } from './api.ts'
+import type { CreatingMode } from './dir-actions.tsx'
+import { badgeMapOf, useGitStore } from './git-store.ts'
 import { useMenuContainer } from './menu-container.ts'
+import { flattenOpen, useTreeStore, type TreeRowData } from './tree-store.ts'
 
 type OpenMenu = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => void
 
@@ -24,8 +25,8 @@ interface TreeProps {
   onOpenFile: (key: string) => void
   /** 文件删除成功后回调（宿主清理编辑视图）。 */
   onFileDeleted: (key: string) => void
-  /** 新建文件夹（在当前选中目录下，展示底部内联输入）。 */
-  onCreateDir: () => void
+  /** 新建文件或目录（在指定目标目录下展示底部内联输入）。 */
+  onStartCreate: (mode: Exclude<CreatingMode, null>, targetDirKey: string) => void
 }
 
 /** FileKey → 相对 workspace 的正斜杠路径，与 git 变更列表对齐。 */
@@ -72,7 +73,7 @@ function FileKindIcon({ name }: { name: string }) {
 }
 
 /** 窄栏文件树：目录 + 文件行统一虚拟化。目录点击折叠/展开，文件点击打开；右键菜单操作。 */
-export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) {
+export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps) {
   const dirs = useTreeStore((state) => state.dirs)
   const openDirs = useTreeStore((state) => state.openDirs)
   const selectedDirKey = useTreeStore((state) => state.selectedDirKey)
@@ -80,8 +81,8 @@ export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) 
   const selectDir = useTreeStore((state) => state.selectDir)
   const renameEntry = useTreeStore((state) => state.renameEntry)
   const removeEntry = useTreeStore((state) => state.removeEntry)
+  const downloadEntry = useTreeStore((state) => state.downloadEntry)
   const workspaceId = useTreeStore((state) => state.activeWorkspaceId)
-  const refreshAll = useTreeStore((state) => state.refreshAll)
   const openTerminal = useTreeStore((state) => state.host.openTerminal)
   const locationOf = useTreeStore((state) => state.locationOf)
   const reportError = useTreeStore((state) => state.reportError)
@@ -115,17 +116,55 @@ export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) 
     await renameEntry(key, name.trim())
   }
 
-  /** 行右键菜单：刷新、新建文件夹、重命名、删除（删除走菜单内确认行）。 */
+  /** 目标所在目录：目录行取自身，文件行取其父目录（缺省回退 workspace 根）。 */
+  const targetDirOfRow = (row: TreeRowData): string => {
+    if (row.kind === 'dir') return row.key
+    return keyToParent(row.key)?.parentKey ?? (workspaceId ? makeKey(workspaceId, []) : row.key)
+  }
+
+  /** 空白处右键时的目标目录：若当前选中行存在则取其所在目录，否则取当前 workspace 根。 */
+  const blankTargetDir = (): string | null => {
+    if (!workspaceId) return null
+    const rootKey = makeKey(workspaceId, [])
+    if (!selectedDirKey) return rootKey
+    const hit = rows.find((item) => item.key === selectedDirKey)
+    if (hit) return targetDirOfRow(hit)
+    return dirs[selectedDirKey] ? selectedDirKey : (keyToParent(selectedDirKey)?.parentKey ?? rootKey)
+  }
+
+  const copyToClipboard = (text: string): void => {
+    void copyText(text).catch((error: unknown) =>
+      reportError(error instanceof Error ? error.message : String(error)),
+    )
+  }
+
+  /**
+   * 行右键菜单：
+   * 新建文件、新建目录
+   * ----
+   * 复制路径、复制相对路径、下载（远程目录若注入了 openTerminal 则附带「在此打开终端」）
+   * ----
+   * 重命名、删除（删除走菜单内确认行）
+   */
   const rowMenu = (row: TreeRowData, x: number, y: number): void => {
     selectDir(row.key)
     const isRoot = rows[0]?.key === row.key
+    const targetDir = targetDirOfRow(row)
+    const location = locationOf(row.key)
+    const fullPath =
+      location?.scheme === 'file' ? location.path : (location?.uri ?? keySegments(row.key).path.join('/'))
+    const relPath = rowRelPathOf(workspaceId ?? '', row.key) || '.'
+
     const items: MenuItem[] = [
-      { label: '刷新', onSelect: () => void refreshAll() },
-      { label: '新建文件夹', onSelect: onCreateDir },
+      { label: '新建文件', onSelect: () => onStartCreate('file', targetDir) },
+      { label: '新建目录', onSelect: () => onStartCreate('dir', targetDir) },
+      { type: 'separator' },
+      { label: '复制路径', onSelect: () => copyToClipboard(fullPath) },
+      { label: '复制相对路径', onSelect: () => copyToClipboard(relPath) },
+      { label: '下载', onSelect: () => void downloadEntry(row.key) },
     ]
     // 远程目录才有「在此打开终端」：本机终端不归 tmux-web 管，宿主没接线时也不显示。
-    const location = locationOf(row.key)
-    if (openTerminal && location?.scheme === 'ssh' && location.device) {
+    if (row.kind === 'dir' && openTerminal && location?.scheme === 'ssh' && location.device) {
       items.push({
         label: '在此打开终端',
         onSelect: () => {
@@ -136,6 +175,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) 
       })
     }
     if (!isRoot) {
+      items.push({ type: 'separator' })
       items.push({ label: '重命名', onSelect: () => setEditingKey(row.key) })
       items.push({
         label: '删除',
@@ -160,9 +200,28 @@ export function FileTree({ onOpenFile, onFileDeleted, onCreateDir }: TreeProps) 
     openMenu(x, y, items)
   }
 
+  /** 侧边栏文件树空白区域右键菜单：新建文件、新建目录。 */
+  const blankMenu = (x: number, y: number): void => {
+    const targetDir = blankTargetDir()
+    if (!targetDir) return
+    openMenu(x, y, [
+      { label: '新建文件', onSelect: () => onStartCreate('file', targetDir) },
+      { label: '新建目录', onSelect: () => onStartCreate('dir', targetDir) },
+    ])
+  }
+
   return (
     <>
-      <div ref={parentRef} className="wsx-tree" style={{ overflow: 'auto', flex: 1, minHeight: 0 }}>
+      <div
+        ref={parentRef}
+        className="wsx-tree"
+        style={{ overflow: 'auto', flex: 1, minHeight: 0 }}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          blankMenu(event.clientX, event.clientY)
+        }}
+      >
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index]!

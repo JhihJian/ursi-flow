@@ -655,6 +655,18 @@ export async function createServer(
         send(res, 200, await providerOf(workspace).read(workspace, segments))
         return
       }
+      case 'download': {
+        const { filename, mime, data } = await providerOf(workspace).download(workspace, segments)
+        const asciiFallback = filename.replace(/[^\x20-\x7e]|["\\]/g, '_')
+        res.writeHead(200, {
+          'content-type': mime,
+          'content-length': String(data.length),
+          'content-disposition': `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`,
+          'cache-control': 'no-store',
+        })
+        res.end(data)
+        return
+      }
       case 'write': {
         if (typeof body.content !== 'string') {
           throw new ProviderError('bad_request', 400, 'content 缺失')

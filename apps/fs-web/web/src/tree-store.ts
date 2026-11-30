@@ -72,6 +72,8 @@ interface TreeState {
   /** 展开并选中指定路径（用于从外部链接跳转定位文件）。 */
   revealPath: (workspaceId: string, segments: string[]) => Promise<void>
   createDir: (parentKey: string, name: string) => Promise<void>
+  createFile: (parentKey: string, name: string) => Promise<string | null>
+  downloadEntry: (key: string) => Promise<void>
   renameEntry: (key: string, newName: string) => Promise<void>
   removeEntry: (key: string) => Promise<void>
   setStaleAll: () => void
@@ -344,8 +346,53 @@ export const useTreeStore = create<TreeState>((set, get) => ({
     try {
       const { workspaceId, path } = keySegments(parentKey)
       await get().api.mkdir(workspaceId, [...path, name])
-      await get().reloadDir(parentKey)
+      if (!get().openDirs.some((dir) => dir.key === parentKey)) {
+        await get().toggleDir(parentKey)
+      } else {
+        await get().reloadDir(parentKey)
+      }
       scheduleGitRefresh(get().api, get().workspaces, workspaceId)
+    } catch (error) {
+      set({ lastError: messageOf(error) })
+    }
+  },
+
+  createFile: async (parentKey, name) => {
+    try {
+      const { workspaceId, path } = keySegments(parentKey)
+      const fileSegments = [...path, name]
+      await get().api.write(workspaceId, fileSegments, '', { overwrite: false })
+      if (!get().openDirs.some((dir) => dir.key === parentKey)) {
+        await get().toggleDir(parentKey)
+      } else {
+        await get().reloadDir(parentKey)
+      }
+      scheduleGitRefresh(get().api, get().workspaces, workspaceId)
+      const fileKey = makeKey(workspaceId, fileSegments)
+      set({ selectedDirKey: fileKey })
+      return fileKey
+    } catch (error) {
+      set({ lastError: messageOf(error) })
+      return null
+    }
+  },
+
+  downloadEntry: async (key) => {
+    try {
+      const { workspaceId, path } = keySegments(key)
+      const { filename, blob } = await get().api.download(workspaceId, path)
+      const url = URL.createObjectURL(blob)
+      try {
+        const link = document.createElement('a')
+        link.href = url
+        link.download = filename
+        link.style.display = 'none'
+        document.body.appendChild(link)
+        link.click()
+        document.body.removeChild(link)
+      } finally {
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+      }
     } catch (error) {
       set({ lastError: messageOf(error) })
     }

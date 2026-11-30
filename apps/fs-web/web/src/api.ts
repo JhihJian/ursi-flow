@@ -137,6 +137,29 @@ export class WorkspaceApi {
     return this.post('read', { workspaceId, path })
   }
 
+  /** 下载文件或目录（目录由服务端打包为 .tar.gz）；返回文件名与二进制 Blob。 */
+  async download(workspaceId: string, path: string[]): Promise<{ filename: string; blob: Blob }> {
+    const res = await fetch(`${this.baseUrl}/download`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ workspaceId, path }),
+    })
+    if (!res.ok) {
+      await this.toResult(res)
+    }
+    const disposition = res.headers.get('content-disposition') ?? ''
+    const utf8Match = /filename\*=UTF-8''([^;\s]+)/i.exec(disposition)
+    const plainMatch = /filename="([^"]+)"/i.exec(disposition)
+    const fallback = path[path.length - 1] ?? 'download'
+    const filename = utf8Match
+      ? decodeURIComponent(utf8Match[1]!)
+      : plainMatch
+        ? plainMatch[1]!
+        : fallback
+    const blob = await res.blob()
+    return { filename, blob }
+  }
+
   write(
     workspaceId: string,
     path: string[],

@@ -987,6 +987,38 @@ test('git-stage / git-unstage / git-diff / git-commit 与 exec 全流程', wrap(
   expectError(pingMissing.json, 'device_not_found')
 }))
 
+test('download 支持单文件（含二进制）与目录递归打包（.tar.gz）', wrap(async (ctx) => {
+  const { root, baseUrl } = ctx
+  const rawBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02])
+  await fs.writeFile(path.join(root, '图标.png'), rawBytes)
+  await fs.mkdir(path.join(root, ' bundle '), { recursive: true })
+  await fs.writeFile(path.join(root, ' bundle ', 'inner.txt'), 'bundled-text\n')
+
+  const fileRes = await fetch(`${baseUrl}/download`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 't', path: ['图标.png'] }),
+  })
+  assert.equal(fileRes.status, 200)
+  assert.equal(fileRes.headers.get('content-type'), 'application/octet-stream')
+  assert.match(fileRes.headers.get('content-disposition') ?? '', /%E5%9B%BE%E6%A0%87\.png/i)
+  const downloadedFile = Buffer.from(await fileRes.arrayBuffer())
+  assert.deepEqual(downloadedFile, rawBytes)
+
+  const dirRes = await fetch(`${baseUrl}/download`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ workspaceId: 't', path: [' bundle '] }),
+  })
+  assert.equal(dirRes.status, 200)
+  assert.equal(dirRes.headers.get('content-type'), 'application/gzip')
+  assert.match(dirRes.headers.get('content-disposition') ?? '', /\.tar\.gz/i)
+  const tarBytes = Buffer.from(await dirRes.arrayBuffer())
+  // gzip magic number 0x1f 0x8b
+  assert.equal(tarBytes[0], 0x1f)
+  assert.equal(tarBytes[1], 0x8b)
+}))
+
 test('workspaces-follow 仅驻留内存可替换，且可直接固定为持久化目录', async () => {
   const dirA = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-follow-a-'))
   const dirB = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-follow-b-'))

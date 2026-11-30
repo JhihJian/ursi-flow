@@ -25,6 +25,7 @@
 | workspaces-remove | POST | `{ workspaceId }` | `{ ok: true }`；只从清单移除，不动文件系统，未就绪条目也可移除 |
 | list | POST | `{ workspaceId, path }` | `{ entries: EntryDto[] }`（目录优先、按名排序） |
 | read | POST | `{ workspaceId, path }` | `{ content, mtime, size }`（>2MB 或含 NUL 报错） |
+| download | POST | `{ workspaceId, path }` | 二进制附件响应（`Content-Disposition: attachment`）；文件直传原始字节（`application/octet-stream`），目录打包为 `<目录名>.tar.gz`（`application/gzip`）；超 30MB 返回 413 `too_large` |
 | write | POST | `{ workspaceId, path, content, expectMtime?, overwrite? }` | `{ mtime }`；mtime 不一致返回 409 `conflict`；`overwrite: true` 跳过检查 |
 | stat | POST | `{ workspaceId, path }` | `EntryDto` |
 | git-status | POST | `{ workspaceId }` | `{ isRepo, root, branch, upstream?, changes: [{ path, index, worktree, kind }], additions, deletions }`；见下方注释 |

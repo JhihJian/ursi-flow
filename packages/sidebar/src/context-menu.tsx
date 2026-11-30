@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 
-export interface MenuItem {
+export interface MenuActionItem {
+  type?: 'item'
   label: string
   onSelect: () => void
   danger?: boolean
@@ -13,6 +14,12 @@ export interface MenuItem {
   /** 当前选中项，右侧显示对勾。 */
   checked?: boolean
 }
+
+export interface MenuSeparatorItem {
+  type: 'separator'
+}
+
+export type MenuItem = MenuActionItem | MenuSeparatorItem
 
 export interface MenuState {
   /** 相对 `container` 的坐标：clientX/Y 减去容器 rect。 */
@@ -36,12 +43,17 @@ export interface ContextMenuProps {
 
 const MENU_WIDTH = 200
 const ITEM_HEIGHT = 30
+const SEPARATOR_HEIGHT = 9
 const EDGE_PAD = 4
 const BOTTOM_PAD = 8
 
-/** 菜单高度：每个菜单项一行，标题也占一行。 */
+/** 菜单高度：每个菜单项一行，分隔线 9px，标题也占一行。 */
 function menuHeightOf(state: MenuState): number {
-  return state.items.length * ITEM_HEIGHT + (state.heading ? ITEM_HEIGHT : 0)
+  let height = state.heading ? ITEM_HEIGHT : 0
+  for (const item of state.items) {
+    height += item.type === 'separator' ? SEPARATOR_HEIGHT : ITEM_HEIGHT
+  }
+  return height
 }
 
 /**
@@ -135,35 +147,39 @@ export function ContextMenu({ state, onClose, container }: ContextMenuProps) {
       style={{ left: position.left, top: position.top, width: MENU_WIDTH }}
     >
       {state.heading ? <div className="sb-menu-heading">{state.heading}</div> : null}
-      {state.items.map((item, index) => (
-        <button
-          key={`${item.label}-${index}`}
-          type="button"
-          role="menuitem"
-          disabled={item.disabled}
-          title={item.disabled ? item.reason : undefined}
-          className={
-            item.danger
-              ? 'sb-menu-item danger'
-              : item.checked
-                ? 'sb-menu-item is-checked'
-                : 'sb-menu-item'
-          }
-          onClick={() => {
-            if (item.disabled) return
-            close()
-            item.onSelect()
-          }}
-        >
-          {item.icon ? <span className="sb-menu-icon">{item.icon}</span> : null}
-          <span className="sb-menu-label">{item.label}</span>
-          {item.checked ? (
-            <span className="sb-menu-check" aria-hidden="true">
-              ✓
-            </span>
-          ) : null}
-        </button>
-      ))}
+      {state.items.map((item, index) =>
+        item.type === 'separator' ? (
+          <div key={`sep-${index}`} role="separator" className="sb-menu-separator" />
+        ) : (
+          <button
+            key={`${item.label}-${index}`}
+            type="button"
+            role="menuitem"
+            disabled={item.disabled}
+            title={item.disabled ? item.reason : undefined}
+            className={
+              item.danger
+                ? 'sb-menu-item danger'
+                : item.checked
+                  ? 'sb-menu-item is-checked'
+                  : 'sb-menu-item'
+            }
+            onClick={() => {
+              if (item.disabled) return
+              close()
+              item.onSelect()
+            }}
+          >
+            {item.icon ? <span className="sb-menu-icon">{item.icon}</span> : null}
+            <span className="sb-menu-label">{item.label}</span>
+            {item.checked ? (
+              <span className="sb-menu-check" aria-hidden="true">
+                ✓
+              </span>
+            ) : null}
+          </button>
+        ),
+      )}
     </div>,
     container,
   )

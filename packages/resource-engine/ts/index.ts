@@ -31,6 +31,12 @@ export interface ReadResult {
   size: number
 }
 
+export interface DownloadResult {
+  filename: string
+  mime: string
+  data: Buffer
+}
+
 export interface WriteOptions {
   expectMtime?: number
   overwrite?: boolean
@@ -113,6 +119,7 @@ interface NativeBinding {
     createDir(target: ResourceTargetInput, name: string): Promise<string>
     list(target: ResourceTargetInput, segments: string[]): Promise<EntryDto[]>
     read(target: ResourceTargetInput, segments: string[]): Promise<ReadResult>
+    download(target: ResourceTargetInput, segments: string[]): Promise<DownloadResult>
     write(target: ResourceTargetInput, segments: string[], content: Buffer, options?: WriteOptions): Promise<WriteResult>
     stat(target: ResourceTargetInput, segments: string[]): Promise<EntryDto>
     mkdir(target: ResourceTargetInput, segments: string[]): Promise<EntryDto>
@@ -259,6 +266,11 @@ export class ResourceEngine {
   async read(rootUri: string, segments: string[]): Promise<ReadResult> {
     const { input } = await this.toTarget(rootUri)
     return this.call(() => this.native.read(input, segments))
+  }
+
+  async download(rootUri: string, segments: string[]): Promise<DownloadResult> {
+    const { input } = await this.toTarget(rootUri)
+    return this.call(() => this.native.download(input, segments))
   }
 
   async write(rootUri: string, segments: string[], content: string, options: WriteOptions = {}): Promise<WriteResult> {

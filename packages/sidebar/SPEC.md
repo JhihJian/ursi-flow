@@ -62,9 +62,9 @@ parent: ../../SPEC.md
 
 `<ContextMenu state onClose container />`。`state` 为 `null` 时不渲染。`container` 必填，菜单 portal 进它并用 `position: absolute` 定位，容器自己要有 `position: relative` 且不滚动。
 
-`MenuState` 是 `{ x, y, heading?, items }`，`x/y` 是**容器相对坐标**：调用方用 `event.clientX/Y` 减去 `container.getBoundingClientRect()` 的 `left/top` 得到。`heading` 是顶部说明行，用于删除确认。`MenuItem` 是 `{ label, onSelect, danger?, disabled?, reason?, icon?, checked? }`，取五份拷贝的并集。
+`MenuState` 是 `{ x, y, heading?, items }`，`x/y` 是**容器相对坐标**：调用方用 `event.clientX/Y` 减去 `container.getBoundingClientRect()` 的 `left/top` 得到。`heading` 是顶部说明行，用于删除确认。`MenuItem` 是动作项 `{ type?: 'item', label, onSelect, danger?, disabled?, reason?, icon?, checked? }` 或分隔线 `{ type: 'separator' }`。
 
-定位：宽固定 200，行高固定 30。右侧放不下就左翻到指针左边，翻过去也放不下（窄栏）就贴左。上下夹在容器内。关闭时机：点菜单外、Esc、窗口 resize、任何滚动（菜单自身内滚除外）。点菜单项先关再执行 `onSelect`。容器未挂载时（ref 回调首次给 `null`）不渲染也不挂监听，Esc 不会误触发 `onClose`。
+定位：宽固定 200，动作行高固定 30，分隔线高 9。右侧放不下就左翻到指针左边，翻过去也放不下（窄栏）就贴左。上下夹在容器内。关闭时机：点菜单外、Esc、窗口 resize、任何滚动（菜单自身内滚除外）。点菜单项先关再执行 `onSelect`。容器未挂载时（ref 回调首次给 `null`）不渲染也不挂监听，Esc 不会误触发 `onClose`。
 
 点菜单外是非模态的：捕获阶段拦掉这次 `pointerdown`（宿主不会因此开始拖节点），但 `click` 照常到宿主。菜单开着时点另一行就是切到那一行，不用点两次。
 

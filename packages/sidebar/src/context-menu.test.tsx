@@ -88,12 +88,13 @@ test('标题行占一行高度', () => {
   expect(menu.textContent).toContain('确认？')
 })
 
-test('渲染每个菜单项，danger 加修饰类，disabled 加 title 说明', () => {
+test('渲染每个菜单项，danger 加修饰类，disabled 加 title 说明，separator 渲染分隔线', () => {
   const { host } = mount({
     x: 10,
     y: 10,
     items: [
       { label: '复制', onSelect: () => {} },
+      { type: 'separator' },
       { label: '删除', danger: true, onSelect: () => {} },
       { label: '释放', onSelect: () => {}, disabled: true, reason: '没有运行时' },
       { label: '勾选', onSelect: () => {}, checked: true },
@@ -102,6 +103,7 @@ test('渲染每个菜单项，danger 加修饰类，disabled 加 title 说明', 
   })
   const rows = host.querySelectorAll('[role="menuitem"]')
   expect(rows).toHaveLength(5)
+  expect(host.querySelectorAll('[role="separator"]')).toHaveLength(1)
   expect(rows[0]!.className).toBe('sb-menu-item')
   expect(rows[1]!.className).toBe('sb-menu-item danger')
   expect(rows[2]!.className).toBe('sb-menu-item')

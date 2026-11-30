@@ -14,12 +14,13 @@ use crate::path_guard::{
 };
 use crate::protocol::{Request, Response};
 use crate::types::{
-    BrowseOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto, GitBranchNodeKind,
-    GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto, ReadOutput,
-    WriteOptions, WriteOutput,
+    BrowseOutput, DownloadOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto,
+    GitBranchNodeKind, GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto,
+    ReadOutput, WriteOptions, WriteOutput,
 };
 
 const TEXT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
+const DOWNLOAD_LIMIT_BYTES: u64 = 30 * 1024 * 1024;
 const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(30);
@@ -145,6 +146,91 @@ pub fn read_sync(root: &str, segments: &[String]) -> Result<ReadOutput> {
         content,
         mtime: mtime_ms(&meta),
         size: meta.len(),
+    })
+}
+
+pub async fn download_local(root: &str, segments: &[String]) -> Result<DownloadOutput> {
+    assert_valid_segments(segments)?;
+    let (real_root, abs) = resolve_inside_root(root, segments)?;
+    let meta = fs::metadata(&abs).map_err(|e| map_io_error(&e, segments))?;
+    let base_name = segments
+        .last()
+        .cloned()
+        .or_else(|| {
+            real_root
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "workspace".to_string());
+
+    if meta.is_file() {
+        if meta.len() > DOWNLOAD_LIMIT_BYTES {
+            return Err(ResourceError::too_large(format!(
+                "文件超过 30MB 下载上限（{} 字节）",
+                meta.len()
+            )));
+        }
+        let abs_clone = abs.clone();
+        let segs_clone = segments.to_vec();
+        let data = tokio::task::spawn_blocking(move || {
+            fs::read(&abs_clone).map_err(|e| map_io_error(&e, &segs_clone))
+        })
+        .await
+        .map_err(|e| ResourceError::io(500, e.to_string()))??;
+        return Ok(DownloadOutput {
+            filename: base_name,
+            mime: "application/octet-stream".to_string(),
+            data,
+        });
+    }
+
+    if !meta.is_dir() {
+        return Err(ResourceError::bad_request("只支持下载文件或目录"));
+    }
+
+    let parent = abs.parent().unwrap_or(&abs);
+    let target_name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| ".".to_string());
+
+    let mut cmd = Command::new("tar");
+    cmd.args(["-czf", "-", "--", &target_name])
+        .current_dir(parent)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let child = cmd
+        .spawn()
+        .map_err(|e| ResourceError::io(500, format!("启动 tar 打包失败：{e}")))?;
+
+    let output = match timeout(Duration::from_secs(60), child.wait_with_output()).await {
+        Ok(res) => res.map_err(|e| ResourceError::io(500, format!("tar 打包失败：{e}")))?,
+        Err(_) => return Err(ResourceError::io(500, "目录打包超时")),
+    };
+
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(ResourceError::io(
+            500,
+            format!("目录打包失败：{}", stderr.trim()),
+        ));
+    }
+
+    if output.stdout.len() as u64 > DOWNLOAD_LIMIT_BYTES {
+        return Err(ResourceError::too_large(format!(
+            "目录归档超过 30MB 下载上限（{} 字节）",
+            output.stdout.len()
+        )));
+    }
+
+    Ok(DownloadOutput {
+        filename: format!("{base_name}.tar.gz"),
+        mime: "application/gzip".to_string(),
+        data: output.stdout,
     })
 }
 
@@ -872,6 +958,9 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
                 .await
                 .map_err(|e| ResourceError::io(500, e.to_string()))??;
             Ok(Response::Read(out))
+        }
+        Request::Download { root, segments } => {
+            Ok(Response::Download(download_local(&root, &segments).await?))
         }
         Request::Write {
             root,

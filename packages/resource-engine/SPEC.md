@@ -31,6 +31,6 @@
 
 ## 能力接口
 
-- **FS**：`realize`、`browse`、`createDir`、`list`、`read`、`write`、`stat`、`mkdir`、`rename`、`delete`
+- **FS**：`realize`、`browse`、`createDir`、`list`、`read`、`download`、`write`、`stat`、`mkdir`、`rename`、`delete`
 - **Git**：`gitStatus`、`gitBranches`、`gitPush`、`gitPull`、`gitDiff`、`gitStage`、`gitUnstage`、`gitCommit`
 - **Exec**：`exec(rootUri, segments, command, args?, timeoutMs?)`

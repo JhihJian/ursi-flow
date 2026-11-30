@@ -14,8 +14,8 @@ use local::dispatch_local;
 use protocol::{Request, Response};
 use ssh::SshHub;
 use types::{
-    AgentHandshake, BrowseOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto, GitStatusDto,
-    ReadOutput, ResourceTarget, WriteOptions, WriteOutput,
+    AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
+    GitStatusDto, ReadOutput, ResourceTarget, WriteOptions, WriteOutput,
 };
 
 /// Unified performance-sensitive resource engine routing `Local` to native syscalls
@@ -138,6 +138,26 @@ impl ResourceEngine {
             .await?
         {
             Response::Read(r) => Ok(r),
+            _ => Err(ResourceError::io(500, "unexpected response variant")),
+        }
+    }
+
+    pub async fn download(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+    ) -> Result<DownloadOutput> {
+        match self
+            .execute(
+                target,
+                Request::Download {
+                    root: target.root().to_string(),
+                    segments,
+                },
+            )
+            .await?
+        {
+            Response::Download(d) => Ok(d),
             _ => Err(ResourceError::io(500, "unexpected response variant")),
         }
     }

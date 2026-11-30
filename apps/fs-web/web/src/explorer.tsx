@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { keyToParent } from './api.ts'
+import { keyToParent, makeKey } from './api.ts'
 import { MenuContainerProvider } from './menu-container.ts'
 import type { WorkspaceApi } from './api.ts'
 import { injectEditorApi, useEditorStore, registerGitSaveListener } from './editor-store.ts'
@@ -14,7 +14,7 @@ import { useGitStore } from './git-store.ts'
 import { GitBar } from './git-bar.tsx'
 import { GitSyncStatus } from './git-sync-status.tsx'
 import { FileTree } from './tree.tsx'
-import { DirActions } from './dir-actions.tsx'
+import { DirActions, type CreatingMode } from './dir-actions.tsx'
 import { WorkspaceList } from './workspace-list.tsx'
 
 // store 间回调注入：放在 explorer 模块层，module 与 standalone 共用同一份。
@@ -132,9 +132,13 @@ export function FileExplorer({
   const loadWorkspaces = useTreeStore((state) => state.loadWorkspaces)
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
   const selectedDirKey = useTreeStore((state) => state.selectedDirKey)
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState<{ mode: Exclude<CreatingMode, null>; targetDirKey: string } | null>(null)
   const [menuContainer, setMenuContainer] = useState<HTMLDivElement | null>(null)
   const [innerListCollapsed, setInnerListCollapsed] = useState(false)
+
+  useEffect(() => {
+    setCreating(null)
+  }, [activeWorkspaceId])
 
   const listCollapsed = controlledCollapsed ?? innerListCollapsed
   const handleExpandList = onExpandList ?? (() => setInnerListCollapsed(false))
@@ -190,12 +194,13 @@ export function FileExplorer({
               <FileTree
                 onOpenFile={onOpenFile}
                 onFileDeleted={onFileDeleted}
-                onCreateDir={() => setCreating(true)}
+                onStartCreate={(mode, targetDirKey) => setCreating({ mode, targetDirKey })}
               />
               <DirActions
-                selectedDirKey={selectedDirKey}
-                creating={creating}
-                onCreatingDone={() => setCreating(false)}
+                targetDirKey={creating?.targetDirKey ?? selectedDirKey ?? makeKey(activeWorkspaceId, [])}
+                creating={creating?.mode ?? null}
+                onFileCreated={onOpenFile}
+                onCreatingDone={() => setCreating(null)}
               />
               <GitSyncStatus />
             </>

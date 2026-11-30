@@ -51,6 +51,13 @@ pub struct ReadOutput {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadOutput {
+    pub filename: String,
+    pub mime: String,
+    pub data: Vec<u8>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct WriteOptions {
     pub expect_mtime: Option<f64>,

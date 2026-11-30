@@ -25,6 +25,10 @@ export interface WorkspaceProvider {
     workspace: WorkspaceConfig,
     segments: string[],
   ): Promise<{ content: string; mtime: number; size: number }>
+  download(
+    workspace: WorkspaceConfig,
+    segments: string[],
+  ): Promise<{ filename: string; mime: string; data: Buffer }>
   write(
     workspace: WorkspaceConfig,
     segments: string[],
@@ -100,6 +104,7 @@ export function createResourceProvider(options: ResourceProviderOptions = {}): W
     createDir: (target, name) => wrap(() => engine.createDir(target, name)),
     list: (workspace, segments) => wrap(() => engine.list(workspace.root, segments)),
     read: (workspace, segments) => wrap(() => engine.read(workspace.root, segments)),
+    download: (workspace, segments) => wrap(() => engine.download(workspace.root, segments)),
     write: (workspace, segments, content, opts) => wrap(() => engine.write(workspace.root, segments, content, opts)),
     stat: (workspace, segments) => wrap(() => engine.stat(workspace.root, segments)),
     mkdir: (workspace, segments) => wrap(() => engine.mkdir(workspace.root, segments)),

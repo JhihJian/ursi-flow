@@ -73,6 +73,13 @@ pub struct JsReadResult {
 }
 
 #[napi(object)]
+pub struct JsDownloadResult {
+    pub filename: String,
+    pub mime: String,
+    pub data: Buffer,
+}
+
+#[napi(object)]
 pub struct JsWriteOptions {
     pub expect_mtime: Option<f64>,
     pub overwrite: Option<bool>,
@@ -226,6 +233,25 @@ impl NativeResourceEngine {
             content: res.content,
             mtime: res.mtime,
             size: res.size as f64,
+        })
+    }
+
+    #[napi]
+    pub async fn download(
+        &self,
+        target: JsTarget,
+        segments: Vec<String>,
+    ) -> Result<JsDownloadResult> {
+        let t = ResourceTarget::try_from(target)?;
+        let res = self
+            .inner
+            .download(&t, segments)
+            .await
+            .map_err(to_napi_err)?;
+        Ok(JsDownloadResult {
+            filename: res.filename,
+            mime: res.mime,
+            data: Buffer::from(res.data),
         })
     }
 

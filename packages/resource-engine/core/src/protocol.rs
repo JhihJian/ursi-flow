@@ -3,8 +3,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ResourceError, Result};
 use crate::types::{
-    AgentHandshake, BrowseOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto, GitStatusDto,
-    ReadOutput, WriteOptions, WriteOutput,
+    AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
+    GitStatusDto, ReadOutput, WriteOptions, WriteOutput,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -120,6 +120,10 @@ pub enum Request {
         root: String,
         segments: Vec<String>,
     },
+    Download {
+        root: String,
+        segments: Vec<String>,
+    },
     Write {
         root: String,
         segments: Vec<String>,
@@ -188,6 +192,7 @@ pub enum Response {
     CreateDir(String),
     List(Vec<EntryDto>),
     Read(ReadOutput),
+    Download(DownloadOutput),
     Write(WriteOutput),
     Stat(EntryDto),
     Mkdir(EntryDto),
