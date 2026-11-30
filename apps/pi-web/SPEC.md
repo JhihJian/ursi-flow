@@ -11,16 +11,16 @@ references:
 
 ## 功能意图
 
-pi coding agent 的浏览器端对话与配置工作台：专注实时对话推进与 pi home 配置管理；历史会话回看、按日筛选、分叉链树与多维轨迹分析由 `review-web` 承担。
+pi coding agent 的浏览器端工作台：参考 `agy-web` 架构，专注以原生 `pi` CLI TUI（通过本机 `tmux` + PTY WebSocket 桥接）承载多轮对话，以及 pi home 配置管理；历史会话回看、按日筛选、分叉链树与多维轨迹分析由 `review-web` 承担。
 
-一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），因此 home 是全应用唯一的上下文轴：配置写它的注册表字段，对话用它装配运行时，会话列表仅依据跨进程心跳与本进程运行时展示当前活跃会话（不扫描历史 `sessions/` 目录）。
+一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），因此 home 是全应用唯一的上下文轴：配置写它的注册表字段，TUI 对话通过 `PI_CODING_AGENT_DIR` 与 `--session-dir` 绑定它，会话列表仅依据跨进程心跳与本进程本地运行态展示当前活跃会话（不扫描历史 `sessions/` 目录）。
 
-会话只有一个身份 `sessionId`（会话头 `SessionHeader.id`）。内存里加载的会话、正在收发的对话、其它进程正在运行的心跳会话、一次性任务，都是同一个 `PiSession` 实体的不同状态投影；运行态（本进程与其它进程的心跳）挂在实体的 `runtimes` 上，不再有独立的运行态接口。
+会话只有一个身份 `sessionId`（会话头 `SessionHeader.id`）。受管 Web TUI 会话、其它终端进程正在运行的心跳会话、一次性任务，都是同一个 `PiSession` 实体的不同状态投影；运行态（本进程与其它进程的心跳）挂在实体的 `runtimes` 上，向 `agent-web` 提供与 `agy-web` 同构的活跃会话卡片集合流。
 
 交付形态：
 
-- `server/`：一个零依赖 Node 24 进程，托管 `/api/*` 与独立页面；pi SDK 按需加载。
-- `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、基于心跳的活跃会话列表、底部按钮排）与两种页面（对话、配置）。
+- `server/`：一个零依赖 Node 24 进程，托管 `/api/*`、WebSocket TUI 终端桥（`WS /api/sessions/:id/terminal`）与独立页面。
+- `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、基于心跳的活跃会话列表、底部按钮排）与两种页面（TUI 对话工作区 `PiTuiWorkspace`、配置页 `ConfigPage`）。
 - 数据与状态：`$URSI_HOME/pi-web`（home 清单、模型目录缓存、界面发起记录）。
 
 边界：不做多用户与鉴权（部署在可信局域网，入口防护由前置层承担）；不做终端、文件浏览、附件与图片输入；不扫描历史 `sessions/` 目录，也不提供独立的历史轨迹多维回看页（均在 `review-web`）。

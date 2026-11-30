@@ -7,25 +7,36 @@ import { sendJson } from './http/respond.ts'
 import { defaultHomeIfValid } from './shared/pi-home.ts'
 import { homes } from './config/registry.ts'
 import { createSessionService } from './sessions/service.ts'
-import { setChatTranscript, setSessionService } from './sessions/routes.ts'
-import { chatTranscript, disposeAllChats } from './runtime/chat.ts'
+import { detachRuntime } from './sessions/registry.ts'
+import { setBeforeDeleteHook, setSessionService } from './sessions/routes.ts'
+import {
+  disposeAllTerminals,
+  handleTerminalUpgrade,
+  isTmuxAvailable,
+  killManagedTmuxSession,
+  removeHeartbeatFile,
+  tuiInstanceIdOf,
+} from './runtime/pty-bridge.ts'
 import { startHeartbeatSync } from './runtime/live-sessions.ts'
 import './config/routes.ts'
 import './sessions/routes.ts'
 import './runtime/routes.ts'
 
 /**
- * pi-web 服务端：一个进程托管配置、活会话清单与对话运行时。
- *
- * 历史会话轨迹回看已迁至 review-web，本服务不再扫描 sessions/ 目录，
- * 会话实体表只由本进程运行时与跨进程心跳驱动。
+ * pi-web 服务端：一个进程托管配置、活会话清单与原生 pi CLI TUI 终端桥接。
  */
 
 ensureStateDir()
 const service = await createSessionService()
 setSessionService(service)
-// 轨迹接口在有本地运行时时以运行时的行文本为准：两域不互相 import，由这里接上。
-setChatTranscript(chatTranscript)
+setBeforeDeleteHook((entity) => {
+  if (entity.originated === 'web') {
+    killManagedTmuxSession(entity.id)
+    const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
+    removeHeartbeatFile(homePath, entity.id)
+    detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
+  }
+})
 
 const api = createApiHandler()
 const serveStatic = createStaticHandler(STATIC_DIR)
@@ -44,6 +55,7 @@ const server = http.createServer((req, res) => {
       writePolicy: 'trusted-lan',
       stateDir: statePaths().root,
       homes: homes.list().length,
+      tmuxAvailable: isTmuxAvailable(),
     })
     return
   }
@@ -60,10 +72,15 @@ const server = http.createServer((req, res) => {
   })
 })
 
+server.on('upgrade', (req, socket, head) => {
+  handleTerminalUpgrade(req, socket, head)
+})
+
 server.listen(PORT, HOST, () => {
   console.log(`pi-web 监听 ${HOST}:${PORT}`)
   console.log(`静态目录: ${STATIC_DIR}`)
   console.log(`状态目录: ${statePaths().root}`)
+  console.log(`tmux 可用: ${isTmuxAvailable()}`)
   console.log(`默认 pi home: ${defaultHomeIfValid() ?? '（默认位置没有找到 pi home）'}`)
 })
 
@@ -72,10 +89,9 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
   process.on(signal, () => {
     if (shuttingDown) return
     shuttingDown = true
-    // 顺序：先停心跳与 SSE 订阅者（否则 server.close() 会挂住），再释放对话。
     void (async () => {
       stopHeartbeatSync()
-      await disposeAllChats()
+      disposeAllTerminals()
       service.flush()
       server.close(() => process.exit(0))
       setTimeout(() => process.exit(0), 1500).unref()

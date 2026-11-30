@@ -246,6 +246,7 @@ const piModule = createPiModule({
     createDir: files.commands.createDir,
     devices: files.commands.listDevices,
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
+    openInFiles: files.commands.openLocation,
   },
 })
 

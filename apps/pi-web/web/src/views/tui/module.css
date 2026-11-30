@@ -1,0 +1,398 @@
+/**
+ * pi-web TUI 工作区样式：作用域在 `.pi-tui-workspace` 内，
+ * 复用工作区纯灰度、直角、衬线标题 + 等宽数据的视觉契约。
+ */
+
+.pi-tui-workspace {
+  --pt-bg: #fafafa;
+  --pt-surface: #ffffff;
+  --pt-border: #d4d4d4;
+  --pt-border-strong: #171717;
+  --pt-text: #171717;
+  --pt-muted: #525252;
+  --pt-subtle: #737373;
+  --pt-accent-bg: #171717;
+  --pt-accent-fg: #ffffff;
+  --pt-font-serif: "Newsreader", "Georgia", "Noto Serif SC", serif;
+  --pt-font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --pt-font-mono: "JetBrains Mono", "SF Mono", "Menlo", "Consolas", monospace;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  color: var(--pt-text);
+  font-family: var(--pt-font-sans);
+  background: var(--pt-bg);
+  box-sizing: border-box;
+}
+
+.pi-tui-workspace *,
+.pi-tui-workspace *::before,
+.pi-tui-workspace *::after {
+  box-sizing: border-box;
+}
+
+.pi-tui-header {
+  display: flex;
+  flex-direction: column;
+  border-bottom: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+  flex-shrink: 0;
+}
+
+.pi-tui-control-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  background: var(--pt-surface);
+}
+
+.pi-tui-control-left,
+.pi-tui-control-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pi-tui-cwd-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.pi-tui-cwd-pill:hover {
+  border-color: var(--pt-border-strong);
+}
+
+.pi-tui-cwd-label {
+  font-weight: 700;
+  color: var(--pt-muted);
+}
+
+.pi-tui-cwd-path {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pi-tui-select {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--pt-border);
+  border-radius: 0;
+  background: var(--pt-surface);
+  color: var(--pt-text);
+  font-size: 11px;
+  font-family: var(--pt-font-mono);
+}
+
+.pi-tui-telemetry-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+}
+
+.pi-tui-telemetry-pill[data-category="output"] {
+  border-color: var(--pt-border-strong);
+  background: #171717;
+  color: #ffffff;
+}
+
+.pi-tui-sep {
+  opacity: 0.5;
+}
+
+.pi-tui-shortcuts {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.pi-tui-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--pt-border);
+  border-radius: 0;
+  background: var(--pt-surface);
+  color: var(--pt-text);
+  font-size: 11px;
+  font-family: var(--pt-font-mono);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.pi-tui-ghost-btn:hover {
+  border-color: var(--pt-border-strong);
+  background: #f0f0f0;
+}
+
+.pi-tui-primary-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--pt-border-strong);
+  border-radius: 0;
+  background: var(--pt-accent-bg);
+  color: var(--pt-accent-fg);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pi-tui-primary-btn:hover:not(:disabled) {
+  background: #2e2e2e;
+}
+
+.pi-tui-primary-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.pi-tui-popover-panel {
+  padding: 10px 12px;
+  border-top: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+}
+
+.pi-tui-inline-dir {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.pi-tui-inline-dir .pi-tui-primary-btn {
+  width: auto;
+  flex-shrink: 0;
+}
+
+.pi-tui-text-input {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-surface);
+  font-family: var(--pt-font-mono);
+  font-size: 12px;
+}
+
+.pi-tui-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.pi-tui-pane {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  font-family: var(--pt-font-mono);
+}
+
+.pi-tui-host {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding: 6px 8px;
+  overflow: hidden;
+}
+
+.pi-tui-banner {
+  padding: 4px 10px;
+  border-top: 1px solid var(--pt-border);
+  background: #262626;
+  color: #e5e5e5;
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+}
+
+.pi-tui-empty-stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  padding: 24px;
+  overflow-y: auto;
+}
+
+.pi-tui-empty-card {
+  max-width: 560px;
+  width: 100%;
+  padding: 24px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-surface);
+}
+
+.pi-tui-empty-card h3 {
+  margin: 0 0 8px;
+  font-family: var(--pt-font-serif);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.pi-tui-empty-card p {
+  margin: 0 0 16px;
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--pt-muted);
+}
+
+.pi-tui-error {
+  color: #9c3a34 !important;
+  font-size: 12px;
+}
+
+.pi-tui-empty-actions {
+  margin-bottom: 20px;
+}
+
+.pi-tui-recent-list h4 {
+  margin: 0 0 8px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--pt-subtle);
+}
+
+.pi-tui-recent-item {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+  text-align: left;
+  cursor: pointer;
+}
+
+.pi-tui-recent-item:hover {
+  border-color: var(--pt-border-strong);
+  background: #f0f0f0;
+}
+
+.pi-tui-recent-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--pt-text);
+}
+
+.pi-tui-recent-meta {
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+  color: var(--pt-muted);
+}
+
+.pi-tui-external-card {
+  max-width: 620px;
+}
+
+.pi-tui-external-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.pi-tui-external-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--pt-border-strong);
+  background: var(--pt-bg);
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.pi-tui-external-id {
+  font-family: var(--pt-font-mono);
+  font-size: 11px;
+  color: var(--pt-subtle);
+}
+
+.pi-tui-external-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.pi-tui-external-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+}
+
+.pi-tui-external-stat strong {
+  font-family: var(--pt-font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.pi-tui-external-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pt-subtle);
+}
+
+.pi-tui-external-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  margin-bottom: 16px;
+  border: 1px solid var(--pt-border);
+  background: var(--pt-bg);
+}
+
+.pi-tui-external-msg-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--pt-text);
+  word-break: break-word;
+}
+
+.pi-tui-external-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}

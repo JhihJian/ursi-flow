@@ -8,14 +8,13 @@ import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
 import { ManagerProvider } from './views/config/module'
 import { PiHostContext, type PiHost } from './host'
-import { SessionsProvider, useSessionsController } from './views/sessions/sessions-context'
-import { ChatProvider } from './views/chat/chat-context'
+import { SessionsProvider } from './views/sessions/sessions-context'
 import { version } from '../package.json'
 
 /**
- * Pi Web：一个模块、一个侧栏、两种页面（对话、配置）。
+ * Pi Web：一个模块、一个侧栏、两种页面（TUI 对话、配置）。
  *
- * home 在 PiProvider，页面与目录在 PiNav；chat 与 sessions 的控制器读它们，不各存一份。
+ * home 在 PiProvider，页面与目录在 PiNav；sessions 与 TUI 工作区读它们，不各存一份。
  */
 
 export interface PiModuleOptions {
@@ -23,12 +22,12 @@ export interface PiModuleOptions {
   apiBaseUrl?: string
   /** localStorage 键前缀。 */
   storageKey?: string
-  /** 宿主能力：目录浏览与设备清单由组合根注入，模块自己不实现浏览。 */
+  /** 宿主能力：目录浏览、设备清单与文件栏打开由组合根注入，模块自己不实现浏览。 */
   host?: PiHost
 }
 
 export interface PiCommands {
-  /** 在 Pi 对话页打开指定会话（若传入 cwd 则同步工作目录）。 */
+  /** 在 Pi TUI 工作区打开指定会话（若传入 cwd 则同步工作目录）。 */
   openSession: (target: { sessionId: string; cwd?: string }) => void
 }
 
@@ -48,31 +47,6 @@ function FollowHome() {
   }, [homePath, sessionsRoot, setCwd, page, toDraft])
 
   return null
-}
-
-/** ChatProvider 要读 home 与当前会话，它们在 PiProvider 与 PiNav 里。 */
-function ChatLayer({ children, apiBaseUrl }: { children: ReactNode; apiBaseUrl: string }) {
-  const { homePath } = usePi()
-  const { page, cwd, toChat } = usePiNav()
-  const { listing } = useSessionsController()
-  const rowOf = useMemo(
-    () => (id: string) => (listing ? (listing.sessions.find((row) => row.id === id) ?? null) : null),
-    [listing],
-  )
-  return (
-    <ChatProvider
-      options={{
-        managerApiBaseUrl: apiBaseUrl,
-        home: homePath,
-        sessionId: page.kind === 'chat' ? page.id : null,
-        cwd,
-        onChatCreated: (chat) => toChat(chat.sessionId),
-        rowOf,
-      }}
-    >
-      {children}
-    </ChatProvider>
-  )
 }
 
 /**
@@ -156,7 +130,7 @@ export function createPiModule(
           <ManagerProvider storageKey={`${storageKey}.config`}>
             <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
               <FollowHome />
-              <ChatLayer apiBaseUrl={apiBaseUrl}>{children}</ChatLayer>
+              {children}
             </SessionsLayer>
           </ManagerProvider>
         </PiHostContext.Provider>
@@ -171,7 +145,7 @@ export function createPiModule(
     version,
     Provider,
     Sidebar: PiSidebar,
-    Workspace: PiWorkspace,
+    Workspace: () => <PiWorkspace apiBaseUrl={apiBaseUrl} storageKey={storageKey} />,
     context: {
       Status: PiStatus,
     },

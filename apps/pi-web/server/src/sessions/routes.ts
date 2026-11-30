@@ -273,11 +273,25 @@ route('GET', '/api/sessions/:id/trajectory', 'none', async ({ params, req, res }
   return HANDLED
 })
 
+let onBeforeDeleteHook: ((entity: PiSession) => void) | null = null
+
+export function setBeforeDeleteHook(next: (entity: PiSession) => void): void {
+  onBeforeDeleteHook = next
+}
+
 route('DELETE', '/api/sessions/:id', 'none', async ({ params }) => {
   const entity = requireEntity(params.id)
-  if (entity.state === 'running') throw new HomeError('会话正在运行，先中止再删除', 409, 'session_busy')
+  if (entity.originated !== 'web' && entity.state === 'running') {
+    throw new HomeError('外部会话正在运行，请在原终端操作', 409, 'session_busy')
+  }
   if (entity.state === 'loading') throw new HomeError('会话正在装配，稍后再删', 409, 'session_loading')
-  if (!entity.filePath) throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
+  onBeforeDeleteHook?.(entity)
+  if (!entity.filePath) {
+    if (entity.originated === 'web') {
+      return { id: entity.id, removed: true }
+    }
+    throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
+  }
   const root =
     entity.origin.kind === 'home' ? join(entity.origin.homePath, 'sessions') : entity.origin.rootPath
   const removed = await requireService().remove(entity, root)

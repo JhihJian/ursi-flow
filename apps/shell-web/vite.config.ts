@@ -41,6 +41,7 @@ const proxy = {
   '/api/pi': {
     target: piWebApi,
     changeOrigin: false,
+    ws: true,
     rewrite: (path: string) => path.replace(/^\/api\/pi/, ''),
   },
   '/api/agy': {

@@ -11,6 +11,13 @@ export interface PiHost {
   devices?: () => Promise<DeviceOption[]>
   /** 设备 → ssh 命令，左栏检索时一并匹配。 */
   deviceCommandOf?: (device: string) => Promise<string | undefined> | string | undefined
+  /** 在右侧常驻 fs-web 文件管理器中打开项目目录。 */
+  openInFiles?: (target: {
+    uri: string
+    source?: string
+    label?: string
+    filePath?: string
+  }) => Promise<void>
 }
 
 export const PiHostContext = createContext<PiHost>({})

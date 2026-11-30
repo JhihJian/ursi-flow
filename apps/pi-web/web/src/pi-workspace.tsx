@@ -1,8 +1,8 @@
 import { Suspense, lazy, useEffect, useState, type ReactNode } from 'react'
 import { usePiNav } from './pi-nav'
 
-const ChatPageLazy = lazy(() =>
-  import('./views/thread/ChatPage').then((module) => ({ default: module.ChatPage })),
+const PiTuiWorkspaceLazy = lazy(() =>
+  import('./views/tui/PiTuiWorkspace').then((module) => ({ default: module.PiTuiWorkspace })),
 )
 const ConfigPageLazy = lazy(() =>
   import('./config-page').then((module) => ({ default: module.ConfigPage })),
@@ -10,22 +10,25 @@ const ConfigPageLazy = lazy(() =>
 
 function WorkspaceFallback({ text }: { text: string }) {
   return (
-    <div className="pichat pichat-workspace">
-      <div className="pichat-center">
-        <p className="pichat-hint">{text}</p>
-      </div>
+    <div className="pi-tui-empty-stage">
+      <p className="pi-tui-recent-meta">{text}</p>
     </div>
   )
 }
 
 /**
- * 工作区：对话页与配置页按 PiNav 渲染。
+ * 工作区：TUI 对话页与配置页按 PiNav 渲染。
  *
- * 对话页只有一个实例：空对话页与某条会话是同一个组件，按 sessionId 区分，不按会话建键，
- * 输入框里正在打的字不丢；换会话时流式片段由 ChatProvider 清掉，不靠重挂。
+ * TUI 对话页常驻挂载（使用 hidden 切换），保证切去配置页再切回来时 PTY 与 xterm 状态不丢。
  * 配置页首次进入才挂载，挂载后保留。
  */
-export function PiWorkspace(): ReactNode {
+export function PiWorkspace({
+  apiBaseUrl = '',
+  storageKey = 'ursi.pi',
+}: {
+  apiBaseUrl?: string
+  storageKey?: string
+}): ReactNode {
   const { page } = usePiNav()
   const [configSeen, setConfigSeen] = useState(false)
   useEffect(() => {
@@ -35,11 +38,9 @@ export function PiWorkspace(): ReactNode {
   return (
     <div className="pi-workspace">
       <div className="pi-workspace-page" hidden={page.kind !== 'chat'}>
-        {page.kind === 'chat' ? (
-          <Suspense fallback={<WorkspaceFallback text="加载对话…" />}>
-            <ChatPageLazy sessionId={page.id} />
-          </Suspense>
-        ) : null}
+        <Suspense fallback={<WorkspaceFallback text="加载 Pi TUI…" />}>
+          <PiTuiWorkspaceLazy apiBaseUrl={apiBaseUrl} storageKey={storageKey} />
+        </Suspense>
       </div>
       {configSeen ? (
         <div className="pi-workspace-page" hidden={page.kind !== 'config'}>

@@ -1,6 +1,5 @@
-/* 模块样式：配置、会话、对话三份作用域化样式。由 shell-web 直接引入。 */
+/* 模块样式：配置、会话、TUI 对话三份作用域化样式。由 shell-web 直接引入。 */
 @import './views/config/module.css';
 @import './views/sessions/module.css';
-@import './views/chat/module.css';
+@import './views/tui/module.css';
 @import './pi-module.css';
-

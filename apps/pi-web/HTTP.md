@@ -42,21 +42,19 @@
 | `GET /api/sessions/:id/trajectory` | none | 轨迹文本（canonicalize 后），支持 gzip；供惰性分叉预览前文，有本地运行时以运行时为准 |
 | `DELETE /api/sessions/:id` | none | 删除会话文件与实体 |
 
-### runtime 域（活会话运行时）
+### runtime 域（TUI 终端桥接与一次性任务）
 
-这些接口都作用在活的运行时上，都在 `runtime/routes.ts`。装配（新建 / 续接 / 一次性任务）、turn、SSE、abort/模型切换/交互应答/evict 都在本域。动作前一律先按 `:id` 取实体。会话域唯一需要的运行时能力是「本地运行时的权威行文本」，由组合根 `server.ts` 接上。
+多轮交互对话直接复用原生 `pi` CLI TUI（通过本机 PTY + `tmux` 与 WebSocket 终端桥接），不再在 Node 进程内装配 SDK 对话运行时；一次性无头任务仍由 `session-task.ts` 驱动。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `POST /api/sessions` | none | 只新建对话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。带 `sessionId` 或 `kind: 'task'` 返回 400，续接与任务各有地址 |
-| `POST /api/sessions/:id/runtime` | none | 续接：给已有会话装配本地运行时，返回 `{ session, forked }`。可带 `model`、`thinkingLevel`、`subagent`、`cwd`（原目录没了时重选）、`home`（外部根的会话用哪个 home 的 profile）。幂等：本进程已有它的运行时（含从它分叉出来的那份）直接返回；并发单飞，不是 409。别的进程正开着它（`capabilities.occupied`）就不续写同一个文件，`forkFrom` 成新会话再装配，`forked: true`，新会话落在源文件所在目录、cwd 同原会话。原 cwd 不存在返回 409 `cwd_missing` 并带 `details.cwd`；派生实体 409 `session_not_continuable`；未落盘 409 `session_not_persisted`；文件已删 404 `session_not_found` |
+| `GET /api/terminal/status` | none | 探测本机 `tmux` 是否可用（`{ tmuxAvailable }`） |
+| `POST /api/sessions` | none | 预建一个交互式 TUI 会话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`title`、`initialPrompt`。分配 `sessionId`、标记界面发起并同步进活跃会话注册表，返回 `{ session }` |
+| `GET /api/sessions/:id/terminal` | none | WebSocket 升级接口：建立或附着到 `pi` CLI TUI PTY（`tmux` 会话名 `pi-<id前12位>`，无 `tmux` 时回退直接 PTY）；支持查询参数 `new=1`、`home=`、`cwd=`、`cols=`、`rows=`、`model=`、`thinkingLevel=`、`prompt=`。客户端发送 `{"type":"input","data":"..."}` 与 `{"type":"resize","cols":120,"rows":36}`，服务端下发 `meta`/`closed`/`error` JSON 文本帧与原始 PTY 二进制字节流 |
 | `POST /api/session-tasks` | none | 一次性任务：`home`、`instruct` 必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。返回 `{ session, task }` |
-| `GET /api/sessions/:id/events` | none | SSE：`transcript`、`transcript_append`、`state`、扩展 UI 请求与 SDK 事件；只对存在本地运行时的会话开放。连接首帧是全量 `transcript`（客户端无条件重置本地文本，重连不翻倍）；之后追加型变化只发 `transcript_append`（`jsonl` 是新增的行），压缩等非追加变化回全量 `transcript`。`tool_execution_*` 与平铺 SDK 事件原样转发；`state` 帧额外带 `tools`（服务端快照：`[{ id, name, detail, startedAt }]`，`startedAt` 是服务端收到开始事件的 epoch 毫秒，客户端计时以此为准） |
-| `POST /api/sessions/:id/turn` | none | 发一条消息，202 返回 `disposition`；`loading` 中 409 `session_loading` |
-| `POST /api/sessions/:id/abort` | none | 先取消运行中的一次性任务，再中止对话并回传排队输入；两者都没有 409 `session_not_local` |
-| `POST /api/sessions/:id/interaction` | none | 扩展 UI 回执（`interactionId` 必填） |
-| `POST /api/sessions/:id/model` | none | 只切本会话模型与思考级别；`loading` 中 409 `session_loading` |
-| `POST /api/sessions/:id/evict` | none | 释放运行时，保留文件 |
+| `POST /api/sessions/:id/abort` | none | 中止运行中的一次性任务或终止受管 Web TUI 的 `tmux` 会话（外部终端会话返回 409 `external_session_protected`） |
+| `POST /api/sessions/:id/evict` | none | 释放受管 Web TUI 会话（终止 `tmux` 会话、清理心跳残留并从本地运行态摘除），保留磁盘历史文件 |
+| `GET /api/sessions/:id/facts` | none | 从已落盘会话文件重放 `SessionFacts` |
 
 ### facts 域（运行事实）
 

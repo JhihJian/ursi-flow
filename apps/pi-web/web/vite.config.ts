@@ -22,13 +22,13 @@ export default defineConfig({
     host: '0.0.0.0',
     port: 5193,
     strictPort: true,
-    proxy: { '/api': { target: api, changeOrigin: false } },
+    proxy: { '/api': { target: api, changeOrigin: false, ws: true } },
   },
   preview: {
     host: '0.0.0.0',
     port: 4183,
     strictPort: true,
-    proxy: { '/api': { target: api, changeOrigin: false } },
+    proxy: { '/api': { target: api, changeOrigin: false, ws: true } },
   },
   // esbuild 多目标降级 ES2021 逻辑赋值时会弄丢声明（曾致 xterm 崩溃），钉到 es2022。
   build: { target: 'es2022', outDir: 'dist' },
