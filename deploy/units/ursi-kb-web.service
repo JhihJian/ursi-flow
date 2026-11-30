@@ -1,0 +1,17 @@
+[Unit]
+Description=ursi-flow kb-web
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/apps/kb-web/server
+Environment=KB_WEB_HOST=@BACKEND_HOST@
+Environment=KB_WEB_PORT=@KB_PORT@
+Environment=URSI_HOME=@URSI_HOME@
+Environment=KB_WEB_STATIC_DIR=@ROOT@/apps/kb-web/web/dist
+ExecStart=@NODE@ src/server.ts
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,758 @@
+import { execFile } from 'node:child_process'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs'
+import path from 'node:path'
+import { promisify } from 'node:util'
+import {
+  buildSyntheticDiff,
+  countDiffStats,
+  filterAndRankCatalog,
+  lintEntry,
+  normalizeEntryPath,
+  parseEntryContent,
+} from './frontmatter.ts'
+import type {
+  KbCatalogItem,
+  KbCatalogQuery,
+  KbChangeStatus,
+  KbCommitRecord,
+  KbDocItem,
+  KbEntryDetail,
+  KbLintIssue,
+  KbOverviewResponse,
+  KbPendingChange,
+  KbTagStat,
+} from './types.ts'
+
+const execFileAsync = promisify(execFile)
+
+export class KbRepoError extends Error {
+  readonly status: number
+  readonly code: 'bad_request' | 'not_found' | 'conflict' | 'lint_failed' | 'internal'
+  readonly issues?: KbLintIssue[]
+
+  constructor(
+    status: number,
+    code: KbRepoError['code'],
+    message: string,
+    issues?: KbLintIssue[],
+  ) {
+    super(message)
+    this.status = status
+    this.code = code
+    this.issues = issues
+  }
+}
+
+async function runGit(
+  rootDir: string,
+  args: string[],
+  opts?: { allowExitCodes?: number[] },
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  try {
+    const { stdout, stderr } = await execFileAsync(
+      'git',
+      ['-C', rootDir, '-c', 'core.quotepath=false', ...args],
+      { maxBuffer: 16 * 1024 * 1024 },
+    )
+    return { stdout, stderr, code: 0 }
+  } catch (err: unknown) {
+    const e = err as { code?: number | string; stdout?: string; stderr?: string; message?: string }
+    const numericCode = typeof e.code === 'number' ? e.code : 1
+    if (opts?.allowExitCodes?.includes(numericCode)) {
+      return {
+        stdout: typeof e.stdout === 'string' ? e.stdout : '',
+        stderr: typeof e.stderr === 'string' ? e.stderr : '',
+        code: numericCode,
+      }
+    }
+    throw new KbRepoError(
+      500,
+      'internal',
+      `Git 命令失败 (git ${args[0] ?? ''}): ${(e.stderr || e.message || '').trim()}`,
+    )
+  }
+}
+
+/**
+ * 校验工作区目标文件严格位于知识库根目录内，拒绝任何符号链接越界。
+ */
+function resolveSafeWorkingFile(rootDir: string, rawRelPath: string): {
+  relPath: string
+  absPath: string
+} {
+  const checked = normalizeEntryPath(rawRelPath)
+  if (!checked.ok) {
+    throw new KbRepoError(400, 'bad_request', checked.message)
+  }
+  const realRoot = realpathSync(rootDir)
+  const absPath = path.resolve(realRoot, checked.path)
+  if (absPath !== realRoot && !absPath.startsWith(`${realRoot}${path.sep}`)) {
+    throw new KbRepoError(400, 'bad_request', '词条路径超出知识库根目录')
+  }
+
+  // 逐级检查已有祖先及目标本身不能是符号链接
+  const relSegments = checked.path.split('/')
+  let cursor = realRoot
+  for (const seg of relSegments) {
+    cursor = path.join(cursor, seg)
+    if (existsSync(cursor)) {
+      const st = lstatSync(cursor)
+      if (st.isSymbolicLink()) {
+        throw new KbRepoError(400, 'bad_request', `禁止通过符号链接读写词条: "${checked.path}"`)
+      }
+    }
+  }
+
+  return { relPath: checked.path, absPath }
+}
+
+function pruneEmptyParents(rootDir: string, startDir: string): void {
+  const realRoot = realpathSync(rootDir)
+  let current = path.resolve(startDir)
+  while (current !== realRoot && current.startsWith(`${realRoot}${path.sep}`)) {
+    try {
+      const entries = readdirSync(current)
+      if (entries.length > 0) break
+      rmdirSync(current)
+      current = path.dirname(current)
+    } catch {
+      break
+    }
+  }
+}
+
+interface HeadCacheSnapshot {
+  rootDir: string
+  headSha: string
+  docs: KbDocItem[]
+  byPath: Map<string, KbDocItem>
+  allTags: KbTagStat[]
+}
+
+export class KbRepository {
+  private initializedRoots = new Set<string>()
+  private headCache: HeadCacheSnapshot | null = null
+  /** 串行化 Git 写操作（commit / discard / write），避免并发 index.lock 冲突。 */
+  private writeChain: Promise<unknown> = Promise.resolve()
+
+  private serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.writeChain.then(fn, fn)
+    this.writeChain = next.then(
+      () => undefined,
+      () => undefined,
+    )
+    return next
+  }
+
+  async ensureRepo(rootDir: string): Promise<string> {
+    mkdirSync(rootDir, { recursive: true })
+    const realRoot = realpathSync(rootDir)
+    const gitDir = path.join(realRoot, '.git')
+    if (!existsSync(gitDir)) {
+      await runGit(realRoot, ['init', '-q'])
+      this.initializedRoots.delete(realRoot)
+    }
+    if (!this.initializedRoots.has(realRoot)) {
+      const nameRes = await runGit(realRoot, ['config', '--get', 'user.name'], {
+        allowExitCodes: [1],
+      })
+      if (!nameRes.stdout.trim()) {
+        await runGit(realRoot, ['config', 'user.name', 'kb-web'])
+      }
+      const emailRes = await runGit(realRoot, ['config', '--get', 'user.email'], {
+        allowExitCodes: [1],
+      })
+      if (!emailRes.stdout.trim()) {
+        await runGit(realRoot, ['config', 'user.email', 'kb-web@ursi.local'])
+      }
+      this.initializedRoots.add(realRoot)
+    }
+    return realRoot
+  }
+
+  async getHeadSha(rootDir: string): Promise<string | null> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const res = await runGit(realRoot, ['rev-parse', '--verify', 'HEAD'], {
+      allowExitCodes: [1, 128],
+    })
+    if (res.code !== 0) return null
+    const sha = res.stdout.trim()
+    return sha || null
+  }
+
+  /**
+   * 读取并按 `(realRoot, headSha)` 缓存 `Git HEAD` 中的全部 `.md` 词条。
+   * 空仓（尚无首次提交）返回空快照。
+   */
+  async loadHeadSnapshot(rootDir: string): Promise<{
+    headSha: string | null
+    docs: KbDocItem[]
+    byPath: Map<string, KbDocItem>
+    allTags: KbTagStat[]
+  }> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const headSha = await this.getHeadSha(realRoot)
+    if (!headSha) {
+      return { headSha: null, docs: [], byPath: new Map(), allTags: [] }
+    }
+
+    if (
+      this.headCache &&
+      this.headCache.rootDir === realRoot &&
+      this.headCache.headSha === headSha
+    ) {
+      return this.headCache
+    }
+
+    const lsTree = await runGit(realRoot, ['ls-tree', '-r', '-z', '--name-only', headSha])
+    const mdPaths = lsTree.stdout
+      .split('\0')
+      .filter((p) => p.length > 0 && p.toLowerCase().endsWith('.md'))
+      .filter((p) => normalizeEntryPath(p).ok)
+      .sort((a, b) => a.localeCompare(b))
+
+    const docs: KbDocItem[] = []
+    const byPath = new Map<string, KbDocItem>()
+    const tagCounts = new Map<string, number>()
+
+    await Promise.all(
+      mdPaths.map(async (relPath) => {
+        const blob = await runGit(realRoot, ['show', `${headSha}:${relPath}`], {
+          allowExitCodes: [128],
+        })
+        if (blob.code !== 0) return
+        const parsed = parseEntryContent(blob.stdout)
+        const doc: KbDocItem = {
+          path: relPath,
+          title: parsed.title || relPath,
+          when: parsed.when,
+          tags: parsed.tags,
+          body: parsed.body,
+          raw: parsed.raw,
+          lineCount: parsed.lineCount,
+        }
+        byPath.set(relPath, doc)
+      }),
+    )
+
+    for (const relPath of mdPaths) {
+      const doc = byPath.get(relPath)
+      if (!doc) continue
+      docs.push(doc)
+      for (const tag of doc.tags) {
+        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+      }
+    }
+
+    const allTags: KbTagStat[] = [...tagCounts.entries()]
+      .map(([tag, count]) => ({ tag, count }))
+      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
+
+    const snapshot: HeadCacheSnapshot = {
+      rootDir: realRoot,
+      headSha,
+      docs,
+      byPath,
+      allTags,
+    }
+    this.headCache = snapshot
+    return snapshot
+  }
+
+  /**
+   * Router Agent 专用：严格只查询 `Git HEAD` 目录摘要。
+   */
+  async queryCatalog(
+    rootDir: string,
+    query: KbCatalogQuery = {},
+  ): Promise<{ headSha: string | null; total: number; entries: KbCatalogItem[] }> {
+    const snap = await this.loadHeadSnapshot(rootDir)
+    const entries = filterAndRankCatalog(snap.docs, query)
+    return {
+      headSha: snap.headSha,
+      total: entries.length,
+      entries,
+    }
+  }
+
+  /**
+   * Router Agent 专用：严格只读取 `Git HEAD` 指定词条正文。
+   */
+  async readHeadDocs(
+    rootDir: string,
+    rawPaths: string[],
+  ): Promise<{ headSha: string | null; docs: KbDocItem[]; missing: string[] }> {
+    const snap = await this.loadHeadSnapshot(rootDir)
+    const docs: KbDocItem[] = []
+    const missing: string[] = []
+    const seen = new Set<string>()
+
+    for (const raw of rawPaths) {
+      const checked = normalizeEntryPath(raw)
+      if (!checked.ok) {
+        missing.push(raw)
+        continue
+      }
+      if (seen.has(checked.path)) continue
+      seen.add(checked.path)
+
+      const found = snap.byPath.get(checked.path)
+      if (found) {
+        docs.push(found)
+      } else {
+        missing.push(checked.path)
+      }
+    }
+
+    return { headSha: snap.headSha, docs, missing }
+  }
+
+  /**
+   * 扫描 Git 工作区所有未提交的 `.md` 变更（新增 / 修改 / 删除）。
+   */
+  async listPendingChanges(rootDir: string): Promise<KbPendingChange[]> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const headSnap = await this.loadHeadSnapshot(realRoot)
+    const st = await runGit(realRoot, ['status', '--porcelain=v1', '-z', '-uall'])
+
+    const tokens = st.stdout.split('\0')
+    const changeMap = new Map<string, KbChangeStatus>()
+
+    for (let i = 0; i < tokens.length; i++) {
+      const entry = tokens[i]!
+      if (entry.length < 4) continue
+      const xy = entry.slice(0, 2)
+      const pathPart = entry.slice(3)
+
+      // 重命名/复制在 porcelain -z 中紧跟一条源路径 token：`XY new_path\0old_path\0`
+      if (xy.includes('R') || xy.includes('C')) {
+        const oldPath = tokens[i + 1] ?? ''
+        i++
+        if (normalizeEntryPath(pathPart).ok) {
+          changeMap.set(pathPart, headSnap.byPath.has(pathPart) ? 'M' : 'A')
+        }
+        if (xy.includes('R') && oldPath && normalizeEntryPath(oldPath).ok && !existsSync(path.join(realRoot, oldPath))) {
+          if (headSnap.byPath.has(oldPath)) {
+            changeMap.set(oldPath, 'D')
+          }
+        }
+        continue
+      }
+
+      if (!normalizeEntryPath(pathPart).ok) continue
+
+      const abs = path.join(realRoot, pathPart)
+      const inHead = headSnap.byPath.has(pathPart)
+      const onDisk = existsSync(abs)
+
+      if (!onDisk && inHead) {
+        changeMap.set(pathPart, 'D')
+      } else if (onDisk && !inHead) {
+        changeMap.set(pathPart, 'A')
+      } else if (onDisk && inHead) {
+        const headRaw = headSnap.byPath.get(pathPart)!.raw
+        const diskRaw = readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
+        if (diskRaw !== headRaw || xy.trim().length > 0) {
+          changeMap.set(pathPart, 'M')
+        }
+      }
+    }
+
+    const sortedPaths = [...changeMap.keys()].sort((a, b) => a.localeCompare(b))
+    const out: KbPendingChange[] = []
+
+    for (const relPath of sortedPaths) {
+      const status = changeMap.get(relPath)!
+      const headDoc = headSnap.byPath.get(relPath) ?? null
+
+      if (status === 'D') {
+        const syn = buildSyntheticDiff(relPath, headDoc?.raw ?? '', null)
+        out.push({
+          path: relPath,
+          status: 'D',
+          title: headDoc?.title ?? relPath,
+          when: headDoc?.when ?? '',
+          tags: headDoc?.tags ?? [],
+          lineCount: 0,
+          addedLines: 0,
+          removedLines: syn.removedLines,
+          lintIssues: [],
+        })
+        continue
+      }
+
+      const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
+      const raw = readFileSync(absPath, 'utf8')
+      const { parsed, issues } = lintEntry(relPath, raw)
+
+      let addedLines = 0
+      let removedLines = 0
+      if (status === 'A' || !headSnap.headSha) {
+        const syn = buildSyntheticDiff(relPath, null, parsed.raw)
+        addedLines = syn.addedLines
+      } else {
+        const diffRes = await runGit(realRoot, ['diff', 'HEAD', '--', relPath])
+        const stats = countDiffStats(diffRes.stdout)
+        addedLines = stats.addedLines
+        removedLines = stats.removedLines
+      }
+
+      out.push({
+        path: relPath,
+        status,
+        title: parsed.title || relPath,
+        when: parsed.when,
+        tags: parsed.tags,
+        lineCount: parsed.lineCount,
+        addedLines,
+        removedLines,
+        lintIssues: issues,
+      })
+    }
+
+    return out
+  }
+
+  async getOverview(kbHome: string, rootDir: string): Promise<KbOverviewResponse> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const [headSnap, pendingChanges] = await Promise.all([
+      this.loadHeadSnapshot(realRoot),
+      this.listPendingChanges(realRoot),
+    ])
+
+    const headEntries: KbCatalogItem[] = headSnap.docs.map((d) => ({
+      path: d.path,
+      title: d.title,
+      when: d.when,
+      tags: d.tags,
+      lineCount: d.lineCount,
+    }))
+
+    return {
+      kbHome,
+      rootDir: realRoot,
+      headSha: headSnap.headSha,
+      headEntries,
+      pendingChanges,
+      allTags: headSnap.allTags,
+    }
+  }
+
+  async getEntryDetail(rootDir: string, rawRelPath: string): Promise<KbEntryDetail> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const checked = normalizeEntryPath(rawRelPath)
+    if (!checked.ok) {
+      throw new KbRepoError(400, 'bad_request', checked.message)
+    }
+    const relPath = checked.path
+    const headSnap = await this.loadHeadSnapshot(realRoot)
+    const headDoc = headSnap.byPath.get(relPath) ?? null
+
+    const absCandidate = path.resolve(realRoot, relPath)
+    const existsOnDisk = existsSync(absCandidate)
+
+    if (!headDoc && !existsOnDisk) {
+      throw new KbRepoError(404, 'not_found', `词条不存在: "${relPath}"`)
+    }
+
+    let working: KbEntryDetail['working'] = null
+
+    if (!existsOnDisk && headDoc) {
+      const syn = buildSyntheticDiff(relPath, headDoc.raw, null)
+      working = {
+        status: 'D',
+        raw: '',
+        title: headDoc.title,
+        when: headDoc.when,
+        tags: headDoc.tags,
+        body: '',
+        lineCount: 0,
+        addedLines: 0,
+        removedLines: syn.removedLines,
+        diff: syn.diff,
+        lintIssues: [],
+      }
+    } else if (existsOnDisk) {
+      const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
+      const diskRaw = readFileSync(absPath, 'utf8')
+      const { parsed, issues } = lintEntry(relPath, diskRaw)
+
+      if (!headDoc) {
+        const syn = buildSyntheticDiff(relPath, null, parsed.raw)
+        working = {
+          status: 'A',
+          raw: parsed.raw,
+          title: parsed.title || relPath,
+          when: parsed.when,
+          tags: parsed.tags,
+          body: parsed.body,
+          lineCount: parsed.lineCount,
+          addedLines: syn.addedLines,
+          removedLines: 0,
+          diff: syn.diff,
+          lintIssues: issues,
+        }
+      } else if (parsed.raw !== headDoc.raw) {
+        const diffRes = await runGit(realRoot, ['diff', 'HEAD', '--', relPath])
+        const stats = countDiffStats(diffRes.stdout)
+        working = {
+          status: 'M',
+          raw: parsed.raw,
+          title: parsed.title || relPath,
+          when: parsed.when,
+          tags: parsed.tags,
+          body: parsed.body,
+          lineCount: parsed.lineCount,
+          addedLines: stats.addedLines,
+          removedLines: stats.removedLines,
+          diff: diffRes.stdout,
+          lintIssues: issues,
+        }
+      }
+    }
+
+    const commits: KbCommitRecord[] = []
+    if (headSnap.headSha) {
+      const logRes = await runGit(realRoot, [
+        'log',
+        '-n',
+        '10',
+        '--format=%H%x1f%h%x1f%s%x1f%cI',
+        '--',
+        relPath,
+      ])
+      for (const line of logRes.stdout.split('\n')) {
+        if (!line.trim()) continue
+        const [sha, shortSha, subject, committedAt] = line.split('\x1f')
+        if (sha && shortSha) {
+          commits.push({
+            sha,
+            shortSha,
+            subject: subject ?? '',
+            committedAt: committedAt ?? '',
+          })
+        }
+      }
+    }
+
+    return {
+      path: relPath,
+      inHead: Boolean(headDoc),
+      head: headDoc,
+      working,
+      commits,
+    }
+  }
+
+  async writeEntry(
+    rootDir: string,
+    rawRelPath: string,
+    content: string,
+    opts?: { commit?: boolean; message?: string },
+  ): Promise<KbEntryDetail> {
+    return this.serializeWrite(async () => {
+      const realRoot = await this.ensureRepo(rootDir)
+      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
+
+      const normalizedContent = content.replace(/\r\n/g, '\n')
+      if (opts?.commit) {
+        const { issues } = lintEntry(relPath, normalizedContent)
+        if (issues.length > 0) {
+          throw new KbRepoError(
+            422,
+            'lint_failed',
+            `词条未通过结构门禁校验（共 ${issues.length} 项）`,
+            issues,
+          )
+        }
+      }
+
+      mkdirSync(path.dirname(absPath), { recursive: true })
+      const tmp = `${absPath}.tmp.${process.pid}.${Date.now()}`
+      writeFileSync(tmp, normalizedContent, 'utf8')
+      renameSync(tmp, absPath)
+
+      if (opts?.commit) {
+        await this.commitPathsInternal(realRoot, [relPath], opts.message)
+      }
+
+      return this.getEntryDetail(realRoot, relPath)
+    })
+  }
+
+  async deleteEntry(
+    rootDir: string,
+    rawRelPath: string,
+    opts?: { commit?: boolean; message?: string },
+  ): Promise<{ ok: true; path: string; committed: boolean; headSha: string | null }> {
+    return this.serializeWrite(async () => {
+      const realRoot = await this.ensureRepo(rootDir)
+      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
+      const headSnap = await this.loadHeadSnapshot(realRoot)
+      const inHead = headSnap.byPath.has(relPath)
+      const onDisk = existsSync(absPath)
+
+      if (!inHead && !onDisk) {
+        throw new KbRepoError(404, 'not_found', `词条不存在: "${relPath}"`)
+      }
+
+      if (onDisk) {
+        unlinkSync(absPath)
+        pruneEmptyParents(realRoot, path.dirname(absPath))
+      }
+
+      let committed = false
+      if (opts?.commit && inHead) {
+        await this.commitPathsInternal(
+          realRoot,
+          [relPath],
+          opts.message || `kb: 删除 ${relPath}`,
+        )
+        committed = true
+      }
+
+      const headSha = await this.getHeadSha(realRoot)
+      return { ok: true, path: relPath, committed, headSha }
+    })
+  }
+
+  async approveChanges(
+    rootDir: string,
+    rawPaths: string[],
+    customMessage?: string,
+  ): Promise<{ ok: true; headSha: string; committedPaths: string[] }> {
+    return this.serializeWrite(async () => {
+      const realRoot = await this.ensureRepo(rootDir)
+      if (rawPaths.length === 0) {
+        throw new KbRepoError(400, 'bad_request', '请指定要 Approve 入库的词条路径')
+      }
+
+      const normalizedPaths: string[] = []
+      const seen = new Set<string>()
+      for (const raw of rawPaths) {
+        const checked = normalizeEntryPath(raw)
+        if (!checked.ok) {
+          throw new KbRepoError(400, 'bad_request', checked.message)
+        }
+        if (!seen.has(checked.path)) {
+          seen.add(checked.path)
+          normalizedPaths.push(checked.path)
+        }
+      }
+
+      const pending = await this.listPendingChanges(realRoot)
+      const pendingByPath = new Map(pending.map((p) => [p.path, p]))
+
+      for (const relPath of normalizedPaths) {
+        const item = pendingByPath.get(relPath)
+        if (!item) {
+          throw new KbRepoError(409, 'conflict', `词条没有待审变更: "${relPath}"`)
+        }
+        if (item.status !== 'D') {
+          const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
+          const raw = readFileSync(absPath, 'utf8')
+          const { issues } = lintEntry(relPath, raw)
+          if (issues.length > 0) {
+            throw new KbRepoError(
+              422,
+              'lint_failed',
+              `词条 "${relPath}" 未通过门禁校验：${issues.map((i) => i.message).join('；')}`,
+              issues,
+            )
+          }
+        }
+      }
+
+      const headSha = await this.commitPathsInternal(realRoot, normalizedPaths, customMessage)
+      return { ok: true, headSha, committedPaths: normalizedPaths }
+    })
+  }
+
+  async discardChanges(
+    rootDir: string,
+    rawRelPath: string,
+  ): Promise<{ ok: true; path: string }> {
+    return this.serializeWrite(async () => {
+      const realRoot = await this.ensureRepo(rootDir)
+      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
+      const headSnap = await this.loadHeadSnapshot(realRoot)
+      const inHead = headSnap.byPath.has(relPath)
+
+      if (inHead) {
+        await runGit(realRoot, ['reset', '-q', 'HEAD', '--', relPath], {
+          allowExitCodes: [1],
+        })
+        await runGit(realRoot, ['checkout', '-q', 'HEAD', '--', relPath])
+      } else {
+        if (headSnap.headSha) {
+          await runGit(realRoot, ['rm', '-f', '--cached', '-q', '--', relPath], {
+            allowExitCodes: [1, 128],
+          })
+        } else {
+          await runGit(realRoot, ['rm', '--cached', '-q', '--', relPath], {
+            allowExitCodes: [1, 128],
+          })
+        }
+        if (existsSync(absPath)) {
+          unlinkSync(absPath)
+          pruneEmptyParents(realRoot, path.dirname(absPath))
+        }
+      }
+
+      return { ok: true, path: relPath }
+    })
+  }
+
+  /**
+   * 单路径精确提交：保证即使工作区或暂存区里存在其它未审阅改动，也绝不被连带提交。
+   */
+  private async commitPathsInternal(
+    realRoot: string,
+    relPaths: string[],
+    customMessage?: string,
+  ): Promise<string> {
+    const headShaBefore = await this.getHeadSha(realRoot)
+
+    if (!headShaBefore) {
+      // 首次提交（unborn HEAD）：先清空暂存区，只暂存目标路径再提交，防止误带其它已暂存文件
+      await runGit(realRoot, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '.'])
+      await runGit(realRoot, ['add', '-A', '--', ...relPaths])
+      const msg =
+        customMessage?.trim() ||
+        (relPaths.length === 1 ? `kb: 入库 ${relPaths[0]}` : `kb: 入库 ${relPaths.length} 篇词条`)
+      await runGit(realRoot, ['commit', '-q', '-m', msg])
+    } else {
+      await runGit(realRoot, ['add', '-A', '--', ...relPaths])
+      const diffCheck = await runGit(
+        realRoot,
+        ['diff', '--cached', '--quiet', 'HEAD', '--', ...relPaths],
+        { allowExitCodes: [1] },
+      )
+      if (diffCheck.code === 0) {
+        return headShaBefore
+      }
+      const msg =
+        customMessage?.trim() ||
+        (relPaths.length === 1 ? `kb: 更新 ${relPaths[0]}` : `kb: 更新 ${relPaths.length} 篇词条`)
+      await runGit(realRoot, ['commit', '-q', '--only', '-m', msg, '--', ...relPaths])
+    }
+
+    this.headCache = null
+    const nextSha = await this.getHeadSha(realRoot)
+    if (!nextSha) {
+      throw new KbRepoError(500, 'internal', 'Git 提交完成后未能读取 HEAD SHA')
+    }
+    return nextSha
+  }
+}

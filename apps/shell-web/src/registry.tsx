@@ -8,6 +8,7 @@ import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
 import { createAgyModule } from '@ursi/agy-web/module'
+import { createKbModule } from '@ursi/kb-web/module'
 import { createReviewModule } from '@ursi/review-web/module'
 import { createAgentModule } from '@ursi/agent-web/module'
 import '@ursi/sidebar/style.css'
@@ -16,6 +17,7 @@ import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
+import '@ursi/kb-web/module.css'
 import '@ursi/review-web/module.css'
 import '@ursi/agent-web/module.css'
 import '@ursi/flow-web/styles.css'
@@ -55,6 +57,7 @@ const SOURCES: Record<string, string> = {
   'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
   'agy': '@ursi/agy-web/module',
+  'kb': '@ursi/kb-web/module',
   'review-web': '@ursi/review-web/module',
   'agent-web': '@ursi/agent-web/module',
 }
@@ -260,6 +263,17 @@ const agyModule = createAgyModule({
   },
 })
 
+const kbModule = createKbModule({
+  apiBaseUrl: '/api/kb-web',
+  storageKey: 'ursi.kb',
+  host: {
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    openInFiles: files.commands.openLocation,
+    prompt: agyModule.commands.prompt,
+  },
+})
+
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
   // todo 的项目目录可以是远程设备：浏览与设备清单都走 fs，终端走 tmux-web。
@@ -275,6 +289,7 @@ const MODULES: WorkspaceModule[] = [
       openInFiles: files.commands.openLocation,
     },
   }),
+  kbModule,
   // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
   createFlowModule({
     apiBaseUrl: '/api/flow-web',
@@ -351,15 +366,27 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     to: 'tmux-web',
     capability: 'host.openTerminal → tmux.commands.openTerminal',
   },
+  {
+    from: 'kb',
+    to: 'fs-web',
+    capability:
+      'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
+  },
+  {
+    from: 'kb',
+    to: 'agy',
+    capability: 'host.prompt → agy.commands.prompt（用于行内划线批注返工与目录持续整理）',
+  },
 ]
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、tmux-web、pi、agy、agent-web；
- * 其余模块（沙箱、Flow、Review）各留一个单模块 profile。
+ * 工作 profile 是日常入口，装 todo、kb、tmux-web、pi、agy、agent-web；
+ * 其余模块（知识库、沙箱、Flow、Review）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'work', title: '工作', modules: ['todo', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'kb', title: '知识库', modules: ['kb'] },
   { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi', 'agy'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
   { id: 'flow', title: 'Flow', modules: ['flow'] },

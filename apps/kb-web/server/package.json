@@ -1,0 +1,18 @@
+{
+  "name": "@ursi/kb-web-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "description": "kb-web 服务端：基于本机 Git HEAD/工作区读写隔离的结构化 Markdown 知识库引擎与接口",
+  "dependencies": {
+    "@ursi/location": "*"
+  }
+}

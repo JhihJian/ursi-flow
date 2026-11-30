@@ -12,6 +12,7 @@ node_modules
 /apps/ssh-web/target/
 /apps/pi-web/web/dist/
 /apps/agy-web/web/dist/
+/apps/kb-web/web/dist/
 /apps/pi-web/server/native/
 /packages/resource-engine/native/
 /apps/review-web/web/dist/

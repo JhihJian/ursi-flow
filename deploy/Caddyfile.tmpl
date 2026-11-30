@@ -31,6 +31,10 @@
 		uri replace /api/review /api
 		reverse_proxy @BACKEND_HOST@:@REVIEW_PORT@
 	}
+	handle /api/kb-web/* {
+		uri replace /api/kb-web /api
+		reverse_proxy @BACKEND_HOST@:@KB_PORT@
+	}
 	handle /api/* {
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}

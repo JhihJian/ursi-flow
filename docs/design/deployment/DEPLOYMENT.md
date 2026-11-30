@@ -36,6 +36,7 @@
 | `AGY_WEB_PORT` | `8096` | agy-web（Antigravity CLI 会话、无头任务与 TUI 终端桥） |
 | `FS_PORT` | `8199` | fs-web |
 | `REVIEW_PORT` | `8097` | review-web |
+| `KB_PORT` | `8098` | kb-web（知识库把关台） |
 | `RUNS_RETENTION_DAYS` | `30` | flow-web 运行日志保留天数 |
 | `JOURNAL_RETENTION_DAYS` | `14` | systemd 用户日志保留天数（macOS 忽略） |
 | `JOURNAL_MAX_SIZE` | `512M` | systemd 用户日志上限（macOS 忽略） |
@@ -72,6 +73,8 @@
 | `$URSI_HOME/flow-web/` | 设置与运行日志 | 每次运行一个目录，需要按天清理 |
 | `$URSI_HOME/fs-web/workspaces.json` | 文件模块目录清单 | 很小 |
 | `$URSI_HOME/fs-web/devices.db` | 设备注册表（连接表） | 条目数决定，很小 |
+| `$URSI_HOME/kb/` | 结构化 Markdown 知识库 Git 仓库（用户与 Agent 维护） | 纯文本，很小，卸载时保留 |
+| `$URSI_HOME/kb-web/` | 知识库根目录配置（`config.json`） | 固定一个文件 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
 | `$URSI_HOME/deploy/Caddyfile` | 渲染出的入口配置 | 固定一个文件 |
 | `$URSI_HOME/logs/` | 仅 macOS：八个 launchd 代理的 stdout/stderr | 固定八个文件，需要人工清理 |
@@ -112,6 +115,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | agy-web | `BACKEND_HOST:AGY_WEB_PORT` | `node src/server.ts` | `~/.gemini/antigravity-cli`（只读，由 agy CLI 写入） |
 | fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | review-web-server | `BACKEND_HOST:REVIEW_PORT` | `target/release/review-web-server` | 无（只读 `~/.pi/agent/sessions`） |
+| kb-web | `BACKEND_HOST:KB_PORT` | `node src/server.ts` | `$URSI_HOME/kb`（Git 知识库）、`$URSI_HOME/kb-web` |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 
 后端之间只有一条互相调用的边：tmux-web 向 fs-web 查询设备清单与连接参数，地址由 `FS_WEB_API` 指定，渲染为 `http://BACKEND_HOST:FS_PORT/api/fs-web`。fs-web 没起来时 tmux-web 照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
@@ -127,6 +131,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | `/api/pi/*` | pi-web | 去掉 `/api/pi` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE |
 | `/api/agy/*` | agy-web | 去掉 `/api/agy` 前缀（服务端路由是 `/api/*`），关响应缓冲以直通 SSE 与 TUI WebSocket |
 | `/api/review/*` | review-web | 换成 `/api` |
+| `/api/kb-web/*` | kb-web | 换成 `/api` |
 | `/api/*` | todo-web | 保留（todo-web 自身就是 `/api`） |
 
 带 `uri replace` 的几家不能一律用 `handle_path`：那几个服务端路由是 `/api/...`，工作台传入的前缀只是宿主约定，`vite.config.ts` 里的开发代理同样改写回 `/api`。

@@ -21,6 +21,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [Pi Web](apps/pi-web/SPEC.md) | 浏览器里的 pi 工作台：配置、对话、会话浏览共用一个进程与一套领域模型。一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），会话只有一个身份 `sessionId`，磁盘历史、内存加载、流式对话、一次性任务与子进程心跳都是同一个实体会话的不同投影。零依赖 Node 服务同时提供文件级配置读写、常驻对话运行时（SSE 与扩展 UI 桥接）、任意根目录的会话扫描与轨迹，并以 `pi` 模块接入工作区外壳，一个侧栏（home、会话列表）配两种页面（会话、配置），建立、发起、继续会话只有会话页一个入口，路由键只用 sessionId。 |
 | [Agy Web](apps/agy-web/SPEC.md) | Antigravity CLI (`agy`) 的浏览器端专职工作台（`@ursi/agy-web`）：直接复用原生 `agy` CLI TUI 处理多轮对话、斜杠命令与工具权限审批，通过本机 `tmux` 持久化绑定 `conversationId`；服务端直读 `~/.gemini/antigravity-cli` 的 `presence/*.lock`、`conversation_summaries.db` 与 `transcript.jsonl`，向 `agent-web` 提供与 `pi-web` 同构的活跃会话集合流，并通过 `POST /api/session-tasks` 与 `commands.prompt()` 提供无头（`agy --print`）一次性 Agent 任务接口，以及把 `agy` 当鉴权通道执行 `agy -p /usage` 的账号额度查询（`GET /api/usage`）。 |
 | [Agent 观察台](apps/agent-web/SPEC.md) | 活跃 Agent 会话的全局卡片列表（`@ursi/agent-web`）：无独立后端进程，定义跨 Agent（`pi`、`agy` 等）的活跃会话卡片契约，在主工作区平铺展示 Agent 类型、标题与用户意图缩写、项目位置 URI、开始时间、完成轮次、Token 用量以及细粒度实时状态（`output(thinking/talking/tool_calling)` 附带 `In: X tok \| Out: Y t/s`，`wait(wait_tool/wait_user/wait_llm)`），通过组合根接入 `pi-web`、`agy-web`、`fs-web` 与 `tmux-web`。 |
+| [kb-web 知识库把关台](apps/kb-web/SPEC.md) | 本机 Git 托管的结构化 Markdown 知识库把关台（`@ursi/kb-web`）：无私有数据库与向量库，知识真源为 `$URSI_HOME/kb` 下的 `.md` 文件。对外供 Router Agent 调用的 `/api/catalog` 与 `/api/docs` 严格只读 `Git HEAD`（已确认真知）；Agent 沉淀或整理的修改落在工作区（Working Tree Diff），由人在工作台查看 Diff、框选划线删除（Redline）或添加批注并经组合根注入的 `prompt()` 驱动返工，门禁校验通过后单文件 `git commit` 入库。 |
 | [ursi-flow](apps/ursi-flow/SPEC.md) | 交付包：装配一次运行并提供 `ursi-flow` 命令行，把 `FLOW.md` 推到最终结果。包内含 `core`、`executor`、`runtime` 三个模块。 |
 | [Flow Core](apps/ursi-flow/core/SPEC.md) | 无状态推进 SDK，从 `FLOW.md` 或当前 JSON 快照和回执生成待办。解析、变量和路由规则供引擎复用。 |
 | [Flow Executor](apps/ursi-flow/executor/SPEC.md) | 引擎与外部世界之间唯一的契约：`prompt(agentName, instruct)` 与 `command(invocation)`。适配层按契约接入具体执行方式，首个适配器是 `FakeExecutor`。 |
@@ -53,6 +54,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | Agy Web | [功能与验收规格](apps/agy-web/SPEC.md) · [HTTP 与 WebSocket 接口契约](apps/agy-web/HTTP.md) |
+| kb-web 知识库把关台 | [功能与验收规格](apps/kb-web/SPEC.md) · [HTTP 接口契约](apps/kb-web/server/HTTP.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
 | review-web | [HTTP 契约](apps/review-web/server/HTTP.md) · [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) · [页面：三栏、单选日期、首条 prompt 与外壳接入](docs/design/review-web/PAGE-LAYOUT.md) |
 | dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |

@@ -30,6 +30,7 @@ PI_WEB_PORT="${PI_WEB_PORT:-8093}"
 AGY_WEB_PORT="${AGY_WEB_PORT:-8096}"
 FS_PORT="${FS_PORT:-8199}"
 REVIEW_PORT="${REVIEW_PORT:-8097}"
+KB_PORT="${KB_PORT:-8098}"
 # launchd 单元里的 PATH：后台代理不继承登录 shell 的环境。
 SERVICE_PATH="${SERVICE_PATH:-/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
 
@@ -43,8 +44,9 @@ SERVICES=(
   agy-web
   fs-web
   review-web
+  kb-web
 )
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT")
+BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT")
 
 NO_BUILD=0
 FORCE=0
@@ -121,6 +123,7 @@ render() {
     -e "s|@AGY_WEB_PORT@|$AGY_WEB_PORT|g" \
     -e "s|@FS_PORT@|$FS_PORT|g" \
     -e "s|@REVIEW_PORT@|$REVIEW_PORT|g" \
+    -e "s|@KB_PORT@|$KB_PORT|g" \
     "$src" >"$dst"
 }
 
@@ -189,6 +192,8 @@ build() {
   npm --prefix "$ROOT" run build:pi-web
   # agy-web 的前端同样是独立 vite 应用，服务端托管 web/dist。
   npm --prefix "$ROOT" run build -w @ursi/agy-web
+  # kb-web 的前端是独立 vite 应用，服务端托管 web/dist。
+  npm --prefix "$ROOT" run build -w @ursi/kb-web
   if [ ! -d "$ROOT/apps/ursi-flow/node_modules" ] ||
     [ "$ROOT/apps/ursi-flow/package-lock.json" -nt "$ROOT/apps/ursi-flow/node_modules/.package-lock.json" ]; then
     (cd "$ROOT/apps/ursi-flow" && npm ci)
@@ -216,7 +221,7 @@ migrate_state() {
 install_services() {
   log "渲染配置并安装服务"
   mkdir -p "$SERVICE_DIR" "$(dirname "$ENTRY_CONFIG")"
-  mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,pi-web/sessions}
+  mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,kb,kb-web,pi-web/sessions}
   # 日志目录只服务 launchd：systemd 侧走 journal。
   if [ "$SUPERVISOR" = launchd ]; then mkdir -p "$URSI_HOME/logs"; fi
   migrate_state
@@ -272,6 +277,7 @@ smoke() {
     /api/pi/api/health \
     /api/agy/api/health \
     /api/review/health \
+    /api/kb-web/health \
     /api/fs-web/workspaces; do
     wait_http "$base$path"
     echo "ok $path"

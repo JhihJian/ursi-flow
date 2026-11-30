@@ -20,11 +20,13 @@ SERVICES=(
   agy-web
   fs-web
   review-web
+  kb-web
 )
 DATA_DIRS=(
   "$URSI_HOME/todo"
   "$URSI_HOME/flow-web"
   "$URSI_HOME/fs-web"
+  "$URSI_HOME/kb-web"
   "$URSI_HOME/pi-web"
 )
 

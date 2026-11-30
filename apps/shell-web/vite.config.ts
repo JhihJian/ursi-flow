@@ -23,10 +23,17 @@ const piWebApi = process.env.PI_WEB_API ?? 'http://127.0.0.1:8093'
 const agyWebApi = process.env.AGY_WEB_API ?? 'http://127.0.0.1:8096'
 /** review-web 的只读接口；前缀剥掉后回到服务端的 /api。 */
 const reviewApi = process.env.REVIEW_WEB_API ?? 'http://127.0.0.1:8097'
+/** kb-web 知识库把关台接口；前缀剥掉后回到服务端的 /api。 */
+const kbApi = process.env.KB_WEB_API ?? 'http://127.0.0.1:8098'
 
 const proxy = {
   // 顺序敏感：Vite 按插入顺序首个前缀命中生效，各模块前缀必须排在通用 /api 之前。
   '/api/fs-web': { target: fsApi, changeOrigin: false },
+  '/api/kb-web': {
+    target: kbApi,
+    changeOrigin: false,
+    rewrite: (path: string) => path.replace(/^\/api\/kb-web/, '/api'),
+  },
   '/api/tmux-web': {
     target: tmuxApi,
     changeOrigin: false,

@@ -1,0 +1,256 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import type { AddressInfo } from 'node:net'
+import os from 'node:os'
+import path from 'node:path'
+import { after, before, test } from 'node:test'
+import { createKbConfigStore } from '../src/config.ts'
+import { MAX_ENTRY_LINES, serializeEntry } from '../src/frontmatter.ts'
+import { KbRepository } from '../src/git-repo.ts'
+import { createKbServer } from '../src/server.ts'
+
+const tmpRoot = mkdtempSync(path.join(os.tmpdir(), 'ursi-kb-web-test-'))
+const kbDir = path.join(tmpRoot, 'kb-repo')
+const stateDir = path.join(tmpRoot, 'kb-state')
+const outsideFile = path.join(tmpRoot, 'secret.md')
+writeFileSync(outsideFile, 'secret', 'utf8')
+
+let baseUrl = ''
+let closeServer: () => Promise<void>
+
+before(async () => {
+  const configStore = createKbConfigStore({
+    stateDir,
+    defaultHomeInput: kbDir,
+  })
+  const repo = new KbRepository()
+  const { server } = createKbServer({ configStore, repo })
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve())
+  })
+  const addr = server.address() as AddressInfo
+  baseUrl = `http://127.0.0.1:${addr.port}`
+  closeServer = () =>
+    new Promise<void>((resolve, reject) => {
+      server.close((err) => (err ? reject(err) : resolve()))
+    })
+})
+
+after(async () => {
+  await closeServer?.()
+  rmSync(tmpRoot, { recursive: true, force: true })
+})
+
+async function requestJson(
+  urlPath: string,
+  init?: RequestInit,
+): Promise<{ status: number; body: Record<string, any> }> {
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    ...init,
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+  })
+  const body = (await res.json()) as Record<string, any>
+  return { status: res.status, body }
+}
+
+test('空仓启动时 health 与 catalog 正常返回空快照，不报错', async () => {
+  const health = await requestJson('/api/health')
+  assert.equal(health.status, 200)
+  assert.equal(health.body.ok, true)
+  assert.equal(health.body.headSha, null)
+  assert.ok(String(health.body.kbHome).startsWith('file://'))
+
+  const catalog = await requestJson('/api/catalog')
+  assert.equal(catalog.status, 200)
+  assert.equal(catalog.body.headSha, null)
+  assert.deepEqual(catalog.body.entries, [])
+})
+
+test('配置接口拒绝 ssh:// 远程路径与相对路径，原配置保持不变', async () => {
+  const beforeCfg = await requestJson('/api/config')
+  const sshRes = await requestJson('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify({ kbHome: 'ssh://nm105/srv/kb' }),
+  })
+  assert.equal(sshRes.status, 400)
+  assert.match(sshRes.body.error.message, /必须是本机目录/)
+
+  const relRes = await requestJson('/api/config', {
+    method: 'PUT',
+    body: JSON.stringify({ kbHome: 'relative/kb' }),
+  })
+  assert.equal(relRes.status, 400)
+
+  const afterCfg = await requestJson('/api/config')
+  assert.equal(afterCfg.body.kbHome, beforeCfg.body.kbHome)
+})
+
+test('Git HEAD 读写隔离：工作区未提交词条对 /api/catalog 与 /api/docs 不可见，Approve 单文件入库不连带其它未审文件', async () => {
+  const docA = serializeEntry({
+    title: 'nm105 网关运维与 dae 热加载规程',
+    when: '涉及 nm105 登录、dae 路由规则修改或热加载时必读',
+    tags: ['project:ursi-flow', 'device:nm105', 'role:netops'],
+    body: '## 关键路径\n- 配置：`/etc/dae/config.dae`\n- 禁区：严禁直接 kill -9 主进程。',
+  })
+
+  const docB = serializeEntry({
+    title: 'todo-web 数据库备份规程',
+    when: '涉及 SUMM-Todo SQLite 备份与迁移时必读',
+    tags: ['project:ursi-flow', 'role:dba'],
+    body: '## 标准步骤\n使用 `sqlite3 ~/.ursi/todo/todo.db ".backup ..."`。',
+  })
+
+  // 同时在工作区写入 A 和 B（模拟 Agent 产出的待审新知）
+  const putA = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'devices/nm105.md', content: docA }),
+  })
+  assert.equal(putA.status, 200)
+  assert.equal(putA.body.inHead, false)
+  assert.equal(putA.body.working.status, 'A')
+  assert.equal(putA.body.working.lintIssues.length, 0)
+
+  const putB = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'roles/dba-backup.md', content: docB }),
+  })
+  assert.equal(putB.status, 200)
+
+  // 未 Approve 前：Router 查询 catalog 与 docs 均看不到未提交内容
+  const catBefore = await requestJson('/api/catalog')
+  assert.equal(catBefore.body.total, 0)
+
+  const docsBefore = await requestJson('/api/docs?paths=devices/nm105.md')
+  assert.equal(docsBefore.body.docs.length, 0)
+  assert.deepEqual(docsBefore.body.missing, ['devices/nm105.md'])
+
+  // Overview 能看到 2 条待审变更
+  const ovBefore = await requestJson('/api/overview')
+  assert.equal(ovBefore.body.pendingChanges.length, 2)
+
+  // 仅 Approve devices/nm105.md：roles/dba-backup.md 必须留在待审区，绝不能被连带 commit！
+  const approveA = await requestJson('/api/changes/approve', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'devices/nm105.md' }),
+  })
+  assert.equal(approveA.status, 200)
+  assert.ok(approveA.body.headSha)
+
+  const catAfterA = await requestJson('/api/catalog?tag=nm105&q=dae')
+  assert.equal(catAfterA.body.total, 1)
+  assert.equal(catAfterA.body.entries[0].path, 'devices/nm105.md')
+
+  const docsAfterA = await requestJson(
+    '/api/docs?paths=devices/nm105.md,roles/dba-backup.md',
+  )
+  assert.equal(docsAfterA.body.docs.length, 1)
+  assert.equal(docsAfterA.body.docs[0].path, 'devices/nm105.md')
+  assert.deepEqual(docsAfterA.body.missing, ['roles/dba-backup.md'])
+
+  const ovAfterA = await requestJson('/api/overview')
+  assert.equal(ovAfterA.body.headEntries.length, 1)
+  assert.equal(ovAfterA.body.pendingChanges.length, 1)
+  assert.equal(ovAfterA.body.pendingChanges[0].path, 'roles/dba-backup.md')
+})
+
+test('门禁校验器：缺必填字段或超过 150 行上限的词条禁止 Approve 入库', async () => {
+  // 1. 缺 when 与 tags
+  const badMeta = '---\ntitle: 残缺词条\n---\n正文内容\n'
+  await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'pitfalls/broken.md', content: badMeta }),
+  })
+
+  const res1 = await requestJson('/api/changes/approve', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'pitfalls/broken.md' }),
+  })
+  assert.equal(res1.status, 422)
+  assert.equal(res1.body.error.code, 'lint_failed')
+  const codes1 = res1.body.error.issues.map((i: { code: string }) => i.code)
+  assert.ok(codes1.includes('missing_when'))
+  assert.ok(codes1.includes('missing_tags'))
+
+  // 2. 超过 150 行上限
+  const longBody = Array.from({ length: MAX_ENTRY_LINES + 5 }, (_, idx) => `- 第 ${idx + 1} 行`).join('\n')
+  const tooLong = serializeEntry({
+    title: '超长词条',
+    when: '测试行数上限',
+    tags: ['role:dev'],
+    body: longBody,
+  })
+  await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'pitfalls/broken.md', content: tooLong }),
+  })
+
+  const res2 = await requestJson('/api/changes/approve', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'pitfalls/broken.md' }),
+  })
+  assert.equal(res2.status, 422)
+  assert.equal(res2.body.error.issues[0].code, 'too_long')
+
+  // Discard 丢弃未跟踪坏文件后应从工作区彻底清除
+  const discard = await requestJson('/api/changes/discard', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'pitfalls/broken.md' }),
+  })
+  assert.equal(discard.status, 200)
+
+  const checkGone = await requestJson('/api/entry?path=pitfalls/broken.md')
+  assert.equal(checkGone.status, 404)
+})
+
+test('修改已入库词条时：HEAD 保持旧版服务，Discard 可一键回退到 HEAD', async () => {
+  const modified = serializeEntry({
+    title: 'nm105 网关运维与 dae 热加载规程',
+    when: '涉及 nm105 登录、dae 路由规则修改或热加载时必读',
+    tags: ['project:ursi-flow', 'device:nm105', 'role:netops'],
+    body: '## 关键路径\n- 未经审核的临时改动端口 9999',
+  })
+
+  const putMod = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: 'devices/nm105.md', content: modified }),
+  })
+  assert.equal(putMod.status, 200)
+  assert.equal(putMod.body.working.status, 'M')
+  assert.match(putMod.body.working.diff, /\+.*9999/)
+
+  // Router 读取 /api/docs 仍拿到 HEAD 中的稳定旧版，不含 9999
+  const headRead = await requestJson('/api/docs?paths=devices/nm105.md')
+  assert.doesNotMatch(headRead.body.docs[0].body, /9999/)
+  assert.match(headRead.body.docs[0].body, /config\.dae/)
+
+  // Discard 后恢复干净状态
+  const disc = await requestJson('/api/changes/discard', {
+    method: 'POST',
+    body: JSON.stringify({ path: 'devices/nm105.md' }),
+  })
+  assert.equal(disc.status, 200)
+
+  const detailAfter = await requestJson('/api/entry?path=devices/nm105.md')
+  assert.equal(detailAfter.body.working, null)
+  assert.equal(detailAfter.body.commits.length, 1)
+})
+
+test('路径安全防护：拒绝 .. 越界、.git 访问与符号链接逃逸', async () => {
+  const traversal = await requestJson('/api/entry', {
+    method: 'PUT',
+    body: JSON.stringify({ path: '../escape.md', content: 'bad' }),
+  })
+  assert.equal(traversal.status, 400)
+
+  const gitInternal = await requestJson('/api/entry?path=.git/config.md')
+  assert.equal(gitInternal.status, 400)
+
+  const linkPath = path.join(kbDir, 'symlink-outside.md')
+  symlinkSync(outsideFile, linkPath)
+  const symlinkRead = await requestJson('/api/entry?path=symlink-outside.md')
+  assert.equal(symlinkRead.status, 400)
+  rmSync(linkPath, { force: true })
+})
