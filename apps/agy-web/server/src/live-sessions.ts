@@ -866,7 +866,11 @@ const activeEntities = new Map<string, AgySessionEntity>()
 const allEntities = new Map<string, AgySessionEntity>()
 const lastKnownTmuxPanes = new Map<string, string>()
 
-type SessionExitHook = (info: { sessionId: string; tmuxPane: string | null }) => void
+type SessionExitHook = (info: {
+  sessionId: string
+  tmuxPane: string | null
+  wasManagedWeb: boolean
+}) => void
 let sessionExitHook: SessionExitHook | null = null
 
 export function setSessionExitHook(hook: SessionExitHook | null): void {
@@ -1131,7 +1135,8 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
     const brainDir = join(agyHome, 'brain', id)
     const hasBrainDir = existsSync(brainDir)
     const resolvedTmuxPane = lock?.tmuxPane ?? beat?.tmuxPane ?? null
-    const occupiedByExternalNoTmux = Boolean((lock || beat) && !resolvedTmuxPane && local?.kind !== 'chat')
+    const isWebManagedChat = local?.kind === 'chat'
+    const occupiedByExternal = Boolean((lock || beat) && !isWebManagedChat)
 
     const entity: AgySessionEntity = {
       id,
@@ -1177,10 +1182,10 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
       },
       runtimes,
       capabilities: {
-        occupied: occupiedByExternalNoTmux,
+        occupied: occupiedByExternal,
         hasTmux: true,
         tmuxSession: tmuxSessionNameOf(id),
-        canAttachTui: !occupiedByExternalNoTmux && local?.status !== 'running',
+        canAttachTui: !occupiedByExternal && local?.status !== 'running',
       },
       execution:
         local?.kind === 'task'
@@ -1216,11 +1221,12 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
       lastSignatures.delete(prevId)
       const prevEntity = activeEntities.get(prevId)
       const prevPane = prevEntity?.telemetry.tmuxPane ?? lastKnownTmuxPanes.get(prevId) ?? null
+      const wasManagedWeb = prevEntity?.originated === 'web'
       lastKnownTmuxPanes.delete(prevId)
       removeHeartbeatFile(prevId, agyHome)
       if (sessionExitHook) {
         try {
-          sessionExitHook({ sessionId: prevId, tmuxPane: prevPane })
+          sessionExitHook({ sessionId: prevId, tmuxPane: prevPane, wasManagedWeb })
         } catch {
           // ignore
         }

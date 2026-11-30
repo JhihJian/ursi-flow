@@ -50,7 +50,7 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
     - 若该会话已在某个 tmux pane 中运行（`tmuxPane` 非空），WebSocket 直接 attach 到该进程所在的 tmux 会话，实现桌面终端与 Web 端无缝共享同一 `agy` TUI。
     - 若该会话未在运行，执行 `tmux new-session -A -s agy-<shortId> -c <cwd> -- agy --conversation <id>`（新建会话时带 `--model`、`--mode`、`--effort` 或 `-i <initialPrompt>`），直接以 `agy` 作为窗口主进程，退出 TUI 即自动结束 tmux 会话。
   - 本机无 `tmux` 时自动回退为直接在本机 PTY 中启动 `agy`。
-  - 若该会话正被非 tmux 的外部终端进程或后台无头任务占用（`occupied: true && !tmuxPane`），前端展示占用提示与实时轨迹摘要，避免双开冲突，并在任务结束后允许一键切换为交互式 TUI。
+  - 若该会话正被外部终端进程或后台无头任务占用（`originated !== 'web'` 或 `occupied: true`），服务端与前端将其作为受保护的外部会话处理：侧栏标注「外部」徽标且不渲染强制关闭按钮 `×`，点击时主工作区展示只读观察视图（实时阶段 `phase`、模型、轮数、Token、宿主 PID、最新指令，以及查看 Brain 产物或在此目录新建 Web TUI 会话的快捷入口），防止网页端抢占会话锁或误杀外部终端正在运行的任务；当用户在原外部终端退出 `agy` 后，会话自动从侧栏移除。
 - 主工作区顶栏提供 Agent 语义快捷操作：切换/定位项目目录（`DirCompleter`）、查看实时 Token 与阶段胶囊、一键向 TUI 发送 `/plan`、`/compact`、`Esc`（中断当前输出），以及一键在右侧 `fs-web` 文件栏打开该会话的 `brain/<id>` 产物目录。
 - 终端面板采用 xterm.js（亮/暗双主题灰阶印刷色板、选中即复制、Ctrl/Cmd+F 搜索、ResizeObserver 防抖同步尺寸），声明 `keepMounted: true` 保证折叠或切换模块时不丢失终端状态。
 

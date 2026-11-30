@@ -9,6 +9,9 @@ import {
   type ReactNode,
 } from 'react'
 import type {
+  AgyCliConfig,
+  AgyEffortLevel,
+  AgyModeId,
   AgyPromptOptions,
   AgySession,
   AgySessionTaskResult,
@@ -45,12 +48,14 @@ export interface AgyContextValue {
   activeSessionId: string | null
   selectedCwd: string
   setSelectedCwd: (cwd: string) => void
+  cliConfig: AgyCliConfig | null
+  refreshCliConfig: () => Promise<void>
   selectedModel: string
   setSelectedModel: (model: string) => void
-  selectedMode: 'auto' | 'accept-edits' | 'plan'
-  setSelectedMode: (mode: 'auto' | 'accept-edits' | 'plan') => void
-  selectedEffort: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-  setSelectedEffort: (effort: 'low' | 'medium' | 'high' | 'xhigh' | 'max') => void
+  selectedMode: AgyModeId
+  setSelectedMode: (mode: AgyModeId) => void
+  selectedEffort: '' | AgyEffortLevel
+  setSelectedEffort: (effort: '' | AgyEffortLevel) => void
   terminalLight: boolean
   toggleTerminalLight: () => void
   openSessionTab: (target: {
@@ -179,9 +184,22 @@ export function AgyProvider({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
 
   const [selectedCwd, setSelectedCwd] = useState<string>('/data/dev/ursi-flow')
-  const [selectedModel, setSelectedModel] = useState<string>('pro')
-  const [selectedMode, setSelectedMode] = useState<'auto' | 'accept-edits' | 'plan'>('auto')
-  const [selectedEffort, setSelectedEffort] = useState<'low' | 'medium' | 'high' | 'xhigh' | 'max'>('medium')
+  const [cliConfig, setCliConfig] = useState<AgyCliConfig | null>(null)
+  const [selectedModel, setSelectedModelState] = useState<string>('')
+  const [selectedMode, setSelectedModeState] = useState<AgyModeId>('auto')
+  const [selectedEffort, setSelectedEffort] = useState<'' | AgyEffortLevel>('')
+  const modelTouchedRef = useRef(false)
+  const modeTouchedRef = useRef(false)
+
+  const setSelectedModel = useCallback((model: string) => {
+    modelTouchedRef.current = true
+    setSelectedModelState(model)
+  }, [])
+
+  const setSelectedMode = useCallback((mode: AgyModeId) => {
+    modeTouchedRef.current = true
+    setSelectedModeState(mode)
+  }, [])
   const [terminalLight, setTerminalLight] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(`${storageKey}.terminal-light`)
@@ -226,9 +244,30 @@ export function AgyProvider({
     }
   }, [apiBaseUrl])
 
+  const refreshCliConfig = useCallback(async (force = false) => {
+    try {
+      const qs = force ? '?refresh=1' : ''
+      const res = await fetch(`${apiBaseUrl}/api/config${qs}`, {
+        headers: { Accept: 'application/json' },
+      })
+      if (!res.ok) return
+      const cfg = (await res.json()) as AgyCliConfig
+      setCliConfig(cfg)
+      if (!modelTouchedRef.current && cfg.defaults.model) {
+        setSelectedModelState(cfg.defaults.model)
+      }
+      if (!modeTouchedRef.current) {
+        setSelectedModeState(cfg.defaults.mode)
+      }
+    } catch {
+      // ignore
+    }
+  }, [apiBaseUrl])
+
   useEffect(() => {
     void reloadSessions()
-  }, [reloadSessions])
+    void refreshCliConfig(false)
+  }, [reloadSessions, refreshCliConfig])
 
   // 订阅 SSE 集合流实时更新活跃会话，收到 removed 时直接从侧边栏与终端实例中移除
   useEffect(() => {
@@ -301,26 +340,29 @@ export function AgyProvider({
         found?.title ||
         found?.firstMessage ||
         `Agy #${target.sessionId.slice(0, 8)}`
+      const isExternal = found !== undefined && found.originated !== 'web' && !target.isNew
 
-      setTabs((prev) => {
-        if (prev.some((tab) => tab.sessionId === target.sessionId)) {
-          return prev
-        }
-        return [
-          ...prev,
-          {
-            sessionId: target.sessionId,
-            isNew: target.isNew === true,
-            cwd: resolvedCwd,
-            title: resolvedTitle,
-            model: target.model,
-            mode: target.mode,
-            effort: target.effort,
-            initialPrompt: target.initialPrompt,
-            status: 'connecting',
-          },
-        ]
-      })
+      if (!isExternal) {
+        setTabs((prev) => {
+          if (prev.some((tab) => tab.sessionId === target.sessionId)) {
+            return prev
+          }
+          return [
+            ...prev,
+            {
+              sessionId: target.sessionId,
+              isNew: target.isNew === true,
+              cwd: resolvedCwd,
+              title: resolvedTitle,
+              model: target.model,
+              mode: target.mode,
+              effort: target.effort,
+              initialPrompt: target.initialPrompt,
+              status: 'connecting',
+            },
+          ]
+        })
+      }
       setActiveSessionId(target.sessionId)
       if (resolvedCwd) setSelectedCwd(resolvedCwd)
     },
@@ -340,9 +382,9 @@ export function AgyProvider({
         headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
         body: JSON.stringify({
           cwd,
-          model: selectedModel,
-          mode: selectedMode,
-          effort: selectedEffort,
+          model: selectedModel || undefined,
+          mode: selectedMode || undefined,
+          effort: selectedEffort || undefined,
           initialPrompt: options?.initialPrompt,
         }),
       })
@@ -358,9 +400,9 @@ export function AgyProvider({
         cwd: data.session.cwd,
         title: data.session.title ?? `新会话 · ${data.session.projectName}`,
         isNew: true,
-        model: selectedModel,
-        mode: selectedMode,
-        effort: selectedEffort,
+        model: selectedModel || undefined,
+        mode: selectedMode || undefined,
+        effort: selectedEffort || undefined,
         initialPrompt: options?.initialPrompt,
       })
       await reloadSessions()
@@ -370,7 +412,9 @@ export function AgyProvider({
 
   const closeSessionTab = useCallback(
     async (sessionId: string, killTmux = false) => {
-      if (killTmux) {
+      const target = sessionsRef.current.find((s) => s.id === sessionId)
+      const isManagedWeb = !target || target.originated === 'web'
+      if (killTmux && isManagedWeb) {
         await fetch(`${apiBaseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, {
           method: 'DELETE',
         }).catch(() => undefined)
@@ -383,7 +427,7 @@ export function AgyProvider({
         )
         return next
       })
-      if (killTmux) await reloadSessions()
+      if (killTmux && isManagedWeb) await reloadSessions()
     },
     [apiBaseUrl, reloadSessions],
   )
@@ -405,9 +449,9 @@ export function AgyProvider({
     async (options: AgyPromptOptions) => {
       const result = await controller.prompt({
         cwd: options.cwd || selectedCwd,
-        model: options.model || selectedModel,
-        mode: options.mode || selectedMode,
-        effort: options.effort || selectedEffort,
+        model: options.model || selectedModel || undefined,
+        mode: options.mode || (selectedMode || undefined),
+        effort: options.effort || (selectedEffort || undefined),
         ...options,
       })
       await reloadSessions()
@@ -432,6 +476,8 @@ export function AgyProvider({
       activeSessionId,
       selectedCwd,
       setSelectedCwd,
+      cliConfig,
+      refreshCliConfig: () => refreshCliConfig(true),
       selectedModel,
       setSelectedModel,
       selectedMode,
@@ -457,6 +503,8 @@ export function AgyProvider({
       tabs,
       activeSessionId,
       selectedCwd,
+      cliConfig,
+      refreshCliConfig,
       selectedModel,
       selectedMode,
       selectedEffort,

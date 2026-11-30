@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
+import { getAgyCliConfig, parseAgyModelsOutput } from '../src/agy-config.ts'
 import {
   handleHookPayload,
 } from '../../plugin/agy-session-heartbeat/heartbeat.mjs'
@@ -293,7 +294,7 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
     assert.equal(rawJson.sessionId, convId)
 
     // 5. 测试进程退出/移除时自动清理心跳文件与触发退出钩子
-    const exited: Array<{ sessionId: string; tmuxPane: string | null }> = []
+    const exited: Array<{ sessionId: string; tmuxPane: string | null; wasManagedWeb: boolean }> = []
     setSessionExitHook((info) => exited.push(info))
     registerLocalSession({
       id: convId,
@@ -316,7 +317,57 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
     removeLocalSession(convId)
     syncAgySessions(fakeAgyHome)
     assert.equal(listAgySessions().some((s) => s.id === convId), false)
-    assert.ok(exited.some((item) => item.sessionId === convId && item.tmuxPane === '%7'))
+    assert.ok(
+      exited.some(
+        (item) => item.sessionId === convId && item.tmuxPane === '%7' && item.wasManagedWeb === true,
+      ),
+    )
+  } finally {
+    rmSync(tmpRoot, { recursive: true, force: true })
+  }
+})
+
+test('parseAgyModelsOutput 与 getAgyCliConfig 正确读取 settings.json 并解析 agy models 输出', async () => {
+  const sampleOutput = [
+    '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
+    'gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)',
+    'gemini-pro-orchestrator        Orchestrator (Carbon)',
+  ].join('\n')
+
+  const parsed = parseAgyModelsOutput(sampleOutput)
+  assert.equal(parsed.length, 3)
+  assert.deepEqual(parsed[0], {
+    id: 'gemini-4-hydrogen-medium',
+    label: 'Gemini 4 Hydrogen (Medium)',
+    effortSuffix: 'medium',
+  })
+  assert.deepEqual(parsed[2], {
+    id: 'gemini-pro-orchestrator',
+    label: 'Orchestrator (Carbon)',
+    effortSuffix: null,
+  })
+
+  const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-cfg-test-'))
+  try {
+    writeFileSync(
+      join(tmpRoot, 'settings.json'),
+      JSON.stringify({
+        model: 'Gemini 4 Hydrogen (Medium)',
+        toolPermission: 'always-proceed',
+        colorScheme: 'dark',
+      }),
+      'utf8',
+    )
+    const cfg = await getAgyCliConfig({
+      agyHome: tmpRoot,
+      listModels: async () => sampleOutput,
+    })
+    assert.equal(cfg.defaults.model, 'gemini-4-hydrogen-medium')
+    assert.equal(cfg.defaults.mode, 'auto')
+    assert.equal(cfg.defaults.effort, '')
+    assert.equal(cfg.models.length, 3)
+    assert.ok(cfg.modes.some((m) => m.id === 'accept-edits'))
+    assert.ok(cfg.modes.some((m) => m.id === 'plan'))
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }

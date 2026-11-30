@@ -15,6 +15,10 @@ import {
 import {
   formatPhaseSummary,
   formatTokenCount,
+  type AgyEffortLevel,
+  type AgyModeId,
+  type AgyModeOption,
+  type AgyModelOption,
   type AgyPromptOptions,
   type AgySession,
   type AgySessionTaskResult,
@@ -198,9 +202,10 @@ export function AgySidebar({
       const container = containerRef.current
       if (!container) return
       const rect = container.getBoundingClientRect()
+      const isManagedWeb = s.originated === 'web'
       const items: MenuState['items'] = [
         {
-          label: '打开 TUI 会话',
+          label: isManagedWeb ? '打开 TUI 会话' : '查看外部会话实时状态',
           onSelect: () => handleSelectSession(s),
         },
         {
@@ -243,12 +248,16 @@ export function AgySidebar({
             }
           },
         },
-        {
-          label: '关闭会话并移除',
-          onSelect: () => {
-            void closeSessionTab(s.id, true)
-          },
-        },
+        ...(isManagedWeb
+          ? [
+              {
+                label: '关闭会话并移除',
+                onSelect: () => {
+                  void closeSessionTab(s.id, true)
+                },
+              },
+            ]
+          : []),
       ]
       setMenu({
         x: e.clientX - rect.left,
@@ -313,6 +322,7 @@ export function AgySidebar({
                       const isLive = s.runtimes.length > 0 || s.state === 'running'
                       const isOutput = s.telemetry.phase.category === 'output'
                       const isSelected = activeSessionId === s.id
+                      const isManagedWeb = s.originated === 'web'
                       const detail = isLive
                         ? formatPhaseSummary(s.telemetry.phase)
                         : `${s.telemetry.completedTurns} 轮 · ${formatTokenCount(s.telemetry.tokens.total)}`
@@ -325,24 +335,34 @@ export function AgySidebar({
                             isSelected ? 'is-selected' : '',
                             isLive ? 'is-live' : '',
                             isOutput ? 'is-output' : '',
+                            !isManagedWeb ? 'is-external' : '',
                           ]
                             .filter(Boolean)
                             .join(' ')}
                           label={s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
                           meta={detail}
                           trailing={
-                            <button
-                              type="button"
-                              className="agy-row-close-btn"
-                              title="关闭会话并停止对应 tmux 窗口"
-                              aria-label="关闭会话"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void closeSessionTab(s.id, true)
-                              }}
-                            >
-                              ×
-                            </button>
+                            isManagedWeb ? (
+                              <button
+                                type="button"
+                                className="agy-row-close-btn"
+                                title="关闭受管会话并停止对应 tmux 窗口"
+                                aria-label="关闭会话"
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  void closeSessionTab(s.id, true)
+                                }}
+                              >
+                                ×
+                              </button>
+                            ) : (
+                              <span
+                                className="agy-row-ext-badge"
+                                title="外部终端运行中（只读观察，在原终端退出后自动移除）"
+                              >
+                                外部
+                              </span>
+                            )
                           }
                           onClick={() => handleSelectSession(s)}
                           onContextMenu={(e) => handleContextMenu(e, s)}
@@ -481,6 +501,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     activeSessionId,
     selectedCwd,
     setSelectedCwd,
+    cliConfig,
     selectedModel,
     setSelectedModel,
     selectedMode,
@@ -559,6 +580,40 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     })
   }, [activeSession, activeTab, host, selectedCwd])
 
+  const modeOptions: AgyModeOption[] = useMemo(
+    () =>
+      cliConfig?.modes ?? [
+        { id: '', label: '默认 (跟随配置)' },
+        { id: 'auto', label: 'auto (自动执行)' },
+        { id: 'accept-edits', label: 'accept-edits (自动接受编辑)' },
+        { id: 'plan', label: 'plan (仅规划)' },
+      ],
+    [cliConfig?.modes],
+  )
+
+  const modelOptions: AgyModelOption[] = useMemo(
+    () => cliConfig?.models ?? [],
+    [cliConfig?.models],
+  )
+
+  const selectedModelObj = useMemo(
+    () => modelOptions.find((m) => m.id === selectedModel) ?? null,
+    [modelOptions, selectedModel],
+  )
+
+  const effortVariants = useMemo(() => {
+    if (!selectedModelObj?.effortSuffix) return []
+    const prefix = selectedModelObj.id.slice(
+      0,
+      selectedModelObj.id.length - selectedModelObj.effortSuffix.length,
+    )
+    return modelOptions.filter(
+      (m) => m.effortSuffix !== null && m.id.startsWith(prefix) && m.id === `${prefix}${m.effortSuffix}`,
+    )
+  }, [modelOptions, selectedModelObj])
+
+  const effortUnsupported = Boolean(selectedModelObj && !selectedModelObj.effortSuffix)
+
   const handleRunHeadlessPrompt = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!taskPrompt.trim() || taskRunning) return
@@ -568,9 +623,9 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
       const res = await runPromptTask({
         instruct: taskPrompt.trim(),
         cwd: selectedCwd,
-        model: selectedModel,
-        mode: selectedMode,
-        effort: selectedEffort,
+        model: selectedModel || undefined,
+        mode: selectedMode || undefined,
+        effort: selectedEffort || undefined,
         wait: true,
       })
       setTaskResult(res.answer || `任务已完成 (sessionId: ${res.sessionId})`)
@@ -617,41 +672,87 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               className="agy-select"
               aria-label="模型选择"
               value={selectedModel}
-              onChange={(e) => setSelectedModel(e.target.value)}
+              onChange={(e) => {
+                setSelectedModel(e.target.value)
+                setSelectedEffort('')
+              }}
             >
-              <option value="pro">Model: pro</option>
-              <option value="flash">Model: flash</option>
-              <option value="flash_lite">Model: flash_lite</option>
+              {modelOptions.length > 0 ? (
+                <>
+                  {!selectedModel ? <option value="">Model: 默认 (跟随配置)</option> : null}
+                  {modelOptions.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      Model: {m.label}
+                    </option>
+                  ))}
+                </>
+              ) : (
+                <option value={selectedModel}>
+                  Model: {selectedModel || cliConfig?.settings.model || '默认 (跟随配置)'}
+                </option>
+              )}
             </select>
 
             <select
               className="agy-select"
               aria-label="执行模式"
               value={selectedMode}
-              onChange={(e) =>
-                setSelectedMode(e.target.value as 'auto' | 'accept-edits' | 'plan')
-              }
+              onChange={(e) => setSelectedMode(e.target.value as AgyModeId)}
             >
-              <option value="auto">Mode: auto</option>
-              <option value="accept-edits">Mode: accept-edits</option>
-              <option value="plan">Mode: plan</option>
+              {modeOptions.map((m) => (
+                <option key={m.id || 'default'} value={m.id}>
+                  Mode: {m.label}
+                </option>
+              ))}
             </select>
 
             <select
               className="agy-select"
               aria-label="思考力度"
-              value={selectedEffort}
-              onChange={(e) =>
-                setSelectedEffort(
-                  e.target.value as 'low' | 'medium' | 'high' | 'xhigh' | 'max',
-                )
+              disabled={effortUnsupported}
+              title={
+                effortUnsupported
+                  ? '当前模型不支持单独设置 --effort'
+                  : effortVariants.length > 0
+                    ? '切换当前模型家族的思考力度'
+                    : '设置 --effort 参数'
               }
+              value={
+                effortUnsupported
+                  ? ''
+                  : effortVariants.length > 0
+                    ? (selectedModelObj?.effortSuffix ?? '')
+                    : selectedEffort
+              }
+              onChange={(e) => {
+                const nextEffort = e.target.value as '' | AgyEffortLevel
+                if (effortVariants.length > 0) {
+                  const target = effortVariants.find((v) => v.effortSuffix === nextEffort)
+                  if (target) setSelectedModel(target.id)
+                  setSelectedEffort('')
+                } else {
+                  setSelectedEffort(nextEffort)
+                }
+              }}
             >
-              <option value="low">Effort: low</option>
-              <option value="medium">Effort: medium</option>
-              <option value="high">Effort: high</option>
-              <option value="xhigh">Effort: xhigh</option>
-              <option value="max">Effort: max</option>
+              {effortUnsupported ? (
+                <option value="">Effort: 不适用</option>
+              ) : effortVariants.length > 0 ? (
+                effortVariants.map((v) => (
+                  <option key={v.id} value={v.effortSuffix ?? ''}>
+                    Effort: {v.effortSuffix}
+                  </option>
+                ))
+              ) : (
+                <>
+                  <option value="">Effort: 默认</option>
+                  <option value="low">Effort: low</option>
+                  <option value="medium">Effort: medium</option>
+                  <option value="high">Effort: high</option>
+                  <option value="xhigh">Effort: xhigh</option>
+                  <option value="max">Effort: max</option>
+                </>
+              )}
             </select>
           </div>
 
@@ -805,9 +906,85 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
         ) : null}
       </header>
 
-      {/* 5. 主体区：常驻堆叠的 xterm.js TUI 面板或引导空态 */}
+      {/* 4. 主体区：外部终端只读观察视图 / 常驻堆叠的 xterm.js TUI 面板 / 引导空态 */}
       <div className="agy-stage">
-        {tabs.length === 0 ? (
+        {activeSession && activeSession.originated !== 'web' && !activeTab ? (
+          <div className="agy-empty-stage">
+            <div className="agy-empty-card agy-external-card">
+              <div className="agy-external-header">
+                <span className="agy-external-badge">外部终端会话 · 只读观察</span>
+                <code className="agy-external-id">{activeSession.id}</code>
+              </div>
+              <h3>{activeSession.title || activeSession.firstMessage || `会话 #${activeSession.id.slice(0, 8)}`}</h3>
+              <p>
+                该会话是在外部终端启动的活跃进程，受保护不可在网页端直接终止或抢占锁；当你在原终端退出{' '}
+                <code>agy</code> 后，它会自动从左侧列表中移除。
+              </p>
+
+              <div className="agy-external-grid">
+                <div className="agy-external-stat">
+                  <span className="agy-external-label">当前阶段</span>
+                  <strong>{formatPhaseSummary(activeSession.telemetry.phase)}</strong>
+                </div>
+                <div className="agy-external-stat">
+                  <span className="agy-external-label">模型</span>
+                  <strong>{activeSession.model?.modelId ?? 'default'}</strong>
+                </div>
+                <div className="agy-external-stat">
+                  <span className="agy-external-label">对话轮数 / Token</span>
+                  <strong>
+                    {activeSession.telemetry.completedTurns} 轮 ·{' '}
+                    {formatTokenCount(activeSession.telemetry.tokens.total)} tok
+                  </strong>
+                </div>
+                <div className="agy-external-stat">
+                  <span className="agy-external-label">宿主进程</span>
+                  <strong>
+                    PID {activeSession.runtimes[0]?.pid ?? '—'}
+                    {activeSession.telemetry.tmuxPane ? ` (tmux ${activeSession.telemetry.tmuxPane})` : ''}
+                  </strong>
+                </div>
+              </div>
+
+              {activeSession.latestMessage ? (
+                <div className="agy-external-msg">
+                  <span className="agy-external-label">最新一轮指令</span>
+                  <div className="agy-external-msg-body">{activeSession.latestMessage}</div>
+                </div>
+              ) : null}
+
+              <div className="agy-external-actions">
+                <button
+                  type="button"
+                  className="agy-primary-btn"
+                  onClick={() => void createNewSessionTab({ cwd: activeSession.cwd })}
+                >
+                  在此目录 ({activeSession.projectName}) 新建 Web TUI 会话
+                </button>
+                {host.openInFiles && activeSession.disk?.brainDir ? (
+                  <button
+                    type="button"
+                    className="agy-ghost-btn"
+                    onClick={handleOpenBrainDir}
+                  >
+                    在文件栏查看 Brain 产物
+                  </button>
+                ) : null}
+                {host.openInFiles ? (
+                  <button
+                    type="button"
+                    className="agy-ghost-btn"
+                    onClick={handleOpenProjectDir}
+                  >
+                    在文件栏打开项目目录
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {tabs.length === 0 && !(activeSession && activeSession.originated !== 'web') ? (
           <div className="agy-empty-stage">
             <div className="agy-empty-card">
               <h3>Antigravity CLI 工作台</h3>
@@ -827,7 +1004,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               </div>
               {sessions.length > 0 ? (
                 <div className="agy-recent-list">
-                  <h4>活跃与最近会话（点击立即在 TUI 中打开 / 接管）</h4>
+                  <h4>当前活跃会话（点击打开受管 TUI 或查看外部终端实时状态）</h4>
                   {sessions.slice(0, 6).map((s) => (
                     <button
                       key={s.id}
@@ -845,7 +1022,8 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
                         {s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
                       </span>
                       <span className="agy-recent-meta">
-                        {s.projectName} · {formatPhaseSummary(s.telemetry.phase)} ·{' '}
+                        {s.originated === 'web' ? 'Web TUI' : '外部终端'} · {s.projectName} ·{' '}
+                        {formatPhaseSummary(s.telemetry.phase)} ·{' '}
                         {formatTokenCount(s.telemetry.tokens.total)} tok
                       </span>
                     </button>
@@ -854,19 +1032,22 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               ) : null}
             </div>
           </div>
-        ) : (
-          tabs.map((tab) => (
-            <AgyTerminalPane
-              key={tab.sessionId}
-              tab={tab}
-              active={tab.sessionId === activeSessionId}
-              apiBaseUrl={apiBaseUrl}
-              light={terminalLight}
-              onBridgeReady={handleBridgeReady}
-              onStatusChange={updateTabStatus}
-            />
-          ))
-        )}
+        ) : null}
+
+        {tabs.map((tab) => (
+          <AgyTerminalPane
+            key={tab.sessionId}
+            tab={tab}
+            active={
+              tab.sessionId === activeSessionId &&
+              !(activeSession && activeSession.originated !== 'web' && !activeTab)
+            }
+            apiBaseUrl={apiBaseUrl}
+            light={terminalLight}
+            onBridgeReady={handleBridgeReady}
+            onStatusChange={updateTabStatus}
+          />
+        ))}
       </div>
     </div>
   )

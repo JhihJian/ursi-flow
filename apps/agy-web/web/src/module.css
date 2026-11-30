@@ -119,6 +119,20 @@
   color: var(--agy-text);
 }
 
+.agy-row-ext-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  height: 16px;
+  border: 1px solid var(--agy-border);
+  background: var(--agy-surface);
+  color: var(--agy-subtle);
+  font-family: var(--agy-font-mono);
+  font-size: 10px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
 .agy-sidebar-footer {
   padding: 8px 10px;
   border-top: 1px solid var(--agy-border);
@@ -439,4 +453,86 @@
   font-family: var(--agy-font-mono);
   font-size: 11px;
   color: var(--agy-muted);
+}
+
+/* 外部终端会话只读观察卡片 */
+.agy-external-card {
+  max-width: 620px;
+}
+
+.agy-external-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.agy-external-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border: 1px solid var(--agy-border-strong);
+  background: var(--agy-bg);
+  font-family: var(--agy-font-mono);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.agy-external-id {
+  font-family: var(--agy-font-mono);
+  font-size: 11px;
+  color: var(--agy-subtle);
+}
+
+.agy-external-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.agy-external-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--agy-border);
+  background: var(--agy-bg);
+}
+
+.agy-external-stat strong {
+  font-family: var(--agy-font-mono);
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.agy-external-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--agy-subtle);
+}
+
+.agy-external-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  margin-bottom: 16px;
+  border: 1px solid var(--agy-border);
+  background: var(--agy-bg);
+}
+
+.agy-external-msg-body {
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--agy-text);
+  word-break: break-word;
+}
+
+.agy-external-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }

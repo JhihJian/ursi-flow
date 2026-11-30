@@ -81,7 +81,7 @@ export function buildAgyPrintArgs(options: StartAgyTaskOptions): string[] {
     '--print',
     options.instruct.trim(),
     '--mode',
-    options.mode ?? 'auto',
+    options.mode?.trim() || 'auto',
     '--dangerously-skip-permissions',
   ]
   if (options.model?.trim()) {
@@ -149,8 +149,8 @@ export async function startAgySessionTask(
     cwd,
     locationUri,
     model: options.model?.trim() || null,
-    effort: options.effort ?? null,
-    mode: options.mode ?? 'auto',
+    effort: options.effort?.trim() || null,
+    mode: options.mode?.trim() || 'auto',
     agent: options.agent?.trim() || null,
     state: 'running',
     startedAt: now,

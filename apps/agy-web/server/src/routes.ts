@@ -3,6 +3,7 @@ import { existsSync, promises as fs } from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
 import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT } from './config.ts'
+import { getAgyCliConfig } from './agy-config.ts'
 import {
   detectHeartbeatPlugin,
   getAgySession,
@@ -272,12 +273,21 @@ export async function handleApiRequest(
       return true
     }
 
-    // 5. DELETE /api/sessions/:id (关闭受管 TUI 会话并移除本地登记)
+    // 5. DELETE /api/sessions/:id (关闭受管 TUI 会话并移除本地登记；外部终端会话受保护，不杀外部进程)
     if (method === 'DELETE' && sessionMatch) {
       const id = decodeURIComponent(sessionMatch[1])
       const existing = getAgySession(id)
+      if (existing && existing.originated !== 'web') {
+        sendJson(res, 200, {
+          id,
+          killedTmux: false,
+          removed: false,
+          externalProtected: true,
+        })
+        return true
+      }
       abortAgySessionTask(id)
-      const killedTmux = killManagedTmuxSession(id, existing?.telemetry.tmuxPane ?? null)
+      const killedTmux = killManagedTmuxSession(id)
       removeHeartbeatFile(id)
       removeLocalSession(id)
       sendJson(res, 200, { id, killedTmux, removed: true })
@@ -327,7 +337,16 @@ export async function handleApiRequest(
       return true
     }
 
-    // 10. GET /api/plugin & POST /api/plugin/install (查询或安装 agy-session-heartbeat 插件)
+    // 10. GET /api/config (读取 Agy CLI settings.json 与 `agy models` 可用模型列表)
+    if (method === 'GET' && pathname === '/api/config') {
+      const refresh =
+        url.searchParams.get('refresh') === '1' || url.searchParams.get('refresh') === 'true'
+      const config = await getAgyCliConfig({ refresh })
+      sendJson(res, 200, config)
+      return true
+    }
+
+    // 11. GET /api/plugin & POST /api/plugin/install (查询或安装 agy-session-heartbeat 插件)
     if (method === 'GET' && pathname === '/api/plugin') {
       sendJson(res, 200, detectHeartbeatPlugin())
       return true

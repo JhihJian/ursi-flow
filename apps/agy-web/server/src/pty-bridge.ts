@@ -123,32 +123,23 @@ export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): {
   }
 }
 
-/** 关闭指定会话对应的受管 tmux 会话或外部 tmux 窗格（若存在）。 */
-export function killManagedTmuxSession(sessionId: string, tmuxPane?: string | null): boolean {
+/** 关闭指定会话对应的受管 tmux 会话（`agy-<shortId>`），绝不误杀用户外部自己的 tmux 窗格。 */
+export function killManagedTmuxSession(sessionId: string, _tmuxPane?: string | null): boolean {
   if (!isTmuxAvailable()) return false
-  let killed = false
   const tmuxSession = tmuxSessionNameOf(sessionId)
   try {
     execFileSync('tmux', ['kill-session', '-t', tmuxSession], { stdio: 'ignore' })
-    killed = true
+    return true
   } catch {
-    // ignore
+    return false
   }
-  const pane = tmuxPane ?? getAgySession(sessionId)?.telemetry.tmuxPane ?? null
-  if (pane) {
-    try {
-      execFileSync('tmux', ['kill-pane', '-t', pane], { stdio: 'ignore' })
-      killed = true
-    } catch {
-      // ignore
-    }
-  }
-  return killed
 }
 
-// 当检测到活跃 agy 进程退出时，自动停止对应 tmux 会话/窗口
-setSessionExitHook(({ sessionId, tmuxPane }) => {
-  killManagedTmuxSession(sessionId, tmuxPane)
+// 当检测到受管 agy 进程退出时，自动清理对应的受管 tmux 会话（不影响外部自己的终端/tmux）
+setSessionExitHook(({ sessionId, wasManagedWeb }) => {
+  if (wasManagedWeb) {
+    killManagedTmuxSession(sessionId)
+  }
 })
 
 // ---------------------------------------------------------------------------
