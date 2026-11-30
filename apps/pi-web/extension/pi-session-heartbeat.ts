@@ -44,6 +44,7 @@ interface Heartbeat {
   tmuxPane: string | null
   cwd: string
   name: string | null
+  firstMessage: string | null
   mode: string
   model: string | null
   status: SessionStatus
@@ -135,6 +136,40 @@ function safeSessionId(raw: string): string {
   return id || 'session'
 }
 
+function normalizeTitleText(raw: string): string | null {
+  const compact = raw.replace(/\s+/g, ' ').trim()
+  if (!compact) return null
+  return compact.length > 120 ? `${compact.slice(0, 120).trimEnd()}…` : compact
+}
+
+function extractUserText(content: unknown): string | null {
+  if (typeof content === 'string') return normalizeTitleText(content)
+  if (!Array.isArray(content)) return null
+  const parts: string[] = []
+  for (const item of content) {
+    if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'text') {
+      const text = (item as { text?: unknown }).text
+      if (typeof text === 'string' && text.trim()) parts.push(text.trim())
+    }
+  }
+  return normalizeTitleText(parts.join(' '))
+}
+
+function readFirstUserMessage(ctx: ExtensionContext): string | null {
+  try {
+    for (const entry of ctx.sessionManager.getEntries()) {
+      if (entry.type !== 'message') continue
+      const message = (entry as { message?: { role?: unknown; content?: unknown } }).message
+      if (message?.role !== 'user') continue
+      const text = extractUserText(message.content)
+      if (text) return text
+    }
+  } catch {
+    // 心跳是旁路信息，读取失败不影响会话本身。
+  }
+  return null
+}
+
 export default function sessionHeartbeat(pi: ExtensionAPI) {
   let dir: string | null = null
   let file: string | null = null
@@ -215,6 +250,7 @@ export default function sessionHeartbeat(pi: ExtensionAPI) {
       tmuxPane: process.env.TMUX_PANE || null,
       cwd: ctx.cwd,
       name: ctx.sessionManager.getSessionName() ?? null,
+      firstMessage: readFirstUserMessage(ctx),
       mode: ctx.mode,
       model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : null,
       status: ctx.isIdle() ? 'idle' : 'running',
@@ -238,8 +274,29 @@ export default function sessionHeartbeat(pi: ExtensionAPI) {
     beat = null
   })
 
+  pi.on('before_agent_start', async (event, ctx) => {
+    if (!beat) start(ctx)
+    if (!beat || beat.firstMessage) return
+    const fromEvent =
+      event.messageType === 'user' && typeof event.prompt === 'string'
+        ? normalizeTitleText(event.prompt)
+        : null
+    const nextFirst = fromEvent ?? readFirstUserMessage(ctx)
+    if (nextFirst) {
+      beat = { ...beat, firstMessage: nextFirst }
+      write()
+    }
+  })
+
   pi.on('agent_start', async (_event, ctx) => {
     if (!beat) start(ctx)
+    if (beat && !beat.firstMessage) {
+      const nextFirst = readFirstUserMessage(ctx)
+      if (nextFirst) {
+        beat = { ...beat, firstMessage: nextFirst }
+        if (beat.status === 'running') write()
+      }
+    }
     setStatus('running')
   })
 

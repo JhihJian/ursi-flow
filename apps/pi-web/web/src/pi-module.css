@@ -10,18 +10,18 @@
   min-height: 0;
 }
 
-/* home 清单：按内容高，条目多时（上限四成）自己滚。 */
+/* home 清单：按需展开，停靠在底部按钮排上方。 */
 .pi-sidebar-homes {
   flex: none;
-  max-height: 40%;
+  max-height: 45%;
   min-height: 0;
   overflow: hidden auto;
-  border-bottom: 1px solid var(--gray-200, #e5e5e5);
+  border-top: 1px solid var(--gray-200, #e5e5e5);
 }
 
 .pi-sidebar-homes .config-sidebar {
   min-height: 0;
-  padding-bottom: var(--space-sm);
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
 }
 
 /* 会话面板：吃掉剩余高度，列表在里面滚。 */
@@ -33,13 +33,37 @@
 .pi-sidebar-foot {
   flex: none;
   display: flex;
+  align-items: center;
   gap: var(--space-xs);
-  padding: var(--space-sm) var(--space-md);
+  padding: var(--space-xs) var(--space-sm);
   border-top: 1px solid var(--gray-200, #e5e5e5);
 }
 
 .pi-sidebar-foot .pichat-button {
   flex: 1;
+}
+
+.pi-home-toggle {
+  flex: 0 1 auto;
+  max-width: 112px;
+  min-width: 0;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--gray-200, #e5e5e5);
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gray-600, #666666);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.pi-home-toggle:hover,
+.pi-home-toggle.is-active {
+  border-color: var(--gray-900, #1a1a1a);
+  color: var(--gray-900, #1a1a1a);
 }
 
 /*

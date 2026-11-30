@@ -68,14 +68,6 @@ export function SessionsPanel({
 
   const liveForRow = (row: SessionRow) => primaryRuntime(runtimeByPath.get(row.path))
 
-  const runningCount = useMemo(
-    () =>
-      new Set(
-        allRows.filter((row) => row.runtimes.some((item) => item.status === 'running')).map((row) => row.id),
-      ).size,
-    [allRows],
-  )
-
   const toggleSearch = () => {
     const next = !searchOpen
     setSearchOpen(next)
@@ -162,11 +154,6 @@ export function SessionsPanel({
 
           <SessionGroupList groups={groups} {...listProps} />
         </div>
-
-        <p className="sidebar-foot">
-          {listing ? `${listing.sessions.length} 个活跃会话 · ${groups.length} 个项目` : '—'}
-          {runningCount > 0 ? ` · ${runningCount} 个运行中` : ''}
-        </p>
       </div>
       <ContextMenu state={menu.menu} onClose={menu.close} container={menuContainer} />
     </div>

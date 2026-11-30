@@ -168,6 +168,7 @@ function syncEntity(chat: ChatRecord): void {
     cwd: chat.cwd,
     parentFile: chat.parentFile,
     title: chat.name,
+    firstMessage: chat.lastPrompt ? chat.lastPrompt.replace(/\s+/g, ' ').slice(0, 120).trim() : null,
     toState: chat.state === 'running' ? 'running' : chat.state === 'error' ? 'failed' : 'ready',
     model: parseModelRef(chat.model, chat.thinkingLevel),
     queue: chat.pendingCount,

@@ -25,6 +25,8 @@ export interface SidebarGroupProps {
   className?: string
   /** 覆盖自动推断的嵌套深度。根级分组不传，嵌套在另一个 SidebarGroup 里时自动 +1。 */
   depth?: number
+  /** 是否显示折叠箭头，默认 true；false 时仅靠缩进表达父子关系。 */
+  chevron?: boolean
   /** 子级。通常是 SidebarRow 或另一个 SidebarGroup。 */
   children?: ReactNode
 }
@@ -35,35 +37,37 @@ export interface SidebarGroupProps {
  *
  * 父行是 div（SidebarRow as="div"），因为 chevron 是 button，HTML 不允许 button 嵌套。
  */
-export function SidebarGroup({ open, onToggle, onClick, label, meta, trailing, active, title, onContextMenu, className, depth, children }: SidebarGroupProps) {
+export function SidebarGroup({ open, onToggle, onClick, label, meta, trailing, active, title, onContextMenu, className, depth, chevron = true, children }: SidebarGroupProps) {
   const inherited = useContext(DepthContext)
   const level = depth ?? inherited
   return (
     <DepthContext value={level + 1}>
-      <div className={cx('sb-group', open && 'is-open')} style={{ '--sb-depth': level } as CSSProperties}>
+      <div className={cx('sb-group', open && 'is-open', !chevron && 'no-chevron')} style={{ '--sb-depth': level } as CSSProperties}>
         <SidebarRow
-          as="div"
+          as={chevron ? 'div' : 'button'}
           className={className}
           active={active}
           title={title}
           onClick={() => {
-            onToggle()
+            if (chevron) onToggle()
             onClick?.()
           }}
           onContextMenu={onContextMenu}
           leading={
-            <button
-              type="button"
-              className={cx('sb-chevron', open && 'is-open')}
-              aria-label={open ? '收起' : '展开'}
-              aria-expanded={open}
-              onClick={(event) => {
-                event.stopPropagation()
-                onToggle()
-              }}
-            >
-              ▸
-            </button>
+            chevron ? (
+              <button
+                type="button"
+                className={cx('sb-chevron', open && 'is-open')}
+                aria-label={open ? '收起' : '展开'}
+                aria-expanded={open}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onToggle()
+                }}
+              >
+                ▸
+              </button>
+            ) : undefined
           }
           label={label}
           meta={meta}

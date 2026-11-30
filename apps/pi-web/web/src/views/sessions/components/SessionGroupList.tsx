@@ -17,7 +17,7 @@ interface SessionGroupListProps {
 }
 
 /**
- * 按项目分组的活跃会话列表（平铺展示，分叉回看已迁至 review-web）。
+ * 按项目分组的活跃会话列表：用缩进表达目录与会话关系，不画折叠箭头。
  */
 export function SessionGroupList({
   groups,
@@ -32,20 +32,19 @@ export function SessionGroupList({
   return (
     <>
       {groups.map((group) => {
-        const isFolded = fold.isFolded(group.key)
         const shown = Math.min(group.sessions.length, fold.visibleCount(group.key))
         const hidden = group.sessions.length - shown
         return (
           <SidebarGroup
             key={group.key}
             className="session-group"
-            open={!isFolded}
-            onToggle={() => fold.toggleGroup(group.key)}
+            open
+            chevron={false}
+            onToggle={() => {}}
             onClick={() => onPickGroup(group)}
             active={activeGroupKey === group.key}
             title={`${group.key}\n点它作为新对话的目录`}
             label={group.label}
-            meta={group.sessions.length}
           >
             {group.sessions.slice(0, shown).map((row) => (
               <SessionRowItem
@@ -85,11 +84,13 @@ interface SessionRowItemProps {
 function SessionRowItem({ row, active, live, onSelect, onMenu }: SessionRowItemProps) {
   const running = live?.status === 'running'
   const meta = sessionMeta(row)
+  const readable = Boolean(row.name?.trim() || row.firstMessage.trim())
+  const titleText = readable ? sessionTitle(row) : '新会话'
   return (
     <SidebarRow
       className={live ? 'session-item is-live' : 'session-item'}
       active={active}
-      title={`${sessionTitle(row)}\n${row.cwd || row.path}`}
+      title={`${titleText} (${row.id.slice(0, 12)})\n${row.cwd || row.path}`}
       onClick={onSelect}
       onContextMenu={(event) => onMenu(event, row)}
       label={
@@ -100,7 +101,7 @@ function SessionRowItem({ row, active, live, onSelect, onMenu }: SessionRowItemP
               aria-label={running ? '运行中' : '空闲'}
             />
           ) : null}
-          {sessionTitle(row)}
+          {titleText}
         </>
       }
       meta={

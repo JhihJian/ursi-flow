@@ -105,6 +105,14 @@
   padding-left: 24px;
 }
 
+.sb-group.no-chevron > .sb-group-children::before {
+  display: none;
+}
+
+.sb-group.no-chevron > .sb-group-children > .sb-row {
+  padding-left: calc(18px + var(--sb-indent));
+}
+
 .sb-chevron {
   width: 14px;
   padding: 0;

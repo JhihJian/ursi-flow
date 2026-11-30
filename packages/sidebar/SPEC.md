@@ -34,7 +34,7 @@ parent: ../../SPEC.md
 
 `<SidebarGroup open onToggle onClick? label>{children}</SidebarGroup>`。父行 + 子级列表，只管三件事：chevron、缩进、参考线。
 
-- `open` 受控，状态由调用方持有。**点父行 = 翻转 + 模块的选中**：先触发 `onToggle` 再触发 `onClick`。点 chevron 只翻转，不触发 `onClick`，它的点击也不冒泡到父行。`onToggle` 只管翻转，选中之类的模块行为放 `onClick`，两边各管一件事。
+- `open` 受控，状态由调用方持有。**点父行 = 翻转 + 模块的选中**：先触发 `onToggle` 再触发 `onClick`。点 chevron 只翻转，不触发 `onClick`，它的点击也不冒泡到父行。`onToggle` 只管翻转，选中之类的模块行为放 `onClick`，两边各管一件事。传入 `chevron={false}` 时可隐去箭头与参考线，仅靠缩进表达父子关系（如 pi 会话列表）。
 - 嵌套深度自动 +1（Context 传递），调用方不传 `depth`。每级缩进 12px，父行 `padding-left = 6px + depth × 12px`，子级容器 `margin-left = depth × 12px`，参考线 `left = 13px` 正好对齐父行 chevron 中心，子级行再缩进 24px。
 - 父行是 `div`（chevron 是 button），父行的 `active`、`title`、`onContextMenu`、`className`、`meta`、`trailing` 透传到内部 `SidebarRow`。
 - `children` 是什么由调用方决定，通常是 `SidebarRow` 或另一个 `SidebarGroup`。子级里的行点击不触发父行 `onToggle`。

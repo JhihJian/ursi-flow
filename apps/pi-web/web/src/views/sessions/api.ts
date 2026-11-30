@@ -102,6 +102,7 @@ export interface SessionEntity {
   filePath: string | null
   cwd: string
   title: string | null
+  firstMessage?: string | null
   /** 分叉链：父会话文件的绝对路径；非分叉为 null。 */
   parentFile: string | null
   /** 从 pi-web 界面发起的会话；`null` 表示未知。 */
@@ -140,7 +141,7 @@ export function toRow(entity: SessionEntity): SessionRow {
     cwd: entity.cwd,
     parentFile: entity.parentFile ?? null,
     ...(entity.title ? { name: entity.title } : {}),
-    firstMessage: entity.disk?.firstMessage ?? '',
+    firstMessage: entity.firstMessage ?? entity.disk?.firstMessage ?? '',
     created: entity.disk?.createdAt ?? entity.seenAt,
     // 与服务端 modifiedOf 同一口径：活动时间看文件修改时间，还没落盘的新会话才用注册时刻，
     // 这样既不会被日期筛掉，也不会和刚扫描过的老会话并列。

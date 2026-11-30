@@ -101,3 +101,20 @@ test('子级里的 SidebarRow 点击不触发父行的 onToggle', () => {
   expect(onChild).toHaveBeenCalledTimes(1)
   expect(onToggle).not.toHaveBeenCalled()
 })
+
+test('chevron=false 时不渲染折叠箭头，父行作为普通 button 触发 onClick 而不触发 onToggle', () => {
+  const onToggle = vi.fn()
+  const onClick = vi.fn()
+  const { container } = render(
+    <SidebarGroup open chevron={false} label="目录" onToggle={onToggle} onClick={onClick}>
+      <SidebarRow label="会话" />
+    </SidebarGroup>,
+  )
+  const { group, parent } = groupOf(container)
+  expect(group.classList.contains('no-chevron')).toBe(true)
+  expect(group.querySelector('.sb-chevron')).toBeNull()
+  expect(parent.tagName).toBe('BUTTON')
+  fireEvent.click(parent)
+  expect(onClick).toHaveBeenCalledTimes(1)
+  expect(onToggle).not.toHaveBeenCalled()
+})

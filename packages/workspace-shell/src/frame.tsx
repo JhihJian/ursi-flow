@@ -11,6 +11,8 @@ export interface SidebarFrameProps {
   items?: Array<{ label: string; value: string }>
   /** 标题行右侧的额外按钮（搜索、过滤），排在折叠按钮之前。 */
   actions?: ReactNode
+  /** 展开态隐藏外框标题行（仅保留折叠态窄条，用于内容区自带紧凑头部的模块）。 */
+  hideHeader?: boolean
   children?: ReactNode
 }
 
@@ -26,6 +28,7 @@ export function SidebarFrame({
   expand,
   items = [],
   actions,
+  hideHeader = false,
   children,
 }: SidebarFrameProps) {
   if (collapsed) {
@@ -54,19 +57,21 @@ export function SidebarFrame({
 
   return (
     <div className="ws-section">
-      <header className="ws-section-head">
-        <span className="ws-section-title">{title}</span>
-        {actions ? <span className="ws-section-actions">{actions}</span> : null}
-        <button
-          type="button"
-          className="ws-section-toggle"
-          title={`折叠 ${title}`}
-          aria-label={`折叠 ${title}`}
-          onClick={collapse}
-        >
-          <ChevronIcon direction="up" />
-        </button>
-      </header>
+      {hideHeader ? null : (
+        <header className="ws-section-head">
+          <span className="ws-section-title">{title}</span>
+          {actions ? <span className="ws-section-actions">{actions}</span> : null}
+          <button
+            type="button"
+            className="ws-section-toggle"
+            title={`折叠 ${title}`}
+            aria-label={`折叠 ${title}`}
+            onClick={collapse}
+          >
+            <ChevronIcon direction="up" />
+          </button>
+        </header>
+      )}
       <div className="ws-section-body">{children}</div>
     </div>
   )

@@ -201,3 +201,36 @@ test('运行态的 activity 变化算实质变化：会通知并刷 seenAt', () 
   assert.ok(entity.seenAt >= born)
   detachRuntime('activity-track', 'inst-activity-track')
 })
+
+test('心跳 hint.firstMessage 写入实体并在更新时同步推送 upserted', () => {
+  const frames1 = collect(
+    (list) => list.length > 0,
+    () => {
+      syncProcessRuntimes([
+        {
+          sessionId: 'beat-title',
+          fact: { instanceId: 'process:h:3:beat-title', origin: 'process', host: 'other', pid: 3, status: 'idle', updatedAt: 1 },
+          hint: { homePath: '/pi', sessionFile: '/pi/sessions/beat-title.jsonl', cwd: '/demo/alpha', firstMessage: '修复心跳标题' },
+        },
+      ])
+    },
+  )
+  assert.ok(frames1.flatMap((f) => f.upserted).includes('beat-title'))
+  assert.equal(getEntity('beat-title')?.firstMessage, '修复心跳标题')
+
+  const frames2 = collect(
+    (list) => list.length > 0,
+    () => {
+      syncProcessRuntimes([
+        {
+          sessionId: 'beat-title',
+          fact: { instanceId: 'process:h:3:beat-title', origin: 'process', host: 'other', pid: 3, status: 'running', updatedAt: 2 },
+          hint: { homePath: '/pi', sessionFile: '/pi/sessions/beat-title.jsonl', cwd: '/demo/alpha', firstMessage: '更新后的首条提问' },
+        },
+      ])
+    },
+  )
+  assert.ok(frames2.flatMap((f) => f.upserted).includes('beat-title'))
+  assert.equal(getEntity('beat-title')?.firstMessage, '更新后的首条提问')
+  syncProcessRuntimes([])
+})

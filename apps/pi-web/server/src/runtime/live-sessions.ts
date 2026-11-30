@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { homes } from '../config/registry.ts'
@@ -27,6 +27,7 @@ export interface LiveSession {
   tmuxPane: string | null
   cwd: string
   name: string | null
+  firstMessage: string | null
   mode: string
   model: string | null
   status: 'running' | 'idle'
@@ -78,6 +79,78 @@ function asTime(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null
 }
 
+const headTitleCache = new Map<string, { mtimeMs: number; name: string | null; firstMessage: string | null }>()
+const HEAD_READ_BYTES = 64 * 1024
+
+function normalizeHeadText(raw: unknown): string | null {
+  if (typeof raw === 'string') {
+    const compact = raw.replace(/\s+/g, ' ').trim()
+    return compact ? (compact.length > 120 ? `${compact.slice(0, 120).trimEnd()}…` : compact) : null
+  }
+  if (!Array.isArray(raw)) return null
+  const parts: string[] = []
+  for (const item of raw) {
+    if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'text') {
+      const text = (item as { text?: unknown }).text
+      if (typeof text === 'string' && text.trim()) parts.push(text.trim())
+    }
+  }
+  const compact = parts.join(' ').replace(/\s+/g, ' ').trim()
+  return compact ? (compact.length > 120 ? `${compact.slice(0, 120).trimEnd()}…` : compact) : null
+}
+
+/** 旧版心跳文件未写 firstMessage 时，只读会话文件头部少量字节兜底提取可读标题。 */
+function readHeadSummary(sessionFile: string | null): { name: string | null; firstMessage: string | null } {
+  if (!sessionFile) return { name: null, firstMessage: null }
+  let mtimeMs = 0
+  try {
+    mtimeMs = statSync(sessionFile).mtimeMs
+  } catch {
+    return { name: null, firstMessage: null }
+  }
+  const cached = headTitleCache.get(sessionFile)
+  if (cached && cached.mtimeMs === mtimeMs) {
+    return { name: cached.name, firstMessage: cached.firstMessage }
+  }
+  let name: string | null = null
+  let firstMessage: string | null = null
+  let fd: number | null = null
+  try {
+    fd = openSync(sessionFile, 'r')
+    const buf = Buffer.allocUnsafe(HEAD_READ_BYTES)
+    const bytes = readSync(fd, buf, 0, HEAD_READ_BYTES, 0)
+    const text = buf.toString('utf8', 0, bytes)
+    for (const line of text.split('\n')) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      let row: Record<string, unknown>
+      try {
+        row = JSON.parse(trimmed) as Record<string, unknown>
+      } catch {
+        // 截断的末尾行忽略
+        continue
+      }
+      if (row.type === 'session_info' && typeof row.name === 'string' && row.name.trim()) {
+        name = row.name.trim()
+      } else if (!firstMessage && row.type === 'message') {
+        const msg = row.message as { role?: unknown; content?: unknown } | undefined
+        if (msg?.role === 'user') firstMessage = normalizeHeadText(msg.content)
+      } else if (!firstMessage && row.type === 'user') {
+        const msg = row.message as { content?: unknown } | undefined
+        firstMessage = normalizeHeadText(msg?.content ?? row.content)
+      }
+      if (name && firstMessage) break
+    }
+  } catch {
+    // 读不到文件不影响心跳主逻辑
+  } finally {
+    if (fd !== null) closeSync(fd)
+  }
+  if (headTitleCache.size > 200) headTitleCache.clear()
+  headTitleCache.set(sessionFile, { mtimeMs, name, firstMessage })
+  return { name, firstMessage }
+}
+
 /** 只接受心跳扩展写出的形状；坏文件计入 stale 警告，不阻塞其余条目。 */
 function parseBeat(home: string, path: string, text: string): LiveSession {
   const raw = JSON.parse(text) as Record<string, unknown>
@@ -89,14 +162,23 @@ function parseBeat(home: string, path: string, text: string): LiveSession {
   const status = raw.status === 'running' ? 'running' : 'idle'
   const host = asString(raw.host) ?? ''
   const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) ? raw.pid : 0
+  const sessionFile = asString(raw.sessionFile)
+  let name = asString(raw.name)
+  let firstMessage = asString(raw.firstMessage)
+  if (!name && !firstMessage && sessionFile) {
+    const head = readHeadSummary(sessionFile)
+    name = head.name
+    firstMessage = head.firstMessage
+  }
   return {
     home,
     sessionId,
-    sessionFile: asString(raw.sessionFile),
+    sessionFile,
     parentSessionFile: asString(raw.parentSessionFile),
     tmuxPane: asString(raw.tmuxPane),
     cwd: asString(raw.cwd) ?? '',
-    name: asString(raw.name),
+    name,
+    firstMessage,
     mode: asString(raw.mode) ?? 'unknown',
     model: asString(raw.model),
     status,
@@ -147,6 +229,7 @@ export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
         sessionFile: session.sessionFile,
         cwd: session.cwd,
         name: session.name,
+        firstMessage: session.firstMessage,
         model: session.model,
         startedAt: session.startedAt,
         updatedAt: session.updatedAt,

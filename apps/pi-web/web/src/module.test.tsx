@@ -288,21 +288,42 @@ function nativeSetValue(input: HTMLTextAreaElement, value: string): void {
 }
 
 describe('Pi Web 模块', () => {
-  test('侧栏只显示活跃会话（无按日筛选与分叉链树）、home 清单与底部按钮', async () => {
+  test('侧栏默认只显示活跃会话（无外框头、无折叠箭头），Pi home 默认隐藏可按需展开', async () => {
     await act(async () => root.render(<Harness />))
     await settle()
     await settle()
-    const text = container.textContent ?? ''
-    expect(text).toContain('Pi home')
+    expect(container.querySelector('.ws-section-head')).toBeNull()
+    expect(container.querySelector('.pi-sidebar-homes')).toBeNull()
     expect(container.querySelector('.root-label')?.textContent).toBe('活跃会话')
     expect(container.querySelector('.time-filter')).toBeNull()
     expect(container.querySelector('.session-chain-toggle')).toBeNull()
     expect(container.querySelector('.session-children')).toBeNull()
+    expect(container.querySelector('.sb-chevron')).toBeNull()
     expect(container.querySelector('.session-list')).not.toBeNull()
     const foot = container.querySelector('.pi-sidebar-foot')
     expect(foot?.textContent).toContain('新对话')
     expect(foot?.querySelector('[aria-label="配置"]')).not.toBeNull()
+    const homeToggle = foot?.querySelector('.pi-home-toggle') as HTMLButtonElement | null
+    expect(homeToggle?.textContent).toBe('默认')
     expect(container.querySelector('[role="tablist"]')).toBeNull()
+
+    await act(async () => homeToggle!.click())
+    await settle()
+    expect(container.querySelector('.pi-sidebar-homes')).not.toBeNull()
+    expect(container.textContent).toContain('Pi home')
+  })
+
+  test('活跃会话优先展示心跳 firstMessage 或可读兜底，不直接展示原始会话 id', async () => {
+    diskSessions = [
+      { ...SESSION, id: 'uuid-raw-1', title: null, firstMessage: '排查心跳可读标题' } as SessionEntityFixture & { firstMessage: string },
+      { ...SESSION, id: 'uuid-raw-2', filePath: '/tmp/pi-home/sessions/uuid-raw-2.jsonl', title: null },
+    ]
+    await act(async () => root.render(<Harness />))
+    await waitFor(() => container.querySelectorAll('.session-item').length === 2)
+    const texts = [...container.querySelectorAll('.session-item .sb-label')].map((el) => el.textContent ?? '')
+    expect(texts).toContain('排查心跳可读标题')
+    expect(texts).toContain('新会话')
+    expect(texts.some((t) => t.includes('uuid-raw-'))).toBe(false)
   })
 
   test('界面发起的会话带来源徽标，CLI 起的会话不带', async () => {

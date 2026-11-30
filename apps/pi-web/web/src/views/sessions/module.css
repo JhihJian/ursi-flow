@@ -99,7 +99,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  padding: var(--space-md) var(--space-md) var(--space-sm);
+  padding: var(--space-sm) var(--space-sm) var(--space-xs);
 }
 .pisess .rail-toggle {
   display: inline-flex;
@@ -132,7 +132,8 @@
   flex: none;
   align-items: center;
   gap: var(--space-xs);
-  margin-top: var(--space-sm);
+  margin-top: 0;
+  padding-bottom: var(--space-xs);
   border-bottom: 1px solid var(--gray-200);
 }
 .pisess .root-label {
@@ -195,18 +196,10 @@
 .pisess .sidebar-note.error {
   color: #b43c3c;
 }
-.pisess .sidebar-foot {
-  flex: none;
-  padding-top: var(--space-xs);
-  border-top: 1px solid var(--gray-200);
-  font-size: 11px;
-  color: var(--gray-400);
-}
 .pisess .session-group + .session-group {
   margin-top: var(--space-xs);
 }
-/* 组头走 SidebarGroup：点行翻转并设为当前目录，chevron 与缩进由组件管。
-   这里只写差异：目录名用衬线体加粗，当前目录的组头文字加深（竖线由 .sb-row 的 active 提供）。 */
+/* 组头走 SidebarGroup：无折叠箭头，仅靠子行缩进表达关系，点行设为当前目录。 */
 .pisess .session-group .sb-label {
   font-family: var(--font-serif);
   font-size: 12px;
@@ -265,7 +258,7 @@
 }
 .pisess .session-more {
   width: 100%;
-  padding: var(--space-xs) var(--space-xs) var(--space-xs) 24px;
+  padding: var(--space-xs) var(--space-xs) var(--space-xs) 18px;
   border: 0;
   background: none;
   color: var(--gray-400);

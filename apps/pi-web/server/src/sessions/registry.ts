@@ -95,6 +95,7 @@ export interface PiSession {
   filePath: string | null
   cwd: string
   title: string | null
+  firstMessage: string | null
   disk: DiskFacts | null
   state: SessionState
   stateSince: number
@@ -121,6 +122,7 @@ export interface RuntimeSnapshot {
   filePath: string | null
   cwd: string
   title?: string | null
+  firstMessage?: string | null
   /** 分叉链：会话头里的 `parentSession`，只在实体首次创建或缺失时补写；不传表示非分叉。 */
   parentFile?: string | null
   /** 目标状态：只声明运行时能直接到达的那几种，其余（loading / evicted）走 transition 与 detachRuntime。 */
@@ -299,6 +301,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       filePath: snapshot.filePath,
       cwd: snapshot.cwd,
       title: snapshot.title ?? null,
+      firstMessage: snapshot.firstMessage ?? null,
       disk: null,
       state: snapshot.toState,
       stateSince: Date.now(),
@@ -322,6 +325,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
       || entity.queue !== (snapshot.queue ?? 0)
       || entity.filePath !== snapshot.filePath
       || (snapshot.title != null && snapshot.title !== entity.title)
+      || (snapshot.firstMessage != null && snapshot.firstMessage !== entity.firstMessage)
       || JSON.stringify(entity.runtimes.find((item) => item.instanceId === snapshot.instanceId)?.activity ?? null)
         !== JSON.stringify(snapshot.activity ?? null)
     entity.error = snapshot.error ?? null
@@ -329,6 +333,7 @@ export function syncRuntime(snapshot: RuntimeSnapshot): PiSession {
     entity.persistence = entity.filePath ? 'file' : 'memory'
     entity.cwd = snapshot.cwd || entity.cwd
     entity.title = snapshot.title ?? entity.title
+    entity.firstMessage = snapshot.firstMessage ?? entity.firstMessage
     entity.model = snapshot.model ?? entity.model
     // 分叉链与 cwd 同口径：缺失时补上，已有时不覆盖（文件头事实不变）。
     if (!entity.parentFile && snapshot.parentFile) entity.parentFile = snapshot.parentFile
@@ -395,6 +400,7 @@ export interface ProcessSessionHint {
   sessionFile: string | null
   cwd: string
   name?: string | null
+  firstMessage?: string | null
   /** 心跳里的模型引用 `provider/model`，只给侧栏显示用。 */
   model?: string | null
   startedAt?: number | null
@@ -442,16 +448,19 @@ export function syncProcessRuntimes(
     const hint = hints.get(entity.id)
     if (local.length === 0 && hint) {
       const nextTitle = hint.name ?? entity.title
+      const nextFirstMessage = hint.firstMessage ?? entity.firstMessage
       const nextModel = hint.model !== undefined ? modelOf(hint.model) : entity.model
       const nextCwd = hint.cwd || entity.cwd
       const nextFile = hint.sessionFile ?? entity.filePath
       if (
         nextTitle !== entity.title ||
+        nextFirstMessage !== entity.firstMessage ||
         JSON.stringify(nextModel) !== JSON.stringify(entity.model) ||
         nextCwd !== entity.cwd ||
         nextFile !== entity.filePath
       ) {
         entity.title = nextTitle
+        entity.firstMessage = nextFirstMessage
         entity.model = nextModel
         entity.cwd = nextCwd
         entity.filePath = nextFile
@@ -476,6 +485,7 @@ export function syncProcessRuntimes(
       filePath,
       cwd: hint?.cwd ?? '',
       title: hint?.name ?? null,
+      firstMessage: hint?.firstMessage ?? null,
       disk: null,
       state: 'discovered',
       stateSince: Date.now(),
@@ -568,7 +578,7 @@ export function listEntities(filter: SessionFilter = {}): PiSession[] {
       if (entity.state === 'discovered' || entity.state === 'evicted') continue
     } else if (filter.state && entity.state !== filter.state) continue
     if (query) {
-      const haystack = [entity.id, entity.title ?? '', entity.cwd, entity.disk?.firstMessage ?? '']
+      const haystack = [entity.id, entity.title ?? '', entity.firstMessage ?? '', entity.cwd, entity.disk?.firstMessage ?? '']
         .join(' ')
         .toLowerCase()
       if (!haystack.includes(query)) continue
@@ -638,17 +648,18 @@ export function project(entity: PiSession): PiSession & { capabilities: PiSessio
  */
 export type SessionRowProjection = Pick<
   PiSession,
-  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model' | 'originated'
+  'id' | 'kind' | 'filePath' | 'cwd' | 'title' | 'firstMessage' | 'parentFile' | 'disk' | 'state' | 'runtimes' | 'model' | 'originated'
 > & { capabilities: PiSessionCapabilities }
 
 export function projectRow(entity: PiSession): SessionRowProjection {
-  const { id, kind, filePath, cwd, title, parentFile, disk, state, runtimes, model, originated } = entity
+  const { id, kind, filePath, cwd, title, firstMessage, parentFile, disk, state, runtimes, model, originated } = entity
   return {
     id,
     kind,
     filePath,
     cwd,
     title,
+    firstMessage,
     parentFile,
     disk,
     state,

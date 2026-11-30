@@ -91,11 +91,11 @@ export function ManagerWorkspace() {
   }, [section])
 
   const blocked = !homePath
-    ? { title: '没有设置 pi home', hint: homeError ?? '在左侧 Pi home 列表点「+」输入绝对路径。' }
+    ? { title: '没有设置 pi home', hint: homeError ?? '点左侧底部的「Pi home」入口展开列表并点「+」输入绝对路径。' }
     : homeValid === false
       ? {
           title: '该路径不是有效的 pi home',
-          hint: `${homePath} 下没有 settings.json。在左侧列表选另一个，或用「+」新增。`,
+          hint: `${homePath} 下没有 settings.json。点左下角 home 名称选另一个，或用「+」新增。`,
         }
       : null
 

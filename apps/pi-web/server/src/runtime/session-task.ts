@@ -186,6 +186,7 @@ function syncTaskEntity(task: SessionTask): void {
     homePath: task.home,
     filePath: task.sessionFile,
     cwd: task.cwd,
+    firstMessage: task.instruct.replace(/\s+/g, ' ').slice(0, 120).trim(),
     toState: running ? 'running' : task.state === 'error' ? 'failed' : 'ready',
     model: null,
     queue: 0,
