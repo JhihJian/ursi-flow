@@ -225,10 +225,11 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 3. 停止全部服务（`systemctl --user stop` 或 `launchctl bootout`）。从这里开始中断，停服时长等于构建时长。
 4. 根目录 `npm ci`（首次或锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css`、`npm run build:shell-web`，以及 pi-web、agy-web、kb-web、router-web 四个独立 vite 应用的 `build`。
 5. `cd apps/ursi-flow && npm ci && npm run build`（flow-web 从包入口取引擎与执行器）。
-6. `cargo build --release`（`apps/todo-web`、`apps/tmux-web`、`apps/review-web`）。
-7. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与十个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
-8. 冒烟。
-9. 记录：把版本追加到 `$URSI_HOME/deploy/releases.log`，只保留最近 20 条。
+6. `packages/resource-engine` 的 `build:native`（fs-web 依赖的 `.node` 原生模块与 `ursi-agent`，产物不入库）。
+7. `cargo build --release`（`apps/todo-web`、`apps/tmux-web`、`apps/review-web`）。
+8. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与十个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
+9. 冒烟。
+10. 记录：把版本追加到 `$URSI_HOME/deploy/releases.log`，只保留最近 20 条。
 
 从第 3 步起任一步失败，脚本自动回滚：检出 `releases.log` 里上一条不同的版本，重走构建、渲染、启动，然后以非零退出。没有上一版记录时服务保持停止，修好后重跑。两个 `deploy.sh` 同时运行会被 `$URSI_HOME/deploy/.lock` 拒绝。
 
@@ -315,7 +316,7 @@ WantedBy=default.target
 2. 建发布树与软链（一次性）：在主树里 `git worktree add --detach /data/dev/ursi-flow-worktrees/release main`，然后 `git worktree lock /data/dev/ursi-flow-worktrees/release`，再 `mkdir -p ~/.local/opt/ursi-flow && ln -s /data/dev/ursi-flow-worktrees/release ~/.local/opt/ursi-flow/current`。
 3. 需要改端口或数据根时复制 `deploy/deploy.env.example` 为 `~/.ursi/deploy/deploy.env` 并修改；默认端口被占用就先改这里。macOS 非交互 SSH 的 `PATH` 不含 Homebrew，且 `node@24` 是 keg-only，脚本会自己把 `/opt/homebrew/opt/node@24/bin` 放到最前；用别的 Node 安装时在 `deploy.env` 里显式写 `NODE`。
 4. 准备待办库：todo-web 只读写已有库、不建表。新机器上先让 SUMM-Todo 建一次 `$URSI_HOME/todo/todo.db`（或把已有库的表结构拷一份空库过去），否则 todo-web 启动即退出。
-5. 在发布树里执行 `deploy/deploy.sh`，脚本完成检出、构建、渲染、安装与启动。`node_modules` 与 Rust `target` 首次会在发布树里重建，需要预留约 25G。
+5. 在发布树里执行 `deploy/deploy.sh`，脚本完成检出、构建、渲染、安装与启动。`node_modules` 与 Rust `target` 首次会在发布树里重建，需要预留约 10G（本机实测）。
 6. 冒烟通过后把本次部署写入使用者自己的部署记录目录。
 
 已有部署迁移到发布树时，先把主树里的 `deploy/deploy.env` 搬到 `~/.ursi/deploy/deploy.env`，再按上面第 2、5 步操作。旧单元指向主树，`deploy.sh` 渲染时会覆盖它们。主树里的 `apps/*/target/release` 可以删掉，之后主树不再构建 release。
