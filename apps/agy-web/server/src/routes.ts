@@ -12,6 +12,7 @@ import {
   listBrainArtifacts,
   onCollectionChange,
   registerLocalSession,
+  removeHeartbeatFile,
   removeLocalSession,
   resolveLocalCwd,
   syncAgySessions,
@@ -274,8 +275,10 @@ export async function handleApiRequest(
     // 5. DELETE /api/sessions/:id (关闭受管 TUI 会话并移除本地登记)
     if (method === 'DELETE' && sessionMatch) {
       const id = decodeURIComponent(sessionMatch[1])
+      const existing = getAgySession(id)
       abortAgySessionTask(id)
-      const killedTmux = killManagedTmuxSession(id)
+      const killedTmux = killManagedTmuxSession(id, existing?.telemetry.tmuxPane ?? null)
+      removeHeartbeatFile(id)
       removeLocalSession(id)
       sendJson(res, 200, { id, killedTmux, removed: true })
       return true

@@ -16,11 +16,11 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/sessions` | 获取会话列表。默认返回当前活跃会话（供 `agent-web` 卡片消费）；传 `?includeHistory=1` 时合并最近历史会话（供 `agy-web` 侧栏展示）；支持 `?since=<revision>` 未变更快路径 |
+| `GET /api/sessions` | 获取会话列表。默认只返回当前活跃会话（供 `agy-web` 侧栏与 `agent-web` 卡片消费）；支持 `?since=<revision>` 未变更快路径 |
 | `GET /api/sessions/events` | 活跃会话集合流（SSE）。连接即推 `snapshot`（带 `epoch`、`revision`、`sessions`），之后推 `upserted`、`removed`、`heartbeat`（15 秒保活），与 `pi-web` 集合流协议完全同构 |
 | `GET /api/sessions/:id` | 获取单个会话实体详情（含 `telemetry`、`runtimes`、`brainDir`、`artifacts` 清单与最近轨迹摘要） |
-| `POST /api/sessions` | 预登记或准备一个交互式 TUI 会话（可指定 `cwd`、`title`、`model`、`mode`、`effort`、`initialPrompt`），返回分配的 `session` 实体供前端打开 TUI 标签 |
-| `DELETE /api/sessions/:id` | 关闭该会话关联的受管 tmux/PTY 运行时；传 `?deleteRecord=1` 时同时清理本地登记记录 |
+| `POST /api/sessions` | 预登记或准备一个交互式 TUI 会话（可指定 `cwd`、`title`、`model`、`mode`、`effort`、`initialPrompt`），返回分配的 `session` 实体供前端打开 TUI |
+| `DELETE /api/sessions/:id` | 关闭该会话关联的受管 tmux 会话/窗格，清理残留心跳文件并移除本地活跃会话登记 |
 
 ### 运行时与无头任务域（`prompt()` 与 TUI 控制）
 

@@ -23,8 +23,8 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 
 交付形态：
 
-- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃/历史会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器，以及基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接。
-- `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组展示活跃与近期会话，主工作区提供会话顶栏（项目目录、模型/模式/力度选择、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
+- `server/`：零依赖 Node 24 进程（默认 `0.0.0.0:8096`，`AGY_WEB_PORT`），提供活跃会话投影、SSE 集合流、基于 `POST /api/session-tasks` 的无头 `prompt()` 一次性任务运行器，以及基于本机 PTY + `tmux` 的 `WS /api/sessions/:id/terminal` TUI 桥接。
+- `web/`：工作区模块 `agy`（`@ursi/agy-web/module`），左侧栏按项目（`workspace_uris`）分组仅展示当前活跃会话（支持在项目目录或会话右键菜单直接在对应目录新建 TUI 会话，从 tmux 退出 `agy` 进程或点击关闭时自动停止对应 tmux 窗口并从侧边栏移除会话），主工作区不设顶部标签栏，直接提供会话顶栏（项目目录、模型/模式/力度选择、Token 与速率遥测胶囊、快捷 TUI 指令与 Artifacts 入口）及 xterm.js 承载的原生 `agy` TUI。
 
 ## 关键功能与验收
 
@@ -39,7 +39,7 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
   4. **实时轨迹遥测（`brain/<id>/.system_generated/logs/transcript.jsonl`）**：读取活跃会话的 `transcript.jsonl`，提取首条用户提问 `firstMessage`、最新一轮用户指令 `latestMessage`（自动剥离 `<USER_REQUEST>` 等系统包装标签）、已完成回合数 `completedTurns`、模型名 `model`、累计 Token（`input`、`output`、`cacheRead`、`total`）与当前上下文水位 `contextTokens`，并推导细粒度阶段 `phase`：
      - `output`（`thinking` | `talking` | `tool_calling`）：附带 `inputTokens`、`outputTps` 与 `streamingOutputTokens`。
      - `wait`（`wait_tool` | `wait_user` | `wait_llm`）：工具执行期间展示 `toolName` 与参数摘要 `toolDetail`（如 `toolSummary`、`Path` 或 `CommandLine`）；调用 `ask_question` 时标记 `wait_user`（`interactionKind: 'select'`）。
-- `GET /api/sessions` 与 `GET /api/sessions/events`（SSE）返回与 `pi-web` 同构的会话投影列表；默认只返回当前活跃会话（持有 `presence` 锁、本服务正在运行的无头任务或本服务打开中的 TUI 会话），传 `includeHistory=1` 时附带最近更新的历史会话供侧栏快速恢复。
+- `GET /api/sessions` 与 `GET /api/sessions/events`（SSE）返回与 `pi-web` 同构的会话投影列表；默认只返回当前活跃会话（持有 `presence` 锁、有效心跳、本服务正在运行的无头任务或本服务打开中的 TUI 会话）。当 `agy` 进程退出（锁释放 / PTY 正常结束）或用户主动关闭会话时，服务端自动清理本地登记与残留心跳文件，并终止关联的受管 `tmux` 会话或窗格，通过 SSE `removed` 事件实时通知侧栏与终端面板移除。
 
 ### 专职化 TUI 终端封装
 

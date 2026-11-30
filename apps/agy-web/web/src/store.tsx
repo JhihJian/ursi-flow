@@ -208,7 +208,7 @@ export function AgyProvider({
 
   const reloadSessions = useCallback(async () => {
     try {
-      const res = await fetch(`${apiBaseUrl}/api/sessions?includeHistory=1`, {
+      const res = await fetch(`${apiBaseUrl}/api/sessions`, {
         headers: { Accept: 'application/json' },
       })
       if (!res.ok) throw new Error(`HTTP ${res.status}`)
@@ -230,7 +230,7 @@ export function AgyProvider({
     void reloadSessions()
   }, [reloadSessions])
 
-  // 订阅 SSE 集合流并定时刷新完整列表
+  // 订阅 SSE 集合流实时更新活跃会话，收到 removed 时直接从侧边栏与终端实例中移除
   useEffect(() => {
     if (typeof EventSource === 'undefined') return
     const es = new EventSource(`${apiBaseUrl}/api/sessions/events`)
@@ -241,7 +241,20 @@ export function AgyProvider({
           sessions?: AgySession[]
           ids?: string[]
         }
-        if (frame.type === 'snapshot' || frame.type === 'upserted') {
+        if (frame.type === 'snapshot') {
+          const incoming = frame.sessions ?? []
+          const aliveIds = new Set(incoming.map((item) => item.id))
+          setSessions(
+            [...incoming].sort((a, b) => b.telemetry.startedAt - a.telemetry.startedAt),
+          )
+          setTabs((prev) => {
+            const next = prev.filter((item) => aliveIds.has(item.sessionId))
+            setActiveSessionId((curr) =>
+              curr && !aliveIds.has(curr) ? (next[next.length - 1]?.sessionId ?? null) : curr,
+            )
+            return next
+          })
+        } else if (frame.type === 'upserted') {
           const incoming = frame.sessions ?? []
           setSessions((prev) => {
             const byId = new Map(prev.map((item) => [item.id, item]))
@@ -253,14 +266,22 @@ export function AgyProvider({
             )
           })
         } else if (frame.type === 'removed' && Array.isArray(frame.ids)) {
-          void reloadSessions()
+          const removedSet = new Set(frame.ids)
+          setSessions((prev) => prev.filter((item) => !removedSet.has(item.id)))
+          setTabs((prev) => {
+            const next = prev.filter((item) => !removedSet.has(item.sessionId))
+            setActiveSessionId((curr) =>
+              curr && removedSet.has(curr) ? (next[next.length - 1]?.sessionId ?? null) : curr,
+            )
+            return next
+          })
         }
       } catch {
         // ignore
       }
     }
     return () => es.close()
-  }, [apiBaseUrl, reloadSessions])
+  }, [apiBaseUrl])
 
   const openSessionTab = useCallback(
     (target: {
@@ -353,6 +374,7 @@ export function AgyProvider({
         await fetch(`${apiBaseUrl}/api/sessions/${encodeURIComponent(sessionId)}`, {
           method: 'DELETE',
         }).catch(() => undefined)
+        setSessions((prev) => prev.filter((item) => item.id !== sessionId))
       }
       setTabs((prev) => {
         const next = prev.filter((item) => item.sessionId !== sessionId)
@@ -368,11 +390,15 @@ export function AgyProvider({
 
   const updateTabStatus = useCallback(
     (sessionId: string, status: AgyTerminalTab['status']) => {
+      if (status === 'ended') {
+        void closeSessionTab(sessionId, true)
+        return
+      }
       setTabs((prev) =>
         prev.map((tab) => (tab.sessionId === sessionId ? { ...tab, status } : tab)),
       )
     },
-    [],
+    [closeSessionTab],
   )
 
   const runPromptTask = useCallback(

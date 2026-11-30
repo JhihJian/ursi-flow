@@ -142,6 +142,56 @@ export function AgySidebar({
     [openSessionTab, select],
   )
 
+  const handleGroupContextMenu = useCallback(
+    (e: React.MouseEvent, group: { cwd: string; projectName: string }) => {
+      e.preventDefault()
+      const container = containerRef.current
+      if (!container) return
+      const rect = container.getBoundingClientRect()
+      const items: MenuState['items'] = [
+        {
+          label: '在此目录新建 TUI 会话',
+          onSelect: () => {
+            setSelectedCwd(group.cwd)
+            void createNewSessionTab({ cwd: group.cwd })
+          },
+        },
+        {
+          label: '设为当前工作目录',
+          onSelect: () => {
+            setSelectedCwd(group.cwd)
+          },
+        },
+        {
+          label: '复制目录路径',
+          onSelect: () => {
+            void copyText(group.cwd)
+          },
+        },
+        {
+          label: '在文件栏打开项目目录',
+          disabled: !host.openInFiles || !group.cwd,
+          onSelect: () => {
+            if (host.openInFiles && group.cwd) {
+              const uri = build('file', group.cwd).uri
+              void host.openInFiles({
+                uri,
+                source: 'Agy',
+                label: group.projectName,
+              })
+            }
+          },
+        },
+      ]
+      setMenu({
+        x: e.clientX - rect.left,
+        y: e.clientY - rect.top,
+        items,
+      })
+    },
+    [createNewSessionTab, host, setSelectedCwd],
+  )
+
   const handleContextMenu = useCallback(
     (e: React.MouseEvent, s: AgySession) => {
       e.preventDefault()
@@ -152,6 +202,13 @@ export function AgySidebar({
         {
           label: '打开 TUI 会话',
           onSelect: () => handleSelectSession(s),
+        },
+        {
+          label: '在此目录新建 TUI 会话',
+          onSelect: () => {
+            if (s.cwd) setSelectedCwd(s.cwd)
+            void createNewSessionTab({ cwd: s.cwd })
+          },
         },
         {
           label: '复制会话 ID',
@@ -187,7 +244,7 @@ export function AgySidebar({
           },
         },
         {
-          label: '关闭受管 TUI 进程',
+          label: '关闭会话并移除',
           onSelect: () => {
             void closeSessionTab(s.id, true)
           },
@@ -199,7 +256,7 @@ export function AgySidebar({
         items,
       })
     },
-    [closeSessionTab, handleSelectSession, host],
+    [closeSessionTab, createNewSessionTab, handleSelectSession, host, setSelectedCwd],
   )
 
   return (
@@ -211,7 +268,6 @@ export function AgySidebar({
         expand={expand}
         items={[
           { label: '活跃', value: String(activeSessions.length) },
-          { label: '会话', value: String(sessions.length) },
         ]}
       >
         <div className="agy-sidebar-inner">
@@ -219,7 +275,7 @@ export function AgySidebar({
             <input
               type="search"
               className="agy-sidebar-search"
-              placeholder="搜索会话标题、项目或 ID…"
+              placeholder="搜索活跃会话标题、项目或 ID…"
               aria-label="搜索 Antigravity 会话"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -227,7 +283,7 @@ export function AgySidebar({
             <button
               type="button"
               className="agy-icon-btn"
-              title="刷新会话清单"
+              title="刷新活跃会话清单"
               onClick={() => void reloadSessions()}
             >
               ↻
@@ -236,7 +292,7 @@ export function AgySidebar({
 
           <div className="agy-sidebar-list">
             {grouped.length === 0 ? (
-              <div className="agy-sidebar-empty">暂无会话，点击下方按钮启动新 TUI</div>
+              <div className="agy-sidebar-empty">暂无活跃会话，点击下方按钮启动新 TUI</div>
             ) : (
               grouped.map((group) => {
                 const isOpen = !closedGroups[group.cwd]
@@ -244,12 +300,14 @@ export function AgySidebar({
                   <SidebarGroup
                     key={group.cwd}
                     label={group.projectName}
+                    title={group.cwd}
                     trailing={<span>{group.items.length}</span>}
                     open={isOpen}
                     onToggle={() => {
                       setClosedGroups((prev) => ({ ...prev, [group.cwd]: !prev[group.cwd] }))
                       setSelectedCwd(group.cwd)
                     }}
+                    onContextMenu={(e) => handleGroupContextMenu(e, group)}
                   >
                     {group.items.map((s) => {
                       const isLive = s.runtimes.length > 0 || s.state === 'running'
@@ -272,6 +330,20 @@ export function AgySidebar({
                             .join(' ')}
                           label={s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
                           meta={detail}
+                          trailing={
+                            <button
+                              type="button"
+                              className="agy-row-close-btn"
+                              title="关闭会话并停止对应 tmux 窗口"
+                              aria-label="关闭会话"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void closeSessionTab(s.id, true)
+                              }}
+                            >
+                              ×
+                            </button>
+                          }
                           onClick={() => handleSelectSession(s)}
                           onContextMenu={(e) => handleContextMenu(e, s)}
                         />
@@ -407,7 +479,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     sessions,
     tabs,
     activeSessionId,
-    setActiveSessionId,
     selectedCwd,
     setSelectedCwd,
     selectedModel,
@@ -420,12 +491,10 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     toggleTerminalLight,
     openSessionTab,
     createNewSessionTab,
-    closeSessionTab,
     updateTabStatus,
     runPromptTask,
   } = useAgyStore()
 
-  const { select } = useWorkspace()
   const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
   const [dirPickerOpen, setDirPickerOpen] = useState(false)
   const [dirError, setDirError] = useState<string | null>(null)
@@ -514,57 +583,8 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
 
   return (
     <div className="agy-module agy-workspace">
-      {/* 1. 顶部多会话标签栏 + 全局配置与快速动作栏 */}
+      {/* 1. 顶栏：Agent 语义控制栏（工作目录 + 实时遥测胶囊 + 快捷 TUI 命令） */}
       <header className="agy-header">
-        <div className="agy-tab-strip" role="tablist" aria-label="打开的 Antigravity TUI 会话">
-          {tabs.map((tab) => {
-            const isCurrent = tab.sessionId === activeSessionId
-            const sessionEntity = sessions.find((s) => s.id === tab.sessionId)
-            const phaseCategory = sessionEntity?.telemetry.phase.category ?? 'wait'
-            return (
-              <div
-                key={tab.sessionId}
-                role="tab"
-                aria-selected={isCurrent}
-                className={`agy-tab${isCurrent ? ' is-active' : ''}`}
-                onClick={() => {
-                  setActiveSessionId(tab.sessionId)
-                  select({
-                    kind: AGY_SESSION_KIND,
-                    id: tab.sessionId,
-                    label: tab.title,
-                  })
-                }}
-              >
-                <span className="agy-tab-dot" data-category={phaseCategory} data-status={tab.status} />
-                <span className="agy-tab-title" title={`${tab.title} (${tab.cwd})`}>
-                  {sessionEntity?.title || tab.title}
-                </span>
-                <button
-                  type="button"
-                  className="agy-tab-close"
-                  title="关闭标签（后台 tmux 会话保持运行）"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    void closeSessionTab(tab.sessionId, false)
-                  }}
-                >
-                  ×
-                </button>
-              </div>
-            )
-          })}
-          <button
-            type="button"
-            className="agy-tab-add"
-            title="在当前目录新建 Antigravity TUI 会话"
-            onClick={() => void createNewSessionTab()}
-          >
-            + 新会话
-          </button>
-        </div>
-
-        {/* 2. 第二行：Agent 语义控制栏（工作目录 + 实时遥测胶囊 + 快捷 TUI 命令） */}
         <div className="agy-control-bar">
           <div className="agy-control-left">
             <button

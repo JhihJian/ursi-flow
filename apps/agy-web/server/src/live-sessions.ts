@@ -161,7 +161,16 @@ export function readHeartbeatFiles(
     const sameHost = host === HOST
     const hasPresenceLock = activeLocks?.has(sessionId) ?? false
     const alive = hasPresenceLock || (sameHost ? isProcessAlive(pid) : now - updatedAt <= HEARTBEAT_STALE_MS)
-    if (!alive) continue
+    if (!alive) {
+      if (sameHost) {
+        try {
+          rmSync(filePath, { force: true })
+        } catch {
+          // ignore
+        }
+      }
+      continue
+    }
 
     const status: 'running' | 'idle' = raw.status === 'running' ? 'running' : 'idle'
     const rawTokens = (raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}) as Record<string, unknown>
@@ -845,6 +854,8 @@ export interface LocalRegisteredSession {
   updatedAt: number
   pid: number
   status: 'running' | 'idle' | 'done' | 'error' | 'cancelled'
+  tmuxPane?: string | null
+  hasObservedPresence?: boolean
   answer?: string | null
   error?: string | null
   outputLength?: number
@@ -853,6 +864,14 @@ export interface LocalRegisteredSession {
 const localSessions = new Map<string, LocalRegisteredSession>()
 const activeEntities = new Map<string, AgySessionEntity>()
 const allEntities = new Map<string, AgySessionEntity>()
+const lastKnownTmuxPanes = new Map<string, string>()
+
+type SessionExitHook = (info: { sessionId: string; tmuxPane: string | null }) => void
+let sessionExitHook: SessionExitHook | null = null
+
+export function setSessionExitHook(hook: SessionExitHook | null): void {
+  sessionExitHook = hook
+}
 
 const EPOCH = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 let revision = 1
@@ -873,6 +892,19 @@ export function registerLocalSession(entry: LocalRegisteredSession): void {
 export function removeLocalSession(id: string): void {
   localSessions.delete(id)
   syncAgySessions()
+}
+
+/** 清理指定会话的心跳文件（若存在）。 */
+export function removeHeartbeatFile(id: string, agyHome = AGY_HOME): boolean {
+  const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '_') || 'session'
+  const filePath = join(agyHome, 'state', 'running-sessions', `${safeId}.json`)
+  if (!existsSync(filePath)) return false
+  try {
+    rmSync(filePath, { force: true })
+    return true
+  } catch {
+    return false
+  }
 }
 
 export function getLocalSession(id: string): LocalRegisteredSession | null {
@@ -929,6 +961,31 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
   const locks = scanActivePresenceLocks(agyHome)
   const heartbeats = readHeartbeatFiles(agyHome, locks)
   const summaries = readSqliteSummaries(agyHome, 50)
+  const now = Date.now()
+
+  // 记录最新观测到的 tmuxPane，并清理已退出的本地 chat 会话
+  for (const [id, lock] of locks.entries()) {
+    if (lock.tmuxPane) lastKnownTmuxPanes.set(id, lock.tmuxPane)
+  }
+  for (const [id, beat] of heartbeats.entries()) {
+    if (beat.tmuxPane) lastKnownTmuxPanes.set(id, beat.tmuxPane)
+  }
+
+  for (const [id, local] of [...localSessions.entries()]) {
+    if (local.kind !== 'chat') continue
+    const hasLockOrBeat = locks.has(id) || heartbeats.has(id)
+    if (hasLockOrBeat) {
+      local.hasObservedPresence = true
+      const pane = locks.get(id)?.tmuxPane ?? heartbeats.get(id)?.tmuxPane
+      if (pane) local.tmuxPane = pane
+      continue
+    }
+    const ptyAlive = isProcessAlive(local.pid)
+    // 若曾观测到 agy 进程锁/心跳且现已消失，或关联的 PTY 进程已退出且超过启动缓冲期，自动注销本地会话
+    if (local.hasObservedPresence || (!ptyAlive && now - local.updatedAt > 3_000)) {
+      localSessions.delete(id)
+    }
+  }
 
   const candidateIds = new Set<string>([
     ...locks.keys(),
@@ -1157,6 +1214,17 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
     if (!nextActive.has(prevId)) {
       removed.push(prevId)
       lastSignatures.delete(prevId)
+      const prevEntity = activeEntities.get(prevId)
+      const prevPane = prevEntity?.telemetry.tmuxPane ?? lastKnownTmuxPanes.get(prevId) ?? null
+      lastKnownTmuxPanes.delete(prevId)
+      removeHeartbeatFile(prevId, agyHome)
+      if (sessionExitHook) {
+        try {
+          sessionExitHook({ sessionId: prevId, tmuxPane: prevPane })
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 

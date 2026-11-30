@@ -11,8 +11,14 @@ import {
   detectHeartbeatPlugin,
   extractCleanUserPrompt,
   installHeartbeatPlugin,
+  listAgySessions,
   readHeartbeatFiles,
+  registerLocalSession,
+  removeHeartbeatFile,
+  removeLocalSession,
   resolveLocalCwd,
+  setSessionExitHook,
+  syncAgySessions,
   tmuxSessionNameOf,
 } from '../src/live-sessions.ts'
 import { buildAgyTerminalCommand, decodeWsFrames, encodeWsText } from '../src/pty-bridge.ts'
@@ -285,6 +291,32 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
     )
     assert.equal(rawJson.version, 2)
     assert.equal(rawJson.sessionId, convId)
+
+    // 5. 测试进程退出/移除时自动清理心跳文件与触发退出钩子
+    const exited: Array<{ sessionId: string; tmuxPane: string | null }> = []
+    setSessionExitHook((info) => exited.push(info))
+    registerLocalSession({
+      id: convId,
+      kind: 'chat',
+      cwd: '/data/dev/ursi-flow',
+      title: '测试退出清理',
+      firstMessage: null,
+      model: 'pro',
+      mode: 'auto',
+      effort: 'medium',
+      startedAt: 1000,
+      updatedAt: 3000,
+      pid: process.pid,
+      status: 'idle',
+    })
+    syncAgySessions(fakeAgyHome)
+    assert.ok(listAgySessions().some((s) => s.id === convId))
+
+    removeHeartbeatFile(convId, fakeAgyHome)
+    removeLocalSession(convId)
+    syncAgySessions(fakeAgyHome)
+    assert.equal(listAgySessions().some((s) => s.id === convId), false)
+    assert.ok(exited.some((item) => item.sessionId === convId && item.tmuxPane === '%7'))
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }

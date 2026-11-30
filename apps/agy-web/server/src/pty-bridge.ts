@@ -6,7 +6,10 @@ import { AGY_BIN } from './config.ts'
 import {
   getAgySession,
   registerLocalSession,
+  removeHeartbeatFile,
+  removeLocalSession,
   resolveLocalCwd,
+  setSessionExitHook,
   tmuxSessionNameOf,
 } from './live-sessions.ts'
 
@@ -120,17 +123,33 @@ export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): {
   }
 }
 
-/** 关闭指定会话对应的受管 tmux 会话（若存在）。 */
-export function killManagedTmuxSession(sessionId: string): boolean {
+/** 关闭指定会话对应的受管 tmux 会话或外部 tmux 窗格（若存在）。 */
+export function killManagedTmuxSession(sessionId: string, tmuxPane?: string | null): boolean {
   if (!isTmuxAvailable()) return false
+  let killed = false
   const tmuxSession = tmuxSessionNameOf(sessionId)
   try {
     execFileSync('tmux', ['kill-session', '-t', tmuxSession], { stdio: 'ignore' })
-    return true
+    killed = true
   } catch {
-    return false
+    // ignore
   }
+  const pane = tmuxPane ?? getAgySession(sessionId)?.telemetry.tmuxPane ?? null
+  if (pane) {
+    try {
+      execFileSync('tmux', ['kill-pane', '-t', pane], { stdio: 'ignore' })
+      killed = true
+    } catch {
+      // ignore
+    }
+  }
+  return killed
 }
+
+// 当检测到活跃 agy 进程退出时，自动停止对应 tmux 会话/窗口
+setSessionExitHook(({ sessionId, tmuxPane }) => {
+  killManagedTmuxSession(sessionId, tmuxPane)
+})
 
 // ---------------------------------------------------------------------------
 // RFC 6455 WebSocket 编解码器
@@ -450,7 +469,16 @@ export function handleTerminalUpgrade(
     sendSafe(encodeWsBinary(chunk))
   })
 
+  let clientDetached = false
+
   ptyChild.on('close', (code) => {
+    if (!clientDetached) {
+      // 用户在 TUI / tmux 内部退出 agy 进程：自动停止对应 tmux 窗口并移除活跃会话
+      const existing = getAgySession(sessionId)
+      killManagedTmuxSession(sessionId, existing?.telemetry.tmuxPane ?? null)
+      removeHeartbeatFile(sessionId)
+      removeLocalSession(sessionId)
+    }
     sendSafe(
       encodeWsText(
         JSON.stringify({
@@ -477,7 +505,8 @@ export function handleTerminalUpgrade(
 
     for (const frame of frames) {
       if (frame.opcode === 0x08) {
-        // Close frame
+        // Close frame (浏览器断开/刷新，不销毁后台 tmux 会话)
+        clientDetached = true
         try {
           ptyChild?.kill('SIGTERM')
         } catch {
@@ -523,6 +552,7 @@ export function handleTerminalUpgrade(
   socket.on('data', processIncoming)
 
   const cleanup = () => {
+    clientDetached = true
     try {
       ptyChild?.kill('SIGTERM')
     } catch {
