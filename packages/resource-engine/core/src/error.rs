@@ -1,47 +1,36 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// Error codes aligned 1:1 with fs-web HTTP ApiError contract.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ErrorCode {
-    WorkspaceNotFound,
-    WorkspaceNotReady,
-    BadRequest,
-    NotFound,
-    NotDir,
-    PathOutsideRoot,
-    ForbiddenOrigin,
-    Exists,
-    Conflict,
-    TooLarge,
-    Binary,
-    GitUnavailable,
-    SshUnavailable,
-    DeviceNotFound,
-    Io,
+/// 错误码与 fs-web HTTP ApiError 契约一一对应。`as_str` 给 N-API 层用，serde 的 snake_case 给 bincode 与 JSON 用。
+macro_rules! error_codes {
+    ($($name:ident => $code:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        pub enum ErrorCode { $($name),* }
+        impl ErrorCode {
+            pub fn as_str(self) -> &'static str {
+                match self { $(Self::$name => $code),* }
+            }
+        }
+    };
 }
 
-impl ErrorCode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::WorkspaceNotFound => "workspace_not_found",
-            Self::WorkspaceNotReady => "workspace_not_ready",
-            Self::BadRequest => "bad_request",
-            Self::NotFound => "not_found",
-            Self::NotDir => "not_dir",
-            Self::PathOutsideRoot => "path_outside_root",
-            Self::ForbiddenOrigin => "forbidden_origin",
-            Self::Exists => "exists",
-            Self::Conflict => "conflict",
-            Self::TooLarge => "too_large",
-            Self::Binary => "binary",
-            Self::GitUnavailable => "git_unavailable",
-            Self::SshUnavailable => "ssh_unavailable",
-            Self::DeviceNotFound => "device_not_found",
-            Self::Io => "io",
-        }
-    }
+error_codes! {
+    WorkspaceNotFound => "workspace_not_found",
+    WorkspaceNotReady => "workspace_not_ready",
+    BadRequest => "bad_request",
+    NotFound => "not_found",
+    NotDir => "not_dir",
+    PathOutsideRoot => "path_outside_root",
+    ForbiddenOrigin => "forbidden_origin",
+    Exists => "exists",
+    Conflict => "conflict",
+    TooLarge => "too_large",
+    Binary => "binary",
+    GitUnavailable => "git_unavailable",
+    SshUnavailable => "ssh_unavailable",
+    DeviceNotFound => "device_not_found",
+    Io => "io",
 }
 
 #[derive(Debug, Clone, Error, Serialize, Deserialize)]
@@ -52,53 +41,30 @@ pub struct ResourceError {
     pub message: String,
 }
 
+macro_rules! ctor {
+    ($($fn_name:ident($code:ident, $status:literal)),* $(,)?) => {
+        $(pub fn $fn_name(message: impl Into<String>) -> Self {
+            Self::new(ErrorCode::$code, $status, message)
+        })*
+    };
+}
+
 impl ResourceError {
     pub fn new(code: ErrorCode, status: u16, message: impl Into<String>) -> Self {
-        Self {
-            code,
-            status,
-            message: message.into(),
-        }
+        Self { code, status, message: message.into() }
     }
 
-    pub fn bad_request(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::BadRequest, 400, message)
-    }
-
-    pub fn not_found(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::NotFound, 404, message)
-    }
-
-    pub fn not_dir(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::NotDir, 400, message)
-    }
-
-    pub fn exists(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Exists, 409, message)
-    }
-
-    pub fn conflict(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Conflict, 409, message)
-    }
-
-    pub fn path_outside_root(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::PathOutsideRoot, 403, message)
-    }
-
-    pub fn too_large(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::TooLarge, 413, message)
-    }
-
-    pub fn binary(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::Binary, 415, message)
-    }
-
-    pub fn git_unavailable(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::GitUnavailable, 503, message)
-    }
-
-    pub fn ssh_unavailable(message: impl Into<String>) -> Self {
-        Self::new(ErrorCode::SshUnavailable, 503, message)
+    ctor! {
+        bad_request(BadRequest, 400),
+        not_found(NotFound, 404),
+        not_dir(NotDir, 400),
+        exists(Exists, 409),
+        conflict(Conflict, 409),
+        path_outside_root(PathOutsideRoot, 403),
+        too_large(TooLarge, 413),
+        binary(Binary, 415),
+        git_unavailable(GitUnavailable, 503),
+        ssh_unavailable(SshUnavailable, 503),
     }
 
     pub fn io(status: u16, message: impl Into<String>) -> Self {
