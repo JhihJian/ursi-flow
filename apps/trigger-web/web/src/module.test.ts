@@ -6,6 +6,7 @@ import {
   parseWebhookJsonPayload,
   TRIGGER_ITEM_KIND,
 } from './module'
+import { fetchGithubIssues, parseGithubTarget } from './adapters'
 
 function createMockShell(enabledModules: string[] = ['todo', 'router']): ShellHandle {
   const set = new Set(enabledModules)
@@ -194,5 +195,91 @@ describe('trigger-web 外部平台工单接入台', () => {
     )
 
     expect(enqueueAndRouteAction.disabledReason?.(selection, shellAllEnabled)).toBeNull()
+  })
+
+  it('支持直连 GitHub Issues API：解析目标、拉取单条 Issue 与仓库同步去重', async () => {
+    expect(parseGithubTarget('octocat/Hello-World')).toEqual({
+      owner: 'octocat',
+      repo: 'Hello-World',
+      issueNumber: undefined,
+    })
+    expect(parseGithubTarget('https://github.com/octocat/Hello-World/issues/42')).toEqual({
+      owner: 'octocat',
+      repo: 'Hello-World',
+      issueNumber: 42,
+    })
+    expect(parseGithubTarget('octocat/Hello-World#7')).toEqual({
+      owner: 'octocat',
+      repo: 'Hello-World',
+      issueNumber: 7,
+    })
+
+    const mockFetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url.endsWith('/issues/42')) {
+        return new Response(
+          JSON.stringify({
+            number: 42,
+            title: 'Fix remote ssh:// URI parsing',
+            body: 'Details about ssh:// URI handling',
+            html_url: 'https://github.com/octocat/Hello-World/issues/42',
+            user: { login: 'octocat' },
+            labels: [{ name: 'p0' }, { name: 'bug' }],
+            created_at: '2026-11-30T10:00:00Z',
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return new Response(
+        JSON.stringify([
+          {
+            number: 101,
+            title: 'Support GitHub token auth',
+            body: 'Allow optional PAT',
+            html_url: 'https://github.com/octocat/Hello-World/issues/101',
+            user: { login: 'alice' },
+            labels: [{ name: 'enhancement' }],
+            created_at: '2026-11-30T11:00:00Z',
+          },
+        ]),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    }) as unknown as typeof fetch
+
+    const single = await fetchGithubIssues({
+      target: 'https://github.com/octocat/Hello-World/issues/42',
+      token: 'ghp_test',
+      fetchImpl: mockFetch,
+    })
+    expect(single.repo).toBe('octocat/Hello-World')
+    expect(single.items[0]).toMatchObject({
+      externalId: 'octocat/Hello-World#42',
+      externalUrl: 'https://github.com/octocat/Hello-World/issues/42',
+      priority: 'high',
+      requester: '@octocat',
+    })
+
+    const mod = createTriggerModule({ storageKey: 'test.trigger.github' })
+    const connectRes = await mod.controller.connectGithubTarget({
+      target: 'https://github.com/octocat/Hello-World/issues/42',
+      fetchImpl: mockFetch,
+    })
+    expect(connectRes.addedCount).toBe(1)
+    const connectedItem = mod.controller.getState().items.find((x) => x.id === connectRes.ids[0])!
+    expect(connectedItem.externalUrl).toBe('https://github.com/octocat/Hello-World/issues/42')
+    expect(formatTriggerItemForTodoLog(connectedItem)).toContain(
+      'https://github.com/octocat/Hello-World/issues/42',
+    )
+
+    // 配置仓库适配器并同步，应拉取 #101 并自动去重
+    const repoAdapter = mod.controller.addCustomAdapter({
+      name: 'Hello-World Repo',
+      kind: 'github',
+      repo: 'octocat/Hello-World',
+    })
+    const sync1 = await mod.controller.syncGithubAdapters(repoAdapter.id, mockFetch)
+    expect(sync1.addedCount).toBe(1)
+    const sync2 = await mod.controller.syncGithubAdapters(repoAdapter.id, mockFetch)
+    expect(sync2.addedCount).toBe(0)
   })
 })

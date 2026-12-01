@@ -23,17 +23,18 @@ depends-on:
 
 ## 关键功能与验收
 
-### 1. GitHub 平台适配器（Source Adapter）与同步拉取
+### 1. GitHub Issues 直连与适配器同步
 
-仅保留 **GitHub Issues / PR Reviews Adapter (`github`)**，支持启用/禁用、编辑模拟/远端 GitHub 仓库数据源或新增自定义 GitHub 仓库适配器：
+仅保留 **GitHub Issues / PR Reviews (`github`)** 接入，支持直连 GitHub REST API 或使用内置示例池：
 
-1. **GitHub Issues / PR Reviews Adapter (`github`)**：代码仓 Bug 报告、PR 审查请求、CI 流水线失败单。
+1. **直连 GitHub Issues**：在「+ 连接 GitHub Issues」弹窗输入 `owner/repo`、`owner/repo#123` 或完整 GitHub Issue URL（可选填 GitHub Token），直接拉取开放 Issues 或单条 Issue 并保留 `externalUrl` 直达链接。
+2. **适配器配置与同步**：在「⚙ 适配器配置」弹窗中为适配器配置 `repo` (`owner/repo`) 与可选 `token`，点击侧边栏「↻」或单适配器「立即拉取」即可同步拉取并按 `externalId` 去重。
 
 #### 验收
 
-- 点击侧边栏「同步拉取（Sync）」或单个适配器的同步按钮时，从已启用的 GitHub 适配器拉取最新外部工单（按 `externalId` 去重，不覆盖已入列或已忽略的工单状态）。
-- 支持通过「+ 录入 / JSON 导入」弹窗手工录入单条 GitHub 工单，或粘贴 JSON 数组批量导入多条工单。
-- 支持在「适配器配置（Adapters）」弹窗中查看各 GitHub 适配器状态、切换启用开关、新增自定义 GitHub 仓库适配器。
+- 点击侧边栏「同步拉取（↻）」或单个适配器的同步按钮时，已配置 `repo` 的适配器直连 GitHub API 拉取，未配置 `repo` 的适配器从内置增量池拉取（按 `externalId` 去重，不覆盖已入列或已忽略的工单状态）。
+- 支持通过「+ 连接 GitHub Issues / 录入工单」弹窗直连 GitHub 仓库或 Issue URL、手工录入单条工单或粘贴 JSON 数组批量导入。
+- 带有 `externalUrl` 的工单在详情顶栏展示可点击的外部单号直达链接（新标签页打开 GitHub）。
 
 ### 2. 入列前校准（Pre-enqueue Calibration）与位置契约绑定
 

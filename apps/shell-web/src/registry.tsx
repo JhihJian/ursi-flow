@@ -535,11 +535,11 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 trigger、todo、router、kb、tmux-web、pi、agy、agent-web；
+ * 工作 profile 是日常入口，装 todo、router、kb、tmux-web、pi、agy、agent-web；
  * 其余模块（知识库、沙箱、Flow、Review）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['trigger', 'todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
   { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi', 'agy'] },
   { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },

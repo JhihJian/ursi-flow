@@ -9,7 +9,6 @@ import {
   formatTriggerItemForTodoLog,
   parseWebhookJsonPayload,
   PRIORITY_LABELS,
-  SOURCE_KIND_LABELS,
   SOURCE_KIND_SHORT,
 } from './adapters'
 import {
@@ -24,7 +23,6 @@ import type {
   TriggerItemStatus,
   TriggerModuleHost,
   TriggerPriority,
-  TriggerSourceKind,
   TriggerWorkItem,
 } from './types'
 
@@ -83,11 +81,11 @@ export function TriggerSidebar({
   onOpenAdaptersDialog: () => void
 }) {
   const {
+    adapters,
     items,
     selectedId,
     checkedIds,
     statusFilter,
-    kindFilter,
     searchQuery,
     busyAction,
     controller,
@@ -108,7 +106,7 @@ export function TriggerSidebar({
 
   const filteredItems = useMemo(
     () => controller.getFilteredItems(),
-    [controller, items, statusFilter, kindFilter, searchQuery],
+    [controller, items, statusFilter, searchQuery],
   )
 
   // 同步当前选中项到工作区外壳 context
@@ -145,17 +143,34 @@ export function TriggerSidebar({
     [controller, select],
   )
 
-  const groupedByKind = useMemo(() => {
-    const order: TriggerSourceKind[] = ['github']
-    return order
-      .map((kind) => ({
-        kind,
-        label: SOURCE_KIND_LABELS[kind],
-        shortLabel: SOURCE_KIND_SHORT[kind],
-        entries: filteredItems.filter((x) => x.sourceKind === kind),
-      }))
-      .filter((g) => g.entries.length > 0)
-  }, [filteredItems])
+  const groupedByProject = useMemo(() => {
+    const adapterRepoById = new Map(
+      adapters.map((a) => [a.id, a.repo?.trim() || '']),
+    )
+    const groups = new Map<string, TriggerWorkItem[]>()
+    for (const item of filteredItems) {
+      const extRepoMatch = item.externalId.match(/^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)#\d+$/)
+      const projectKey =
+        extRepoMatch?.[1] ||
+        adapterRepoById.get(item.adapterId) ||
+        item.projectName.trim() ||
+        'github'
+      const list = groups.get(projectKey)
+      if (list) {
+        list.push(item)
+      } else {
+        groups.set(projectKey, [item])
+      }
+    }
+    return Array.from(groups.entries()).map(([project, entries]) => ({
+      project,
+      entries,
+    }))
+  }, [adapters, filteredItems])
+
+  const toggleGroup = useCallback((key: string) => {
+    setClosedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
+  }, [])
 
   const openMenuAt = useCallback((e: React.MouseEvent, next: Omit<MenuState, 'x' | 'y'>) => {
     e.preventDefault()
@@ -223,10 +238,6 @@ export function TriggerSidebar({
     [busyAction, controller, host.enqueueTodoTask, host.routeTrigger, openMenuAt],
   )
 
-  const toggleGroup = useCallback((key: string) => {
-    setClosedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
-  }, [])
-
   return (
     <div className="trigger-module trigger-sidebar" ref={containerRef}>
       <SidebarFrame
@@ -252,15 +263,16 @@ export function TriggerSidebar({
             <button
               type="button"
               className="trigger-icon-btn"
-              title="从已启用平台适配器同步拉取工单 (Sync)"
-              onClick={() => controller.syncAdapters()}
+              disabled={busyAction === 'sync:github'}
+              title="从已启用适配器同步拉取工单 (Sync)"
+              onClick={() => void controller.syncGithubAdapters().catch(() => undefined)}
             >
-              ↻
+              {busyAction === 'sync:github' ? '…' : '↻'}
             </button>
             <button
               type="button"
               className="trigger-icon-btn"
-              title="手工录入或导入 GitHub JSON 工单"
+              title="连接 GitHub Issues 或手工录入工单"
               onClick={onOpenIngestDialog}
             >
               +
@@ -268,7 +280,7 @@ export function TriggerSidebar({
             <button
               type="button"
               className="trigger-icon-btn"
-              title="配置外部平台适配器 (Adapters)"
+              title="配置 GitHub 适配器 (Adapters)"
               onClick={onOpenAdaptersDialog}
             >
               ⚙
@@ -290,24 +302,6 @@ export function TriggerSidebar({
                   type="button"
                   className={`trigger-filter-btn${statusFilter === st ? ' is-active' : ''}`}
                   onClick={() => controller.setStatusFilter(st)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            <div className="trigger-kind-chips" role="group" aria-label="平台适配器过滤">
-              {(
-                [
-                  ['all', '全部源'],
-                  ['github', 'GitHub'],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`trigger-kind-chip${kindFilter === k ? ' is-active' : ''}`}
-                  onClick={() => controller.setKindFilter(k)}
                 >
                   {label}
                 </button>
@@ -340,17 +334,17 @@ export function TriggerSidebar({
           ) : null}
 
           <div className="trigger-sidebar-list">
-            {groupedByKind.length === 0 ? (
+            {groupedByProject.length === 0 ? (
               <div className="trigger-sidebar-empty">
-                当前筛选条件下暂无外部工作单。可点击右上角「↻」从平台适配器同步拉取，或点击「+」手工录入工单。
+                当前筛选条件下暂无工单。可点击「+」直连 GitHub Issues，或点击「↻」同步拉取。
               </div>
             ) : (
-              groupedByKind.map((group) => (
+              groupedByProject.map((group) => (
                 <SidebarGroup
-                  key={group.kind}
-                  label={group.label}
-                  open={!closedGroups[group.kind]}
-                  onToggle={() => toggleGroup(group.kind)}
+                  key={group.project}
+                  label={group.project}
+                  open={!closedGroups[group.project]}
+                  onToggle={() => toggleGroup(group.project)}
                   trailing={<span className="trigger-group-count">{group.entries.length}</span>}
                 >
                   {group.entries.map((item) => {
@@ -361,7 +355,7 @@ export function TriggerSidebar({
                         active={selectedId === item.id}
                         className={`trigger-item-row is-${item.status}`}
                         label={`${item.externalId} · ${item.title}`}
-                        meta={`${PRIORITY_SHORT[item.priority]} · ${item.projectName} · ${item.locationUri}`}
+                        meta={`${PRIORITY_SHORT[item.priority]} · ${item.locationUri}`}
                         title={`${item.externalId}: ${item.title}\n发起源: ${item.requester}\n位置: ${item.locationUri}\n状态: ${STATUS_BADGE_TEXT[item.status]}`}
                         trailing={
                           <span className="trigger-row-trailing">
@@ -525,23 +519,23 @@ export function TriggerWorkspace({
               <button
                 type="button"
                 className="trigger-primary-btn"
-                onClick={() => controller.syncAdapters()}
+                onClick={() => void controller.syncGithubAdapters().catch(() => undefined)}
               >
-                ↻ 同步拉取平台适配器
+                ↻ 同步 GitHub Issues
               </button>
               <button
                 type="button"
                 className="trigger-ghost-btn"
                 onClick={onOpenIngestDialog}
               >
-                + 录入 / 导入外部工单
+                + 连接 GitHub / 录入工单
               </button>
               <button
                 type="button"
                 className="trigger-ghost-btn"
                 onClick={onOpenAdaptersDialog}
               >
-                ⚙ 配置平台适配器 ({adapters.filter((a) => a.enabled).length}/{adapters.length})
+                ⚙ 配置适配器 ({adapters.filter((a) => a.enabled).length}/{adapters.length})
               </button>
             </div>
           </div>
@@ -552,40 +546,30 @@ export function TriggerWorkspace({
           <header className="trigger-detail-header">
             <div className="trigger-header-top">
               <div className="trigger-identity-strip">
-                <span className="trigger-ext-id">{selectedItem.externalId}</span>
-                <span className="trigger-source-chip">
-                  {SOURCE_KIND_LABELS[selectedItem.sourceKind]}
-                </span>
+                {selectedItem.externalUrl ? (
+                  <a
+                    className="trigger-ext-id trigger-ext-link"
+                    href={selectedItem.externalUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="在 GitHub 中打开此 Issue"
+                  >
+                    {selectedItem.externalId} ↗
+                  </a>
+                ) : (
+                  <span className="trigger-ext-id">{selectedItem.externalId}</span>
+                )}
                 <span className={`trigger-status-pill is-${selectedItem.status}`}>
                   {STATUS_BADGE_TEXT[selectedItem.status]}
                 </span>
                 <span className="trigger-requester">
-                  发起源: <code>{selectedItem.requester}</code>
+                  <code>{selectedItem.requester}</code>
                 </span>
-              </div>
-
-              <div className="trigger-header-tools">
-                <button
-                  type="button"
-                  className="trigger-ghost-btn"
-                  onClick={() => controller.syncAdapters()}
-                >
-                  ↻ 同步拉取
-                </button>
-                <button
-                  type="button"
-                  className="trigger-ghost-btn"
-                  onClick={onOpenIngestDialog}
-                >
-                  + 录入工单
-                </button>
-                <button
-                  type="button"
-                  className="trigger-ghost-btn"
-                  onClick={onOpenAdaptersDialog}
-                >
-                  ⚙ 适配器 ({adapters.filter((a) => a.enabled).length})
-                </button>
+                <span className="trigger-panel-sub trigger-mono">
+                  {new Date(selectedItem.createdAt).toLocaleString('zh-CN', {
+                    hour12: false,
+                  })}
+                </span>
               </div>
             </div>
 
@@ -661,19 +645,11 @@ export function TriggerWorkspace({
               </button>
             </div>
 
-            {(selectedItem.linkedTodoTaskId || selectedItem.linkedRouterTicketId) ? (
+            {selectedItem.linkedRouterTicketId ? (
               <div className="trigger-linked-trace">
-                <span>下游追踪关联：</span>
-                {selectedItem.linkedTodoTaskId ? (
-                  <span className="trigger-trace-badge">
-                    Todo Task: <code>{selectedItem.linkedTodoTaskId}</code>
-                  </span>
-                ) : null}
-                {selectedItem.linkedRouterTicketId ? (
-                  <span className="trigger-trace-badge">
-                    Router Ticket: <code>{selectedItem.linkedRouterTicketId}</code>
-                  </span>
-                ) : null}
+                <span className="trigger-trace-badge">
+                  Router Ticket: <code>{selectedItem.linkedRouterTicketId}</code>
+                </span>
               </div>
             ) : null}
           </header>
@@ -683,68 +659,41 @@ export function TriggerWorkspace({
             {/* 左栏：原始载荷 */}
             <section className="trigger-panel">
               <div className="trigger-panel-head">
-                <h2 className="trigger-panel-title">外部工单原始载荷 (Raw Payload)</h2>
-                <button
-                  type="button"
-                  className="trigger-mini-btn"
-                  onClick={() => void copyText(selectedItem.rawBody)}
-                >
-                  复制原文
-                </button>
-              </div>
-
-              <dl className="trigger-meta-grid">
                 <div>
-                  <dt>所属适配器</dt>
-                  <dd>{currentAdapter?.name ?? selectedItem.adapterId}</dd>
+                  <h2 className="trigger-panel-title">原始载荷</h2>
+                  <span className="trigger-panel-sub">
+                    {currentAdapter?.name ?? selectedItem.adapterId}
+                  </span>
                 </div>
-                <div>
-                  <dt>外部单号</dt>
-                  <dd className="trigger-mono">{selectedItem.externalId}</dd>
-                </div>
-                <div>
-                  <dt>发起人</dt>
-                  <dd className="trigger-mono">{selectedItem.requester}</dd>
-                </div>
-                <div>
-                  <dt>接入时间</dt>
-                  <dd className="trigger-mono">
-                    {new Date(selectedItem.createdAt).toLocaleString('zh-CN', {
-                      hour12: false,
-                    })}
-                  </dd>
-                </div>
-              </dl>
-
-              <label className="trigger-field-label">
-                原始工单正文 / 报错现场上下文
-                <textarea
-                  className="trigger-textarea trigger-mono"
-                  rows={10}
-                  value={selectedItem.rawBody}
-                  onChange={(e) =>
-                    controller.updateItemCalibration(selectedItem.id, {
-                      rawBody: e.target.value,
-                    })
-                  }
-                />
-              </label>
-
-              <div className="trigger-log-preview">
-                <div className="trigger-log-preview-head">
-                  <span>写入 Todo 任务 Log 的格式化预览</span>
+                <div className="trigger-batch-actions">
+                  <button
+                    type="button"
+                    className="trigger-mini-btn"
+                    onClick={() => void copyText(selectedItem.rawBody)}
+                  >
+                    复制原文
+                  </button>
                   <button
                     type="button"
                     className="trigger-mini-btn"
                     onClick={() => void copyText(formatTriggerItemForTodoLog(selectedItem))}
                   >
-                    复制 Markdown
+                    复制 Todo Markdown
                   </button>
                 </div>
-                <pre className="trigger-pre">
-                  {formatTriggerItemForTodoLog(selectedItem)}
-                </pre>
               </div>
+
+              <textarea
+                className="trigger-textarea trigger-mono"
+                aria-label="原始工单正文"
+                rows={14}
+                value={selectedItem.rawBody}
+                onChange={(e) =>
+                  controller.updateItemCalibration(selectedItem.id, {
+                    rawBody: e.target.value,
+                  })
+                }
+              />
             </section>
 
             {/* 右栏：入列前校准区 */}
@@ -832,27 +781,6 @@ export function TriggerWorkspace({
                         浏览设备目录…
                       </button>
                     ) : null}
-                  </div>
-                  <div className="trigger-uri-presets">
-                    <span>常用位置：</span>
-                    {[
-                      ['本机仓库', 'file:///data/dev/ursi-flow'],
-                      ['nm105 网关配置', 'ssh://nm105/etc/dae'],
-                      ['nm105 节点日志', 'ssh://nm105/var/log'],
-                    ].map(([label, uri]) => (
-                      <button
-                        key={uri}
-                        type="button"
-                        className="trigger-preset-chip"
-                        onClick={() =>
-                          controller.updateItemCalibration(selectedItem.id, {
-                            locationUri: uri,
-                          })
-                        }
-                      >
-                        {label} (<code>{uri}</code>)
-                      </button>
-                    ))}
                   </div>
                 </div>
 
@@ -949,30 +877,30 @@ function TriggerDialogs({
   adaptersOpen: boolean
   onCloseAdapters: () => void
 }) {
-  const { adapters, controller } = useTriggerStore()
-  const [ingestMode, setIngestMode] = useState<'form' | 'json'>('form')
+  const { adapters, busyAction, controller } = useTriggerStore()
+  const [ingestMode, setIngestMode] = useState<'github' | 'form' | 'json'>('github')
+  const [githubTarget, setGithubTarget] = useState('')
+  const [githubToken, setGithubToken] = useState('')
   const [extId, setExtId] = useState('')
-  const [sourceKind, setSourceKind] = useState<TriggerSourceKind>('github')
   const [title, setTitle] = useState('')
   const [requester, setRequester] = useState('github:@oncall-user')
-  const [priority, setPriority] = useState<TriggerPriority>('high')
-  const [projectName, setProjectName] = useState('edge-gateway')
-  const [locationUri, setLocationUri] = useState('ssh://nm105/etc/dae')
-  const [tagsText, setTagsText] = useState('nm105, dae, netops')
+  const [priority, setPriority] = useState<TriggerPriority>('medium')
+  const [projectName, setProjectName] = useState('')
+  const [locationUri, setLocationUri] = useState('file:///data/dev/ursi-flow')
+  const [tagsText, setTagsText] = useState('github')
   const [rawBody, setRawBody] = useState('')
   const [jsonPayload, setJsonPayload] = useState(
     JSON.stringify(
       [
         {
           externalId: 'GH-901',
-          sourceKind: 'github',
-          title: 'nm105 网关定时配置备份校验异常',
+          title: '示例导入工单',
           requester: 'github:@ops-bot',
           priority: 'medium',
-          projectName: 'edge-gateway',
-          locationUri: 'ssh://nm105/etc/dae',
-          tags: ['nm105', 'backup', 'netops'],
-          rawBody: 'GitHub Issue: 检测到 /etc/dae/config.dae 权限非 0600，需修正权限并核对配置。',
+          projectName: 'ursi-flow',
+          locationUri: 'file:///data/dev/ursi-flow',
+          tags: ['github'],
+          rawBody: '粘贴 GitHub Issue JSON 载荷后可直接批量导入。',
         },
       ],
       null,
@@ -981,28 +909,40 @@ function TriggerDialogs({
   )
   const [formError, setFormError] = useState<string | null>(null)
 
-  // 新增自定义 GitHub 适配器表单
+  // 新增 GitHub 仓库适配器表单
   const [newAdapterName, setNewAdapterName] = useState('')
-  const [newAdapterKind, setNewAdapterKind] = useState<TriggerSourceKind>('github')
-  const [newAdapterEndpoint, setNewAdapterEndpoint] = useState('')
-  const [newAdapterProject, setNewAdapterProject] = useState('ursi-flow')
+  const [newAdapterRepo, setNewAdapterRepo] = useState('')
+  const [newAdapterToken, setNewAdapterToken] = useState('')
+  const [newAdapterProject, setNewAdapterProject] = useState('')
   const [newAdapterUri, setNewAdapterUri] = useState('file:///data/dev/ursi-flow')
-  const [newAdapterTags, setNewAdapterTags] = useState('github, ursi-flow')
+  const [newAdapterTags, setNewAdapterTags] = useState('github')
 
-  const handleIngestSubmit = (e: React.FormEvent) => {
+  const handleIngestSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setFormError(null)
     try {
-      if (ingestMode === 'form') {
+      if (ingestMode === 'github') {
+        if (!githubTarget.trim()) {
+          setFormError('请输入 GitHub 仓库 (owner/repo) 或 Issue 链接')
+          return
+        }
+        await controller.connectGithubTarget({
+          target: githubTarget.trim(),
+          token: githubToken.trim() || undefined,
+          projectName: projectName.trim() || undefined,
+          locationUri: locationUri.trim() || undefined,
+        })
+        setGithubTarget('')
+      } else if (ingestMode === 'form') {
         if (!title.trim()) {
           setFormError('请填写工单标题')
           return
         }
         controller.ingestExternalItem({
           externalId: extId.trim() || undefined,
-          sourceKind,
+          sourceKind: 'github',
           title: title.trim(),
-          requester: requester.trim() || `${sourceKind}:manual`,
+          requester: requester.trim() || 'github:manual',
           priority,
           projectName: projectName.trim() || 'ursi-flow',
           locationUri: locationUri.trim() || 'file:///data/dev/ursi-flow',
@@ -1012,15 +952,15 @@ function TriggerDialogs({
             .filter(Boolean),
           rawBody: rawBody.trim() || title.trim(),
         })
+        setTitle('')
+        setRawBody('')
+        setExtId('')
       } else {
         const parsedList = parseWebhookJsonPayload(jsonPayload)
         for (const item of parsedList) {
           controller.ingestExternalItem(item)
         }
       }
-      setTitle('')
-      setRawBody('')
-      setExtId('')
       onCloseIngest()
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err))
@@ -1032,9 +972,10 @@ function TriggerDialogs({
     if (!newAdapterName.trim()) return
     controller.addCustomAdapter({
       name: newAdapterName.trim(),
-      kind: newAdapterKind,
-      endpoint: newAdapterEndpoint.trim() || undefined,
-      defaultProjectName: newAdapterProject.trim() || 'ursi-flow',
+      kind: 'github',
+      repo: newAdapterRepo.trim() || undefined,
+      token: newAdapterToken.trim() || undefined,
+      defaultProjectName: newAdapterProject.trim() || undefined,
       defaultLocationUri: newAdapterUri.trim() || 'file:///data/dev/ursi-flow',
       defaultTags: newAdapterTags
         .split(/[,，\s]+/)
@@ -1042,48 +983,106 @@ function TriggerDialogs({
         .filter(Boolean),
     })
     setNewAdapterName('')
-    setNewAdapterEndpoint('')
+    setNewAdapterRepo('')
+    setNewAdapterToken('')
   }
 
   return (
     <>
       <Dialog
         open={ingestOpen}
-        title="录入 GitHub 工单 / JSON 批量导入"
+        title="连接 GitHub Issues / 录入工单"
         onClose={onCloseIngest}
         width={600}
       >
-        <form className="trigger-module trigger-dialog-body" onSubmit={handleIngestSubmit}>
+        <form className="trigger-module trigger-dialog-body" onSubmit={(e) => void handleIngestSubmit(e)}>
           <div className="trigger-mode-tabs">
             <button
               type="button"
-              className={`trigger-tab-btn${ingestMode === 'form' ? ' is-active' : ''}`}
-              onClick={() => setIngestMode('form')}
+              className={`trigger-tab-btn${ingestMode === 'github' ? ' is-active' : ''}`}
+              onClick={() => {
+                setFormError(null)
+                setIngestMode('github')
+              }}
             >
-              单条表单录入
+              连接 GitHub Issues
+            </button>
+            <button
+              type="button"
+              className={`trigger-tab-btn${ingestMode === 'form' ? ' is-active' : ''}`}
+              onClick={() => {
+                setFormError(null)
+                setIngestMode('form')
+              }}
+            >
+              手工录入
             </button>
             <button
               type="button"
               className={`trigger-tab-btn${ingestMode === 'json' ? ' is-active' : ''}`}
-              onClick={() => setIngestMode('json')}
+              onClick={() => {
+                setFormError(null)
+                setIngestMode('json')
+              }}
             >
-              JSON 载荷导入
+              JSON 导入
             </button>
           </div>
 
-          {ingestMode === 'form' ? (
+          {ingestMode === 'github' ? (
             <div className="trigger-form-stack">
+              <p className="trigger-dialog-desc">
+                输入 GitHub 仓库（如 <code>owner/repo</code>）拉取开放 Issues，或粘贴单条 Issue 链接（如 <code>https://github.com/owner/repo/issues/123</code>）直接接入。
+              </p>
+              <label className="trigger-field-label">
+                GitHub 仓库或 Issue 链接
+                <input
+                  type="text"
+                  className="trigger-input trigger-mono"
+                  aria-label="GitHub 仓库或 Issue 链接"
+                  placeholder="owner/repo 或 https://github.com/owner/repo/issues/123"
+                  value={githubTarget}
+                  onChange={(e) => setGithubTarget(e.target.value)}
+                />
+              </label>
+
+              <label className="trigger-field-label">
+                GitHub Token（可选 · 用于私有仓库或避免匿名限流）
+                <input
+                  type="password"
+                  className="trigger-input trigger-mono"
+                  aria-label="GitHub Token"
+                  placeholder="ghp_...（仅保存在本地）"
+                  value={githubToken}
+                  onChange={(e) => setGithubToken(e.target.value)}
+                />
+              </label>
+
               <div className="trigger-form-row-2">
                 <label className="trigger-field-label">
-                  外部平台类型
-                  <select
-                    className="trigger-select"
-                    value={sourceKind}
-                    onChange={(e) => setSourceKind(e.target.value as TriggerSourceKind)}
-                  >
-                    <option value="github">{SOURCE_KIND_LABELS.github}</option>
-                  </select>
+                  关联项目名（留空默认取仓库名）
+                  <input
+                    type="text"
+                    className="trigger-input trigger-mono"
+                    placeholder="如 ursi-flow"
+                    value={projectName}
+                    onChange={(e) => setProjectName(e.target.value)}
+                  />
                 </label>
+                <label className="trigger-field-label">
+                  默认位置契约 URI
+                  <input
+                    type="text"
+                    className="trigger-input trigger-mono"
+                    value={locationUri}
+                    onChange={(e) => setLocationUri(e.target.value)}
+                  />
+                </label>
+              </div>
+            </div>
+          ) : ingestMode === 'form' ? (
+            <div className="trigger-form-stack">
+              <div className="trigger-form-row-2">
                 <label className="trigger-field-label">
                   外部单号 (External ID · 可留空自动生成)
                   <input
@@ -1092,29 +1091,6 @@ function TriggerDialogs({
                     placeholder="如 GH-512"
                     value={extId}
                     onChange={(e) => setExtId(e.target.value)}
-                  />
-                </label>
-              </div>
-
-              <label className="trigger-field-label">
-                工单标题 (Title)
-                <input
-                  type="text"
-                  className="trigger-input"
-                  placeholder="简要描述需要处理的告警、故障或研发需求…"
-                  value={title}
-                  onChange={(e) => setTitle(e.target.value)}
-                />
-              </label>
-
-              <div className="trigger-form-row-2">
-                <label className="trigger-field-label">
-                  发起人 / 告警源 (Requester)
-                  <input
-                    type="text"
-                    className="trigger-input trigger-mono"
-                    value={requester}
-                    onChange={(e) => setRequester(e.target.value)}
                   />
                 </label>
                 <label className="trigger-field-label">
@@ -1131,16 +1107,40 @@ function TriggerDialogs({
                 </label>
               </div>
 
+              <label className="trigger-field-label">
+                工单标题 (Title)
+                <input
+                  type="text"
+                  className="trigger-input"
+                  placeholder="简要描述需要处理的告警、故障或研发需求…"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                />
+              </label>
+
               <div className="trigger-form-row-2">
+                <label className="trigger-field-label">
+                  发起人 (Requester)
+                  <input
+                    type="text"
+                    className="trigger-input trigger-mono"
+                    value={requester}
+                    onChange={(e) => setRequester(e.target.value)}
+                  />
+                </label>
                 <label className="trigger-field-label">
                   关联项目名 (Project Name)
                   <input
                     type="text"
                     className="trigger-input trigger-mono"
+                    placeholder="ursi-flow"
                     value={projectName}
                     onChange={(e) => setProjectName(e.target.value)}
                   />
                 </label>
+              </div>
+
+              <div className="trigger-form-row-2">
                 <label className="trigger-field-label">
                   位置契约 URI (file:// 或 ssh://)
                   <input
@@ -1150,17 +1150,16 @@ function TriggerDialogs({
                     onChange={(e) => setLocationUri(e.target.value)}
                   />
                 </label>
+                <label className="trigger-field-label">
+                  自由标签 (逗号或空格分隔)
+                  <input
+                    type="text"
+                    className="trigger-input trigger-mono"
+                    value={tagsText}
+                    onChange={(e) => setTagsText(e.target.value)}
+                  />
+                </label>
               </div>
-
-              <label className="trigger-field-label">
-                自由标签 (逗号或空格分隔)
-                <input
-                  type="text"
-                  className="trigger-input trigger-mono"
-                  value={tagsText}
-                  onChange={(e) => setTagsText(e.target.value)}
-                />
-              </label>
 
               <label className="trigger-field-label">
                 原始工单报文 (Raw Body)
@@ -1176,7 +1175,7 @@ function TriggerDialogs({
           ) : (
             <div className="trigger-form-stack">
               <p className="trigger-dialog-desc">
-                支持粘贴单条 JSON 对象或 JSON 数组，字段包含 <code>title</code>、<code>externalId</code>、<code>sourceKind</code>、<code>priority</code>、<code>tags</code>、<code>projectName</code>、<code>locationUri</code>、<code>rawBody</code>。
+                支持粘贴单条 JSON 对象或 JSON 数组，字段包含 <code>title</code>、<code>externalId</code>、<code>externalUrl</code>、<code>priority</code>、<code>tags</code>、<code>projectName</code>、<code>locationUri</code>、<code>rawBody</code>。
               </p>
               <textarea
                 className="trigger-textarea trigger-mono"
@@ -1193,8 +1192,16 @@ function TriggerDialogs({
             <button type="button" className="trigger-ghost-btn" onClick={onCloseIngest}>
               取消
             </button>
-            <button type="submit" className="trigger-primary-btn">
-              接入工单
+            <button
+              type="submit"
+              className="trigger-primary-btn"
+              disabled={busyAction === 'connect:github'}
+            >
+              {busyAction === 'connect:github'
+                ? '拉取中…'
+                : ingestMode === 'github'
+                  ? '拉取并接入'
+                  : '接入工单'}
             </button>
           </div>
         </form>
@@ -1202,7 +1209,7 @@ function TriggerDialogs({
 
       <Dialog
         open={adaptersOpen}
-        title="外部平台适配器配置 (Source Adapters)"
+        title="GitHub 适配器配置 (Source Adapters)"
         onClose={onCloseAdapters}
         width={680}
       >
@@ -1213,14 +1220,18 @@ function TriggerDialogs({
                 <div className="trigger-adapter-head">
                   <div>
                     <strong>{adapter.name}</strong>
-                    <span className="trigger-source-chip">{SOURCE_KIND_SHORT[adapter.kind]}</span>
+                    <span className="trigger-source-chip">
+                      {adapter.repo ? `github:${adapter.repo}` : SOURCE_KIND_SHORT[adapter.kind]}
+                    </span>
                   </div>
                   <div className="trigger-adapter-controls">
                     <button
                       type="button"
                       className="trigger-mini-btn"
-                      disabled={!adapter.enabled}
-                      onClick={() => controller.syncAdapters(adapter.id)}
+                      disabled={!adapter.enabled || busyAction === 'sync:github'}
+                      onClick={() =>
+                        void controller.syncGithubAdapters(adapter.id).catch(() => undefined)
+                      }
                     >
                       ↻ 立即拉取
                     </button>
@@ -1235,48 +1246,69 @@ function TriggerDialogs({
                   </div>
                 </div>
                 <p className="trigger-adapter-desc">{adapter.description}</p>
-                <div className="trigger-adapter-meta trigger-mono">
-                  <span>端点: {adapter.endpoint ?? 'local'}</span>
-                  <span>默认项目: {adapter.defaultProjectName ?? '-'}</span>
-                  <span>默认位置: {adapter.defaultLocationUri ?? '-'}</span>
+                <div className="trigger-form-row-2">
+                  <label className="trigger-field-label">
+                    GitHub 仓库 (owner/repo)
+                    <input
+                      type="text"
+                      className="trigger-input trigger-mono"
+                      placeholder="留空则使用本地示例池，如 vercel/next.js"
+                      value={adapter.repo ?? ''}
+                      onChange={(e) =>
+                        controller.updateAdapter(adapter.id, { repo: e.target.value })
+                      }
+                    />
+                  </label>
+                  <label className="trigger-field-label">
+                    GitHub Token (可选)
+                    <input
+                      type="password"
+                      className="trigger-input trigger-mono"
+                      placeholder="ghp_..."
+                      value={adapter.token ?? ''}
+                      onChange={(e) =>
+                        controller.updateAdapter(adapter.id, { token: e.target.value })
+                      }
+                    />
+                  </label>
                 </div>
               </div>
             ))}
           </div>
 
           <form className="trigger-new-adapter-form" onSubmit={handleAddAdapter}>
-            <h3 className="trigger-sub-heading">+ 新增自定义外部源适配器</h3>
+            <h3 className="trigger-sub-heading">+ 新增 GitHub 仓库适配器</h3>
             <div className="trigger-form-row-2">
               <label className="trigger-field-label">
                 适配器名称
                 <input
                   type="text"
                   className="trigger-input"
-                  placeholder="例如：GitLab 生产仓 Issues"
+                  placeholder="例如：ursi-flow 主仓 Issues"
                   value={newAdapterName}
                   onChange={(e) => setNewAdapterName(e.target.value)}
                 />
               </label>
               <label className="trigger-field-label">
-                平台类别
-                <select
-                  className="trigger-select"
-                  value={newAdapterKind}
-                  onChange={(e) => setNewAdapterKind(e.target.value as TriggerSourceKind)}
-                >
-                  <option value="github">GitHub Issues / PR</option>
-                </select>
+                GitHub 仓库 (owner/repo)
+                <input
+                  type="text"
+                  className="trigger-input trigger-mono"
+                  placeholder="owner/repo 或 https://github.com/owner/repo"
+                  value={newAdapterRepo}
+                  onChange={(e) => setNewAdapterRepo(e.target.value)}
+                />
               </label>
             </div>
             <div className="trigger-form-row-2">
               <label className="trigger-field-label">
-                数据源端点 / 标识
+                GitHub Token (可选)
                 <input
-                  type="text"
+                  type="password"
                   className="trigger-input trigger-mono"
-                  placeholder="github://org/repo/issues"
-                  value={newAdapterEndpoint}
-                  onChange={(e) => setNewAdapterEndpoint(e.target.value)}
+                  placeholder="ghp_..."
+                  value={newAdapterToken}
+                  onChange={(e) => setNewAdapterToken(e.target.value)}
                 />
               </label>
               <label className="trigger-field-label">
@@ -1295,6 +1327,7 @@ function TriggerDialogs({
                 <input
                   type="text"
                   className="trigger-input trigger-mono"
+                  placeholder="留空默认取仓库名"
                   value={newAdapterProject}
                   onChange={(e) => setNewAdapterProject(e.target.value)}
                 />

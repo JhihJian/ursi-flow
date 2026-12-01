@@ -115,6 +115,181 @@ export const ADAPTER_SYNC_FEED_POOL: Array<Omit<TriggerWorkItem, 'id' | 'status'
   },
 ]
 
+export interface GithubTarget {
+  owner: string
+  repo: string
+  issueNumber?: number
+}
+
+export interface GithubApiIssue {
+  number: number
+  title: string
+  body?: string | null
+  html_url?: string
+  user?: { login?: string } | null
+  labels?: Array<{ name?: string } | string>
+  created_at?: string
+  pull_request?: unknown
+}
+
+/**
+ * 解析 GitHub 仓库或 Issue 引用：
+ * 支持 `owner/repo`、`owner/repo#123`、`https://github.com/owner/repo(/issues/123)`、`github://owner/repo(/issues)`。
+ */
+export function parseGithubTarget(raw: string): GithubTarget | null {
+  const input = raw.trim()
+  if (!input) return null
+
+  const urlMatch = input.match(
+    /^https?:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?(?:\/(?:issues|pull)\/(\d+)|\/issues|\/pulls|\/)?(?:\?.*|#.*)?$/i,
+  )
+  if (urlMatch) {
+    return {
+      owner: urlMatch[1]!,
+      repo: urlMatch[2]!,
+      issueNumber: urlMatch[3] ? Number(urlMatch[3]) : undefined,
+    }
+  }
+
+  const schemeMatch = input.match(
+    /^github:\/\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\/(?:issues|pulls))?\/?$/i,
+  )
+  if (schemeMatch) {
+    return {
+      owner: schemeMatch[1]!,
+      repo: schemeMatch[2]!,
+    }
+  }
+
+  const shortMatch = input.match(/^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:#(\d+))?$/)
+  if (shortMatch) {
+    return {
+      owner: shortMatch[1]!,
+      repo: shortMatch[2]!,
+      issueNumber: shortMatch[3] ? Number(shortMatch[3]) : undefined,
+    }
+  }
+
+  return null
+}
+
+function inferPriorityFromLabels(labels: string[]): TriggerPriority {
+  const lower = labels.map((l) => l.toLowerCase())
+  if (lower.some((l) => /\b(p0|high|critical|urgent|blocker)\b/.test(l))) return 'high'
+  if (lower.some((l) => /\b(p2|low|minor)\b/.test(l))) return 'low'
+  return 'medium'
+}
+
+/**
+ * 将 GitHub REST API 返回的 Issue 对象映射为 TriggerWorkItem 入列结构。
+ */
+export function mapGithubIssueToWorkItem(
+  issue: GithubApiIssue,
+  fullRepo: string,
+  defaults?: {
+    adapterId?: string
+    projectName?: string
+    locationUri?: string
+    defaultTags?: string[]
+  },
+): Partial<TriggerWorkItem> & { title: string } {
+  const labelNames = (issue.labels ?? [])
+    .map((l) => (typeof l === 'string' ? l : l.name ?? ''))
+    .map((s) => s.trim())
+    .filter(Boolean)
+  const mergedTags = Array.from(
+    new Set([...labelNames, ...(defaults?.defaultTags ?? ['github'])]),
+  )
+  const repoShort = fullRepo.split('/')[1] || fullRepo
+  const createdAt = issue.created_at ? Date.parse(issue.created_at) : Date.now()
+
+  return {
+    externalId: `${fullRepo}#${issue.number}`,
+    externalUrl: issue.html_url || `https://github.com/${fullRepo}/issues/${issue.number}`,
+    adapterId: defaults?.adapterId,
+    sourceKind: 'github',
+    title: issue.title?.trim() || `${fullRepo}#${issue.number}`,
+    rawBody: issue.body?.trim() || `(GitHub ${issue.pull_request ? 'PR' : 'Issue'} #${issue.number} 无正文)`,
+    requester: issue.user?.login ? `@${issue.user.login}` : 'github',
+    priority: inferPriorityFromLabels(labelNames),
+    tags: mergedTags,
+    projectName: defaults?.projectName?.trim() || repoShort,
+    locationUri: defaults?.locationUri?.trim() || 'file:///data/dev/ursi-flow',
+    createdAt: Number.isFinite(createdAt) ? createdAt : Date.now(),
+  }
+}
+
+/**
+ * 直连 GitHub REST API 拉取指定仓库 Issues 或单条 Issue。
+ */
+export async function fetchGithubIssues(params: {
+  target: string
+  token?: string
+  state?: 'open' | 'closed' | 'all'
+  perPage?: number
+  adapterId?: string
+  defaultProjectName?: string
+  defaultLocationUri?: string
+  defaultTags?: string[]
+  fetchImpl?: typeof fetch
+}): Promise<{ repo: string; items: Array<Partial<TriggerWorkItem> & { title: string }> }> {
+  const parsed = parseGithubTarget(params.target)
+  if (!parsed) {
+    throw new Error(
+      `无法识别的 GitHub 目标 "${params.target}"，请使用 owner/repo 或 https://github.com/owner/repo/issues/123`,
+    )
+  }
+
+  const fullRepo = `${parsed.owner}/${parsed.repo}`
+  const apiUrl = parsed.issueNumber
+    ? `https://api.github.com/repos/${fullRepo}/issues/${parsed.issueNumber}`
+    : `https://api.github.com/repos/${fullRepo}/issues?state=${params.state ?? 'open'}&per_page=${params.perPage ?? 20}`
+
+  const headers: Record<string, string> = {
+    Accept: 'application/vnd.github+json',
+  }
+  if (params.token?.trim()) {
+    headers.Authorization = `Bearer ${params.token.trim()}`
+  }
+
+  const doFetch = params.fetchImpl ?? fetch
+  const res = await doFetch(apiUrl, { headers })
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const errJson = (await res.json()) as { message?: string }
+      if (errJson?.message) detail = `: ${errJson.message}`
+    } catch {
+      // ignore non-json error body
+    }
+    if (res.status === 401) {
+      throw new Error(`GitHub 认证失败 (401)${detail}`)
+    }
+    if (res.status === 403 || res.status === 429) {
+      throw new Error(
+        `GitHub API 速率受限或无权限 (${res.status})，请在配置中填写 GitHub Token 后重试${detail}`,
+      )
+    }
+    if (res.status === 404) {
+      throw new Error(`未找到 GitHub 仓库或 Issue (${fullRepo})${detail}`)
+    }
+    throw new Error(`GitHub API 请求失败 (${res.status})${detail}`)
+  }
+
+  const data = (await res.json()) as GithubApiIssue | GithubApiIssue[]
+  const list = Array.isArray(data) ? data : [data]
+  const defaults = {
+    adapterId: params.adapterId,
+    projectName: params.defaultProjectName,
+    locationUri: params.defaultLocationUri,
+    defaultTags: params.defaultTags,
+  }
+  return {
+    repo: fullRepo,
+    items: list.map((issue) => mapGithubIssueToWorkItem(issue, fullRepo, defaults)),
+  }
+}
+
 /**
  * 将外部工作单格式化为写入 `todo-web` 任务 `log` 的结构化上下文记录。
  */
@@ -124,6 +299,7 @@ export function formatTriggerItemForTodoLog(item: TriggerWorkItem): string {
   return [
     `### 外部工单来源 (${item.externalId})`,
     `- **平台适配器**: ${kindLabel} (\`${item.adapterId}\`)`,
+    ...(item.externalUrl ? [`- **GitHub 链接**: ${item.externalUrl}`] : []),
     `- **发起人**: ${item.requester}`,
     `- **目标项目**: ${item.projectName || '未指定'}`,
     `- **位置契约 URI**: \`${item.locationUri || 'file:///data/dev/ursi-flow'}\``,
@@ -175,6 +351,12 @@ export function parseWebhookJsonPayload(
         typeof obj.externalId === 'string' && obj.externalId.trim()
           ? obj.externalId.trim()
           : `GH-${Math.floor(1000 + Math.random() * 9000)}`,
+      externalUrl:
+        typeof obj.externalUrl === 'string' && obj.externalUrl.trim()
+          ? obj.externalUrl.trim()
+          : typeof obj.html_url === 'string' && obj.html_url.trim()
+            ? obj.html_url.trim()
+            : undefined,
       adapterId:
         typeof obj.adapterId === 'string' && obj.adapterId.trim()
           ? obj.adapterId.trim()

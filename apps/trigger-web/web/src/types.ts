@@ -12,6 +12,10 @@ export interface TriggerSourceAdapter {
   kind: TriggerSourceKind
   description: string
   enabled: boolean
+  /** GitHub 仓库（owner/repo 或完整 GitHub URL），配置后同步将直连 GitHub Issues API */
+  repo?: string
+  /** 可选：GitHub Personal Access Token（用于私有仓或提升 API 速率限制） */
+  token?: string
   /** 可选：自定义 HTTP JSON 端点或平台标识 */
   endpoint?: string
   /** 默认关联项目名 */
@@ -26,6 +30,8 @@ export interface TriggerSourceAdapter {
 export interface TriggerWorkItem {
   id: string
   externalId: string
+  /** 外部工单直达链接（如 https://github.com/owner/repo/issues/123） */
+  externalUrl?: string
   adapterId: string
   sourceKind: TriggerSourceKind
   title: string

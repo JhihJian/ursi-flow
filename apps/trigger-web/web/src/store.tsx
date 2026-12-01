@@ -7,8 +7,10 @@ import {
 import {
   ADAPTER_SYNC_FEED_POOL,
   DEFAULT_ADAPTERS,
+  fetchGithubIssues,
   formatTriggerItemForTodoLog,
   INITIAL_WORK_ITEMS,
+  parseGithubTarget,
 } from './adapters'
 import type {
   TriggerItemStatus,
@@ -215,6 +217,7 @@ export function createTriggerController(storageKey: string, host: TriggerModuleH
     const newItem: TriggerWorkItem = {
       id,
       externalId,
+      externalUrl: partial.externalUrl?.trim() || undefined,
       adapterId: partial.adapterId || matchedAdapter?.id || 'adapter-github-main',
       sourceKind,
       title: partial.title.trim(),
@@ -342,25 +345,242 @@ export function createTriggerController(storageKey: string, host: TriggerModuleH
   }
 
   /**
+   * 更新外部源适配器配置
+   */
+  function updateAdapter(
+    adapterId: string,
+    changes: Partial<
+      Pick<
+        TriggerSourceAdapter,
+        | 'name'
+        | 'repo'
+        | 'token'
+        | 'endpoint'
+        | 'enabled'
+        | 'defaultProjectName'
+        | 'defaultLocationUri'
+        | 'defaultTags'
+      >
+    >,
+  ) {
+    const nextAdapters = state.adapters.map((a) =>
+      a.id === adapterId ? { ...a, ...changes } : a,
+    )
+    patch({ adapters: nextAdapters }, true)
+  }
+
+  /**
+   * 异步同步所有已启用的适配器：配置了 repo 的适配器直连 GitHub Issues API，未配置 repo 的走内置增量池。
+   */
+  async function syncGithubAdapters(
+    adapterId?: string,
+    fetchImpl?: typeof fetch,
+  ): Promise<{ addedCount: number; newIds: string[] }> {
+    const activeAdapters = state.adapters.filter(
+      (a) => a.enabled && (!adapterId || a.id === adapterId),
+    )
+    if (activeAdapters.length === 0) {
+      patch({ error: '没有处于启用状态的平台适配器可同步' })
+      return { addedCount: 0, newIds: [] }
+    }
+
+    const repoAdapters = activeAdapters.filter((a) => Boolean(a.repo?.trim()))
+    const localAdapters = activeAdapters.filter((a) => !a.repo?.trim())
+
+    let totalAdded = 0
+    const allNewIds: string[] = []
+
+    if (localAdapters.length > 0 && repoAdapters.length === 0) {
+      return syncAdapters(adapterId)
+    }
+
+    if (localAdapters.length > 0) {
+      for (const local of localAdapters) {
+        const res = syncAdapters(local.id)
+        totalAdded += res.addedCount
+        allNewIds.push(...res.newIds)
+      }
+    }
+
+    if (repoAdapters.length === 0) {
+      return { addedCount: totalAdded, newIds: allNewIds }
+    }
+
+    patch({ busyAction: 'sync:github', error: null })
+    try {
+      const now = Date.now()
+      const existingExtIds = new Set(state.items.map((x) => x.externalId))
+      const fetchedItems: TriggerWorkItem[] = []
+
+      for (const adapter of repoAdapters) {
+        const res = await fetchGithubIssues({
+          target: adapter.repo!,
+          token: adapter.token,
+          adapterId: adapter.id,
+          defaultProjectName: adapter.defaultProjectName,
+          defaultLocationUri: adapter.defaultLocationUri,
+          defaultTags: adapter.defaultTags,
+          fetchImpl,
+        })
+        for (const candidate of res.items) {
+          if (candidate.externalId && existingExtIds.has(candidate.externalId)) continue
+          const newId = `trg-gh-${now}-${idSeq++}`
+          const extId = candidate.externalId || `GH-${idSeq}`
+          existingExtIds.add(extId)
+          fetchedItems.push({
+            id: newId,
+            externalId: extId,
+            externalUrl: candidate.externalUrl,
+            adapterId: adapter.id,
+            sourceKind: 'github',
+            title: candidate.title,
+            rawBody: candidate.rawBody ?? candidate.title,
+            requester: candidate.requester ?? 'github',
+            priority: candidate.priority ?? 'medium',
+            tags: candidate.tags ?? ['github'],
+            projectName: candidate.projectName || adapter.defaultProjectName || res.repo,
+            locationUri:
+              candidate.locationUri || adapter.defaultLocationUri || 'file:///data/dev/ursi-flow',
+            status: 'pending',
+            createdAt: candidate.createdAt ?? now,
+          })
+          allNewIds.push(newId)
+        }
+      }
+
+      const syncedIds = new Set(repoAdapters.map((a) => a.id))
+      const nextAdapters = state.adapters.map((a) =>
+        syncedIds.has(a.id) ? { ...a, lastSyncedAt: now } : a,
+      )
+      const nextItems = [...fetchedItems, ...state.items]
+      totalAdded += fetchedItems.length
+
+      patch(
+        {
+          adapters: nextAdapters,
+          items: nextItems,
+          selectedId: fetchedItems[0]?.id ?? state.selectedId,
+          busyAction: null,
+          notice:
+            fetchedItems.length > 0
+              ? `已从 GitHub 同步拉取 ${fetchedItems.length} 条新 Issue`
+              : '已同步 GitHub 仓库，当前无新增 Issue',
+          error: null,
+        },
+        true,
+      )
+      return { addedCount: totalAdded, newIds: allNewIds }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      patch({ busyAction: null, error: msg })
+      throw err
+    }
+  }
+
+  /**
+   * 直连 GitHub Issues：按仓库 (owner/repo) 或单条 Issue URL 拉取并接入工单。
+   */
+  async function connectGithubTarget(input: {
+    target: string
+    token?: string
+    projectName?: string
+    locationUri?: string
+    fetchImpl?: typeof fetch
+  }): Promise<{ addedCount: number; ids: string[] }> {
+    patch({ busyAction: 'connect:github', error: null })
+    try {
+      const res = await fetchGithubIssues({
+        target: input.target,
+        token: input.token,
+        defaultProjectName: input.projectName,
+        defaultLocationUri: input.locationUri,
+        fetchImpl: input.fetchImpl,
+      })
+
+      const existingByExtId = new Map(state.items.map((x) => [x.externalId, x]))
+      const newItems: TriggerWorkItem[] = []
+      const ids: string[] = []
+      const now = Date.now()
+
+      for (const candidate of res.items) {
+        const extId = candidate.externalId!
+        const existing = existingByExtId.get(extId)
+        if (existing) {
+          ids.push(existing.id)
+          continue
+        }
+        const id = `trg-gh-${now}-${idSeq++}`
+        newItems.push({
+          id,
+          externalId: extId,
+          externalUrl: candidate.externalUrl,
+          adapterId: 'adapter-github-main',
+          sourceKind: 'github',
+          title: candidate.title,
+          rawBody: candidate.rawBody ?? candidate.title,
+          requester: candidate.requester ?? 'github',
+          priority: candidate.priority ?? 'medium',
+          tags: candidate.tags ?? ['github'],
+          projectName: candidate.projectName || res.repo.split('/')[1] || res.repo,
+          locationUri: candidate.locationUri || 'file:///data/dev/ursi-flow',
+          status: 'pending',
+          createdAt: candidate.createdAt ?? now,
+        })
+        ids.push(id)
+      }
+
+      const nextItems = [...newItems, ...state.items]
+      patch(
+        {
+          items: nextItems,
+          selectedId: newItems[0]?.id ?? ids[0] ?? state.selectedId,
+          busyAction: null,
+          notice:
+            newItems.length > 0
+              ? `已直连 GitHub (${res.repo}) 接入 ${newItems.length} 条 Issue`
+              : `GitHub (${res.repo}) 的 ${ids.length} 条 Issue 已在列表中`,
+          error: null,
+        },
+        true,
+      )
+      return { addedCount: newItems.length, ids }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      patch({ busyAction: null, error: msg })
+      throw err
+    }
+  }
+
+  /**
    * 新增自定义外部源适配器
    */
   function addCustomAdapter(input: {
     name: string
     kind: TriggerSourceKind
+    repo?: string
+    token?: string
     description?: string
     endpoint?: string
     defaultProjectName?: string
     defaultLocationUri?: string
     defaultTags?: string[]
   }): TriggerSourceAdapter {
+    const parsedRepo =
+      input.repo?.trim() ||
+      (input.endpoint ? (() => {
+        const t = parseGithubTarget(input.endpoint)
+        return t ? `${t.owner}/${t.repo}` : undefined
+      })() : undefined)
     const adapter: TriggerSourceAdapter = {
       id: `adapter-${input.kind}-${Date.now()}-${idSeq++}`,
       name: input.name.trim(),
       kind: input.kind,
-      description: input.description?.trim() || `${input.name.trim()} 自定义外部触发源`,
+      description: input.description?.trim() || `${input.name.trim()} GitHub 仓库触发源`,
       enabled: true,
-      endpoint: input.endpoint?.trim() || `${input.kind}://custom/feed`,
-      defaultProjectName: input.defaultProjectName?.trim() || 'ursi-flow',
+      repo: parsedRepo,
+      token: input.token?.trim() || undefined,
+      endpoint: input.endpoint?.trim() || (parsedRepo ? `https://github.com/${parsedRepo}/issues` : `${input.kind}://custom/feed`),
+      defaultProjectName: input.defaultProjectName?.trim() || (parsedRepo?.split('/')[1] || 'ursi-flow'),
       defaultLocationUri: input.defaultLocationUri?.trim() || 'file:///data/dev/ursi-flow',
       defaultTags:
         input.defaultTags && input.defaultTags.length > 0
@@ -586,7 +806,10 @@ export function createTriggerController(storageKey: string, host: TriggerModuleH
     updateItemCalibration,
     ingestExternalItem,
     syncAdapters,
+    syncGithubAdapters,
+    connectGithubTarget,
     toggleAdapterEnabled,
+    updateAdapter,
     addCustomAdapter,
     enqueueItemToTodo,
     batchEnqueueToTodo,

@@ -348,6 +348,13 @@
   padding: 1px 6px;
   border: 1px solid var(--trg-border-strong);
   background: var(--trg-surface);
+  color: var(--trg-text);
+  text-decoration: none;
+}
+
+.trigger-ext-link:hover {
+  background: var(--trg-text);
+  color: var(--trg-surface);
 }
 
 .trigger-source-chip {
