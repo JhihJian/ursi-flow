@@ -4,23 +4,9 @@
 
 把仓库里需要长期在线的 Web 应用部署到一台 Linux 或 macOS 主机上：Linux 用 systemd 用户服务，macOS 用 launchd 用户代理，都在登录后常驻并自恢复。浏览器只认一个工作台入口，另留 dae 观察台一个独立入口。
 
-本方案的前提是开发与正式使用在同一台机器上，因此正式服务不指向开发树：安装根是软链 `~/.local/opt/ursi-flow/current`，指向一棵只归发布脚本管理的发布工作树。所有运行期写入集中在 `URSI_HOME`（默认 `~/.ursi`），入口地址与端口由 `~/.ursi/deploy/deploy.env` 覆盖，服务单元与 Caddy 配置在安装时按当前环境渲染。
+在仓库根目录直接执行 `deploy/deploy.sh` 即可完成构建、配置渲染、服务安装与启动。所有运行期写入集中在 `URSI_HOME`（默认 `~/.ursi`），入口地址与端口由 `~/.ursi/deploy/deploy.env` 覆盖，服务单元与 Caddy 配置在安装时按当前环境渲染。
 
-不做容器化、多机编排、镜像发布与产物打包，也不做多个版本目录与原子切换：只有一棵发布树，回滚是把它检出到上一版再发一次。沙箱平台（需要 Docker 与 Gateway）、mcp-web（自带打包发布路线）不在范围内。
-
-## 工作树分工
-
-同一仓库在这台机器上有三种工作树，职责互不重叠：
-
-| 树 | 路径 | 谁用 | 允许 | 禁止 |
-| --- | --- | --- | --- | --- |
-| 主树 | `/data/dev/ursi-flow` | 人 | 固定在 `main`，合并与提交 | 跑 `deploy.sh`、跑服务、跑 vite dev、`cargo build --release` |
-| 发布树 | `/data/dev/ursi-flow-worktrees/release` | 只有 `deploy.sh` | detached 检出、安装依赖、构建 | 手工编辑、手工 git、合并、跑 vite dev |
-| 特性树 | `/data/dev/ursi-flow-worktrees/<分支>` | 人与 Agent | 开发、vite dev、`cargo build`（debug） | 跑正式单元、`cargo build --release` |
-
-软链 `~/.local/opt/ursi-flow/current` 指向发布树，只在首次部署与换机时改。服务单元与 Caddyfile 里只出现软链路径，物理路径只在 `deploy.sh` 预检里比对一次：软链不指向当前目录就拒绝执行，这样在开发树里误跑脚本会直接失败。发布树用 `git worktree lock` 锁住，避免被 `git worktree prune` 清掉。
-
-`~/.ursi` 只属正式服务。特性树的 vite dev 按 `vite.config.ts` 的默认值代理到本机正式后端（8090、8199 等），所以开发期不需要另起后端；要调后端时在特性树里单独起进程并用环境变量改代理目标，端口不得与正式服务冲突。
+不做容器化、多机编排、镜像发布与产物打包，也不做多个版本目录与原子切换：回滚是把仓库检出到上一版再发一次。沙箱平台（需要 Docker 与 Gateway）、mcp-web（自带打包发布路线）不在范围内。
 
 ## 前提
 
@@ -56,13 +42,12 @@
 | `JOURNAL_MAX_SIZE` | `512M` | systemd 用户日志上限（macOS 忽略） |
 | `NODE` | PATH 里的 `node` | 单元里写入该绝对路径。`deploy.sh` 校验它是 24，构建与运行必须是同一个二进制 |
 | `CADDY` | PATH 里的 `caddy` | 入口单元与配置校验使用 |
-| `RELEASE_LINK` | `$HOME/.local/opt/ursi-flow/current` | 发布树软链，单元与 Caddyfile 里的 `@ROOT@` 渲染成它 |
 | `SERVICE_PATH` | Homebrew、`~/.local/bin` 与系统目录 | 仅 macOS：写进 launchd 代理的 `PATH` |
 | `FS_WEB_DEVICES_DB` | 单元渲染为 `$URSI_HOME/fs-web/devices.db` | 不是 `deploy.env` 键：fs-web 的设备库路径（设备注册表） |
 | `FS_WEB_API` | 单元渲染为 `http://$BACKEND_HOST:$FS_PORT/api/fs-web` | 不是 `deploy.env` 键：tmux-web 去哪里查设备清单与 ssh 参数 |
 | `TMUX_WEB_STATIC_DIR` | 单元渲染为 `apps/tmux-web/web/dist` | 不是 `deploy.env` 键：tmux-web 的静态产物目录 |
 
-安装根取软链 `RELEASE_LINK`，不需要配置。渲染产物：Caddy 配置在 `$URSI_HOME/deploy/Caddyfile`，systemd 单元在 `$XDG_CONFIG_HOME/systemd/user/`，launchd 代理在 `~/Library/LaunchAgents/`（各自只从那里加载）。版本记录在 `$URSI_HOME/deploy/releases.log`。仓库目录或 Node 路径变了，重跑脚本即可重新渲染。
+渲染产物：Caddy 配置在 `$URSI_HOME/deploy/Caddyfile`，systemd 单元在 `$XDG_CONFIG_HOME/systemd/user/`，launchd 代理在 `~/Library/LaunchAgents/`（各自只从那里加载）。版本记录在 `$URSI_HOME/deploy/releases.log`。仓库目录或 Node 路径变了，重跑脚本即可重新渲染。
 
 ## 关键决定
 
@@ -92,7 +77,7 @@
 | `$URSI_HOME/kb-web/` | 知识库根目录配置（`config.json`） | 固定一个文件 |
 | `$URSI_HOME/router-web/` | 路由工单、批注与执行器预设规则 | 随工单增长，MB 级 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
-| `$URSI_HOME/deploy/` | 渲染出的入口配置、本机覆盖 `deploy.env`、发布锁与版本记录 `releases.log` | 固定四个文件 |
+| `$URSI_HOME/deploy/` | 渲染出的入口配置、本机覆盖 `deploy.env`、发布锁目录 `.lock`（含持有者 pid，退出自动清）与版本记录 `releases.log` | 固定四个文件 |
 | `$URSI_HOME/logs/` | 仅 macOS：八个 launchd 代理的 stdout/stderr | 固定八个文件，需要人工清理 |
 
 各模块的状态位置由环境变量指定，单元里统一指向 `URSI_HOME`，因此换目录只需要改一个值：`URSI_DATA_DIR`、`FLOW_WEB_HOME`、`FLOW_WEB_STATE`、`FS_WEB_STATE`、`PI_WEB_STATE`。
@@ -218,10 +203,10 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 
 `pi-agent-trajectory-viewer` 是 `git+https://…#v0.1.0` 依赖，由根目录 `npm ci` 拉取并执行自身 `prepare`，不需要单独构建。`@demand/core` 与 `@demand/react` 来自仓库根的 `vendor/dev-demand` 子模块（公开仓库 `JhihJian/dev-demand`，不需要凭据），是根 workspace 成员，拉代码时要 `git submodule update --init`，否则 `npm ci` 静默成功但 build 失败。
 
-发布步骤全部由 `deploy/deploy.sh` 在发布树里执行，脚本自己检出、构建、切换，不在发布树里手工 git。任一步失败即停：
+发布步骤全部由 `deploy/deploy.sh` 在当前仓库目录执行，任一步失败即停：
 
-1. 预检：Node 大版本、Caddy 与 cargo 可执行、服务管理器可用（systemd 用户实例或 launchd 用户域）、软链指向当前目录、`--rev` 已合入 `main`、发布树干净（有未提交改动时需显式 `--force`），linger 未开启、macOS 无图形会话或构建盘剩余不足 2GB 时给出警告。预检不过就退出，此时服务还在跑。
-2. 检出：`git checkout --detach <rev>`（缺省 `main`）并 `git submodule update --init`。子模块指针跟提交走，这一步不能省。
+1. 预检：Node 大版本、Caddy 与 cargo 可执行、服务管理器可用（systemd 用户实例或 launchd 用户域）；linger 未开启、macOS 无图形会话或构建盘剩余不足 2GB 时给出警告。预检不过就退出，此时服务还在跑。
+2. 检出（仅在传入 `--rev <rev>` 时）：`git checkout --detach <rev>` 并 `git submodule update --init`；缺省直接部署当前目录（若存在 `.gitmodules` 且子模块未初始化则补拉一次）。
 3. 停止全部服务（`systemctl --user stop` 或 `launchctl bootout`）。从这里开始中断，停服时长等于构建时长。
 4. 根目录 `npm ci`（首次或锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css`、`npm run build:shell-web`，以及 pi-web、agy-web、kb-web、router-web 四个独立 vite 应用的 `build`。
 5. `cd apps/ursi-flow && npm ci && npm run build`（flow-web 从包入口取引擎与执行器）。
@@ -313,11 +298,10 @@ WantedBy=default.target
 ## 首次部署
 
 1. 按「前提」装好 Node 24、Caddy、Rust 工具链与当前系统的服务管理器，Linux 上必要时开启 linger。macOS 用 `brew install node@24 caddy rust` 即可，不需要 root。
-2. 建发布树与软链（一次性）：在主树里 `git worktree add --detach /data/dev/ursi-flow-worktrees/release main`，然后 `git worktree lock /data/dev/ursi-flow-worktrees/release`，再 `mkdir -p ~/.local/opt/ursi-flow && ln -s /data/dev/ursi-flow-worktrees/release ~/.local/opt/ursi-flow/current`。
-3. 需要改端口或数据根时复制 `deploy/deploy.env.example` 为 `~/.ursi/deploy/deploy.env` 并修改；默认端口被占用就先改这里。macOS 非交互 SSH 的 `PATH` 不含 Homebrew，且 `node@24` 是 keg-only，脚本会自己把 `/opt/homebrew/opt/node@24/bin` 放到最前；用别的 Node 安装时在 `deploy.env` 里显式写 `NODE`。
-4. 准备待办库：todo-web 只读写已有库、不建表。新机器上先让 SUMM-Todo 建一次 `$URSI_HOME/todo/todo.db`（或把已有库的表结构拷一份空库过去），否则 todo-web 启动即退出。
-5. 在发布树里执行 `deploy/deploy.sh`，脚本完成检出、构建、渲染、安装与启动。`node_modules` 与 Rust `target` 首次会在发布树里重建，需要预留约 10G（本机实测）。
-6. 冒烟通过后把本次部署写入使用者自己的部署记录目录。
+2. 需要改端口或数据根时复制 `deploy/deploy.env.example` 为 `~/.ursi/deploy/deploy.env` 并修改；默认端口被占用就先改这里。macOS 非交互 SSH 的 `PATH` 不含 Homebrew，且 `node@24` 是 keg-only，脚本会自己把 `/opt/homebrew/opt/node@24/bin` 放到最前；用别的 Node 安装时在 `deploy.env` 里显式写 `NODE`。
+3. 准备待办库：todo-web 只读写已有库、不建表。新机器上先让 SUMM-Todo 建一次 `$URSI_HOME/todo/todo.db`（或把已有库的表结构拷一份空库过去），否则 todo-web 启动即退出。
+4. 在仓库根目录执行 `./deploy/deploy.sh`，脚本完成构建、渲染、安装与启动。`node_modules` 与 Rust `target` 首次会在仓库内重建，需要预留约 10G（本机实测）。
+5. 冒烟通过后把本次部署写入使用者自己的部署记录目录。
 
 已有部署迁移到发布树时，先把主树里的 `deploy/deploy.env` 搬到 `~/.ursi/deploy/deploy.env`，再按上面第 2、5 步操作。旧单元指向主树，`deploy.sh` 渲染时会覆盖它们。主树里的 `apps/*/target/release` 可以删掉，之后主树不再构建 release。
 

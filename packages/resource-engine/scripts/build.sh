@@ -56,4 +56,25 @@ if command -v rustup >/dev/null 2>&1; then
   fi
 fi
 
+# Fetch prebuilt cross-platform agents on demand (best-effort, does not fail offline builds).
+if [ "${URSI_AGENT_AUTO_DOWNLOAD:-1}" != "0" ] && command -v curl >/dev/null 2>&1; then
+  VERSION=$(awk -F'"' '/^version =/{print $2; exit}' "$ROOT/Cargo.toml")
+  BASE_URL="${URSI_AGENT_RELEASE_BASE_URL:-https://github.com/JhihJian/ursi-flow/releases/download/ursi-agent-v$VERSION}"
+  BASE_URL="${BASE_URL%/}"
+  for tag in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+    dest="$OUT_DIR/ursi-agent.$tag"
+    if [ ! -f "$dest" ]; then
+      tmp="$OUT_DIR/.ursi-agent.$tag.tmp.$$"
+      if curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp" "$BASE_URL/ursi-agent.$tag" 2>/dev/null; then
+        chmod +x "$tmp"
+        mv -f "$tmp" "$dest"
+        echo "Downloaded $dest"
+      else
+        rm -f "$tmp"
+        echo "Note: prebuilt ursi-agent.$tag not available at $BASE_URL (skipped)"
+      fi
+    fi
+  done
+fi
+
 echo "Built native artifacts in $OUT_DIR"

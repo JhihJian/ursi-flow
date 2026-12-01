@@ -12,7 +12,10 @@ use crate::error::{ResourceError, Result};
 use crate::mux::MuxClient;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const DEFAULT_RELEASE_DOWNLOAD_BASE: &str =
+    "https://github.com/JhihJian/ursi-flow/releases/download";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const READY_MARKER: &str = "__URSI_AGENT_READY__";
 
 struct DeviceSession {
@@ -143,7 +146,7 @@ impl SshHub {
         };
 
         if let Some(target_tag) = probe_line.strip_prefix("__URSI_NEED_AGENT__:") {
-            let binary_bytes = self.load_agent_binary(target_tag.trim())?;
+            let binary_bytes = self.load_agent_binary(target_tag.trim()).await?;
             let header = format!("{}\n", binary_bytes.len());
             stdin
                 .write_all(header.as_bytes())
@@ -186,20 +189,134 @@ impl SshHub {
         })
     }
 
-    fn load_agent_binary(&self, target_tag: &str) -> Result<Vec<u8>> {
+    async fn load_agent_binary(&self, target_tag: &str) -> Result<Vec<u8>> {
+        validate_target_tag(target_tag)?;
         let dir = self.agent_dir.as_ref().ok_or_else(|| {
             ResourceError::ssh_unavailable(format!(
                 "远端缺少 ursi-agent（{target_tag}），且未配置本地代理产物目录"
             ))
         })?;
         let candidate = dir.join(format!("ursi-agent.{target_tag}"));
-        std::fs::read(&candidate).map_err(|_| {
-            ResourceError::ssh_unavailable(format!(
+        if candidate.exists() {
+            return std::fs::read(&candidate).map_err(|e| {
+                ResourceError::ssh_unavailable(format!(
+                    "读取目标平台代理二进制失败（{}）：{e}",
+                    candidate.display()
+                ))
+            });
+        }
+
+        let auto_download = std::env::var("URSI_AGENT_AUTO_DOWNLOAD")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
+        if !auto_download {
+            return Err(ResourceError::ssh_unavailable(format!(
                 "未找到目标平台代理二进制：{}",
+                candidate.display()
+            )));
+        }
+
+        let url = agent_download_url(target_tag);
+        download_agent_binary(&url, &candidate).await?;
+        std::fs::read(&candidate).map_err(|e| {
+            ResourceError::ssh_unavailable(format!(
+                "读取已下载的代理二进制失败（{}）：{e}",
                 candidate.display()
             ))
         })
     }
+}
+
+fn validate_target_tag(tag: &str) -> Result<()> {
+    if tag.is_empty()
+        || !tag
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
+    {
+        return Err(ResourceError::ssh_unavailable(format!(
+            "非法的远端平台标识：{tag}"
+        )));
+    }
+    Ok(())
+}
+
+fn agent_download_url(target_tag: &str) -> String {
+    let base = std::env::var("URSI_AGENT_RELEASE_BASE_URL")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| format!("{DEFAULT_RELEASE_DOWNLOAD_BASE}/ursi-agent-v{AGENT_VERSION}"));
+    format!("{}/ursi-agent.{target_tag}", base.trim_end_matches('/'))
+}
+
+async fn download_agent_binary(url: &str, dest: &std::path::Path) -> Result<()> {
+    let parent = dest.parent().ok_or_else(|| {
+        ResourceError::ssh_unavailable(format!("代理缓存路径无效：{}", dest.display()))
+    })?;
+    std::fs::create_dir_all(parent).map_err(|e| {
+        ResourceError::ssh_unavailable(format!("创建代理缓存目录失败（{}）：{e}", parent.display()))
+    })?;
+
+    let tmp = parent.join(format!(
+        ".{}.tmp.{}",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("ursi-agent"),
+        std::process::id()
+    ));
+    let curl_bin = std::env::var_os("URSI_CURL_BIN").unwrap_or_else(|| "curl".into());
+    let mut cmd = Command::new(curl_bin);
+    cmd.args([
+        "-fsSL",
+        "--connect-timeout",
+        "10",
+        "--max-time",
+        "60",
+        "-o",
+    ])
+    .arg(&tmp)
+    .arg(url)
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::piped())
+    .kill_on_drop(true);
+
+    let output = timeout(DOWNLOAD_TIMEOUT, cmd.output())
+        .await
+        .map_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+            ResourceError::ssh_unavailable(format!("下载远端代理超时：{url}"))
+        })?
+        .map_err(|e| {
+            let _ = std::fs::remove_file(&tmp);
+            ResourceError::ssh_unavailable(format!("启动 curl 下载代理失败（{url}）：{e}"))
+        })?;
+
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(ResourceError::ssh_unavailable(format!(
+            "未找到目标平台代理二进制（{}），且从 {url} 下载失败{}",
+            dest.display(),
+            if stderr.is_empty() {
+                String::new()
+            } else {
+                format!("：{stderr}")
+            }
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&tmp) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o755);
+            let _ = std::fs::set_permissions(&tmp, perms);
+        }
+    }
+
+    std::fs::rename(&tmp, dest).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        ResourceError::ssh_unavailable(format!("保存代理二进制失败（{}）：{e}", dest.display()))
+    })
 }
 
 async fn read_stderr_first_line(stderr: Option<tokio::process::ChildStderr>) -> Option<String> {
@@ -349,6 +466,39 @@ mod tests {
         }
         drop(client);
         drop(hub);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn ssh_hub_downloads_missing_agent_on_demand() {
+        let base = std::env::temp_dir().join(format!("ursi-ssh-download-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let release_dir = base.join("release");
+        let agent_dir = base.join("agents");
+        std::fs::create_dir_all(&release_dir).unwrap();
+        std::fs::create_dir_all(&agent_dir).unwrap();
+
+        let payload = b"fake-ursi-agent-binary";
+        std::fs::write(release_dir.join("ursi-agent.linux-arm64"), payload).unwrap();
+
+        let file_url = format!("file://{}", release_dir.display());
+        unsafe {
+            std::env::set_var("URSI_AGENT_RELEASE_BASE_URL", &file_url);
+            std::env::remove_var("URSI_AGENT_AUTO_DOWNLOAD");
+        }
+
+        let hub = SshHub::new(Some(agent_dir.clone()));
+        let bytes = hub.load_agent_binary("linux-arm64").await.unwrap();
+        assert_eq!(bytes, payload);
+        assert!(agent_dir.join("ursi-agent.linux-arm64").exists());
+
+        // Reject invalid platform tags to prevent path traversal.
+        let err = hub.load_agent_binary("../evil").await.unwrap_err();
+        assert!(err.message.contains("非法的远端平台标识"));
+
+        unsafe {
+            std::env::remove_var("URSI_AGENT_RELEASE_BASE_URL");
+        }
         let _ = std::fs::remove_dir_all(&base);
     }
 }

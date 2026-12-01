@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
-# ursi-flow 单机发布：检出版本、构建、渲染配置、安装服务单元、重启、冒烟。
-# 用法：deploy/deploy.sh [--rev <提交或分支>] [--no-build] [--force]
-#   --rev <rev>  要发布的版本，缺省 main。只接受已合入 main 的提交。
+# ursi-flow 单机发布：构建、渲染配置、安装服务单元、重启、冒烟。
+# 用法：deploy/deploy.sh [--rev <提交或分支>] [--no-build]
+#   --rev <rev>  可选，检出指定提交或分支后再发布；缺省直接发布当前目录
 #   --no-build   跳过构建，只重渲染配置并重启（改配置时用）
-#   --force      发布树有未提交改动也继续
 # Linux 用 systemd 用户单元，macOS 用 launchd 用户代理。
 # 参数：复制 deploy/deploy.env.example 为 ~/.ursi/deploy/deploy.env 后按需修改。
 set -euo pipefail
@@ -13,7 +12,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # macOS 非交互 SSH 的 PATH 不含 Homebrew，构建期需要 node/npm/cargo；
 # node@24 是 keg-only，必须排在 /opt/homebrew/bin 里的 node@22 前面。
 if [ "$(uname -s)" = Darwin ]; then
-  PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:$PATH"
+  PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:$HOME/.cargo/bin:$PATH"
   export PATH
 fi
 
@@ -23,8 +22,6 @@ if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then . "$HOME/.ursi/deploy/deploy.env
 NODE="${NODE:-$(command -v node || true)}"
 CADDY="${CADDY:-$(command -v caddy || true)}"
 URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
-# 服务单元与 Caddyfile 只写这条软链，物理路径只在预检里比对。
-RELEASE_LINK="${RELEASE_LINK:-$HOME/.local/opt/ursi-flow/current}"
 ENTRY_ADDR="${ENTRY_ADDR:-:8095}"
 BACKEND_HOST="${BACKEND_HOST:-127.0.0.1}"
 TODO_PORT="${TODO_PORT:-8090}"
@@ -56,15 +53,14 @@ SERVICES=(
 )
 BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT")
 
-REV=main
+REV=""
 NO_BUILD=0
-FORCE=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --rev) REV="$2"; shift 2 ;;
     --no-build) NO_BUILD=1; shift ;;
-    --force) FORCE=1; shift ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    --force) shift ;;
+    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -115,11 +111,11 @@ service_template() {
   esac
 }
 
-# 单元与 Caddyfile 里的 @ROOT@ 一律渲染成软链，服务不认物理路径。
+# 单元与 Caddyfile 里的 @ROOT@ 渲染成当前仓库根目录。
 render() {
   local src="$1" dst="$2"
   sed \
-    -e "s|@ROOT@|$RELEASE_LINK|g" \
+    -e "s|@ROOT@|$ROOT|g" \
     -e "s|@NODE@|$NODE|g" \
     -e "s|@CADDY@|$CADDY|g" \
     -e "s|@ENTRY_CONFIG@|$ENTRY_CONFIG|g" \
@@ -140,12 +136,28 @@ render() {
 }
 
 # 发布锁：两个 deploy.sh 同时跑会互相清空 node_modules。
+# flock 是 util-linux 的，macOS 没有，用 mkdir 的原子性做互斥，残锁靠 pid 探活清理。
+LOCK_DIR=""
 acquire_lock() {
-  exec 9>"$URSI_HOME/deploy/.lock"
-  flock -n 9 || fail "另一个 deploy.sh 正在运行"
+  LOCK_DIR="$URSI_HOME/deploy/.lock"
+  mkdir -p "$(dirname "$LOCK_DIR")"
+  local pid
+  while ! mkdir "$LOCK_DIR" 2>/dev/null; do
+    # 老版本 flock 留下的是普通文件，不是目录，直接清掉重试
+    if [ ! -d "$LOCK_DIR" ]; then
+      rm -f "$LOCK_DIR"
+      continue
+    fi
+    pid=$(cat "$LOCK_DIR/pid" 2>/dev/null || true)
+    if [ -n "$pid" ] && ! ps -p "$pid" >/dev/null 2>&1; then
+      rm -rf "$LOCK_DIR"
+      continue
+    fi
+    fail "另一个 deploy.sh 正在运行（pid ${pid:-未知}）"
+  done
+  echo "$$" >"$LOCK_DIR/pid"
+  trap 'rm -rf "$LOCK_DIR"' EXIT
 }
-
-physical() { (cd "$1" 2>/dev/null && pwd -P) || true; }
 
 preflight() {
   log "预检"
@@ -156,19 +168,6 @@ preflight() {
   esac
   [ -x "$CADDY" ] || fail "PATH 里没有 caddy"
   command -v cargo >/dev/null 2>&1 || fail "PATH 里没有 cargo"
-
-  # 本脚本只在发布树里有意义：软链必须指向自己，否则就是在开发树里误发布。
-  # worktree 的 .git 是文件不是目录，所以用 rev-parse 判断。
-  git -C "$ROOT" rev-parse --git-dir >/dev/null 2>&1 || fail "$ROOT 不是 git 工作树"
-  [ -L "$RELEASE_LINK" ] || fail "软链 $RELEASE_LINK 不存在，按文档「首次部署」先建发布树"
-  [ "$(physical "$RELEASE_LINK")" = "$(physical "$ROOT")" ] ||
-    fail "本脚本必须在发布树里执行：软链指向 $(physical "$RELEASE_LINK")，当前目录是 $(physical "$ROOT")"
-  # 版本必须已合入 main，防止把 feature 分支直接发出去。
-  git -C "$ROOT" merge-base --is-ancestor "$REV" main 2>/dev/null ||
-    fail "$REV 没有合入 main，拒绝发布"
-  if [ "$FORCE" -eq 0 ] && [ -n "$(git -C "$ROOT" status --porcelain)" ]; then
-    fail "发布树有未提交改动，确认后加 --force"
-  fi
 
   if [ "$SUPERVISOR" = systemd ]; then
     systemctl --user show-environment >/dev/null 2>&1 ||
@@ -191,16 +190,20 @@ preflight() {
     echo "警告：构建盘可用空间 ${free_mb}MB，低于 2GB，构建可能失败"
   fi
   echo "system=$(uname -s) supervisor=$SUPERVISOR node=$NODE caddy=$CADDY"
-  echo "release=$ROOT link=$RELEASE_LINK rev=$REV"
+  echo "root=$ROOT rev=${REV:-current}"
   echo "ursi_home=$URSI_HOME entry=$ENTRY_ADDR backend=$BACKEND_HOST"
 }
 
-# 把发布树检出到目标版本。子模块指针跟着提交走，所以每次都要同步。
+# 仅在显式指定 --rev 时切换提交；缺省直接部署当前目录，仅确保子模块已初始化。
 checkout_rev() {
-  log "检出 $REV"
-  git -C "$ROOT" checkout --detach --quiet "$REV"
-  git -C "$ROOT" submodule update --init --quiet
-  echo "HEAD=$(git -C "$ROOT" rev-parse --short HEAD)"
+  if [ -n "$REV" ]; then
+    log "检出 $REV"
+    git -C "$ROOT" checkout --detach --quiet "$REV"
+    git -C "$ROOT" submodule update --init --quiet
+    echo "HEAD=$(git -C "$ROOT" rev-parse --short HEAD)"
+  elif [ -f "$ROOT/.gitmodules" ] && [ ! -e "$ROOT/vendor/dev-demand/package.json" ]; then
+    git -C "$ROOT" submodule update --init --quiet
+  fi
 }
 
 stop_services() {
@@ -269,7 +272,7 @@ build() {
 migrate_state() {
   local target="$URSI_HOME/pi-web"
   mkdir -p "$target/sessions"
-  if [ -f "$URSI_HOME/pi-manager/homes.json" ] && [ ! -f "$target/homes.json" ] ]; then
+  if [ -f "$URSI_HOME/pi-manager/homes.json" ] && [ ! -f "$target/homes.json" ]; then
     cp "$URSI_HOME/pi-manager/homes.json" "$target/homes.json"
     log "迁移 homes.json"
   fi

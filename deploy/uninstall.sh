@@ -11,7 +11,6 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then . "$HOME/.ursi/deploy/deploy.env"; fi
 
 URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
-RELEASE_LINK="${RELEASE_LINK:-$HOME/.local/opt/ursi-flow/current}"
 SERVICES=(
   entry
   todo-web
@@ -138,4 +137,4 @@ else
 fi
 
 log "完成"
-echo "发布树 $ROOT 保留；删软链 rm $RELEASE_LINK，删发布树 git worktree remove $ROOT，请自行操作。"
+echo "仓库目录 $ROOT 保留，如不再需要可自行删除。"
