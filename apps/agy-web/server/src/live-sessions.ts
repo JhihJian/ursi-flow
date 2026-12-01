@@ -711,6 +711,18 @@ export function removeLocalSession(id: string): void {
   upsertSingleSessionEntity(id, device, basePath)
 }
 
+/**
+ * 页面断开后 PTY 才结束的登记：进程从未被锁探测到过就撤掉，否则留给锁扫描按进程生死管理。
+ * 返回是否已撤掉。
+ */
+export function endDetachedLocalSession(id: string): boolean {
+  const local = localSessions.get(id)
+  if (!local || local.kind !== 'chat') return false
+  if (local.hasObservedPresence) return false
+  removeLocalSession(id)
+  return true
+}
+
 /** 清理指定会话的心跳文件（若存在）。 */
 export function removeHeartbeatFile(id: string, agyHome = AGY_HOME): boolean {
   const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '_') || 'session'
@@ -1083,29 +1095,20 @@ export function applyPresenceLocks(
 }
 
 /**
- * 本服务打开的 TUI 登记（`localSessions` 里 kind=chat）与锁的对账：
- * - 锁里出现同一会话：记下它对应的 pane，登记保留。
- * - 锁曾经出现、现在没了：agy 进程已退出，登记移除。
- * - 锁从未出现：登记在 3 秒内保留（agy 启动需要时间），超时才移除。
+ * 本服务打开的 TUI 登记（`localSessions` 里 kind=chat）与锁的对账。
+ * 只补信息不移除：登记的生死由 PTY 决定（WS 断开或 agy 退出 → pty-bridge 调 removeLocalSession），
+ * 锁只负责把进程真实所在的 tmux pane 回填进来，让外部终端也能 attach 到同一会话。
+ * agy 启动到拿锁可能要十几秒（信任目录、登录检查），不能拿「还没见到锁」当失败。
  */
 function reconcileLocalSessions(locks: Map<string, PresenceLockInfo>): void {
-  const now = Date.now()
-  for (const [id, local] of [...localSessions.entries()]) {
+  for (const [id, local] of localSessions.entries()) {
     if (local.kind !== "chat") continue
     const lock = locks.get(id)
-    if (lock) {
-      local.hasObservedPresence = true
-      if (lock.tmuxPane) {
-        local.tmuxPane = lock.tmuxPane
-        lastKnownTmuxPanes.set(id, lock.tmuxPane)
-      }
-      continue
-    }
-    const ptyGone =
-      !Number.isFinite(local.pid) || local.pid <= 0 || (!isProcessAlive(local.pid) && local.pid !== process.pid)
-    const neverStarted = !local.hasObservedPresence && now - local.updatedAt > 3_000
-    if (local.hasObservedPresence ? ptyGone : neverStarted) {
-      localSessions.delete(id)
+    if (!lock) continue
+    local.hasObservedPresence = true
+    if (lock.tmuxPane) {
+      local.tmuxPane = lock.tmuxPane
+      lastKnownTmuxPanes.set(id, lock.tmuxPane)
     }
   }
 }

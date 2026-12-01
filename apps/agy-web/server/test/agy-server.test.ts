@@ -12,6 +12,7 @@ import {
   applyPresenceLocks,
   applySummaryRows,
   detectHeartbeatPlugin,
+  endDetachedLocalSession,
   extractCleanUserPrompt,
   getAgySession,
   installHeartbeatPlugin,
@@ -281,6 +282,64 @@ test('applyPresenceLocks 决定活跃性：锁出现即进列表，锁消失即�
   applyPresenceLocks('dev-lock-test', home, new Map())
   assert.equal(listAgySessions().some((s) => s.id === id), false)
   stopRemoteDevice('dev-lock-test')
+})
+
+test('Web 打开的 TUI 在 agy 拿到锁之前留在列表里，页面断开后从未见锁才撤登记', () => {
+  const id = 'web-tui-starting-conv'
+  const now = Date.now()
+  const home = '/home/test/.gemini/antigravity-cli'
+  registerLocalSession({
+    id,
+    kind: 'chat',
+    cwd: '/data/dev/ursi-flow',
+    title: '启动中',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: now,
+    updatedAt: now,
+    pid: process.pid,
+    status: 'idle',
+  })
+  // 模拟 agy 还在信任目录 / 登录检查：10 秒内锁扫描一直空
+  for (let i = 0; i < 5; i += 1) {
+    applyPresenceLocks(null, home, new Map())
+    assert.ok(listAgySessions().some((s) => s.id === id), `第 ${i} 次扫描后会话不该消失`)
+  }
+  // 页面断开后 PTY 结束，但进程从未被锁探测到：撤掉空登记
+  assert.equal(endDetachedLocalSession(id), true)
+  assert.equal(listAgySessions().some((s) => s.id === id), false)
+
+  // 再注册一次，这次锁出现了；页面断开后 PTY 结束，登记保留，由锁扫描接管
+  registerLocalSession({
+    id,
+    kind: 'chat',
+    cwd: '/data/dev/ursi-flow',
+    title: '已起',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: now,
+    updatedAt: now,
+    pid: process.pid,
+    status: 'idle',
+  })
+  applyPresenceLocks(
+    null,
+    home,
+    new Map([[id, { conversationId: id, pid: 4242, cwd: '/data/dev/ursi-flow', tmuxPane: '%9' }]]),
+  )
+  assert.equal(endDetachedLocalSession(id), false)
+  const live = listAgySessions().find((s) => s.id === id)
+  assert.ok(live)
+  assert.equal(live.originated, 'web')
+  assert.equal(live.telemetry.tmuxPane, '%9')
+  // 进程退出：锁消失，登记已没有 PTY 撑着，会话移除
+  removeLocalSession(id)
+  applyPresenceLocks(null, home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === id), false)
 })
 
 test('parsePresenceScanOutput 解析 id pid cwd pane 四列并忽略坏行', () => {

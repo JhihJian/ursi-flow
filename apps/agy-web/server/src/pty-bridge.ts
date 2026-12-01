@@ -4,6 +4,7 @@ import type http from 'node:http'
 import type { Duplex } from 'node:stream'
 import { AGY_BIN } from './config.ts'
 import {
+  endDetachedLocalSession,
   getAgySession,
   registerLocalSession,
   removeHeartbeatFile,
@@ -433,10 +434,14 @@ export function handleTerminalUpgrade(
         }
         if (ev.kind === 'exit') {
           if (!clientDetached) {
-            // 用户在 TUI 内退出 agy：收掉受管 tmux 会话与登记
+            // 页面还连着：是用户在 TUI 里退出了 agy，收掉受管 tmux 会话与登记
             killManagedTmuxSession(sessionId)
             removeHeartbeatFile(sessionId)
             removeLocalSession(sessionId)
+          } else {
+            // 页面已断开只是关了标签页：agy 若已拿到锁就在 tmux 里继续跑，登记保留供回来时关闭；
+            // 从未拿到锁就结束，说明 agy 根本没起来（目录不被信任、未登录等），撤掉这个空登记
+            endDetachedLocalSession(sessionId)
           }
           ws.sendText({
             type: 'closed',
