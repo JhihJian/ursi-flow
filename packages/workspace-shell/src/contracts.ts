@@ -106,6 +106,8 @@ export interface WorkspaceShellProps {
   modules: WorkspaceModule[]
   /** 可选的右侧常驻辅助模块（跨 profile 可用，默认折叠为右缘竖条；提供时替代右侧控制面板）。 */
   rightModule?: WorkspaceModule
+  /** 可选的多个右侧常驻辅助模块（支持在右侧栏顶部切换，共用伴随分屏区）。 */
+  rightModules?: WorkspaceModule[]
   /** 页面 profile：切换启用模块与顺序，≥2 个时标题栏出现切换器。缺省启用全部模块。 */
   profiles?: WorkspaceProfile[]
   /** 标题栏文字。 */

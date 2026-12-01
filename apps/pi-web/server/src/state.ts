@@ -19,6 +19,8 @@ export interface StatePaths {
   catalogDir: string
   /** 界面发起的会话 id 清单：列表据此给会话行打标。 */
   sessionOrigins: string
+  /** 跨应用调用生成的 item 留痕目录 */
+  itemsDir: string
 }
 
 export function statePaths(): StatePaths {
@@ -28,6 +30,7 @@ export function statePaths(): StatePaths {
     homes: join(root, 'homes.json'),
     catalogDir: join(root, 'model-catalog'),
     sessionOrigins: join(root, 'sessions', 'origins.json'),
+    itemsDir: join(root, 'items'),
   }
 }
 
@@ -37,4 +40,5 @@ export function ensureStateDir(): void {
   mkdirSync(paths.root, { recursive: true, mode: 0o700 })
   mkdirSync(paths.catalogDir, { recursive: true, mode: 0o700 })
   mkdirSync(join(paths.root, 'sessions'), { recursive: true, mode: 0o700 })
+  mkdirSync(paths.itemsDir, { recursive: true, mode: 0o700 })
 }

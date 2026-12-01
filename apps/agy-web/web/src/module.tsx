@@ -7,6 +7,7 @@ import {
   type ListDirFn,
 } from '@ursi/directory-picker'
 import { build, parse } from '@ursi/location'
+import type { EntityProvider, ItemAction, ObjectAction } from '@ursi/entity'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
 import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
@@ -73,6 +74,16 @@ export interface AgyCommands {
     structured: unknown | null
     task: AgySessionTaskResult
   }>
+  /** 契约化获取结果型动作：发起无头问答并留存 item 快照 */
+  entityPrompt: ItemAction<
+    AgyPromptOptions,
+    { sessionId: string; answer: string }
+  >
+  /** 契约化派发工作型动作：创建新的 Agy 会话 object */
+  spawn: ObjectAction<
+    { cwd?: string; title?: string; model?: string; initialPrompt?: string },
+    { sessionId: string }
+  >
 }
 
 export interface AgyModuleOptions {
@@ -1181,11 +1192,22 @@ function AgyStatus() {
 
 export function createAgyModule(
   options: AgyModuleOptions = {},
-): WorkspaceModule & { commands: AgyCommands } {
+): WorkspaceModule & { commands: AgyCommands; entityProvider: EntityProvider } {
   const apiBaseUrl = options.apiBaseUrl ?? '/api/agy'
   const storageKey = options.storageKey ?? 'ursi.agy'
   const host: AgyModuleHost = options.host ?? {}
   const controller = createAgyController(apiBaseUrl, storageKey)
+  const base = apiBaseUrl.replace(/\/+$/, '')
+
+  async function entityFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error?.message ?? `Agy 请求失败 (${res.status})`)
+    return data as T
+  }
 
   const actions: WorkspaceAction[] = [
     {
@@ -1244,6 +1266,27 @@ export function createAgyModule(
     commands: {
       openSession: (target) => controller.openSession(target),
       prompt: (req) => controller.prompt(req),
+      entityPrompt: (input) =>
+        entityFetch('/api/entity/prompt', { method: 'POST', body: JSON.stringify(input) }),
+      spawn: (input) =>
+        entityFetch('/api/entity/spawn', { method: 'POST', body: JSON.stringify(input) }),
+    },
+    entityProvider: {
+      meta: () => entityFetch('/api/entity/meta'),
+      listObjects: (filter) => {
+        const qs = new URLSearchParams()
+        if (filter?.status) {
+          const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+          for (const s of statuses) qs.append('status', s)
+        }
+        if (filter?.locationUri) qs.set('locationUri', filter.locationUri)
+        if (filter?.query) qs.set('query', filter.query)
+        if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+        const q = qs.toString()
+        return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+      },
+      resolve: (uris) =>
+        entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
     },
   }
 }

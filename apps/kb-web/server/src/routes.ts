@@ -1,8 +1,18 @@
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
-import { resolveLocalKbHome, type KbConfigStore } from './config.ts'
+import { randomUUID } from 'node:crypto'
+import {
+  buildEntityUri,
+  parseEntityUri,
+  tryParseEntityUri,
+  type EntityCard,
+  type EntityMeta,
+  type EntityUri,
+  type ObjectStatus,
+} from '@ursi/entity'
+import { DEFAULT_STATE_DIR, resolveLocalKbHome, type KbConfigStore } from './config.ts'
 import { KbRepoError, type KbRepository } from './git-repo.ts'
 import { createKbPrService, type KbPrService } from './pr-service.ts'
 import type { KbLintIssue } from './types.ts'
@@ -173,6 +183,160 @@ export function createApiHandler(deps: {
         const limit = Number.isFinite(rawLimit) ? rawLimit : 6
         const result = await repo.searchSnippets(rootDir, q, limit)
         sendJson(res, 200, result)
+        return true
+      }
+
+      // 3.5 公共实体与结果留痕接口 (@ursi/entity)
+      const itemsDir = path.join(DEFAULT_STATE_DIR, 'items')
+      if (pathname === '/api/entity/meta' && method === 'GET') {
+        const meta: EntityMeta = {
+          app: 'kb',
+          title: '知识库',
+          primaryObjectKind: 'proposal',
+          objectKinds: [{ kind: 'proposal', label: '待审变更' }],
+          itemKinds: [{ kind: 'query', label: '知识检索' }],
+        }
+        sendJson(res, 200, meta)
+        return true
+      }
+
+      if (pathname === '/api/entity/objects' && method === 'GET') {
+        const { kbHome, rootDir } = configStore.get()
+        const statusParam = searchParams.getAll('status')
+        const queryParam = (searchParams.get('query') ?? '').trim().toLowerCase()
+        const locationParam = searchParams.get('locationUri') ?? ''
+        const limit = Number(searchParams.get('limit') ?? '50')
+        const prs = await prService.listOpenPrs(rootDir).catch(() => ({ available: false, prs: [], error: '' }))
+        const cards: EntityCard[] = []
+        for (const pr of prs.prs) {
+          const status: ObjectStatus = 'pending'
+          if (statusParam.length > 0 && !statusParam.includes(status)) continue
+          if (locationParam && kbHome !== locationParam) continue
+          if (queryParam && !pr.title.toLowerCase().includes(queryParam)) continue
+          cards.push({
+            uri: buildEntityUri({ app: 'kb', entityType: 'object', kind: 'proposal', localId: String(pr.number) }),
+            app: 'kb',
+            entityType: 'object',
+            kind: 'proposal',
+            status,
+            title: `PR #${pr.number}: ${pr.title}`,
+            locationUri: kbHome,
+            badges: [{ label: 'OPEN', tone: 'neutral' }],
+            fields: [
+              { key: 'branch', label: '分支', value: pr.headRefName, format: 'mono' },
+              { key: 'author', label: '作者', value: pr.author },
+            ],
+            createdAt: pr.updatedAt,
+            updatedAt: pr.updatedAt,
+          })
+          if (cards.length >= limit) break
+        }
+        sendJson(res, 200, cards)
+        return true
+      }
+
+      if (pathname === '/api/entity/resolve' && method === 'POST') {
+        const body = (await readJsonBody(req)) as { uris?: EntityUri[] }
+        const uris = Array.isArray(body.uris) ? body.uris : []
+        const { kbHome, rootDir } = configStore.get()
+        const cards: EntityCard[] = []
+        const missing: EntityUri[] = []
+        const prCache = new Map<string, EntityCard>()
+
+        const needProposals = uris.some((u) => tryParseEntityUri(u)?.kind === 'proposal')
+        if (needProposals) {
+          const prs = await prService.listOpenPrs(rootDir).catch(() => ({ available: false, prs: [], error: '' }))
+          for (const pr of prs.prs) {
+            const uri = buildEntityUri({ app: 'kb', entityType: 'object', kind: 'proposal', localId: String(pr.number) })
+            prCache.set(uri, {
+              uri,
+              app: 'kb',
+              entityType: 'object',
+              kind: 'proposal',
+              status: 'pending',
+              title: `PR #${pr.number}: ${pr.title}`,
+              locationUri: kbHome,
+              badges: [{ label: 'OPEN', tone: 'neutral' }],
+              createdAt: pr.updatedAt,
+              updatedAt: pr.updatedAt,
+            })
+          }
+        }
+
+        for (const rawUri of uris) {
+          const parsed = tryParseEntityUri(rawUri)
+          if (!parsed || parsed.app !== 'kb') {
+            missing.push(rawUri)
+            continue
+          }
+          if (parsed.entityType === 'object' && parsed.kind === 'proposal') {
+            const hit = prCache.get(parsed.uri)
+            if (hit) cards.push(hit)
+            else missing.push(rawUri)
+            continue
+          }
+          if (parsed.entityType === 'item' && parsed.kind === 'query') {
+            const itemFile = path.join(itemsDir, `${parsed.localId}.json`)
+            if (existsSync(itemFile)) {
+              try {
+                const card = JSON.parse(readFileSync(itemFile, 'utf8')) as EntityCard
+                cards.push(card)
+                continue
+              } catch {
+                // fallthrough to missing
+              }
+            }
+            missing.push(rawUri)
+            continue
+          }
+          missing.push(rawUri)
+        }
+        sendJson(res, 200, { cards, relations: [], missing })
+        return true
+      }
+
+      if (pathname === '/api/entity/query' && method === 'POST') {
+        const body = (await readJsonBody(req)) as {
+          caller?: string
+          query?: string
+          limit?: number
+        }
+        if (!body.caller) {
+          sendError(res, 400, 'invalid_caller', '缺少 caller 实体 URI')
+          return true
+        }
+        parseEntityUri(body.caller)
+        const { kbHome, rootDir } = configStore.get()
+        const q = String(body.query ?? '')
+        const rawLimit = Number(body.limit ?? 6)
+        const limit = Number.isFinite(rawLimit) ? rawLimit : 6
+        const result = await repo.searchSnippets(rootDir, q, limit)
+
+        const localId = `kbq_${randomUUID().slice(0, 8)}`
+        const uri = buildEntityUri({ app: 'kb', entityType: 'item', kind: 'query', localId })
+        const now = new Date().toISOString()
+        const snippetTitles = result.snippets.map((s) => `- ${s.title} (${s.path})`).join('\n')
+        const card: EntityCard = {
+          uri,
+          app: 'kb',
+          entityType: 'item',
+          kind: 'query',
+          title: `知识检索: ${q || '(空)'}`,
+          locationUri: kbHome,
+          fields: [
+            { key: 'query', label: '查询词', value: q || '-' },
+            { key: 'hits', label: '命中数', value: String(result.snippets.length), format: 'mono' },
+          ],
+          excerpt: {
+            format: 'list',
+            content: snippetTitles || '未命中任何知识片段',
+          },
+          createdAt: now,
+          updatedAt: now,
+        }
+        mkdirSync(itemsDir, { recursive: true })
+        writeFileSync(path.join(itemsDir, `${localId}.json`), `${JSON.stringify(card, null, 2)}\n`, 'utf8')
+        sendJson(res, 200, { entity: uri, entityType: 'item', data: result })
         return true
       }
 

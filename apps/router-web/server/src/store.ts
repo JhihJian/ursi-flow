@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { EntityRelation } from '@ursi/entity'
 import type { RouterPresetRule, RouterStateSnapshot, RouterTicket } from './types.ts'
 
 const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url))
@@ -57,6 +58,8 @@ export interface RouterStateStore {
   deleteTicket(id: string): boolean
   listRules(): RouterPresetRule[]
   saveRules(rules: RouterPresetRule[]): RouterPresetRule[]
+  listRelations(): EntityRelation[]
+  addRelation(relation: EntityRelation): EntityRelation
 }
 
 export function createRouterStateStore(opts?: {
@@ -162,6 +165,19 @@ export function createRouterStateStore(opts?: {
       const snap = load()
       persist({ ...snap, rules: [...rules] })
       return [...rules]
+    },
+    listRelations() {
+      return [...(load().relations ?? [])]
+    },
+    addRelation(relation: EntityRelation) {
+      const snap = load()
+      const existing = snap.relations ?? []
+      const dup = existing.some(
+        (r) => r.from === relation.from && r.to === relation.to && r.verb === relation.verb,
+      )
+      if (dup) return relation
+      persist({ ...snap, relations: [relation, ...existing] })
+      return relation
     },
   }
 }

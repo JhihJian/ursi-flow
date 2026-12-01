@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import type { EntityProvider, ItemAction, ObjectAction } from '@ursi/entity'
 import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { PiProvider, usePi } from './pi-context'
 import { PiNavProvider, usePiNav } from './pi-nav'
@@ -43,6 +44,13 @@ export interface PiCommands {
     sessionId: string
     answer: string | null
   }>
+  /** 契约化获取结果型动作：发起无头问答并留存 item 快照 */
+  entityPrompt: ItemAction<PiPromptOptions, { sessionId: string; answer: string }>
+  /** 契约化派发工作型动作：创建新的 Pi 会话 object */
+  spawn: ObjectAction<
+    { cwd?: string; home?: string; title?: string; model?: string; initialPrompt?: string },
+    { sessionId: string }
+  >
 }
 
 /**
@@ -100,10 +108,21 @@ function SessionsLayer({
 
 export function createPiModule(
   options: PiModuleOptions = {},
-): WorkspaceModule & { commands: PiCommands } {
+): WorkspaceModule & { commands: PiCommands; entityProvider: EntityProvider } {
   const apiBaseUrl = options.apiBaseUrl ?? ''
   const storageKey = options.storageKey ?? 'ursi.pi'
   const host: PiHost = options.host ?? {}
+  const prefix = apiBaseUrl.replace(/\/+$/, '')
+
+  async function entityFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${prefix}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error?.message ?? `Pi 请求失败 (${res.status})`)
+    return data as T
+  }
 
   let pendingOpen: { sessionId: string; cwd?: string } | null = null
   let navBridge: { toChat: (id: string) => void; setCwd: (cwd: string | null) => void } | null = null
@@ -173,6 +192,34 @@ export function createPiModule(
         answer: payload.task?.answer ?? null,
       }
     },
+    entityPrompt: (input) =>
+      entityFetch('/api/entity/prompt', {
+        method: 'POST',
+        body: JSON.stringify({ ...input, home: input.home || activeHomePath || undefined }),
+      }),
+    spawn: (input) =>
+      entityFetch('/api/entity/spawn', {
+        method: 'POST',
+        body: JSON.stringify({ ...input, home: input.home || activeHomePath || undefined }),
+      }),
+  }
+
+  const entityProvider: EntityProvider = {
+    meta: () => entityFetch('/api/entity/meta'),
+    listObjects: (filter) => {
+      const qs = new URLSearchParams()
+      if (filter?.status) {
+        const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+        for (const s of statuses) qs.append('status', s)
+      }
+      if (filter?.locationUri) qs.set('locationUri', filter.locationUri)
+      if (filter?.query) qs.set('query', filter.query)
+      if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+      const q = qs.toString()
+      return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+    },
+    resolve: (uris) =>
+      entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
   }
 
   const Provider = ({ children }: { children: ReactNode }) => (
@@ -193,6 +240,7 @@ export function createPiModule(
 
   return {
     commands,
+    entityProvider,
     id: 'pi',
     title: 'Pi',
     version,

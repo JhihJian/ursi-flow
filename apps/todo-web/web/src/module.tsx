@@ -1,4 +1,14 @@
 import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react'
+import {
+  buildEntityUri,
+  parseEntityUri,
+  type EntityCard,
+  type EntityMeta,
+  type EntityProvider,
+  type EntityRelation,
+  type EntityResolveResult,
+  type ObjectAction,
+} from '@ursi/entity'
 import type { WorkspaceModule } from '@ursi/workspace-shell'
 import { useWorkspace } from '@ursi/workspace-shell'
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
@@ -72,6 +82,10 @@ export interface TodoOutcomeInput {
 export interface TodoCommands {
   /** 供 trigger-web 将外部平台工作单快速加入 todo-web 跟踪 */
   enqueueTask: (input: TodoEnqueueInput) => Promise<{ taskId: string; projectId: string | null }>
+  /** 契约化派发工作型动作：带 caller 新建待办任务 */
+  enqueue: ObjectAction<TodoEnqueueInput, { taskId: string; projectId: string | null }>
+  /** 持久化待办任务的跨应用关联到 todo.db */
+  saveRelation: (relation: EntityRelation) => Promise<void>
   /** 供 router-web 在路由派发、Audit 把关通过或退回后闭环回写任务状态与记录 */
   updateTaskOutcome: (input: TodoOutcomeInput) => Promise<void>
   /** 打开并定位到指定任务 */
@@ -188,7 +202,7 @@ function TodoStatus() {
 
 export function createTodoModule(
   options: TodoModuleOptions = {},
-): WorkspaceModule & { commands: TodoCommands } {
+): WorkspaceModule & { commands: TodoCommands; entityProvider: EntityProvider } {
   const { openRootInFiles } = options
   const host: TodoHostBindings = options.host ?? NO_HOST
   const Provider = ({ children }: { children: ReactNode }) => (
@@ -199,6 +213,16 @@ export function createTodoModule(
       </TodoProvider>
     </TodoHostProvider>
   )
+
+  async function entityFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`/api${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error ?? `Todo 请求失败 (${res.status})`)
+    return data as T
+  }
 
   const commands: TodoCommands = {
     enqueueTask: async (input) => {
@@ -239,6 +263,23 @@ export function createTodoModule(
       })
       await useTodoStore.getState().refreshAll().catch(() => undefined)
       return { taskId: created.id, projectId: targetProjectId }
+    },
+
+    enqueue: async (input) => {
+      parseEntityUri(input.caller)
+      const res = await commands.enqueueTask(input)
+      return {
+        entity: buildEntityUri({ app: 'todo', entityType: 'object', kind: 'task', localId: res.taskId }),
+        entityType: 'object',
+        data: res,
+      }
+    },
+
+    saveRelation: async (relation) => {
+      await entityFetch('/entity/relations', {
+        method: 'POST',
+        body: JSON.stringify(relation),
+      })
     },
 
     updateTaskOutcome: async (input) => {
@@ -412,6 +453,26 @@ export function createTodoModule(
       },
     ],
     commands,
+    entityProvider: {
+      meta: () => entityFetch<EntityMeta>('/entity/meta'),
+      listObjects: (filter) => {
+        const qs = new URLSearchParams()
+        if (filter?.status) {
+          const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+          qs.set('status', statuses.join(','))
+        }
+        if (filter?.locationUri) qs.set('locationUri', filter.locationUri)
+        if (filter?.query) qs.set('query', filter.query)
+        if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+        const q = qs.toString()
+        return entityFetch<EntityCard[]>(`/entity/objects${q ? `?${q}` : ''}`)
+      },
+      resolve: (uris) =>
+        entityFetch<EntityResolveResult>('/entity/resolve', {
+          method: 'POST',
+          body: JSON.stringify({ uris }),
+        }),
+    },
   }
 }
 

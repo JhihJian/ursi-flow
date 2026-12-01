@@ -1,4 +1,5 @@
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
+import type { ItemAction } from '@ursi/entity'
 
 export type KbEntryKind = 'card' | 'article'
 export type KbChangeStatus = 'A' | 'M' | 'D'
@@ -231,6 +232,16 @@ export interface KbCommands {
     total: number
     snippets: KbSearchSnippet[]
   }>
+  /** 契约化获取结果型动作：检索知识库并留存 item 快照 */
+  query: ItemAction<
+    { query: string; limit?: number },
+    {
+      headSha: string | null
+      query: string
+      total: number
+      snippets: KbSearchSnippet[]
+    }
+  >
   /** 查询 Git HEAD 已入库知识目录清单（含体裁与长文章节大纲） */
   queryCatalog: (params?: KbCatalogQueryParams) => Promise<{
     headSha: string | null

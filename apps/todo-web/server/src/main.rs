@@ -42,6 +42,10 @@ async fn main() -> Result<()> {
         )
         .route("/api/stats", get(handlers::get_stats))
         .route("/api/stats/daily", get(handlers::get_daily_stats))
+        .route("/api/entity/meta", get(handlers::get_entity_meta))
+        .route("/api/entity/objects", get(handlers::get_entity_objects))
+        .route("/api/entity/resolve", post(handlers::post_entity_resolve))
+        .route("/api/entity/relations", post(handlers::post_entity_relation))
         .fallback_service(ServeDir::new(static_dir()).fallback(ServeFile::new(index)));
 
     let port = std::env::var("PORT")

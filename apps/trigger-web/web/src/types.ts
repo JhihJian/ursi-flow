@@ -1,4 +1,5 @@
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
+import type { ObjectAction } from '@ursi/entity'
 
 export type TriggerSourceKind = 'github'
 
@@ -80,6 +81,8 @@ export interface TriggerModuleHost {
 export interface TriggerCommands {
   /** 供外部或自动化测试注入新工单，返回生成的工单 id */
   ingestExternalItem: (item: Partial<TriggerWorkItem> & { title: string }) => string
+  /** 契约化派发工作型动作：带 caller 录入外部工单 */
+  ingest: ObjectAction<Partial<TriggerWorkItem> & { title: string }, { id: string }>
   /** 定位并选中指定工单 */
   openItem: (target: { id: string }) => void
 }

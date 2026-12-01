@@ -13,6 +13,7 @@
   },
   "description": "router-web 服务端：持久化 RouterTicket 路由工单、Mandate 批注与执行器预设规则",
   "dependencies": {
+    "@ursi/entity": "*",
     "@ursi/location": "*"
   }
 }

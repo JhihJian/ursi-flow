@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@ursi/clipboard": "*",
+    "@ursi/entity": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",
     "react": "^19.3.1",

@@ -1,0 +1,78 @@
+{
+  "$comment": "实体 URI 契约测试向量，供 TS 与 Rust 侧对齐校验。",
+  "parse": [
+    {
+      "input": "entity://todo/object/task/42",
+      "uri": "entity://todo/object/task/42",
+      "app": "todo",
+      "entityType": "object",
+      "kind": "task",
+      "localId": "42"
+    },
+    {
+      "input": "entity://router/object/ticket/tkt_01j9x8",
+      "uri": "entity://router/object/ticket/tkt_01j9x8",
+      "app": "router",
+      "entityType": "object",
+      "kind": "ticket",
+      "localId": "tkt_01j9x8"
+    },
+    {
+      "input": "entity://kb/item/query/kbq_8f3a12",
+      "uri": "entity://kb/item/query/kbq_8f3a12",
+      "app": "kb",
+      "entityType": "item",
+      "kind": "query",
+      "localId": "kbq_8f3a12"
+    },
+    {
+      "input": "entity://agy/item/prompt/prm_9c2d01",
+      "uri": "entity://agy/item/prompt/prm_9c2d01",
+      "app": "agy",
+      "entityType": "item",
+      "kind": "prompt",
+      "localId": "prm_9c2d01"
+    },
+    {
+      "input": "entity://pi/object/session/sess%201%2Fa",
+      "uri": "entity://pi/object/session/sess%201%2Fa",
+      "app": "pi",
+      "entityType": "object",
+      "kind": "session",
+      "localId": "sess 1/a"
+    },
+    {
+      "input": "  entity://flow/object/run/run_123  ",
+      "uri": "entity://flow/object/run/run_123",
+      "app": "flow",
+      "entityType": "object",
+      "kind": "run",
+      "localId": "run_123"
+    }
+  ],
+  "build": [
+    {
+      "app": "todo",
+      "entityType": "object",
+      "kind": "task",
+      "localId": "42",
+      "uri": "entity://todo/object/task/42"
+    },
+    {
+      "app": "pi",
+      "entityType": "object",
+      "kind": "session",
+      "localId": "sess 1/a",
+      "uri": "entity://pi/object/session/sess%201%2Fa"
+    }
+  ],
+  "reject": [
+    { "input": "", "code": "invalid_uri" },
+    { "input": "file:///data/dev", "code": "unsupported_scheme" },
+    { "input": "entity://todo/object/task", "code": "invalid_uri" },
+    { "input": "entity://Todo/object/task/1", "code": "invalid_app" },
+    { "input": "entity://todo/other/task/1", "code": "invalid_entity_type" },
+    { "input": "entity://todo/object/Task/1", "code": "invalid_kind" },
+    { "input": "entity://todo/object/task/", "code": "invalid_local_id" }
+  ]
+}

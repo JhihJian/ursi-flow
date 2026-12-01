@@ -1,4 +1,13 @@
 import type {
+  ActionInput,
+  EntityCard,
+  EntityListFilter,
+  EntityMeta,
+  EntityResolveResult,
+  EntityUri,
+  ItemActionReceipt,
+} from '@ursi/entity'
+import type {
   KbCatalogItem,
   KbCatalogQueryParams,
   KbDocItem,
@@ -194,6 +203,46 @@ export function createKbApiClient(apiBaseUrl = '/api') {
       const qs = new URLSearchParams({ q: params.query })
       if (params.limit !== undefined) qs.set('limit', String(params.limit))
       return request(`/search?${qs.toString()}`)
+    },
+
+    entityMeta(): Promise<EntityMeta> {
+      return request('/entity/meta')
+    },
+
+    entityObjects(filter?: EntityListFilter): Promise<EntityCard[]> {
+      const qs = new URLSearchParams()
+      if (filter?.status) {
+        const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+        for (const s of statuses) qs.append('status', s)
+      }
+      if (filter?.locationUri) qs.set('locationUri', filter.locationUri)
+      if (filter?.query) qs.set('query', filter.query)
+      if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+      const queryStr = qs.toString()
+      return request(`/entity/objects${queryStr ? `?${queryStr}` : ''}`)
+    },
+
+    entityResolve(uris: EntityUri[]): Promise<EntityResolveResult> {
+      return request('/entity/resolve', {
+        method: 'POST',
+        body: JSON.stringify({ uris }),
+      })
+    },
+
+    entityQuery(
+      input: ActionInput<{ query: string; limit?: number }>,
+    ): Promise<
+      ItemActionReceipt<{
+        headSha: string | null
+        query: string
+        total: number
+        snippets: KbSearchSnippet[]
+      }>
+    > {
+      return request('/entity/query', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
     },
   }
 }

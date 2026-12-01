@@ -21,6 +21,7 @@ import { startHeartbeatSync } from './runtime/live-sessions.ts'
 import './config/routes.ts'
 import './sessions/routes.ts'
 import './runtime/routes.ts'
+import './runtime/entity-routes.ts'
 
 /**
  * pi-web 服务端：一个进程托管配置、活会话清单与原生 pi CLI TUI 终端桥接。

@@ -67,7 +67,10 @@ export interface RouterPresetRule {
   defaultOptions: Record<string, string>
 }
 
+import type { EntityRelation } from '@ursi/entity'
+
 export interface RouterStateSnapshot {
   tickets: RouterTicket[]
   rules: RouterPresetRule[]
+  relations?: EntityRelation[]
 }

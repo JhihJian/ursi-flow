@@ -13,6 +13,7 @@
   },
   "description": "agy-web 服务端：Antigravity CLI 活跃会话探测、无头 prompt() 任务与 TUI PTY WebSocket 桥接",
   "dependencies": {
+    "@ursi/entity": "*",
     "@ursi/location": "*",
     "@ursi/resource-engine": "*"
   }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { EntityProvider } from '@ursi/entity'
 import { copyText } from '@ursi/clipboard'
 import { ContextMenu, Dialog, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
@@ -1209,12 +1210,23 @@ function RouterStatus() {
 
 export function createRouterModule(
   options: RouterModuleOptions = {},
-): WorkspaceModule & { commands: RouterCommands; controller: RouterController } {
+): WorkspaceModule & { commands: RouterCommands; controller: RouterController; entityProvider: EntityProvider } {
   const apiBaseUrl = options.apiBaseUrl ?? '/api/router-web'
   const storageKey = options.storageKey ?? 'ursi.router-web'
   const host: RouterModuleHost = options.host ?? {}
   const executors = options.executors ?? DEFAULT_EXECUTORS
   const controller = createRouterController(apiBaseUrl, storageKey, host, executors)
+  const base = apiBaseUrl.replace(/\/+$/, '')
+
+  async function entityFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error?.message ?? `Router 请求失败 (${res.status})`)
+    return data as T
+  }
 
   let openCreateDialogFn: (() => void) | null = null
   let openRulesDialogFn: (() => void) | null = null
@@ -1254,9 +1266,44 @@ export function createRouterModule(
 
   const commands: RouterCommands = {
     submit: (input) => controller.submit(input),
+    entitySubmit: async (input) => {
+      const receipt = await entityFetch<{
+        entity: `entity://${string}/${'object' | 'item'}/${string}/${string}`
+        entityType: 'object'
+        data: { ticketId: string }
+      }>('/api/entity/submit', {
+        method: 'POST',
+        body: JSON.stringify(input),
+      })
+      void controller.refreshOverview()
+      return receipt
+    },
+    saveRelation: async (relation) => {
+      await entityFetch('/api/entity/relations', {
+        method: 'POST',
+        body: JSON.stringify(relation),
+      })
+    },
     openTicket: ({ ticketId }) => {
       controller.selectTicket(ticketId)
     },
+  }
+
+  const entityProvider: EntityProvider = {
+    meta: () => entityFetch('/api/entity/meta'),
+    listObjects: (filter) => {
+      const qs = new URLSearchParams()
+      if (filter?.status) {
+        const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+        for (const s of statuses) qs.append('status', s)
+      }
+      if (filter?.query) qs.set('query', filter.query)
+      if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+      const q = qs.toString()
+      return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+    },
+    resolve: (uris) =>
+      entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
   }
 
   const actions: WorkspaceAction[] = [
@@ -1315,5 +1362,6 @@ export function createRouterModule(
     minSidebarSize: 280,
     commands,
     controller,
+    entityProvider,
   }
 }

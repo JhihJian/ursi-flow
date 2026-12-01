@@ -74,14 +74,17 @@ export interface RouterExecutorDescriptor {
   defaultOptions?: Record<string, string>
 }
 
+import type { EntityRelation, EntityUri, ObjectAction } from '@ursi/entity'
+
 export interface RouterModuleHost {
   /** 可选：按需检索参考上下文 */
-  contextProvider?: (query: string) => Promise<RouterContextReference[]>
+  contextProvider?: (query: string, caller?: EntityUri) => Promise<RouterContextReference[]>
   /** 可选：派发执行定稿方案或返工指令 */
   executor?: (req: {
     executorId: string
     instruction: string
     options?: Record<string, string>
+    caller?: EntityUri
   }) => Promise<{
     runId?: string
     output: string
@@ -101,6 +104,10 @@ export interface RouterSubmitInput {
 export interface RouterCommands {
   /** 唯一建单入口：仅需 title 与 brief 两个必填参数 */
   submit: (input: RouterSubmitInput) => Promise<{ ticketId: string }>
+  /** 契约化派发工作型动作：带 caller 建单 */
+  entitySubmit: ObjectAction<RouterSubmitInput, { ticketId: string }>
+  /** 持久化工单的跨应用关联 */
+  saveRelation: (relation: EntityRelation) => Promise<void>
   /** 在工作区中打开并选中指定工单 */
   openTicket: (target: { ticketId: string }) => void
 }

@@ -1,5 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText } from '@ursi/clipboard'
+import {
+  buildEntityUri,
+  parseEntityUri,
+  tryParseEntityUri,
+  type EntityCard,
+  type EntityProvider,
+  type EntityRelation,
+  type EntityUri,
+  type ObjectStatus,
+} from '@ursi/entity'
 import { DirCompleter, type CompletionDevice } from '@ursi/directory-picker'
 import { ContextMenu, Dialog, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
@@ -1376,7 +1386,7 @@ function TriggerStatus() {
 
 export function createTriggerModule(
   options: TriggerModuleOptions = {},
-): WorkspaceModule & { commands: TriggerCommands; controller: TriggerController } {
+): WorkspaceModule & { commands: TriggerCommands; controller: TriggerController; entityProvider: EntityProvider } {
   const storageKey = options.storageKey ?? 'ursi.trigger'
   const host: TriggerModuleHost = options.host ?? {}
   const controller = createTriggerController(storageKey, host)
@@ -1532,7 +1542,107 @@ export function createTriggerModule(
 
   const commands: TriggerCommands = {
     ingestExternalItem: (item) => controller.ingestExternalItem(item),
+    ingest: async (input) => {
+      parseEntityUri(input.caller)
+      const id = controller.ingestExternalItem(input)
+      return {
+        entity: buildEntityUri({ app: 'trigger', entityType: 'object', kind: 'issue', localId: id }),
+        entityType: 'object',
+        data: { id },
+      }
+    },
     openItem: ({ id }) => controller.selectItem(id),
+  }
+
+  const issueToCard = (item: (ReturnType<typeof controller.getState>)['items'][number]): EntityCard => {
+    const status: ObjectStatus =
+      item.status === 'pending'
+        ? 'pending'
+        : item.status === 'ignored'
+          ? 'completed'
+          : 'in_progress'
+    return {
+      uri: buildEntityUri({ app: 'trigger', entityType: 'object', kind: 'issue', localId: item.id }),
+      app: 'trigger',
+      entityType: 'object',
+      kind: 'issue',
+      status,
+      title: item.title,
+      locationUri: item.locationUri || undefined,
+      badges: [
+        { label: item.status, tone: 'neutral' },
+        { label: item.priority, tone: item.priority === 'high' ? 'strong' : 'muted' },
+      ],
+      fields: [
+        { key: 'source', label: '来源', value: `${item.sourceKind} · ${item.externalId}`, format: 'mono' },
+      ],
+      excerpt: item.rawBody ? { format: 'text', content: item.rawBody.slice(0, 300) } : undefined,
+      createdAt: new Date(item.createdAt).toISOString(),
+      updatedAt: new Date(item.createdAt).toISOString(),
+    }
+  }
+
+  const entityProvider: EntityProvider = {
+    meta: async () => ({
+      app: 'trigger',
+      title: 'Triggers',
+      primaryObjectKind: 'issue',
+      objectKinds: [{ kind: 'issue', label: '外部工单' }],
+      itemKinds: [],
+    }),
+    listObjects: async (filter) => {
+      const items = controller.getState().items
+      const cards: EntityCard[] = []
+      for (const item of items) {
+        const card = issueToCard(item)
+        if (filter?.status) {
+          const allowed = Array.isArray(filter.status) ? filter.status : [filter.status]
+          if (card.entityType === 'object' && !allowed.includes(card.status)) continue
+        }
+        if (filter?.locationUri && card.locationUri !== filter.locationUri) continue
+        if (filter?.query && !item.title.toLowerCase().includes(filter.query.toLowerCase())) continue
+        cards.push(card)
+        if (filter?.limit && cards.length >= filter.limit) break
+      }
+      return cards
+    },
+    resolve: async (uris) => {
+      const items = controller.getState().items
+      const uriSet = new Set(uris)
+      const cards: EntityCard[] = []
+      const relations: EntityRelation[] = []
+      const missing: EntityUri[] = []
+
+      for (const rawUri of uris) {
+        const parsed = tryParseEntityUri(rawUri)
+        if (!parsed || parsed.app !== 'trigger' || parsed.kind !== 'issue') {
+          missing.push(rawUri)
+          continue
+        }
+        const hit = items.find((i) => i.id === parsed.localId)
+        if (hit) cards.push(issueToCard(hit))
+        else missing.push(rawUri)
+      }
+
+      for (const item of items) {
+        const from = buildEntityUri({ app: 'trigger', entityType: 'object', kind: 'issue', localId: item.id })
+        const at = new Date(item.createdAt).toISOString()
+        if (item.linkedTodoTaskId) {
+          const to = buildEntityUri({ app: 'todo', entityType: 'object', kind: 'task', localId: item.linkedTodoTaskId })
+          if (uriSet.has(from) || uriSet.has(to)) {
+            relations.push({ from, to, verb: 'enqueue', createdAt: at })
+          }
+        }
+        if (item.linkedRouterTicketId) {
+          const to = buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: item.linkedRouterTicketId })
+          if (uriSet.has(from) || uriSet.has(to)) {
+            relations.push({ from, to, verb: 'submit', createdAt: at })
+          }
+        }
+      }
+
+      return { cards, relations, missing }
+    },
   }
 
   return {
@@ -1555,5 +1665,6 @@ export function createTriggerModule(
     keepMounted: false,
     commands,
     controller,
+    entityProvider,
   }
 }

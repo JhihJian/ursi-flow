@@ -14,6 +14,7 @@ URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
 FLOW_WEB_RUNS="$URSI_HOME/flow-web/runs"
 SERVICE_LOGS="$URSI_HOME/logs"
 RUNS_RETENTION_DAYS="${RUNS_RETENTION_DAYS:-30}"
+ITEMS_RETENTION_DAYS="${ITEMS_RETENTION_DAYS:-30}"
 JOURNAL_RETENTION_DAYS="${JOURNAL_RETENTION_DAYS:-14}"
 JOURNAL_MAX_SIZE="${JOURNAL_MAX_SIZE:-512M}"
 
@@ -55,6 +56,22 @@ if [ -d "$FLOW_WEB_RUNS" ]; then
 else
   echo "目录不存在，跳过"
 fi
+
+log "跨应用过程产物保留 ${ITEMS_RETENTION_DAYS} 天：\$URSI_HOME/*/items"
+for items_dir in "$URSI_HOME"/kb-web/items "$URSI_HOME"/agy/items "$URSI_HOME"/pi/items "$XDG_STATE_HOME/pi-web/items" "$HOME/.local/state/pi-web/items"; do
+  if [ -d "$items_dir" ]; then
+    stale_items=$(find "$items_dir" -maxdepth 1 -type f -name '*.json' -mtime +"$ITEMS_RETENTION_DAYS" | sort)
+    if [ -n "$stale_items" ]; then
+      printf '%s\n' "$stale_items"
+      if [ "$APPLY" -eq 1 ]; then
+        printf '%s\n' "$stale_items" | while IFS= read -r item_file; do
+          rm -f "$item_file"
+        done
+        echo "已删除过期 item：$items_dir"
+      fi
+    fi
+  fi
+done
 
 if [ -d "$SERVICE_LOGS" ]; then
   log "服务日志：$SERVICE_LOGS"

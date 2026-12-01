@@ -3,6 +3,7 @@ import { copyText } from '@ursi/clipboard'
 import { DirCompleter } from '@ursi/directory-picker'
 import { build } from '@ursi/location'
 import { ContextMenu, Dialog, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
+import type { EntityProvider } from '@ursi/entity'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
 import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
@@ -1702,7 +1703,7 @@ function KbStatus() {
 
 export function createKbModule(
   options: KbModuleOptions = {},
-): WorkspaceModule & { commands: KbCommands; controller: KbController } {
+): WorkspaceModule & { commands: KbCommands; controller: KbController; entityProvider: EntityProvider } {
   const apiBaseUrl = options.apiBaseUrl ?? '/api/kb-web'
   const storageKey = options.storageKey ?? 'ursi.kb'
   const host: KbModuleHost = options.host ?? {}
@@ -1827,8 +1828,15 @@ export function createKbModule(
       void controller.selectEntry(path)
     },
     search: (params) => controller.api.search(params),
+    query: (input) => controller.api.entityQuery(input),
     queryCatalog: (params) => controller.api.queryCatalog(params),
     readDocs: (paths) => controller.api.readDocs(paths),
+  }
+
+  const entityProvider: EntityProvider = {
+    meta: () => controller.api.entityMeta(),
+    listObjects: (filter) => controller.api.entityObjects(filter),
+    resolve: (uris) => controller.api.entityResolve(uris),
   }
 
   return {
@@ -1849,5 +1857,6 @@ export function createKbModule(
     keepMounted: false,
     commands,
     controller,
+    entityProvider,
   }
 }

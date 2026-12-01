@@ -1,8 +1,17 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, promises as fs } from 'node:fs'
+import { existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
-import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_API } from './config.ts'
+import {
+  buildEntityUri,
+  parseEntityUri,
+  tryParseEntityUri,
+  type EntityCard,
+  type EntityMeta,
+  type EntityUri,
+  type ObjectStatus,
+} from '@ursi/entity'
+import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_API, ITEMS_DIR } from './config.ts'
 import { getAgyCliConfig } from './agy-config.ts'
 import { getAgyUsage } from './agy-usage.ts'
 import {
@@ -387,6 +396,186 @@ export async function handleApiRequest(
     if (method === 'POST' && pathname === '/api/plugin/install') {
       const result = installHeartbeatPlugin()
       sendJson(res, 200, result)
+      return true
+    }
+
+    // 13. 公共实体与动作契约 (@ursi/entity)
+    if (method === 'GET' && pathname === '/api/entity/meta') {
+      const meta: EntityMeta = {
+        app: 'agy',
+        title: 'Agy',
+        primaryObjectKind: 'session',
+        objectKinds: [{ kind: 'session', label: 'Agy 会话' }],
+        itemKinds: [{ kind: 'prompt', label: '单次问答' }],
+      }
+      sendJson(res, 200, meta)
+      return true
+    }
+
+    if (method === 'GET' && pathname === '/api/entity/objects') {
+      const statusParam = url.searchParams.getAll('status')
+      const queryParam = (url.searchParams.get('query') ?? '').trim().toLowerCase()
+      const locationParam = url.searchParams.get('locationUri') ?? ''
+      const limit = Number(url.searchParams.get('limit') ?? '50')
+      const sessions = listAgySessions({ includeHistory: true })
+      const cards: EntityCard[] = []
+      for (const s of sessions) {
+        const status: ObjectStatus =
+          s.state === 'running'
+            ? 'in_progress'
+            : s.state === 'idle' && !s.firstMessage
+              ? 'pending'
+              : 'completed'
+        if (statusParam.length > 0 && !statusParam.includes(status)) continue
+        if (locationParam && s.locationUri !== locationParam && s.cwd !== locationParam) continue
+        const title = s.title || s.firstMessage || `Agy ${s.id.slice(0, 8)}`
+        if (queryParam && !title.toLowerCase().includes(queryParam)) continue
+        const startedAt = s.telemetry.startedAt
+        const updatedAt = s.disk?.updatedAt ?? s.telemetry.startedAt
+        cards.push({
+          uri: buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: s.id }),
+          app: 'agy',
+          entityType: 'object',
+          kind: 'session',
+          status,
+          title,
+          locationUri: s.locationUri || undefined,
+          badges: [
+            { label: s.state, tone: s.state === 'running' ? 'strong' : 'neutral' },
+            ...(s.model?.modelId ? [{ label: s.model.modelId, tone: 'muted' as const }] : []),
+          ],
+          fields: s.projectName ? [{ key: 'project', label: '项目', value: s.projectName }] : undefined,
+          createdAt: new Date(startedAt).toISOString(),
+          updatedAt: new Date(updatedAt).toISOString(),
+        })
+        if (cards.length >= limit) break
+      }
+      sendJson(res, 200, cards)
+      return true
+    }
+
+    if (method === 'POST' && pathname === '/api/entity/resolve') {
+      const body = await readJsonBody<{ uris?: EntityUri[] }>(req)
+      const uris = Array.isArray(body.uris) ? body.uris : []
+      const cards: EntityCard[] = []
+      const missing: EntityUri[] = []
+      for (const rawUri of uris) {
+        const parsed = tryParseEntityUri(rawUri)
+        if (!parsed || parsed.app !== 'agy') {
+          missing.push(rawUri)
+          continue
+        }
+        if (parsed.entityType === 'object' && parsed.kind === 'session') {
+          const s = getAgySession(parsed.localId)
+          if (!s) {
+            missing.push(rawUri)
+            continue
+          }
+          const status: ObjectStatus =
+            s.state === 'running'
+              ? 'in_progress'
+              : s.state === 'idle' && !s.firstMessage
+                ? 'pending'
+                : 'completed'
+          cards.push({
+            uri: parsed.uri,
+            app: 'agy',
+            entityType: 'object',
+            kind: 'session',
+            status,
+            title: s.title || s.firstMessage || `Agy ${s.id.slice(0, 8)}`,
+            locationUri: s.locationUri || undefined,
+            badges: [{ label: s.state, tone: 'neutral' }],
+            createdAt: new Date(s.telemetry.startedAt).toISOString(),
+            updatedAt: new Date(s.disk?.updatedAt ?? s.telemetry.startedAt).toISOString(),
+          })
+          continue
+        }
+        if (parsed.entityType === 'item' && parsed.kind === 'prompt') {
+          const itemFile = path.join(ITEMS_DIR, `${parsed.localId}.json`)
+          if (existsSync(itemFile)) {
+            try {
+              cards.push(JSON.parse(readFileSync(itemFile, 'utf8')) as EntityCard)
+              continue
+            } catch {
+              // ignore
+            }
+          }
+          missing.push(rawUri)
+          continue
+        }
+        missing.push(rawUri)
+      }
+      sendJson(res, 200, { cards, relations: [], missing })
+      return true
+    }
+
+    if (method === 'POST' && pathname === '/api/entity/prompt') {
+      const body = await readJsonBody<StartAgyTaskOptions & { caller?: string; wait?: boolean }>(req)
+      if (!body.caller) {
+        throw new AgyError('缺少 caller 实体 URI', 400, 'invalid_caller')
+      }
+      parseEntityUri(body.caller)
+      const wait = body.wait !== false
+      const { task, session } = await startAgySessionTask(body, wait)
+      const localId = `prm_${task.sessionId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 12)}`
+      const uri = buildEntityUri({ app: 'agy', entityType: 'item', kind: 'prompt', localId })
+      const now = new Date().toISOString()
+      const answer = task.answer ?? ''
+      const card: EntityCard = {
+        uri,
+        app: 'agy',
+        entityType: 'item',
+        kind: 'prompt',
+        title: `Agy 问答: ${body.instruct.slice(0, 48)}`,
+        locationUri: session?.locationUri || undefined,
+        badges: body.model ? [{ label: body.model, tone: 'muted' }] : undefined,
+        fields: [{ key: 'sessionId', label: '会话', value: task.sessionId, format: 'mono' }],
+        excerpt: { format: 'markdown', content: answer || '(无输出)' },
+        createdAt: now,
+        updatedAt: now,
+      }
+      mkdirSync(ITEMS_DIR, { recursive: true })
+      writeFileSync(path.join(ITEMS_DIR, `${localId}.json`), `${JSON.stringify(card, null, 2)}\n`, 'utf8')
+      sendJson(res, 200, {
+        entity: uri,
+        entityType: 'item',
+        data: { sessionId: task.sessionId, answer },
+      })
+      return true
+    }
+
+    if (method === 'POST' && pathname === '/api/entity/spawn') {
+      const body = await readJsonBody<{
+        caller?: string
+        cwd?: string
+        title?: string
+        model?: string
+        initialPrompt?: string
+      }>(req)
+      if (!body.caller) {
+        throw new AgyError('缺少 caller 实体 URI', 400, 'invalid_caller')
+      }
+      parseEntityUri(body.caller)
+      const resolved = resolveCwdUri(body.cwd)
+      const id = randomUUID()
+      const now = Date.now()
+      registerLocalSession({
+        id,
+        kind: 'chat',
+        cwd: resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd,
+        title: body.title?.trim() || null,
+        firstMessage: body.initialPrompt?.trim() || null,
+        model: body.model?.trim() || null,
+        mode: 'auto',
+        effort: null,
+        startedAt: now,
+        updatedAt: now,
+        pid: process.pid,
+        status: 'idle',
+      })
+      const uri = buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: id })
+      sendJson(res, 201, { entity: uri, entityType: 'object', data: { sessionId: id } })
       return true
     }
 

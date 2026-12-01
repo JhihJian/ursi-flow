@@ -373,7 +373,9 @@ function StatusSegments({
 
 interface SurfaceProps {
   modules: WorkspaceModule[]
-  rightModule?: WorkspaceModule
+  rightModules: WorkspaceModule[]
+  activeRightModule: WorkspaceModule | undefined
+  setActiveRightId: (id: string) => void
   views: WorkspaceView[]
   profile: WorkspaceProfile
   storageKey: string
@@ -391,7 +393,9 @@ interface SurfaceProps {
 /** 一个 profile 的固定骨架：侧边栏堆叠 + 工作区 + 右侧栏/控制面板。profile 切换时整体重挂。 */
 function Surface({
   modules,
-  rightModule,
+  rightModules,
+  activeRightModule,
+  setActiveRightId,
   views,
   profile,
   storageKey,
@@ -442,7 +446,7 @@ function Surface({
   const { selection, select, companionOpen, companionMode } = useWorkspace()
   const view = findView(views, selection)
   const companionSplitActive = Boolean(
-    rightModule && companionOpen && !view && companionMode === 'split',
+    activeRightModule && companionOpen && !view && companionMode === 'split',
   )
   const expandedModule = view ? null : (enabled.find((module) => module.id === expandedId) ?? null)
   const visibleIds = new Set(expandedModule ? [expandedModule.id] : [])
@@ -455,7 +459,7 @@ function Surface({
   /** 交给模块操作的外壳能力：启用集合按当前 profile 计算（含右侧模块），reveal 支持展开左侧或右侧模块。 */
   const shell = useMemo<ShellHandle>(() => {
     const enabledIds = new Set(enabled.map((module) => module.id))
-    if (rightModule) enabledIds.add(rightModule.id)
+    for (const right of rightModules) enabledIds.add(right.id)
     const viewKinds = new Set(views.map((view) => view.kind))
     return {
       enabled: (moduleId) => enabledIds.has(moduleId),
@@ -463,7 +467,8 @@ function Surface({
         if (!enabledIds.has(moduleId)) {
           throw new Error(`模块 ${moduleId} 未在当前 profile 中启用`)
         }
-        if (rightModule && moduleId === rightModule.id) {
+        if (rightModules.some((right) => right.id === moduleId)) {
+          setActiveRightId(moduleId)
           setRightCollapsed(false)
         } else {
           setExpandedId(moduleId)
@@ -472,15 +477,18 @@ function Surface({
         if (selection && viewKinds.has(selection.kind)) select(null)
       },
     }
-  }, [enabled, rightModule, views, selection, select, setRightCollapsed])
+  }, [enabled, rightModules, views, selection, select, setRightCollapsed, setActiveRightId])
 
   // 侧栏宽度由所有启用模块共享，最小宽度取它们声明的最大值，切模块时不跳。
   const sidebarMinSize = Math.max(
     DEFAULT_SIDEBAR_MIN_SIZE,
     ...enabled.map((module) => module.minSidebarSize ?? 0),
   )
-  const rightMinSize = Math.max(DEFAULT_SIDEBAR_MIN_SIZE, rightModule?.minSidebarSize ?? 0)
-  const allActiveModules = rightModule ? [...enabled, rightModule] : enabled
+  const rightMinSize = Math.max(
+    DEFAULT_SIDEBAR_MIN_SIZE,
+    ...rightModules.map((module) => module.minSidebarSize ?? 0),
+  )
+  const allActiveModules = rightModules.length ? [...enabled, ...rightModules] : enabled
 
   return (
     <ShellProvider shell={shell}>
@@ -519,22 +527,26 @@ function Surface({
             </>
           )}
           <Panel id="workspace" className="ws-workspace" minSize={companionSplitActive ? 420 : 320}>
-            <WorkspaceArea module={expandedModule} views={views} rightModule={rightModule} />
+            <WorkspaceArea module={expandedModule} views={views} rightModule={activeRightModule} />
           </Panel>
-          {rightModule ? (
+          {activeRightModule ? (
             rightCollapsed ? (
               <button
                 type="button"
                 className="ws-control-rail"
                 style={{ width: RAIL_SIZE }}
-                title={`展开${rightModule.title}`}
-                aria-label={`展开${rightModule.title}`}
+                title={`展开${activeRightModule.title}`}
+                aria-label={`展开${activeRightModule.title}`}
                 onClick={() => setRightCollapsed(false)}
               >
                 <span className="ws-control-rail-toggle" aria-hidden="true">
                   <ChevronIcon direction="left" />
                 </span>
-                <span className="ws-control-rail-title">{rightModule.title}</span>
+                <span className="ws-control-rail-title">
+                  {rightModules.length > 1
+                    ? rightModules.map((m) => m.title).join(' / ')
+                    : activeRightModule.title}
+                </span>
               </button>
             ) : (
               <>
@@ -549,7 +561,28 @@ function Surface({
                   onResize={(size) => saveRightSize(size.inPixels)}
                 >
                   <div className="ws-right-sidebar">
-                    <Slot name={sidebarSlotName(rightModule.id)} className="ws-slot" />
+                    {rightModules.length > 1 ? (
+                      <div className="ws-right-tabs" role="tablist" aria-label="右侧栏切换">
+                        {rightModules.map((mod) => {
+                          const active = mod.id === activeRightModule.id
+                          return (
+                            <button
+                              key={mod.id}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              className={active ? 'ws-right-tab is-active' : 'ws-right-tab'}
+                              onClick={() => setActiveRightId(mod.id)}
+                            >
+                              {mod.title}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    ) : null}
+                    <div className="ws-right-tab-body">
+                      <Slot name={sidebarSlotName(activeRightModule.id)} className="ws-slot" />
+                    </div>
                   </div>
                 </Panel>
               </>
@@ -613,28 +646,31 @@ function Surface({
             />
           )
         })}
-        {rightModule ? (
+        {rightModules.map((mod) => (
           <ModuleHost
-            key={rightModule.id}
-            module={rightModule}
+            key={mod.id}
+            module={mod}
             sidebarProps={{
-              collapsed: rightCollapsed,
+              collapsed: rightCollapsed || mod.id !== activeRightModule?.id,
               collapse: () => setRightCollapsed(true),
-              expand: () => setRightCollapsed(false),
+              expand: () => {
+                setActiveRightId(mod.id)
+                setRightCollapsed(false)
+              },
               dock: 'right',
             }}
-            workspaceVisible={Boolean(companionOpen && !view)}
+            workspaceVisible={Boolean(companionOpen && !view && mod.id === activeRightModule?.id)}
             statusVisible
           />
-        ) : null}
+        ))}
       </div>
       <footer className="ws-statusbar" {...region('statusbar')}>
         <div className="ws-status-left">
           <StatusSegments modules={expandedModule ? [expandedModule] : []} selection={selection} />
         </div>
-        {rightModule?.context.Status ? (
+        {activeRightModule?.context.Status ? (
           <span className="ws-status-right-module">
-            <Slot name={statusSlotName(rightModule.id)} />
+            <Slot name={statusSlotName(activeRightModule.id)} />
           </span>
         ) : null}
         {status ? <span className="ws-status-extra">{status}</span> : null}
@@ -649,6 +685,7 @@ function Surface({
 function Shell({
   modules,
   rightModule,
+  rightModules: rightModulesProp,
   views = [],
   profiles,
   title = 'Workspace',
@@ -658,6 +695,22 @@ function Shell({
   onError,
   storageKey,
 }: Required<Pick<WorkspaceShellProps, 'storageKey'>> & WorkspaceShellProps) {
+  const rightModules = useMemo(
+    () => (rightModulesProp?.length ? rightModulesProp : rightModule ? [rightModule] : []),
+    [rightModulesProp, rightModule],
+  )
+  const [activeRightId, setActiveRightId] = useState<string>(() => {
+    const saved = window.localStorage.getItem(`${storageKey}:right:active`)
+    if (saved && rightModules.some((m) => m.id === saved)) return saved
+    return rightModules[0]?.id ?? ''
+  })
+  useEffect(() => {
+    if (activeRightId) {
+      window.localStorage.setItem(`${storageKey}:right:active`, activeRightId)
+    }
+  }, [storageKey, activeRightId])
+  const activeRightModule =
+    rightModules.find((m) => m.id === activeRightId) ?? rightModules[0]
   const reportError = useMemo(
     () => onError ?? ((error: unknown) => console.error(error)),
     [onError],
@@ -699,8 +752,8 @@ function Shell({
     `${storageKey}:right:collapsed`,
     true,
   )
-  const rightPanelOpen = rightModule ? !rightCollapsed : !controlCollapsed
-  const rightPanelTitle = rightModule ? rightModule.title : '控制面板'
+  const rightPanelOpen = activeRightModule ? !rightCollapsed : !controlCollapsed
+  const rightPanelTitle = activeRightModule ? activeRightModule.title : '控制面板'
 
   return (
     <div className="ws-shell">
@@ -744,7 +797,7 @@ function Shell({
             aria-label={rightPanelOpen ? `折叠${rightPanelTitle}` : `展开${rightPanelTitle}`}
             aria-expanded={rightPanelOpen}
             onClick={() =>
-              rightModule
+              activeRightModule
                 ? setRightCollapsed(!rightCollapsed)
                 : setControlCollapsed(!controlCollapsed)
             }
@@ -757,7 +810,9 @@ function Shell({
         <Surface
           key={`${activeProfile.id}:${storageKey}`}
           modules={modules}
-          rightModule={rightModule}
+          rightModules={rightModules}
+          activeRightModule={activeRightModule}
+          setActiveRightId={setActiveRightId}
           views={views}
           profile={activeProfile}
           storageKey={surfaceStorageKey}

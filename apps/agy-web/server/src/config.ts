@@ -6,6 +6,10 @@ export const PORT = Number(process.env.AGY_WEB_PORT ?? '8096')
 export const AGY_HOME = resolve(
   process.env.AGY_HOME ?? join(homedir(), '.gemini', 'antigravity-cli'),
 )
+export const URSI_HOME = resolve(
+  process.env.URSI_HOME ?? process.env.URSI_DATA_DIR ?? join(homedir(), '.ursi'),
+)
+export const ITEMS_DIR = join(URSI_HOME, 'agy', 'items')
 export const AGY_BIN = process.env.AGY_BIN ?? 'agy'
 export const FS_WEB_API =
   (process.env.FS_WEB_API ?? '').trim().replace(/\/+$/, '') || null

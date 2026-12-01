@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import type { EntityProvider, ObjectAction } from '@ursi/entity'
 import type { Selection, WorkspaceModule } from '@ursi/workspace-shell'
 import { useWorkspace } from '@ursi/workspace-shell'
 import { createFlowClient, type FlowClient } from './api'
@@ -115,13 +116,57 @@ function flowModule(client: FlowClient, options: FlowModuleOptions): WorkspaceMo
   }
 }
 
+export interface FlowCommands {
+  run: ObjectAction<{ flowId: string; variables?: Record<string, unknown>; executor?: string; cwd?: string }, { runId: string }>
+}
+
+function createFlowEntityHelpers(apiBaseUrl: string): {
+  commands: FlowCommands
+  entityProvider: EntityProvider
+} {
+  const base = apiBaseUrl.replace(/\/+$/, '')
+  async function entityFetch<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${base}${path}`, {
+      ...init,
+      headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    })
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data?.error?.message ?? `Flow 请求失败 (${res.status})`)
+    return data as T
+  }
+  return {
+    commands: {
+      run: (input) =>
+        entityFetch('/api/entity/run', { method: 'POST', body: JSON.stringify(input) }),
+    },
+    entityProvider: {
+      meta: () => entityFetch('/api/entity/meta'),
+      listObjects: (filter) => {
+        const qs = new URLSearchParams()
+        if (filter?.status) {
+          const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
+          for (const s of statuses) qs.append('status', s)
+        }
+        if (filter?.query) qs.set('query', filter.query)
+        if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
+        const q = qs.toString()
+        return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+      },
+      resolve: (uris) =>
+        entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
+    },
+  }
+}
+
 /**
  * 工厂：模块级只调一次。测试与独立入口可以直接传一个假 client。
  */
 export function createFlowModule(
   options: FlowModuleOptions = { apiBaseUrl: '/api/flow-web' },
-): WorkspaceModule {
-  return flowModule(createFlowClient(options.apiBaseUrl), options)
+): WorkspaceModule & { commands: FlowCommands; entityProvider: EntityProvider } {
+  const mod = flowModule(createFlowClient(options.apiBaseUrl), options)
+  const helpers = createFlowEntityHelpers(options.apiBaseUrl ?? '/api/flow-web')
+  return { ...mod, ...helpers }
 }
 
 /** 用一个已建好的 client 建模块（独立入口与测试复用同一套组件）。 */

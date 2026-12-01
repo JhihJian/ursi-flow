@@ -13,6 +13,7 @@
   },
   "description": "kb-web 服务端：基于本机 Git HEAD/工作区读写隔离的结构化 Markdown 知识库引擎与接口",
   "dependencies": {
+    "@ursi/entity": "*",
     "@ursi/location": "*"
   }
 }

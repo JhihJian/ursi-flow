@@ -22,6 +22,7 @@
     "@demand/react": "*",
     "@ursi/clipboard": "*",
     "@ursi/directory-picker": "*",
+    "@ursi/entity": "*",
     "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",

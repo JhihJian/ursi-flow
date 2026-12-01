@@ -745,3 +745,210 @@ fn relation_target(
 fn optional_text(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|value| !value.is_empty())
 }
+
+fn todo_status_to_object_status(status: &Status) -> &'static str {
+    match status {
+        Status::Pending => "pending",
+        Status::InProgress | Status::Blocked => "in_progress",
+        Status::Done | Status::Cancelled => "completed",
+    }
+}
+
+fn task_to_entity_card(task: &Task, project_path: Option<&str>, project_name: Option<&str>) -> serde_json::Value {
+    let uri = format!("entity://todo/object/task/{}", task.id);
+    let mut badges = vec![serde_json::json!({
+        "label": task.status.to_string(),
+        "tone": if task.status == Status::InProgress { "strong" } else { "neutral" }
+    })];
+    badges.push(serde_json::json!({
+        "label": task.priority.to_string(),
+        "tone": if task.priority == Priority::High { "strong" } else { "muted" }
+    }));
+    let mut fields = Vec::new();
+    if let Some(name) = project_name {
+        fields.push(serde_json::json!({ "key": "project", "label": "项目", "value": name }));
+    }
+    let excerpt = task
+        .result
+        .as_deref()
+        .or(task.content.as_deref())
+        .or(task.log.as_deref())
+        .map(|s| serde_json::json!({ "format": "markdown", "content": s.chars().take(400).collect::<String>() }));
+    serde_json::json!({
+        "uri": uri,
+        "app": "todo",
+        "entityType": "object",
+        "kind": "task",
+        "status": todo_status_to_object_status(&task.status),
+        "title": task.title,
+        "locationUri": project_path,
+        "badges": badges,
+        "fields": fields,
+        "excerpt": excerpt,
+        "createdAt": task.created_at.to_rfc3339(),
+        "updatedAt": task.updated_at.unwrap_or(task.created_at).to_rfc3339(),
+    })
+}
+
+pub async fn get_entity_meta() -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(serde_json::json!({
+        "app": "todo",
+        "title": "Todo",
+        "primaryObjectKind": "task",
+        "objectKinds": [{ "kind": "task", "label": "待办任务" }],
+        "itemKinds": []
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct EntityObjectsQuery {
+    pub status: Option<String>,
+    #[serde(rename = "locationUri")]
+    pub location_uri: Option<String>,
+    pub query: Option<String>,
+    pub limit: Option<usize>,
+}
+
+pub async fn get_entity_objects(
+    Query(q): Query<EntityObjectsQuery>,
+) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    let conn = db::connect().map_err(AppError::Internal)?;
+    let task_cols = Columns::load(&conn, "tasks", &db::TASK_FIELDS).map_err(AppError::Internal)?;
+    let proj_cols = Columns::load(&conn, "projects", &db::PROJECT_FIELDS).map_err(AppError::Internal)?;
+
+    let mut proj_stmt = conn
+        .prepare("SELECT * FROM projects")
+        .map_err(|e| AppError::Internal(e.into()))?;
+    let projects = proj_stmt
+        .query_map([], |row| db::read_project(row, &proj_cols))
+        .map_err(|e| AppError::Internal(e.into()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(e.into()))?;
+    let proj_map: HashMap<String, Project> = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+
+    let mut stmt = conn
+        .prepare("SELECT * FROM tasks ORDER BY created_at DESC")
+        .map_err(|e| AppError::Internal(e.into()))?;
+    let tasks = stmt
+        .query_map([], |row| db::read_task(row, &task_cols))
+        .map_err(|e| AppError::Internal(e.into()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(e.into()))?;
+
+    let limit = q.limit.unwrap_or(100);
+    let query_lower = q.query.as_deref().map(|s| s.trim().to_lowercase()).filter(|s| !s.is_empty());
+    let mut cards = Vec::new();
+    for task in tasks {
+        let obj_status = todo_status_to_object_status(&task.status);
+        if let Some(ref wanted_status) = q.status {
+            if !wanted_status.split(',').any(|s| s.trim() == obj_status) {
+                continue;
+            }
+        }
+        let proj = task.project_id.as_deref().and_then(|pid| proj_map.get(pid));
+        let proj_path = proj.and_then(|p| p.path.as_deref());
+        if let Some(ref loc) = q.location_uri {
+            if !loc.is_empty() && proj_path != Some(loc.as_str()) {
+                continue;
+            }
+        }
+        if let Some(ref kw) = query_lower {
+            if !task.title.to_lowercase().contains(kw) {
+                continue;
+            }
+        }
+        cards.push(task_to_entity_card(&task, proj_path, proj.map(|p| p.name.as_str())));
+        if cards.len() >= limit {
+            break;
+        }
+    }
+    Ok(Json(cards))
+}
+
+#[derive(Deserialize)]
+pub struct EntityResolveRequest {
+    pub uris: Vec<String>,
+}
+
+pub async fn post_entity_resolve(
+    Json(req): Json<EntityResolveRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let conn = db::connect().map_err(AppError::Internal)?;
+    let task_cols = Columns::load(&conn, "tasks", &db::TASK_FIELDS).map_err(AppError::Internal)?;
+    let proj_cols = Columns::load(&conn, "projects", &db::PROJECT_FIELDS).map_err(AppError::Internal)?;
+
+    let mut proj_stmt = conn
+        .prepare("SELECT * FROM projects")
+        .map_err(|e| AppError::Internal(e.into()))?;
+    let projects = proj_stmt
+        .query_map([], |row| db::read_project(row, &proj_cols))
+        .map_err(|e| AppError::Internal(e.into()))?
+        .collect::<std::result::Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Internal(e.into()))?;
+    let proj_map: HashMap<String, Project> = projects.into_iter().map(|p| (p.id.clone(), p)).collect();
+
+    let mut cards = Vec::new();
+    let mut missing = Vec::new();
+    for uri in &req.uris {
+        if let Some(id) = uri.strip_prefix("entity://todo/object/task/") {
+            if let Ok(task) = read_task_by_id(&conn, &task_cols, id) {
+                let proj = task.project_id.as_deref().and_then(|pid| proj_map.get(pid));
+                cards.push(task_to_entity_card(
+                    &task,
+                    proj.and_then(|p| p.path.as_deref()),
+                    proj.map(|p| p.name.as_str()),
+                ));
+                continue;
+            }
+        }
+        missing.push(uri.clone());
+    }
+
+    let rel_rows = db::list_entity_relations_for_uris(&conn, &req.uris).map_err(AppError::Internal)?;
+    let relations: Vec<serde_json::Value> = rel_rows
+        .into_iter()
+        .map(|(from, to, verb, created_at)| {
+            serde_json::json!({
+                "from": from,
+                "to": to,
+                "verb": verb,
+                "createdAt": created_at
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "cards": cards,
+        "relations": relations,
+        "missing": missing
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct EntityRelationRequest {
+    pub from: String,
+    pub to: String,
+    pub verb: String,
+    #[serde(rename = "createdAt")]
+    pub created_at: Option<String>,
+}
+
+pub async fn post_entity_relation(
+    Json(req): Json<EntityRelationRequest>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if !req.from.starts_with("entity://") || !req.to.starts_with("entity://") {
+        return Err(AppError::invalid_input("from 和 to 必须是合法的 entity:// URI"));
+    }
+    let conn = db::connect().map_err(AppError::Internal)?;
+    let created_at = req.created_at.unwrap_or_else(|| Utc::now().to_rfc3339());
+    db::insert_entity_relation(&conn, &req.from, &req.to, &req.verb, &created_at)
+        .map_err(AppError::Internal)?;
+    Ok(Json(serde_json::json!({
+        "relation": {
+            "from": req.from,
+            "to": req.to,
+            "verb": req.verb,
+            "createdAt": created_at
+        }
+    })))
+}

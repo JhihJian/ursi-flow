@@ -13,7 +13,16 @@ import { createReviewModule } from '@ursi/review-web/module'
 import { createRouterModule } from '@ursi/router-web/module'
 import { createTriggerModule } from '@ursi/trigger-web/module'
 import { createAgentModule } from '@ursi/agent-web/module'
+import { createCrossingModule } from '@ursi/crossing-web/module'
+import {
+  buildEntityUri,
+  invokeItemAction,
+  invokeObjectAction,
+  tryParseEntityUri,
+  type EntityUri,
+} from '@ursi/entity'
 import '@ursi/sidebar/style.css'
+import '@ursi/crossing-web/module.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
 import '@ursi/sandbox-web/module.css'
@@ -36,6 +45,7 @@ import 'pi-agent-trajectory-viewer/style.css'
 export interface ShellRegistry {
   modules: WorkspaceModule[]
   rightModule: WorkspaceModule
+  rightModules: WorkspaceModule[]
   views: WorkspaceView[]
   profiles: WorkspaceProfile[]
 }
@@ -66,6 +76,7 @@ const SOURCES: Record<string, string> = {
   'trigger': '@ursi/trigger-web/module',
   'review-web': '@ursi/review-web/module',
   'agent-web': '@ursi/agent-web/module',
+  'crossing-web': '@ursi/crossing-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -89,16 +100,17 @@ function BackToWorkspaceButton() {
 /** 注册信息从活的 modules 数组派生，不另存一份手工清单，避免漂移。 */
 function RegistryView({
   modules,
-  rightModule,
+  rightModules,
   profiles,
   wires,
 }: {
   modules: WorkspaceModule[]
-  rightModule?: WorkspaceModule
+  rightModules?: WorkspaceModule[]
   profiles: WorkspaceProfile[]
   wires: Array<{ from: string; to: string; capability: string }>
 }) {
-  const allModules = rightModule ? [...modules, rightModule] : modules
+  const rightIds = new Set((rightModules ?? []).map((m) => m.id))
+  const allModules = rightModules?.length ? [...modules, ...rightModules] : modules
   return (
     <div className="app-page" {...region('registry')}>
       <div className="app-page-inner">
@@ -130,7 +142,7 @@ function RegistryView({
 
         <h3 className="app-page-section-title">已登记模块 · {allModules.length}</h3>
         {allModules.map((module) => {
-          const isRight = rightModule?.id === module.id
+          const isRight = rightIds.has(module.id)
           const enabledIn = isRight
             ? '全部（右侧常驻）'
             : profiles
@@ -325,8 +337,6 @@ const todoModule = createTodoModule({
   },
 })
 
-const ticketToTodoTaskId = new Map<string, string>()
-
 const routerModule = createRouterModule({
   apiBaseUrl: '/api/router-web',
   storageKey: 'ursi.router',
@@ -335,8 +345,17 @@ const routerModule = createRouterModule({
     { id: 'pi', label: 'Pi Agent' },
   ],
   host: {
-    contextProvider: async (query) => {
-      const res = await kbModule.commands.search({ query, limit: 6 })
+    contextProvider: async (query, caller) => {
+      const res = caller
+        ? (
+            await invokeItemAction({
+              action: kbModule.commands.query,
+              input: { caller, query, limit: 6 },
+              verb: 'query',
+              saveRelation: routerModule.commands.saveRelation,
+            })
+          ).data
+        : await kbModule.commands.search({ query, limit: 6 })
       return res.snippets.map((s) => ({
         id: s.ref,
         title: s.title,
@@ -346,6 +365,18 @@ const routerModule = createRouterModule({
     },
     executor: async (req) => {
       const target = req.executorId === 'pi' ? 'pi' : 'agy'
+      if (req.caller) {
+        const receipt = await invokeItemAction({
+          action: target === 'pi' ? piModule.commands.entityPrompt : agyModule.commands.entityPrompt,
+          input: { caller: req.caller, instruct: req.instruction },
+          verb: 'prompt',
+          saveRelation: routerModule.commands.saveRelation,
+        })
+        return {
+          runId: `${target}:${receipt.data.sessionId}`,
+          output: receipt.data.answer ?? '',
+        }
+      }
       const res = await agentModule.commands.dispatch({
         target,
         instruct: req.instruction,
@@ -357,11 +388,20 @@ const routerModule = createRouterModule({
       }
     },
     onTicketClosed: async (ticket) => {
-      const taskId = ticketToTodoTaskId.get(ticket.id)
-      if (!taskId) return
-      ticketToTodoTaskId.delete(ticket.id)
+      const ticketUri = buildEntityUri({
+        app: 'router',
+        entityType: 'object',
+        kind: 'ticket',
+        localId: ticket.id,
+      })
+      const resolved = await todoModule.entityProvider.resolve([ticketUri]).catch(() => null)
+      const rel = resolved?.relations.find(
+        (r) => r.to === ticketUri && r.verb === 'submit' && r.from.startsWith('entity://todo/object/task/'),
+      )
+      const parsedTask = rel ? tryParseEntityUri(rel.from) : null
+      if (!parsedTask || parsedTask.app !== 'todo') return
       await todoModule.commands.updateTaskOutcome({
-        taskId,
+        taskId: parsedTask.localId,
         status: ticket.resolution === 'delivered' ? 'done' : 'blocked',
         logAppend: `[Router ${ticket.id}] ${ticket.resolutionReason ?? ''}`,
         resultAppend: ticket.resolution === 'delivered' ? ticket.output : undefined,
@@ -377,14 +417,25 @@ routeTaskFromTodo = async (target) => {
     target.projectName ? `项目: ${target.projectName}` : '',
     target.locationUri ? `位置: ${target.locationUri}` : '',
   ].filter(Boolean)
-  const res = await routerModule.commands.submit({
-    title: target.title,
-    brief: briefParts.join('\n') || target.title,
-    tags: target.tags,
-    source: 'todo',
+  const caller = buildEntityUri({
+    app: 'todo',
+    entityType: 'object',
+    kind: 'task',
+    localId: target.taskId,
   })
-  ticketToTodoTaskId.set(res.ticketId, target.taskId)
-  return res
+  const receipt = await invokeObjectAction({
+    action: routerModule.commands.entitySubmit,
+    input: {
+      caller,
+      title: target.title,
+      brief: briefParts.join('\n') || target.title,
+      tags: target.tags,
+      source: 'todo',
+    },
+    verb: 'submit',
+    saveRelation: todoModule.commands.saveRelation,
+  })
+  return { ticketId: receipt.data?.ticketId ?? '' }
 }
 
 const triggerModule = createTriggerModule({
@@ -393,21 +444,104 @@ const triggerModule = createTriggerModule({
     enqueueTodoTask: todoModule.commands.enqueueTask,
     openTodoTask: todoModule.commands.openTaskById,
     routeTrigger: async (input) => {
-      const res = await routerModule.commands.submit({
+      if (input.todoTaskId) {
+        const caller = buildEntityUri({
+          app: 'todo',
+          entityType: 'object',
+          kind: 'task',
+          localId: input.todoTaskId,
+        })
+        const receipt = await invokeObjectAction({
+          action: routerModule.commands.entitySubmit,
+          input: {
+            caller,
+            title: input.title,
+            brief: input.rawBody || input.title,
+            tags: input.tags,
+            source: 'trigger',
+          },
+          verb: 'submit',
+          saveRelation: todoModule.commands.saveRelation,
+        })
+        return { ticketId: receipt.data?.ticketId ?? '' }
+      }
+      return routerModule.commands.submit({
         title: input.title,
         brief: input.rawBody || input.title,
         tags: input.tags,
         source: 'trigger',
       })
-      if (input.todoTaskId) {
-        ticketToTodoTaskId.set(res.ticketId, input.todoTaskId)
-      }
-      return res
     },
     listDir: files.commands.browse,
     createDir: files.commands.createDir,
     devices: files.commands.listDevices,
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
+  },
+})
+
+const flowModule = createFlowModule({
+  apiBaseUrl: '/api/flow-web',
+  openRootInFiles: files.commands.openRoot,
+  host: { listDir: files.commands.browse, createDir: files.commands.createDir },
+})
+
+const crossingModule = createCrossingModule({
+  storageKey: 'ursi.crossing',
+  providers: {
+    todo: todoModule.entityProvider,
+    trigger: triggerModule.entityProvider,
+    router: routerModule.entityProvider,
+    kb: kbModule.entityProvider,
+    agy: agyModule.entityProvider,
+    pi: piModule.entityProvider,
+    flow: flowModule.entityProvider,
+  },
+  resolveSelectionUri: (sel): EntityUri | null => {
+    if (!sel) return null
+    if (sel.kind === 'todo.task') {
+      return buildEntityUri({ app: 'todo', entityType: 'object', kind: 'task', localId: sel.id })
+    }
+    if (sel.kind === 'trigger.item') {
+      return buildEntityUri({ app: 'trigger', entityType: 'object', kind: 'issue', localId: sel.id })
+    }
+    if (sel.kind === 'router.ticket') {
+      return buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: sel.id })
+    }
+    if (sel.kind === 'agy.session') {
+      return buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: sel.id })
+    }
+    if (sel.kind === 'flow.run') {
+      return buildEntityUri({ app: 'flow', entityType: 'object', kind: 'run', localId: sel.id })
+    }
+    return null
+  },
+  onNavigateEntity: async (uri, shell) => {
+    const parsed = tryParseEntityUri(uri)
+    if (!parsed) return
+    if (parsed.app === 'todo' && parsed.kind === 'task') {
+      if (shell?.enabled('todo')) shell.reveal('todo')
+      await todoModule.commands.openTaskById({ taskId: parsed.localId })
+    } else if (parsed.app === 'trigger' && parsed.kind === 'issue') {
+      if (shell?.enabled('trigger')) shell.reveal('trigger')
+      triggerModule.commands.openItem({ id: parsed.localId })
+    } else if (parsed.app === 'router' && parsed.kind === 'ticket') {
+      if (shell?.enabled('router')) shell.reveal('router')
+      routerModule.commands.openTicket({ ticketId: parsed.localId })
+    } else if (parsed.app === 'agy' && parsed.kind === 'session') {
+      if (shell?.enabled('agy')) shell.reveal('agy')
+      agyModule.commands.openSession({ sessionId: parsed.localId })
+    } else if (parsed.app === 'pi' && parsed.kind === 'session') {
+      if (shell?.enabled('pi')) shell.reveal('pi')
+      piModule.commands.openSession({ sessionId: parsed.localId })
+    } else if (parsed.app === 'kb' && parsed.kind === 'proposal') {
+      if (shell?.enabled('kb')) shell.reveal('kb')
+    } else if (parsed.app === 'flow' && parsed.kind === 'run') {
+      if (shell?.enabled('flow')) shell.reveal('flow')
+    }
+  },
+  onOpenLocation: async (locationUri, shell) => {
+    await files.commands.openLocation({ uri: locationUri, source: '交汇台' })
+    if (shell?.enabled('fs-web')) shell.reveal('fs-web')
   },
 })
 
@@ -418,11 +552,7 @@ const MODULES: WorkspaceModule[] = [
   routerModule,
   kbModule,
   // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
-  createFlowModule({
-    apiBaseUrl: '/api/flow-web',
-    openRootInFiles: files.commands.openRoot,
-    host: { listDir: files.commands.browse, createDir: files.commands.createDir },
-  }),
+  flowModule,
   tmux,
   createSandboxModule({ apiBase: '/sbx' }),
   piModule,
@@ -432,8 +562,9 @@ const MODULES: WorkspaceModule[] = [
   createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
 
-/** fs-web 作为工作台基础能力停靠在右侧边栏，使用不同 App 与 profile 时都可按需展开。 */
+/** fs-web 与 crossing-web 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
 const RIGHT_MODULE: WorkspaceModule = files
+const RIGHT_MODULES: WorkspaceModule[] = [files, crossingModule]
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
 const WIRES: Array<{ from: string; to: string; capability: string }> = [
@@ -557,7 +688,7 @@ function ProfilesPage() {
 /** 注册信息从活的 modules 与 profile 快照派生，不另存一份手工清单，避免漂移。 */
 function RegistryPage() {
   const profiles = useProfiles(PROFILES_STORE)
-  return <RegistryView modules={MODULES} rightModule={RIGHT_MODULE} profiles={profiles} wires={WIRES} />
+  return <RegistryView modules={MODULES} rightModules={RIGHT_MODULES} profiles={profiles} wires={WIRES} />
 }
 
 /** 宿主页面在模块级登记，组件引用稳定；改 profile 不会让当前页面被重挂。 */
@@ -569,6 +700,6 @@ const VIEWS: WorkspaceView[] = [
 /** 组合根装配：模块与页面只建一次，profile 编辑与切换由外壳负责。 */
 export function useShellRegistry(): ShellRegistry {
   const profiles = useProfiles(PROFILES_STORE)
-  if (import.meta.env.DEV) assertRegistry([...MODULES, RIGHT_MODULE], VIEWS)
-  return { modules: MODULES, rightModule: RIGHT_MODULE, views: VIEWS, profiles }
+  if (import.meta.env.DEV) assertRegistry([...MODULES, ...RIGHT_MODULES], VIEWS)
+  return { modules: MODULES, rightModule: RIGHT_MODULE, rightModules: RIGHT_MODULES, views: VIEWS, profiles }
 }

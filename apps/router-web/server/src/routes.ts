@@ -2,6 +2,17 @@ import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import {
+  buildEntityUri,
+  parseEntityUri,
+  tryParseEntityUri,
+  type EntityCard,
+  type EntityMeta,
+  type EntityRelation,
+  type EntityUri,
+  type ObjectStatus,
+} from '@ursi/entity'
 import { RouterStoreError, type RouterStateStore } from './store.ts'
 import type { RouterPresetRule, RouterTicket, RouterTicketStage } from './types.ts'
 
@@ -213,6 +224,141 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
         }
         const rules = store.saveRules(body.rules as RouterPresetRule[])
         sendJson(res, 200, { rules })
+        return true
+      }
+
+      // 公共实体与关系接口 (@ursi/entity)
+      const stageToStatus = (stage: RouterTicketStage): ObjectStatus => {
+        if (stage === 'plan_review') return 'pending'
+        if (stage === 'closed') return 'completed'
+        return 'in_progress'
+      }
+
+      const ticketToCard = (t: RouterTicket): EntityCard => ({
+        uri: buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: t.id }),
+        app: 'router',
+        entityType: 'object',
+        kind: 'ticket',
+        status: stageToStatus(t.stage),
+        title: t.title,
+        badges: [
+          { label: t.stage, tone: t.stage === 'running' ? 'strong' : 'neutral' },
+          ...(t.resolution ? [{ label: t.resolution, tone: 'muted' as const }] : []),
+        ],
+        fields: [
+          { key: 'executor', label: '执行器', value: t.executorId, format: 'mono' },
+          { key: 'revisions', label: '返工', value: String(t.revisionCount), format: 'mono' },
+        ],
+        excerpt: t.brief ? { format: 'text', content: t.brief.slice(0, 300) } : undefined,
+        createdAt: t.createdAt,
+        updatedAt: t.updatedAt,
+      })
+
+      if (pathname === '/api/entity/meta' && method === 'GET') {
+        const meta: EntityMeta = {
+          app: 'router',
+          title: '把关路由',
+          primaryObjectKind: 'ticket',
+          objectKinds: [{ kind: 'ticket', label: '把关工单' }],
+          itemKinds: [],
+        }
+        sendJson(res, 200, meta)
+        return true
+      }
+
+      if (pathname === '/api/entity/objects' && method === 'GET') {
+        const statusParam = url.searchParams.getAll('status')
+        const queryParam = (url.searchParams.get('query') ?? '').trim().toLowerCase()
+        const limit = Number(url.searchParams.get('limit') ?? '50')
+        const cards: EntityCard[] = []
+        for (const t of store.listTickets()) {
+          const card = ticketToCard(t)
+          if (statusParam.length > 0 && card.entityType === 'object' && !statusParam.includes(card.status)) {
+            continue
+          }
+          if (queryParam && !t.title.toLowerCase().includes(queryParam) && !t.brief.toLowerCase().includes(queryParam)) {
+            continue
+          }
+          cards.push(card)
+          if (cards.length >= limit) break
+        }
+        sendJson(res, 200, cards)
+        return true
+      }
+
+      if (pathname === '/api/entity/resolve' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const uris = Array.isArray(body.uris) ? (body.uris as EntityUri[]) : []
+        const uriSet = new Set(uris)
+        const cards: EntityCard[] = []
+        const missing: EntityUri[] = []
+        for (const rawUri of uris) {
+          const parsed = tryParseEntityUri(rawUri)
+          if (!parsed || parsed.app !== 'router' || parsed.entityType !== 'object' || parsed.kind !== 'ticket') {
+            missing.push(rawUri)
+            continue
+          }
+          const t = store.getTicket(parsed.localId)
+          if (t) cards.push(ticketToCard(t))
+          else missing.push(rawUri)
+        }
+        const relations = store
+          .listRelations()
+          .filter((rel) => uriSet.has(rel.from) || uriSet.has(rel.to))
+        sendJson(res, 200, { cards, relations, missing })
+        return true
+      }
+
+      if (pathname === '/api/entity/relations' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const from = parseEntityUri(String(body.from ?? '')).uri
+        const to = parseEntityUri(String(body.to ?? '')).uri
+        const verb = String(body.verb ?? '').trim() || 'relates'
+        const createdAt = typeof body.createdAt === 'string' ? body.createdAt : new Date().toISOString()
+        const saved = store.addRelation({ from, to, verb, createdAt })
+        sendJson(res, 201, { relation: saved })
+        return true
+      }
+
+      if (pathname === '/api/entity/submit' && method === 'POST') {
+        const body = await readJsonBody(req)
+        if (typeof body.caller !== 'string' || !body.caller) {
+          sendError(res, 400, 'invalid_caller', '缺少 caller 实体 URI')
+          return true
+        }
+        parseEntityUri(body.caller)
+        const title = String(body.title ?? '').trim()
+        if (!title) {
+          sendError(res, 400, 'bad_request', 'title 不能为空')
+          return true
+        }
+        const id = `tkt_${randomUUID().slice(0, 8)}`
+        const now = new Date().toISOString()
+        const ticket: RouterTicket = {
+          id,
+          title,
+          brief: typeof body.brief === 'string' ? body.brief : title,
+          tags: Array.isArray(body.tags) ? body.tags.map(String) : [],
+          source: typeof body.source === 'string' ? body.source : 'entity',
+          stage: 'plan_review',
+          resolution: null,
+          resolutionReason: null,
+          references: [],
+          planMarkdown: '',
+          executorId: 'default',
+          executorOptions: {},
+          runId: null,
+          output: '',
+          diff: '',
+          annotations: [],
+          revisionCount: 0,
+          timeline: [{ id: randomUUID().slice(0, 8), at: now, stage: 'plan_review', actor: 'router', summary: '收到提交，进入 Plan 把关' }],
+          createdAt: now,
+          updatedAt: now,
+        }
+        store.upsertTicket(ticket)
+        const uri = buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: id })
+        sendJson(res, 201, { entity: uri, entityType: 'object', data: { ticketId: id } })
         return true
       }
 

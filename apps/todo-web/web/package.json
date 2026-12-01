@@ -25,6 +25,7 @@
     "@remixicon/react": "^4.9.0",
     "@ursi/clipboard": "*",
     "@ursi/directory-picker": "*",
+    "@ursi/entity": "*",
     "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "markdown-it": "^15.0.3",

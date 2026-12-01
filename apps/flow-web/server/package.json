@@ -12,6 +12,7 @@
     "test": "node --test src/*.test.ts"
   },
   "dependencies": {
+    "@ursi/entity": "*",
     "@ursi/location": "*",
     "ursi-flow": "file:../../ursi-flow"
   }

@@ -375,5 +375,62 @@ fn json_text(values: &[String]) -> String {
 pub fn ensure_database(conn: &Connection) -> Result<()> {
     Columns::load(conn, "tasks", &TASK_FIELDS)?;
     Columns::load(conn, "projects", &PROJECT_FIELDS)?;
+    ensure_entity_relations_table(conn)?;
     Ok(())
+}
+
+pub fn ensure_entity_relations_table(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS entity_relations (
+            from_uri TEXT NOT NULL,
+            to_uri TEXT NOT NULL,
+            verb TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (from_uri, to_uri, verb)
+        );",
+    )?;
+    Ok(())
+}
+
+pub fn insert_entity_relation(
+    conn: &Connection,
+    from_uri: &str,
+    to_uri: &str,
+    verb: &str,
+    created_at: &str,
+) -> Result<()> {
+    ensure_entity_relations_table(conn)?;
+    conn.execute(
+        "INSERT OR IGNORE INTO entity_relations (from_uri, to_uri, verb, created_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        [from_uri, to_uri, verb, created_at],
+    )?;
+    Ok(())
+}
+
+pub fn list_entity_relations_for_uris(
+    conn: &Connection,
+    uris: &[String],
+) -> Result<Vec<(String, String, String, String)>> {
+    ensure_entity_relations_table(conn)?;
+    if uris.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut stmt = conn.prepare(
+        "SELECT from_uri, to_uri, verb, created_at FROM entity_relations ORDER BY created_at DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, rusqlite::Error>>()?;
+    Ok(rows
+        .into_iter()
+        .filter(|(from, to, _, _)| uris.contains(from) || uris.contains(to))
+        .collect())
 }

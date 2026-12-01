@@ -1,3 +1,4 @@
+import { buildEntityUri } from '@ursi/entity'
 import {
   createContext,
   useContext,
@@ -313,7 +314,8 @@ export function createRouterController(
       buildSearchQuery({ title: ticket.title, brief: ticket.brief, tags: ticket.tags })
     patch({ busyAction: 'search', error: null })
     try {
-      const refs = await host.contextProvider(query)
+      const caller = buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: ticketId })
+      const refs = await host.contextProvider(query, caller)
       const normalized = refs.map((r) => ({ ...r, selected: r.selected !== false }))
       const nextPlan = synthesizePlan({
         title: ticket.title,
@@ -544,10 +546,12 @@ export function createRouterController(
 
     try {
       const instruction = buildDispatchInstruction(runningTicket)
+      const caller = buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: runningTicket.id })
       const res = await host.executor({
         executorId: runningTicket.executorId,
         instruction,
         options: runningTicket.executorOptions,
+        caller,
       })
       const reviewTicket: RouterTicket = {
         ...runningTicket,
@@ -684,10 +688,12 @@ export function createRouterController(
     upsertTicketInState(runningTicket)
 
     try {
+      const caller = buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: runningTicket.id })
       const res = await host.executor({
         executorId: runningTicket.executorId,
         instruction: prompt,
         options: runningTicket.executorOptions,
+        caller,
       })
       upsertTicketInState({
         ...runningTicket,

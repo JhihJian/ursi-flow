@@ -1,0 +1,464 @@
+.crossing-app {
+  --cr-bg: var(--ws-surface, #ffffff);
+  --cr-wash: var(--ws-wash, #f6f6f5);
+  --cr-hover: var(--ws-hover, #ececea);
+  --cr-line: var(--ws-line, #e2e2df);
+  --cr-ink: var(--ws-ink, #171717);
+  --cr-dim: var(--ws-dim, #525252);
+  --cr-muted: var(--ws-muted, #8a8a86);
+  --cr-serif: var(--ws-serif, Georgia, serif);
+  --cr-mono: var(--ws-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  background: var(--cr-bg);
+  color: var(--cr-ink);
+  font-size: 12px;
+}
+
+.crossing-toolbar,
+.crossing-ws-bar {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--cr-line);
+  background: var(--cr-wash);
+}
+
+.crossing-toolbar-spacer {
+  flex: 1;
+}
+
+.crossing-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px;
+}
+
+.crossing-hood {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.crossing-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crossing-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--cr-serif);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--cr-dim);
+}
+
+.crossing-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crossing-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--cr-line);
+  border-radius: 3px;
+  background: var(--cr-bg);
+}
+
+.crossing-card.is-item {
+  border-style: dashed;
+  background: var(--cr-wash);
+}
+
+.crossing-card.is-compact {
+  padding: 7px 8px;
+  gap: 4px;
+}
+
+.crossing-card-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--cr-mono);
+  font-size: 11px;
+}
+
+.crossing-card-app {
+  padding: 1px 5px;
+  background: var(--cr-ink);
+  color: var(--cr-bg);
+  border-radius: 2px;
+  font-size: 10px;
+}
+
+.crossing-card-kind {
+  color: var(--cr-dim);
+}
+
+.crossing-card-verb {
+  padding: 0 4px;
+  border: 1px solid var(--cr-line);
+  color: var(--cr-dim);
+  border-radius: 2px;
+  font-size: 10px;
+}
+
+.crossing-status {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  color: var(--cr-dim);
+}
+
+.crossing-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--cr-muted);
+}
+
+.crossing-status--pending .crossing-status-dot {
+  background: transparent;
+  border: 1px solid var(--cr-ink);
+}
+
+.crossing-status--in_progress .crossing-status-dot {
+  background: var(--cr-ink);
+}
+
+.crossing-status--completed .crossing-status-dot {
+  background: var(--cr-muted);
+}
+
+.crossing-item-tag {
+  margin-left: auto;
+  font-size: 10px;
+  color: var(--cr-muted);
+}
+
+.crossing-card-title {
+  font-family: var(--cr-serif);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--cr-ink);
+  word-break: break-word;
+}
+
+.crossing-card-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.crossing-badge {
+  padding: 1px 5px;
+  border: 1px solid var(--cr-line);
+  border-radius: 2px;
+  font-family: var(--cr-mono);
+  font-size: 10px;
+  color: var(--cr-dim);
+}
+
+.crossing-badge.tone-strong {
+  border-color: var(--cr-ink);
+  color: var(--cr-ink);
+}
+
+.crossing-badge.tone-muted {
+  color: var(--cr-muted);
+}
+
+.crossing-card-fields {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.crossing-field-row {
+  display: flex;
+  gap: 8px;
+  font-size: 11px;
+}
+
+.crossing-field-row dt {
+  flex: none;
+  color: var(--cr-muted);
+  min-width: 56px;
+}
+
+.crossing-field-row dd {
+  margin: 0;
+  color: var(--cr-dim);
+  word-break: break-all;
+}
+
+.crossing-field-row dd.is-mono {
+  font-family: var(--cr-mono);
+}
+
+.crossing-card-excerpt-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.crossing-excerpt-toggle,
+.crossing-link-btn {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font-size: 11px;
+  color: var(--cr-dim);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.crossing-card-excerpt {
+  margin: 0;
+  padding: 6px 8px;
+  background: var(--cr-wash);
+  border: 1px solid var(--cr-line);
+  border-radius: 2px;
+  font-family: var(--cr-mono);
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.crossing-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.crossing-btn {
+  padding: 3px 8px;
+  border: 1px solid var(--cr-line);
+  border-radius: 2px;
+  background: var(--cr-bg);
+  color: var(--cr-ink);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.crossing-btn:hover:not(:disabled) {
+  background: var(--cr-hover);
+}
+
+.crossing-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.crossing-btn.is-primary {
+  border-color: var(--cr-ink);
+  background: var(--cr-ink);
+  color: var(--cr-bg);
+}
+
+.crossing-segmented {
+  display: inline-flex;
+  border: 1px solid var(--cr-line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.crossing-seg-btn {
+  padding: 3px 9px;
+  border: 0;
+  border-right: 1px solid var(--cr-line);
+  background: var(--cr-bg);
+  color: var(--cr-dim);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.crossing-seg-btn:last-child {
+  border-right: 0;
+}
+
+.crossing-seg-btn.is-active {
+  background: var(--cr-ink);
+  color: var(--cr-bg);
+}
+
+.crossing-select,
+.crossing-input {
+  padding: 3px 7px;
+  border: 1px solid var(--cr-line);
+  border-radius: 2px;
+  background: var(--cr-bg);
+  color: var(--cr-ink);
+  font-size: 11px;
+  min-width: 110px;
+}
+
+.crossing-ws-companion-btns {
+  margin-left: auto;
+  display: inline-flex;
+  gap: 4px;
+}
+
+.crossing-errors {
+  flex: none;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--cr-line);
+  background: var(--cr-wash);
+  font-family: var(--cr-mono);
+  font-size: 11px;
+  color: var(--cr-dim);
+}
+
+.crossing-ws-body {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.crossing-board {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  gap: 10px;
+  padding: 10px;
+  overflow-x: auto;
+}
+
+.crossing-column {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border: 1px solid var(--cr-line);
+  border-radius: 3px;
+  background: var(--cr-wash);
+}
+
+.crossing-column-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--cr-line);
+  font-family: var(--cr-serif);
+  font-weight: 600;
+}
+
+.crossing-column-count {
+  font-family: var(--cr-mono);
+  font-size: 11px;
+  color: var(--cr-muted);
+}
+
+.crossing-column-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.crossing-graph-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px;
+}
+
+.crossing-graph-canvas {
+  position: relative;
+}
+
+.crossing-graph-svg {
+  position: absolute;
+  inset: 0;
+  color: var(--cr-dim);
+  pointer-events: none;
+}
+
+.crossing-edge-bg {
+  fill: var(--cr-bg);
+  stroke: var(--cr-line);
+  stroke-width: 1;
+}
+
+.crossing-edge-label {
+  fill: var(--cr-dim);
+  font-family: var(--cr-mono);
+  font-size: 10px;
+}
+
+.crossing-graph-node {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--cr-line);
+  border-radius: 3px;
+  background: var(--cr-bg);
+  cursor: pointer;
+  box-sizing: border-box;
+}
+
+.crossing-graph-node.is-item {
+  border-style: dashed;
+  background: var(--cr-wash);
+}
+
+.crossing-graph-node.is-center {
+  border-color: var(--cr-ink);
+  border-width: 2px;
+}
+
+.crossing-graph-node-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--cr-mono);
+  font-size: 10px;
+  color: var(--cr-muted);
+}
+
+.crossing-graph-node-title {
+  font-family: var(--cr-serif);
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.crossing-empty {
+  padding: 16px;
+  text-align: center;
+  color: var(--cr-muted);
+  font-size: 12px;
+}
