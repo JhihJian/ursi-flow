@@ -24,6 +24,7 @@ import {
   listRegisteredDevices,
   resolveRemoteAgyHome,
 } from './remote.ts'
+import { RemoteDeviceSyncScheduler, type RemoteSyncDeviceStats } from './remote-sync-scheduler.ts'
 import type {
   AgySessionEntity,
   CollectionFrame,
@@ -1329,6 +1330,14 @@ const remoteAllByDevice = new Map<string, Map<string, AgySessionEntity>>()
 const remoteActiveEntities = new Map<string, AgySessionEntity>()
 const remoteAllEntities = new Map<string, AgySessionEntity>()
 const remoteWatchers = new Map<string, { close: () => void }>()
+const remoteSyncScheduler = new RemoteDeviceSyncScheduler()
+const remoteLastLockProbeAt = new Map<string, number>()
+const remoteCachedLocks = new Map<string, Map<string, PresenceLockInfo>>()
+const REMOTE_LOCK_PROBE_INTERVAL_MS = 30_000
+
+export function getRemoteSyncStats(): RemoteSyncDeviceStats[] {
+  return remoteSyncScheduler.getStats()
+}
 
 function rebuildRemoteAggregates(): void {
   remoteActiveEntities.clear()
@@ -1367,18 +1376,17 @@ function normalizeRemoteWorkspaceUri(device: string, rawUriOrPath: string): Reso
   }
 }
 
+// 使用 find 在内核态/C 层过滤 /proc/*/fd，避免 shell 循环为每个 fd fork 一次 readlink。
 const REMOTE_LOCK_PROBE_SCRIPT = `
-for f in /proc/[0-9]*/fd/*; do
-  t=$(readlink "$f" 2>/dev/null) || continue
-  case "$t" in
-    *"/presence/"*.lock)
-      pid=\${f#/proc/}; pid=\${pid%%/*}
-      id=\${t##*/}; id=\${id%.lock}
-      cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)
-      pane=$(tr '\\0' '\\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^TMUX_PANE=//p' | head -n1)
-      printf '%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$pane" "$cwd"
-      ;;
-  esac
+TAB=$(printf '\\t')
+find /proc/[0-9]*/fd -maxdepth 1 -lname '*/presence/*.lock' -printf '%l\\t%p\\n' 2>/dev/null |
+while IFS="$TAB" read -r t f; do
+  [ -n "$t" ] || continue
+  pid=\${f#/proc/}; pid=\${pid%%/*}
+  id=\${t##*/}; id=\${id%.lock}
+  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)
+  pane=$(tr '\\0' '\\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^TMUX_PANE=//p' | head -n1)
+  printf '%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$pane" "$cwd"
 done
 `.trim()
 
@@ -1391,7 +1399,7 @@ async function ensureRemoteHeartbeatWatch(device: string, remoteHomePath: string
       ['state', 'running-sessions'],
       false,
       () => {
-        void syncRemoteAgyDevice(device)
+        remoteSyncScheduler.schedule(device, syncRemoteAgyDeviceImpl)
       },
     )
     remoteWatchers.set(device, handle)
@@ -1402,18 +1410,22 @@ async function ensureRemoteHeartbeatWatch(device: string, remoteHomePath: string
 
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
+  return remoteSyncScheduler.run(device, syncRemoteAgyDeviceImpl)
+}
+
+async function syncRemoteAgyDeviceImpl(device: string): Promise<void> {
+  if (!isRemoteEnabled()) return
   const engine = getResourceEngine()
-  let remoteHomePath: string
-  try {
-    remoteHomePath = await resolveRemoteAgyHome(device)
-  } catch {
-    return
-  }
+  const remoteHomePath = await resolveRemoteAgyHome(device)
   const remoteHomeUri = build('ssh', device, remoteHomePath).uri
 
   void ensureRemoteHeartbeatWatch(device, remoteHomePath)
 
-  // 并行探测远端：1) SQLite 只读摘要  2) 心跳目录  3) /proc presence 锁
+  const probeNow = Date.now()
+  const shouldProbeLocks =
+    probeNow - (remoteLastLockProbeAt.get(device) ?? 0) >= REMOTE_LOCK_PROBE_INTERVAL_MS
+
+  // 并行探测远端：1) SQLite 只读摘要  2) 心跳目录  3) 低频 /proc presence 锁校验
   const [summariesRes, heartbeatsRes, locksRes] = await Promise.all([
     engine
       .sqliteQuery(
@@ -1424,10 +1436,16 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
       )
       .catch(() => null),
     engine.list(remoteHomeUri, ['state', 'running-sessions']).catch(() => []),
-    engine
-      .exec(remoteHomeUri, [], 'sh', ['-lc', REMOTE_LOCK_PROBE_SCRIPT], 5_000)
-      .catch(() => null),
+    shouldProbeLocks
+      ? engine
+          .exec(remoteHomeUri, [], 'sh', ['-lc', REMOTE_LOCK_PROBE_SCRIPT], 5_000)
+          .catch(() => null)
+      : Promise.resolve(null),
   ])
+
+  if (locksRes?.timedOut) {
+    throw new Error('远端 /proc presence 锁探测超时')
+  }
 
   const summaries = new Map<string, SqliteConversationSummary>()
   const strCell = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -1465,8 +1483,9 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
     }
   }
 
-  const locks = new Map<string, PresenceLockInfo>()
-  if (locksRes && locksRes.exitCode === 0) {
+  let locks: Map<string, PresenceLockInfo>
+  if (shouldProbeLocks && locksRes && locksRes.exitCode === 0) {
+    locks = new Map<string, PresenceLockInfo>()
     for (const line of locksRes.stdout.split('\n')) {
       const [id, pidStr, pane, cwd] = line.split('\t')
       if (!id || locks.has(id)) continue
@@ -1478,6 +1497,10 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
         lockMtimeMs: Date.now(),
       })
     }
+    remoteLastLockProbeAt.set(device, probeNow)
+    remoteCachedLocks.set(device, locks)
+  } else {
+    locks = remoteCachedLocks.get(device) ?? new Map<string, PresenceLockInfo>()
   }
 
   const heartbeats = new Map<string, HeartbeatFileRecord>()
@@ -1772,6 +1795,7 @@ export function startLiveSessionSync(intervalMs = 2_000): () => void {
   return () => {
     clearInterval(timer)
     if (remoteTimer) clearInterval(remoteTimer)
+    remoteSyncScheduler.dispose()
     for (const w of remoteWatchers.values()) {
       w.close()
     }

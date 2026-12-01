@@ -558,6 +558,12 @@ where
         }
     }
 
+    // 连接断开时主动取消所有在途任务，确保 exec/watch/pty 立即释放资源。
+    stream_inputs.lock().unwrap().clear();
+    for (_, handle) in tasks.lock().unwrap().drain() {
+        handle.abort();
+    }
+
     drop(tx);
     let _ = writer_task.await;
     Ok(())

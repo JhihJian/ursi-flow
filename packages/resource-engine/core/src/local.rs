@@ -3,13 +3,15 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use notify::{EventKind, RecursiveMode, Watcher};
 use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use rusqlite::{types::ValueRef, Connection, OpenFlags};
-use tokio::process::Command;
-use tokio::sync::mpsc;
+use tokio::io::AsyncReadExt;
+use tokio::process::{Child, Command};
+use tokio::sync::{mpsc, Semaphore};
 use tokio::time::timeout;
 
 use crate::error::{ResourceError, Result};
@@ -31,6 +33,12 @@ const GIT_TIMEOUT: Duration = Duration::from_secs(5);
 const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_EXEC_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONCURRENT_EXEC: usize = 16;
+
+fn exec_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_EXEC))
+}
 
 fn mtime_ms(meta: &fs::Metadata) -> f64 {
     meta.modified()
@@ -888,6 +896,59 @@ pub async fn git_commit_local(root: &str, message: &str) -> Result<()> {
     Ok(())
 }
 
+async fn read_pipe_all<R: AsyncReadExt + Unpin>(pipe: Option<R>) -> Vec<u8> {
+    let Some(mut reader) = pipe else {
+        return Vec::new();
+    };
+    let mut buf = Vec::new();
+    let _ = reader.read_to_end(&mut buf).await;
+    buf
+}
+
+struct ProcessGroupGuard {
+    pgid: Option<u32>,
+}
+
+impl ProcessGroupGuard {
+    fn new(pgid: Option<u32>) -> Self {
+        Self { pgid }
+    }
+
+    fn disarm(&mut self) {
+        self.pgid = None;
+    }
+}
+
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some(pid) = self.pgid.take() {
+            extern "C" {
+                fn kill(pid: i32, sig: i32) -> i32;
+            }
+            // 超时、Cancel 或连接断开导致 future 被 drop 时，强杀整个进程组。
+            unsafe {
+                kill(-(pid as i32), 9);
+            }
+        }
+    }
+}
+
+async fn kill_process_group_and_reap(child: &mut Child, guard: &mut ProcessGroupGuard) {
+    #[cfg(unix)]
+    if let Some(pid) = child.id() {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        unsafe {
+            kill(-(pid as i32), 9);
+        }
+    }
+    guard.disarm();
+    let _ = child.kill().await;
+    let _ = child.wait().await;
+}
+
 pub async fn exec_local(
     root: &str,
     segments: &[String],
@@ -903,36 +964,56 @@ pub async fn exec_local(
     if !meta.is_dir() {
         return Err(ResourceError::not_dir("exec 工作目录必须是目录"));
     }
+    let _permit = timeout(Duration::from_secs(2), exec_semaphore().acquire())
+        .await
+        .map_err(|_| ResourceError::io(429, "exec 并发已满，请稍后重试"))?
+        .map_err(|_| ResourceError::io(500, "exec 信号量已关闭"))?;
+
     let dur = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_EXEC_TIMEOUT.as_millis() as u64).min(120_000));
     let mut cmd = Command::new(command);
     cmd.args(args)
         .current_dir(&cwd)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
-    let child = cmd
+    let mut child = cmd
         .spawn()
         .map_err(|e| ResourceError::io(500, format!("启动命令失败：{e}")))?;
+    let mut pg_guard = ProcessGroupGuard::new(child.id());
 
-    match timeout(dur, child.wait_with_output()).await {
+    let stdout_task = tokio::spawn(read_pipe_all(child.stdout.take()));
+    let stderr_task = tokio::spawn(read_pipe_all(child.stderr.take()));
+
+    match timeout(dur, child.wait()).await {
         Ok(res) => {
-            let output = res.map_err(|e| ResourceError::io(500, format!("执行失败：{e}")))?;
-            let stdout_slice = &output.stdout[..output.stdout.len().min(MAX_EXEC_OUTPUT_BYTES)];
-            let stderr_slice = &output.stderr[..output.stderr.len().min(MAX_EXEC_OUTPUT_BYTES)];
+            pg_guard.disarm();
+            let status = res.map_err(|e| ResourceError::io(500, format!("执行失败：{e}")))?;
+            let stdout = stdout_task.await.unwrap_or_default();
+            let stderr = stderr_task.await.unwrap_or_default();
+            let stdout_slice = &stdout[..stdout.len().min(MAX_EXEC_OUTPUT_BYTES)];
+            let stderr_slice = &stderr[..stderr.len().min(MAX_EXEC_OUTPUT_BYTES)];
             Ok(ExecOutput {
-                exit_code: output.status.code().unwrap_or(-1),
+                exit_code: status.code().unwrap_or(-1),
                 stdout: String::from_utf8_lossy(stdout_slice).into_owned(),
                 stderr: String::from_utf8_lossy(stderr_slice).into_owned(),
                 timed_out: false,
             })
         }
-        Err(_) => Ok(ExecOutput {
-            exit_code: -1,
-            stdout: String::new(),
-            stderr: format!("命令执行超时（{}ms）", dur.as_millis()),
-            timed_out: true,
-        }),
+        Err(_) => {
+            kill_process_group_and_reap(&mut child, &mut pg_guard).await;
+            stdout_task.abort();
+            stderr_task.abort();
+            Ok(ExecOutput {
+                exit_code: -1,
+                stdout: String::new(),
+                stderr: format!("命令执行超时（{}ms）", dur.as_millis()),
+                timed_out: true,
+            })
+        }
     }
 }
 
@@ -1151,6 +1232,9 @@ pub fn open_watch_local(
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         match res {
             Ok(ev) => {
+                if matches!(ev.kind, EventKind::Access(_)) {
+                    return;
+                }
                 let kind = match ev.kind {
                     EventKind::Create(_) => WatchEventKind::Create,
                     EventKind::Modify(_) => WatchEventKind::Modify,
@@ -1294,4 +1378,75 @@ pub fn open_pty_local(
     });
 
     Ok((input_tx, handle))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_local_timeout_kills_process_group() {
+        let dir = std::env::temp_dir().join(format!("ursi-exec-timeout-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let pid_file = dir.join("child.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+
+        let out = exec_local(
+            dir.to_str().unwrap(),
+            &[],
+            "sh",
+            &["-c".to_string(), script],
+            Some(150),
+        )
+        .await
+        .expect("exec_local should return timeout output");
+
+        assert!(out.timed_out, "expected timed_out=true");
+        if let Ok(raw) = fs::read_to_string(&pid_file) {
+            let pid = raw.trim();
+            assert!(!pid.is_empty());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "grandchild process {pid} should be killed on timeout"
+            );
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_local_abort_kills_process_group() {
+        let dir = std::env::temp_dir().join(format!("ursi-exec-abort-{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let pid_file = dir.join("child.pid");
+        let script = format!("sleep 30 & echo $! > {}; wait", pid_file.display());
+        let dir_str = dir.to_str().unwrap().to_string();
+
+        let handle = tokio::spawn(async move {
+            let _ = exec_local(&dir_str, &[], "sh", &["-c".to_string(), script], Some(10_000)).await;
+        });
+
+        for _ in 0..40 {
+            if pid_file.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        handle.abort();
+        let _ = handle.await;
+
+        if let Ok(raw) = fs::read_to_string(&pid_file) {
+            let pid = raw.trim();
+            if !pid.is_empty() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert!(
+                    !Path::new(&format!("/proc/{pid}")).exists(),
+                    "grandchild process {pid} should be killed on task abort"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
