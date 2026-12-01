@@ -4,6 +4,19 @@
  */
 
 import type { Location } from '@ursi/location'
+import type { ExecResult } from '@ursi/resource-engine'
+import type { GitBranchesDto, GitBranchNodeDto, GitChangeDto, GitDiffDto, GitStatusDto } from '@ursi/resource-engine/git'
+
+// Git 与命令执行的 DTO 以资源引擎为唯一事实源：前端 `import type` 这里，这里 `import type` 引擎。
+export type {
+  GitBranchesDto,
+  GitBranchNodeDto,
+  GitChangeDto,
+  GitDiffDto,
+  GitStatusDto,
+}
+/** fs-web 对外契约里命令执行的结果，与引擎的 `ExecResult` 同形。 */
+export type ExecOutput = ExecResult
 
 export interface WorkspaceConfig {
   /** 清单内唯一；静态配置用 slug，运行时添加用 root 位置键（见 `@ursi/location/keys`）。 */
@@ -38,71 +51,6 @@ export interface WorkspaceInfo {
   capabilities?: WorkspaceCapabilities
   /** 仅驻留内存的临时跟随目录（不落盘），固定后转为普通目录。 */
   ephemeral?: boolean
-}
-
-export interface GitDiffDto {
-  supported: boolean
-  status: string
-  patch: string
-}
-
-export interface ExecOutput {
-  exitCode: number
-  stdout: string
-  stderr: string
-  timedOut: boolean
-}
-
-/** 单条变更；index/worktree 为 porcelain v1 原始码，未涉及一侧为 ' '。 */
-export interface GitChangeDto {
-  /** 相对 workspace root 的 segments；rename 取新路径。 */
-  path: string[]
-  index: string
-  worktree: string
-  /** untracked 归并目录条目为 'dir'，其余为 'file'。 */
-  kind: 'dir' | 'file'
-}
-
-export interface GitStatusDto {
-  isRepo: boolean
-  /** 仓库根（toplevel）；非仓库为 null。 */
-  root: string | null
-  /** 当前分支；detached HEAD 为 null；无提交仓库给出分支名。 */
-  branch: string | null
-  upstream?: string
-  /** 领先上游的提交数；无 upstream 或无跟踪关系时为 0。 */
-  ahead: number
-  /** 落后上游的提交数；无 upstream 或无跟踪关系时为 0。 */
-  behind: number
-  /** 当前最新 commit 的标题（第一行）；无提交仓库或非仓库时缺省。 */
-  latestCommitTitle?: string
-  changes: GitChangeDto[]
-  additions: number
-  deletions: number
-}
-
-/** 分支树节点：目录节点聚合同名前缀（feature/xxx），叶子是分支。 */
-export interface GitBranchNodeDto {
-  name: string
-  /** 目录节点为 'dir'，分支叶子为 'branch'。 */
-  kind: 'dir' | 'branch'
-  /** 仅分支叶子：短 hash。 */
-  hash?: string
-  /** 仅本地分支叶子：是否当前分支。 */
-  current?: boolean
-  /** 仅分支叶子：跟踪的上游。 */
-  upstream?: string
-  children?: GitBranchNodeDto[]
-}
-
-export interface GitBranchesDto {
-  isRepo: boolean
-  /** 当前分支（detached 为 null）。 */
-  branch: string | null
-  /** 本地分支树；非仓库为空数组。 */
-  locals: GitBranchNodeDto[]
-  /** 远端分支树（按远端名分组，origin 是顶层目录）。 */
-  remotes: GitBranchNodeDto[]
 }
 
 export interface EntryDto {

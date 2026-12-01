@@ -41,7 +41,7 @@
     "build:shell-web": "npm run build -w @ursi/shell-web",
     "build:ursi-flow": "cd apps/ursi-flow && npm run build",
     "dev:shell-web": "npm run dev -w @ursi/shell-web",
-    "test": "npm run test:location && npm run test:entity && npm run test -w @ursi/sidebar && npm run test -w @ursi/clipboard && node --test apps/fs-web/server/test/*.test.ts",
+    "test": "npm run test:location && npm run test:entity && npm run test -w @ursi/resource-engine && npm run test -w @ursi/sidebar && npm run test -w @ursi/clipboard && node --test apps/fs-web/server/test/*.test.ts",
     "test:directory-picker": "npm run test -w @ursi/directory-picker",
     "test:entity": "npm run test -w @ursi/entity",
     "test:flow-web": "npm run test -w @ursi/flow-web && npm run test -w @ursi/flow-web-server",

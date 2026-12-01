@@ -4,6 +4,24 @@ import path from 'node:path'
 import { arch, platform } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { build, parentOf, parse, type Location } from '@ursi/location'
+import { createGitExtension, type GitExtension, type NativeGitBinding } from './git.ts'
+
+/**
+ * `@ursi/resource-engine` 的 TypeScript 封装。
+ *
+ * 所有方法都以位置 URI 为入口：本机 `file:///abs/path`、远程 `ssh://<设备>/abs/path`。
+ * 调用方不区分本机与远程，设备名、ssh 参数、复用通道都由引擎解析。
+ *
+ * 三组能力的约束不同，这是理解本模块的关键：
+ *
+ * - **文件**（`browse` `list` `read` `write` …）：参数是「根 + 根内段」，每次先 realpath 再校验不越出根。
+ *   根是安全边界，调用方必须是已经确定好的目录。
+ * - **进程**（`exec` `openPty`）：参数是「工作目录」，只要求是已存在的目录。进程的 cwd 是一个位置，
+ *   不是「某根下的文件」，所以没有越界校验。`~` 在哪台机器上解析由位置决定。
+ * - **观测**（`watch` `watchDirFiles` `sqliteQuery`）：与文件同约束，读的是某个根下的文件。
+ *
+ * Git 不在这里，见 `@ursi/resource-engine/git`。
+ */
 
 export interface ResourceTargetInput {
   kind: 'local' | 'ssh'
@@ -44,48 +62,6 @@ export interface WriteOptions {
 
 export interface WriteResult {
   mtime: number
-}
-
-export interface GitChangeDto {
-  path: string[]
-  index: string
-  worktree: string
-  kind: 'dir' | 'file'
-}
-
-export interface GitStatusDto {
-  isRepo: boolean
-  root: string | null
-  branch: string | null
-  upstream?: string
-  ahead: number
-  behind: number
-  latestCommitTitle?: string
-  changes: GitChangeDto[]
-  additions: number
-  deletions: number
-}
-
-export interface GitBranchNodeDto {
-  name: string
-  kind: 'dir' | 'branch'
-  hash?: string
-  current?: boolean
-  upstream?: string
-  children?: GitBranchNodeDto[]
-}
-
-export interface GitBranchesDto {
-  isRepo: boolean
-  branch: string | null
-  locals: GitBranchNodeDto[]
-  remotes: GitBranchNodeDto[]
-}
-
-export interface GitDiffDto {
-  supported: boolean
-  status: string
-  patch: string
 }
 
 export interface ExecResult {
@@ -157,7 +133,7 @@ export class ResourceEngineError extends Error {
 }
 
 interface NativeBinding {
-  NativeResourceEngine: new (agentDir?: string) => {
+  NativeResourceEngine: new (agentDir?: string) => NativeGitBinding & {
     realize(target: ResourceTargetInput): Promise<string>
     browse(target: ResourceTargetInput): Promise<{ realPath: string; parentPath?: string; entries: string[] }>
     createDir(target: ResourceTargetInput, name: string): Promise<string>
@@ -169,17 +145,8 @@ interface NativeBinding {
     mkdir(target: ResourceTargetInput, segments: string[]): Promise<EntryDto>
     rename(target: ResourceTargetInput, segments: string[], newName: string): Promise<EntryDto>
     delete(target: ResourceTargetInput, segments: string[]): Promise<void>
-    gitStatus(target: ResourceTargetInput): Promise<GitStatusDto>
-    gitBranches(target: ResourceTargetInput): Promise<GitBranchesDto>
-    gitPush(target: ResourceTargetInput): Promise<void>
-    gitPull(target: ResourceTargetInput): Promise<void>
-    gitDiff(target: ResourceTargetInput, segments: string[], staged: boolean): Promise<GitDiffDto>
-    gitStage(target: ResourceTargetInput, segments: string[]): Promise<void>
-    gitUnstage(target: ResourceTargetInput, segments: string[]): Promise<void>
-    gitCommit(target: ResourceTargetInput, message: string): Promise<void>
     exec(
       target: ResourceTargetInput,
-      segments: string[],
       command: string,
       args: string[],
       timeoutMs?: number,
@@ -204,7 +171,6 @@ interface NativeBinding {
     ): Promise<WatchHandle>
     openPty(
       target: ResourceTargetInput,
-      segments: string[],
       options: {
         command: string
         args?: string[]
@@ -214,7 +180,7 @@ interface NativeBinding {
       },
       onEvent: (ev: PtyEvent) => void,
     ): Promise<PtyHandle>
-    ping(target: ResourceTargetInput): Promise<PingResult>
+    ping(device: string, sshArgs: string[]): Promise<PingResult>
     shutdown(): Promise<void>
   }
 }
@@ -238,7 +204,7 @@ function loadBinding(): NativeBinding {
   return cachedBinding
 }
 
-function rethrowNativeError(error: unknown): never {
+export function rethrowNativeError(error: unknown): never {
   if (error instanceof Error) {
     const prefix = 'URSI_RES_ERR:'
     if (error.message.startsWith(prefix)) {
@@ -267,20 +233,30 @@ export interface ResourceEngineOptions {
   fetchSshArgs?: FetchSshArgs
 }
 
+/** 一个位置 URI 解析成引擎内部目标后的产物：规范位置与交给原生层的输入。 */
+export interface ResolvedTarget {
+  loc: Location
+  input: ResourceTargetInput
+}
+
 /**
  * 统一的资源引擎 TS 包装：按 Location scheme 分派到本机 syscall 或 SSH 复用通道。
  */
 export class ResourceEngine {
   private readonly native: InstanceType<NativeBinding['NativeResourceEngine']>
   private readonly fetchSshArgs?: FetchSshArgs
+  /** Git 能力。只有需要 Git 的模块才引用 `@ursi/resource-engine/git` 的类型。 */
+  readonly git: GitExtension
 
   constructor(options: ResourceEngineOptions = {}) {
     const binding = loadBinding()
     this.native = new binding.NativeResourceEngine(options.agentDir ?? NATIVE_DIR)
     this.fetchSshArgs = options.fetchSshArgs
+    this.git = createGitExtension(this, this.native)
   }
 
-  private async toTarget(rawOrUri: string): Promise<{ loc: Location; input: ResourceTargetInput }> {
+  /** 把位置 URI 解析成引擎目标：`file://` 走本机，`ssh://` 查设备参数后走复用通道。 */
+  async resolveTarget(rawOrUri: string): Promise<ResolvedTarget> {
     const loc = parse(rawOrUri, { home: os.homedir() })
     if (loc.scheme === 'file') {
       return { loc, input: { kind: 'local', root: loc.path } }
@@ -295,7 +271,11 @@ export class ResourceEngine {
     return { loc, input: { kind: 'ssh', device: loc.device, sshArgs, root: loc.path } }
   }
 
-  private async call<T>(fn: () => Promise<T>): Promise<T> {
+  private toTarget(rawOrUri: string): Promise<ResolvedTarget> {
+    return this.resolveTarget(rawOrUri)
+  }
+
+  async call<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn()
     } catch (error) {
@@ -303,11 +283,28 @@ export class ResourceEngine {
     }
   }
 
+  // ───────────── 位置 ─────────────
+
+  /** 规范化一个位置：解析 `~`、realpath、确认是目录，返回规范 URI。 */
   async realize(rawOrUri: string): Promise<Location> {
     const { loc, input } = await this.toTarget(rawOrUri)
     const real = await this.call(() => this.native.realize(input))
     return buildLocation(loc, real)
   }
+
+  /**
+   * 探测一台设备：握手往返时延与对端 `ursi-agent` 的能力清单。
+   * 收设备名而不是位置 URI，探测的对象是「这台机器能不能连上」，与它上的哪个目录无关。
+   */
+  async ping(device: string): Promise<PingResult> {
+    if (!this.fetchSshArgs) {
+      throw new ResourceEngineError('device_not_found', 404, `未配置设备参数解析：${device}`)
+    }
+    const sshArgs = await this.fetchSshArgs(device)
+    return this.call(() => this.native.ping(device, sshArgs))
+  }
+
+  // ───────────── 文件 ─────────────
 
   async browse(rawOrUri: string): Promise<BrowseResult> {
     const { loc, input } = await this.toTarget(rawOrUri)
@@ -373,60 +370,75 @@ export class ResourceEngine {
     await this.call(() => this.native.delete(input, segments))
   }
 
-  async gitStatus(rootUri: string): Promise<GitStatusDto> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.gitStatus(input))
-  }
+  // ───────────── 进程 ─────────────
 
-  async gitBranches(rootUri: string): Promise<GitBranchesDto> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.gitBranches(input))
-  }
-
-  async gitPush(rootUri: string): Promise<{ ok: true }> {
-    const { input } = await this.toTarget(rootUri)
-    await this.call(() => this.native.gitPush(input))
-    return { ok: true }
-  }
-
-  async gitPull(rootUri: string): Promise<{ ok: true }> {
-    const { input } = await this.toTarget(rootUri)
-    await this.call(() => this.native.gitPull(input))
-    return { ok: true }
-  }
-
-  async gitDiff(rootUri: string, segments: string[], staged = false): Promise<GitDiffDto> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.gitDiff(input, segments, staged))
-  }
-
-  async gitStage(rootUri: string, segments: string[]): Promise<{ ok: true }> {
-    const { input } = await this.toTarget(rootUri)
-    await this.call(() => this.native.gitStage(input, segments))
-    return { ok: true }
-  }
-
-  async gitUnstage(rootUri: string, segments: string[]): Promise<{ ok: true }> {
-    const { input } = await this.toTarget(rootUri)
-    await this.call(() => this.native.gitUnstage(input, segments))
-    return { ok: true }
-  }
-
-  async gitCommit(rootUri: string, message: string): Promise<{ ok: true }> {
-    const { input } = await this.toTarget(rootUri)
-    await this.call(() => this.native.gitCommit(input, message))
-    return { ok: true }
-  }
-
+  /**
+   * 在 `cwdUri` 里执行一条命令，等它结束。
+   * `cwdUri` 必须是已存在的目录；`~` 按位置所在的机器展开。
+   * 命令不加登录 shell 包装，环境由调用方在 `command` 与 `args` 里自己决定。
+   */
   async exec(
-    rootUri: string,
-    segments: string[],
+    cwdUri: string,
     command: string,
     args: string[] = [],
     timeoutMs?: number,
   ): Promise<ExecResult> {
+    const { input } = await this.toTarget(cwdUri)
+    return this.call(() => this.native.exec(input, command, args, timeoutMs))
+  }
+
+  /**
+   * 在 `cwdUri` 里起一个交互式终端。
+   * 与 `exec` 同约束：cwd 是已存在的目录，不做越界校验。
+   */
+  async openPty(cwdUri: string, options: PtyOptions, onEvent: (ev: PtyEvent) => void): Promise<PtyHandle> {
+    const { input } = await this.toTarget(cwdUri)
+    const envList = options.env
+      ? Object.entries(options.env).map(([key, value]) => ({ key, value }))
+      : undefined
+    const nativeHandle = await this.call(() =>
+      this.native.openPty(
+        input,
+        {
+          command: options.command,
+          args: options.args,
+          cols: options.cols,
+          rows: options.rows,
+          env: envList,
+        },
+        onEvent,
+      ),
+    )
+    return {
+      write: (data: Buffer | string) => {
+        const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
+        nativeHandle.write(buf)
+      },
+      resize: (cols: number, rows: number) => nativeHandle.resize(cols, rows),
+      close: () => nativeHandle.close(),
+    }
+  }
+
+  // ───────────── 观测 ─────────────
+
+  async watch(
+    rootUri: string,
+    segments: string[],
+    recursive: boolean,
+    onEvent: (ev: WatchEvent) => void,
+  ): Promise<WatchHandle> {
     const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.exec(input, segments, command, args, timeoutMs))
+    return this.call(() => this.native.watch(input, segments, recursive, onEvent))
+  }
+
+  async watchDirFiles(
+    rootUri: string,
+    segments: string[],
+    suffix: string,
+    onDelta: (delta: FileContentDelta) => void,
+  ): Promise<WatchHandle> {
+    const { input } = await this.toTarget(rootUri)
+    return this.call(() => this.native.watchDirFiles(input, segments, suffix, onDelta))
   }
 
   async sqliteQuery(
@@ -465,65 +477,6 @@ export class ResourceEngine {
         }),
       ),
     }
-  }
-
-  async watch(
-    rootUri: string,
-    segments: string[],
-    recursive: boolean,
-    onEvent: (ev: WatchEvent) => void,
-  ): Promise<WatchHandle> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.watch(input, segments, recursive, onEvent))
-  }
-
-  async watchDirFiles(
-    rootUri: string,
-    segments: string[],
-    suffix: string,
-    onDelta: (delta: FileContentDelta) => void,
-  ): Promise<WatchHandle> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.watchDirFiles(input, segments, suffix, onDelta))
-  }
-
-  async openPty(
-    rootUri: string,
-    segments: string[],
-    options: PtyOptions,
-    onEvent: (ev: PtyEvent) => void,
-  ): Promise<PtyHandle> {
-    const { input } = await this.toTarget(rootUri)
-    const envList = options.env
-      ? Object.entries(options.env).map(([key, value]) => ({ key, value }))
-      : undefined
-    const nativeHandle = await this.call(() =>
-      this.native.openPty(
-        input,
-        segments,
-        {
-          command: options.command,
-          args: options.args,
-          cols: options.cols,
-          rows: options.rows,
-          env: envList,
-        },
-        onEvent,
-      ),
-    )
-    return {
-      write: (data: Buffer | string) => {
-        const buf = typeof data === 'string' ? Buffer.from(data, 'utf8') : data
-        nativeHandle.write(buf)
-      },
-      resize: (cols: number, rows: number) => nativeHandle.resize(cols, rows),
-      close: () => nativeHandle.close(),
-    }
-  }
-
-  async ping(rootOrDeviceUri: string): Promise<PingResult> {
-    const { input } = await this.toTarget(rootOrDeviceUri)
-    return this.call(() => this.native.ping(input))
   }
 
   async shutdown(): Promise<void> {

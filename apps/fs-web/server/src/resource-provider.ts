@@ -1,16 +1,10 @@
 import { readFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { parse, type Location } from '@ursi/location'
+import { childOf, parse, type Location } from '@ursi/location'
 import { ResourceEngine, ResourceEngineError, type FetchSshArgs, type PingResult } from '@ursi/resource-engine'
-import type {
-  EntryDto,
-  ExecOutput,
-  GitBranchesDto,
-  GitDiffDto,
-  GitStatusDto,
-  WorkspaceConfig,
-} from './types.ts'
+import type { GitExtension } from '@ursi/resource-engine/git'
+import type { EntryDto, ExecOutput, WorkspaceConfig } from './types.ts'
 
 /**
  * 统一资源抽象接口：fs-web 服务端只持有目录清单、设备注册表与 HTTP 契约，
@@ -39,17 +33,10 @@ export interface WorkspaceProvider {
   mkdir(workspace: WorkspaceConfig, segments: string[]): Promise<EntryDto>
   rename(workspace: WorkspaceConfig, segments: string[], newName: string): Promise<EntryDto>
   delete(workspace: WorkspaceConfig, segments: string[]): Promise<void>
-  gitStatus?(workspace: WorkspaceConfig): Promise<GitStatusDto>
-  gitBranches?(workspace: WorkspaceConfig): Promise<GitBranchesDto>
-  gitPush?(workspace: WorkspaceConfig): Promise<{ ok: true }>
-  gitPull?(workspace: WorkspaceConfig): Promise<{ ok: true }>
-  gitDiff?(workspace: WorkspaceConfig, segments: string[], staged?: boolean): Promise<GitDiffDto>
-  gitStage?(workspace: WorkspaceConfig, segments: string[]): Promise<{ ok: true }>
-  gitUnstage?(workspace: WorkspaceConfig, segments: string[]): Promise<{ ok: true }>
-  gitCommit?(workspace: WorkspaceConfig, message: string): Promise<{ ok: true }>
+  /** Git 视图与操作。仓库里只有 fs-web 用，所以只有它 import `@ursi/resource-engine/git`。 */
+  git: GitExtension
   exec?(
-    workspace: WorkspaceConfig,
-    segments: string[],
+    cwdUri: string,
     command: string,
     args?: string[],
     timeoutMs?: number,
@@ -110,19 +97,37 @@ export function createResourceProvider(options: ResourceProviderOptions = {}): W
     mkdir: (workspace, segments) => wrap(() => engine.mkdir(workspace.root, segments)),
     rename: (workspace, segments, newName) => wrap(() => engine.rename(workspace.root, segments, newName)),
     delete: (workspace, segments) => wrap(() => engine.delete(workspace.root, segments)),
-    gitStatus: (workspace) => wrap(() => engine.gitStatus(workspace.root)),
-    gitBranches: (workspace) => wrap(() => engine.gitBranches(workspace.root)),
-    gitPush: (workspace) => wrap(() => engine.gitPush(workspace.root)),
-    gitPull: (workspace) => wrap(() => engine.gitPull(workspace.root)),
-    gitDiff: (workspace, segments, staged) => wrap(() => engine.gitDiff(workspace.root, segments, staged)),
-    gitStage: (workspace, segments) => wrap(() => engine.gitStage(workspace.root, segments)),
-    gitUnstage: (workspace, segments) => wrap(() => engine.gitUnstage(workspace.root, segments)),
-    gitCommit: (workspace, message) => wrap(() => engine.gitCommit(workspace.root, message)),
-    exec: (workspace, segments, command, args, timeoutMs) =>
-      wrap(() => engine.exec(workspace.root, segments, command, args, timeoutMs)),
-    pingDevice: (device) => wrap(() => engine.ping(`ssh://${device}/`)),
+    // Git 的每个方法都要过 wrap，把引擎错误转成 ProviderError，HTTP 层才认得。
+    git: wrapGit(engine.git, wrap),
+    exec: (cwdUri, command, args, timeoutMs) =>
+      wrap(() => engine.exec(cwdUri, command, args, timeoutMs)),
+    pingDevice: (device) => wrap(() => engine.ping(device)),
     shutdown: () => engine.shutdown(),
   }
+}
+
+/** 把引擎的 Git 扩展整体过一遍错误映射，方法集与 `GitExtension` 一一对应。 */
+function wrapGit(git: GitExtension, wrap: <T>(fn: () => Promise<T>) => Promise<T>): GitExtension {
+  return {
+    status: (repoUri) => wrap(() => git.status(repoUri)),
+    branches: (repoUri) => wrap(() => git.branches(repoUri)),
+    push: (repoUri) => wrap(() => git.push(repoUri)),
+    pull: (repoUri) => wrap(() => git.pull(repoUri)),
+    diff: (repoUri, segments, staged) => wrap(() => git.diff(repoUri, segments, staged)),
+    stage: (repoUri, segments) => wrap(() => git.stage(repoUri, segments)),
+    unstage: (repoUri, segments) => wrap(() => git.unstage(repoUri, segments)),
+    commit: (repoUri, message) => wrap(() => git.commit(repoUri, message)),
+  }
+}
+
+/**
+ * 把 workspace 内的一段路径拼成位置 URI，供 `exec` 这类「在某个目录里起进程」的能力使用。
+ * 文件操作走 `root + segments` 由引擎做越界校验；进程的 cwd 是一个位置，所以先在这里拼成 URI。
+ */
+export function workspaceChildUri(workspace: WorkspaceConfig, segments: string[]): string {
+  let loc = parse(workspace.root, { home: os.homedir() })
+  for (const seg of segments) loc = childOf(loc, seg)
+  return loc.uri
 }
 
 /**

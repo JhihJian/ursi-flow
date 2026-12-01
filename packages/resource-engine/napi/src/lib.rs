@@ -432,7 +432,6 @@ impl NativeResourceEngine {
     pub async fn exec(
         &self,
         target: JsTarget,
-        segments: Vec<String>,
         command: String,
         args: Vec<String>,
         timeout_ms: Option<u32>,
@@ -440,7 +439,7 @@ impl NativeResourceEngine {
         let t = ResourceTarget::try_from(target)?;
         let res = self
             .inner
-            .exec(&t, segments, command, args, timeout_ms.map(|v| v as u64))
+            .exec(&t, command, args, timeout_ms.map(|v| v as u64))
             .await
             .map_err(to_napi_err)?;
         Ok(JsExecResult {
@@ -561,7 +560,6 @@ impl NativeResourceEngine {
     pub async fn open_pty(
         &self,
         target: JsTarget,
-        segments: Vec<String>,
         options: JsPtyOptions,
         on_event: ThreadsafeFunction<JsPtyEvent, ErrorStrategy::Fatal>,
     ) -> Result<JsPtyHandle> {
@@ -576,7 +574,6 @@ impl NativeResourceEngine {
             .inner
             .open_pty(
                 &t,
-                segments,
                 options.command,
                 options.args.unwrap_or_default(),
                 options.cols.clamp(2, u16::MAX as u32) as u16,
@@ -625,9 +622,8 @@ impl NativeResourceEngine {
     }
 
     #[napi]
-    pub async fn ping(&self, target: JsTarget) -> Result<JsPingResult> {
-        let t = ResourceTarget::try_from(target)?;
-        let (rtt_ms, hs) = self.inner.ping(&t).await.map_err(to_napi_err)?;
+    pub async fn ping(&self, device: String, ssh_args: Vec<String>) -> Result<JsPingResult> {
+        let (rtt_ms, hs) = self.inner.ping(&device, &ssh_args).await.map_err(to_napi_err)?;
         Ok(JsPingResult {
             rtt_ms: rtt_ms.min(u32::MAX as u64) as u32,
             version: hs.version,

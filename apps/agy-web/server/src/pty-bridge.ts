@@ -419,7 +419,6 @@ export function handleTerminalUpgrade(
   void getResourceEngine()
     .openPty(
       launch.locationUri,
-      [],
       {
         command: launch.command[0],
         args: launch.command.slice(1),

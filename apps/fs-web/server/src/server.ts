@@ -9,6 +9,7 @@ import {
   loadWorkspaceConfig,
   parseWorkspaceSeed,
   ProviderError,
+  workspaceChildUri,
   type WorkspaceProvider,
 } from './resource-provider.ts'
 import {
@@ -22,6 +23,7 @@ import {
   type Device,
   type DevicePatch,
 } from './devices.ts'
+import type { GitExtension } from '@ursi/resource-engine/git'
 import type { ApiError, DirListingDto, WorkspaceConfig, WorkspaceInfo } from './types.ts'
 
 /** 内存中的 workspace 记录：配置 + 探活结果 + 规范位置（用于重复检测）。 */
@@ -120,6 +122,11 @@ export async function createServer(
     return providers[workspace.provider]
   }
 
+  /** Git 能力来自同一个资源引擎，file 与 ssh provider 一致；远程写操作由引擎报 `git_unavailable`。 */
+  function gitOf(workspace: WorkspaceRecord): GitExtension {
+    return providerOf(workspace).git
+  }
+
   // 状态文件写盘串行化：连续 add/rename/remove 的读改写按调用顺序落盘。
   let persistChain: Promise<void> = Promise.resolve()
 
@@ -199,7 +206,7 @@ export async function createServer(
       ready: workspace.ready !== false,
       error: workspace.error,
       capabilities: {
-        git: typeof provider.gitStatus === 'function',
+        git: Boolean(provider.git),
         exec: typeof provider.exec === 'function',
       },
       ...(workspace.ephemeral ? { ephemeral: true } : {}),
@@ -682,67 +689,51 @@ export async function createServer(
         send(res, 200, await providerOf(workspace).stat(workspace, segments))
         return
       }
-      case 'git-status': {
-        if (typeof providerOf(workspace).gitStatus !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '该目录不支持 git 状态')
-        }
-        send(res, 200, await providerOf(workspace).gitStatus(workspace))
-        return
-      }
-      case 'git-branches': {
-        if (typeof providerOf(workspace).gitBranches !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git 分支')
-        }
-        send(res, 200, await providerOf(workspace).gitBranches(workspace))
-        return
-      }
-      case 'git-push': {
-        if (typeof providerOf(workspace).gitPush !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git 同步')
-        }
-        send(res, 200, await providerOf(workspace).gitPush(workspace))
-        return
-      }
-      case 'git-pull': {
-        if (typeof providerOf(workspace).gitPull !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git 同步')
-        }
-        send(res, 200, await providerOf(workspace).gitPull(workspace))
-        return
-      }
-      case 'git-diff': {
-        if (typeof providerOf(workspace).gitDiff !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git diff')
-        }
-        send(res, 200, await providerOf(workspace).gitDiff(workspace, segments, body.staged === true))
-        return
-      }
-      case 'git-stage': {
-        if (typeof providerOf(workspace).gitStage !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git stage')
-        }
-        send(res, 200, await providerOf(workspace).gitStage(workspace, segments))
-        return
-      }
-      case 'git-unstage': {
-        if (typeof providerOf(workspace).gitUnstage !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git unstage')
-        }
-        send(res, 200, await providerOf(workspace).gitUnstage(workspace, segments))
-        return
-      }
+      case 'git-status':
+      case 'git-branches':
+      case 'git-push':
+      case 'git-pull':
+      case 'git-diff':
+      case 'git-stage':
+      case 'git-unstage':
       case 'git-commit': {
-        if (typeof providerOf(workspace).gitCommit !== 'function') {
-          throw new ProviderError('git_unavailable', 501, '当前 provider 不支持 git commit')
+        const git = gitOf(workspace)
+        const root = workspace.root
+        switch (route) {
+          case 'git-status':
+            send(res, 200, await git.status(root))
+            return
+          case 'git-branches':
+            send(res, 200, await git.branches(root))
+            return
+          case 'git-push':
+            send(res, 200, await git.push(root))
+            return
+          case 'git-pull':
+            send(res, 200, await git.pull(root))
+            return
+          case 'git-diff':
+            send(res, 200, await git.diff(root, segments, body.staged === true))
+            return
+          case 'git-stage':
+            send(res, 200, await git.stage(root, segments))
+            return
+          case 'git-unstage':
+            send(res, 200, await git.unstage(root, segments))
+            return
+          case 'git-commit': {
+            if (typeof body.message !== 'string') {
+              throw new ProviderError('bad_request', 400, 'message 缺失')
+            }
+            send(res, 200, await git.commit(root, body.message))
+            return
+          }
         }
-        if (typeof body.message !== 'string') {
-          throw new ProviderError('bad_request', 400, 'message 缺失')
-        }
-        send(res, 200, await providerOf(workspace).gitCommit(workspace, body.message))
-        return
+        break
       }
       case 'exec': {
-        if (typeof providerOf(workspace).exec !== 'function') {
+        const exec = providerOf(workspace).exec
+        if (typeof exec !== 'function') {
           throw new ProviderError('bad_request', 400, '当前 provider 不支持命令执行')
         }
         if (typeof body.command !== 'string' || !body.command.trim()) {
@@ -750,7 +741,9 @@ export async function createServer(
         }
         const args = Array.isArray(body.args) ? body.args.filter((a): a is string => typeof a === 'string') : []
         const timeoutMs = typeof body.timeoutMs === 'number' ? body.timeoutMs : undefined
-        send(res, 200, await providerOf(workspace).exec(workspace, segments, body.command, args, timeoutMs))
+        // exec 的 cwd 是一个位置而不是「根下的一段」，所以先把 segments 拼成位置 URI。
+        // 拼出来的路径是否在 workspace 内，由 exec 自己 realpath 后的落点决定；这里不做越界拦截。
+        send(res, 200, await exec(workspaceChildUri(workspace, segments), body.command, args, timeoutMs))
         return
       }
       case 'mkdir': {

@@ -164,7 +164,7 @@ export async function startSessionTask(options: StartOptions): Promise<SessionTa
     })
 
     void getResourceEngine()
-      .exec(resolved.locationUri, [], process.env.PI_BIN ?? 'pi', piArgs, DEFAULT_TIMEOUT_MS)
+      .exec(resolved.locationUri, process.env.PI_BIN ?? 'pi', piArgs, DEFAULT_TIMEOUT_MS)
       .then((res) => {
         if (cancelled) return
         if (res.timedOut) {

@@ -419,7 +419,6 @@ export async function scanPresenceLocksRemote(
   const engine = getResourceEngine()
   const res = await engine.exec(
     build('ssh', device, '/').uri,
-    [],
     'sh',
     ['-c', PRESENCE_SCAN_SCRIPT, 'presence-scan', join(remoteAgyHome, 'presence')],
     15_000,

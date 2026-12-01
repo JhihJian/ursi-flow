@@ -17,8 +17,8 @@ use tokio::time::timeout;
 
 use crate::error::{ResourceError, Result};
 use crate::path_guard::{
-    assert_valid_segment, assert_valid_segments, expand_tilde, map_io_error, path_to_utf8,
-    resolve_inside_root,
+    assert_valid_segment, assert_valid_segments, expand_home_shorthand, map_io_error, path_to_utf8,
+    resolve_cwd, resolve_inside_root,
 };
 use crate::protocol::{Request, Response};
 use crate::types::{
@@ -122,7 +122,7 @@ fn entry_from_meta(name: String, meta: &fs::Metadata) -> EntryDto {
 }
 
 pub fn realize_sync(raw_root: &str) -> Result<String> {
-    let expanded = expand_tilde(raw_root.trim());
+    let expanded = expand_home_shorthand(raw_root);
     let real = fs::canonicalize(&expanded).map_err(|e| map_io_error(&e, &[]))?;
     let meta = fs::metadata(&real).map_err(|e| map_io_error(&e, &[]))?;
     if !meta.is_dir() {
@@ -1013,8 +1013,7 @@ async fn kill_process_group_and_reap(child: &mut Child, guard: &mut ProcessGroup
 }
 
 pub async fn exec_local(
-    root: &str,
-    segments: &[String],
+    cwd: &str,
     command: &str,
     args: &[String],
     timeout_ms: Option<u64>,
@@ -1022,11 +1021,7 @@ pub async fn exec_local(
     if command.trim().is_empty() {
         return Err(ResourceError::bad_request("command 不能为空"));
     }
-    let (_, cwd) = resolve_inside_root(root, segments)?;
-    let meta = fs::metadata(&cwd).map_err(|e| map_io_error(&e, segments))?;
-    if !meta.is_dir() {
-        return Err(ResourceError::not_dir("exec 工作目录必须是目录"));
-    }
+    let cwd = resolve_cwd(cwd)?;
     let _permit = match timeout(Duration::from_secs(2), exec_semaphore().acquire()).await {
         Ok(Ok(permit)) => permit,
         Ok(Err(_)) => return Err(ResourceError::io(500, "exec 信号量已关闭")),
@@ -1194,13 +1189,12 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
             Ok(Response::Unit)
         }
         Request::Exec {
-            root,
-            segments,
+            cwd,
             command,
             args,
             timeout_ms,
         } => Ok(Response::Exec(
-            exec_local(&root, &segments, &command, &args, timeout_ms).await?,
+            exec_local(&cwd, &command, &args, timeout_ms).await?,
         )),
         Request::SqliteQuery {
             root,
@@ -1494,8 +1488,7 @@ pub fn open_watch_local(
 }
 
 pub fn open_pty_local(
-    root: &str,
-    segments: &[String],
+    cwd: &str,
     command: &str,
     args: &[String],
     cols: u16,
@@ -1506,12 +1499,7 @@ pub fn open_pty_local(
     if command.trim().is_empty() {
         return Err(ResourceError::bad_request("command 不能为空"));
     }
-    let (_, cwd) = resolve_inside_root(root, segments)?;
-    let meta = fs::metadata(&cwd).map_err(|e| map_io_error(&e, segments))?;
-    if !meta.is_dir() {
-        return Err(ResourceError::not_dir("PTY 工作目录必须是目录"));
-    }
-
+    let cwd = resolve_cwd(cwd)?;
     let pty_system = native_pty_system();
     let pair = pty_system
         .openpty(PtySize {
@@ -1612,7 +1600,6 @@ mod tests {
 
         let out = exec_local(
             dir.to_str().unwrap(),
-            &[],
             "sh",
             &["-c".to_string(), script],
             Some(150),
@@ -1643,7 +1630,7 @@ mod tests {
         let dir_str = dir.to_str().unwrap().to_string();
 
         let handle = tokio::spawn(async move {
-            let _ = exec_local(&dir_str, &[], "sh", &["-c".to_string(), script], Some(10_000)).await;
+            let _ = exec_local(&dir_str, "sh", &["-c".to_string(), script], Some(10_000)).await;
         });
 
         for _ in 0..40 {
@@ -1685,7 +1672,6 @@ mod tests {
             handles.push(tokio::spawn(async move {
                 let res = exec_local(
                     &dir_str,
-                    &[],
                     "sh",
                     &["-c".to_string(), script],
                     Some(120),

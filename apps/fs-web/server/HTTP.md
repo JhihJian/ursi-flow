@@ -77,6 +77,7 @@
 
 - segments 逐段校验：拒绝 `.`/`..`、绝对段、`/`、`\`、NUL、控制字符、超 255 字符。
 - 目标路径 realpath 后必须仍在 root 的 realpath 之下，软链跳出即拒绝（403 `path_outside_root`）。ssh workspace 在远端做同一套校验。
-- ssh workspace 经 `@ursi/resource-engine` 的 SSH `--stdio` 多路复用通道驱动远端 `ursi-agent`，同样具备 `git-*` 与 `exec` 能力；仅当对应 provider 未声明某项能力时才返回 501 `git_unavailable`，ssh 自身失败为 503 `ssh_unavailable`。
+- ssh workspace 经 `@ursi/resource-engine` 的 SSH `--stdio` 多路复用通道驱动远端 `ursi-agent`，同样具备 `git-*` 与 `exec` 能力。Git 能力由引擎内建，file 与 ssh provider 一致；远程 Git 写操作（push / pull / stage / unstage / commit）由引擎返回 503 `git_unavailable`，ssh 自身失败为 503 `ssh_unavailable`。
+- `exec` 的 `path` 指进程的工作目录：服务端把它与 workspace root 拼成位置 URI 交给引擎，引擎只要求它是已存在的目录，不做「根内」越界校验（进程的 cwd 是一个位置，不是某根下的文件）。
 - `GET browse` 与 `POST create-dir` 是唯二不经 workspace 清单的接口：browse 只读列子目录（返回名与 parent，不读文件内容）；create-dir 只在已存在目录下建一层子目录（名称单段校验，不递归建多级）。两者权限与 workspaces-add 同级；其余写接口仍全部约束在 workspace root 内。
 - 请求体上限 5MB；write 先写同目录临时文件再 rename 原子替换。

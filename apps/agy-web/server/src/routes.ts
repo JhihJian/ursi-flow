@@ -314,7 +314,6 @@ export async function handleApiRequest(
         try {
           const res = await getResourceEngine().exec(
             existing.locationUri,
-            [],
             'tmux',
             ['kill-session', '-t', existing.capabilities.tmuxSession ?? `agy-${id.slice(0, 12)}`],
             4_000,

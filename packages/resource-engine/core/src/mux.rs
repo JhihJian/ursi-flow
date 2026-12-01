@@ -495,8 +495,7 @@ where
                             return;
                         }
                         Request::PtyOpen {
-                            root,
-                            segments,
+                            cwd,
                             command,
                             args,
                             cols,
@@ -505,7 +504,7 @@ where
                         } => {
                             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
                             match open_pty_local(
-                                &root, &segments, &command, &args, cols, rows, &env, ev_tx,
+                                &cwd, &command, &args, cols, rows, &env, ev_tx,
                             ) {
                                 Ok((in_tx, pty_handle)) => {
                                     inputs_ref.lock().unwrap().insert(stream_id, in_tx);

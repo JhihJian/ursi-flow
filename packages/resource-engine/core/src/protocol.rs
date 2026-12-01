@@ -181,8 +181,7 @@ pub enum Request {
         message: String,
     },
     Exec {
-        root: String,
-        segments: Vec<String>,
+        cwd: String,
         command: String,
         args: Vec<String>,
         timeout_ms: Option<u64>,
@@ -204,8 +203,7 @@ pub enum Request {
         suffix: String,
     },
     PtyOpen {
-        root: String,
-        segments: Vec<String>,
+        cwd: String,
         command: String,
         args: Vec<String>,
         cols: u16,

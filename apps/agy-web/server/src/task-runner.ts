@@ -196,7 +196,7 @@ export async function startAgySessionTask(
     // 远程：经 resource-engine 在对端执行，同样包在登录 shell 里解析 agy
     if (targetCwd.startsWith('ssh://')) {
       const promise = getResourceEngine()
-        .exec(targetCwd, [], 'sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], timeoutMs)
+        .exec(targetCwd, 'sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], timeoutMs)
         .then((res) => {
           if (res.stdout) onChunk(res.stdout)
           return {

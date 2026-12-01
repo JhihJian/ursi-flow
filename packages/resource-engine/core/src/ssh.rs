@@ -449,8 +449,7 @@ mod tests {
             .into_owned();
         let resp = client
             .call(Request::Exec {
-                root: work_real.clone(),
-                segments: vec![],
+                cwd: work_real.clone(),
                 command: "echo".into(),
                 args: vec!["bootstrap-ok".into()],
                 timeout_ms: Some(5000),

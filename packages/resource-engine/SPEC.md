@@ -6,6 +6,7 @@
 
 - 本机与远程使用同一套领域模型与安全校验，调用方只传位置与操作参数。
 - 设备注册表与目录清单不属于本包（仍由 `fs-web` 持有）；SSH 参数通过注入的 `fetchSshArgs` 获取。
+- **它是模块访问系统级能力的唯一入口。** 文件、进程、终端、目录监听一律是「位置 URI 加本包的方法」，模块不直接调 fs、exec、pty，不自己建 SSH 连接，不在代码里区分本机与远程。约束见根 `AGENTS.md`。
 
 ## 核心能力
 
@@ -18,8 +19,11 @@
 
 ### 2. 安全边界（本机与远端对等）
 
-- 所有路径参数以 `segments: string[]` 传递，逐段拒绝 `.`、`..`、`/`、`\`、NUL、控制字符及超 255 字符。
-- 每次文件/目录/Exec 操作先对 `root` 与目标做 `canonicalize`（`realpath`），并校验目标仍在规范 `root` 之内，符号链接跳出返回 `403 path_outside_root`。
+三组能力的约束不同，这是理解本包的关键：
+
+- **文件与观测**（`browse` `list` `read` `write` `watch` `sqliteQuery` …）：参数是「根 + 根内段」。所有路径段以 `segments: string[]` 传递，逐段拒绝 `.`、`..`、`/`、`\`、NUL、控制字符及超 255 字符；每次操作先对 `root` 与目标做 `canonicalize`（`realpath`），校验目标仍在规范 `root` 之内，符号链接跳出返回 `403 path_outside_root`。根是安全边界，调用方必须是已经确定好的目录。
+- **进程**（`exec` `openPty`）：参数是「工作目录」，只要求是已存在的目录，不做越界校验。进程的 cwd 是一个位置，不是「某根下的文件」。命令不加登录 shell 包装，环境由调用方决定。
+- **home 简写**：`~` 的展开只在执行的那台机器上有意义。本机位置的 `~` 在解析时按本机 `HOME` 展开；远程位置 `ssh://<设备>/~` 原样送到对端，由对端 `ursi-agent` 按对端 `HOME` 展开。这是远程 home 能被正确解析的唯一地方，pi-web、agy-web 解析远程 home 都依赖它。
 
 ### 3. 错误契约
 
@@ -31,10 +35,12 @@
 
 ## 能力接口
 
-- **FS**：`realize`、`browse`、`createDir`、`list`、`read`、`download`、`write`、`stat`、`mkdir`、`rename`、`delete`
-- **Git**：`gitStatus`、`gitBranches`、`gitPush`、`gitPull`、`gitDiff`、`gitStage`、`gitUnstage`、`gitCommit`
-- **Exec**：`exec(rootUri, segments, command, args?, timeoutMs?)`
-- **SQLite 只读查询**：`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` + `query_only = true`）
-- **流式能力（`StreamEvent` / `StreamInput` 帧多路复用）**：
-  - `watch(rootUri, segments, recursive, onEvent)`：基于 `notify` 的目录/文件变更推送流，通过 `Cancel` 帧关闭。
-  - `openPty(rootUri, segments, options, onEvent)`：基于 `portable-pty` 的交互式 PTY 终端流，支持实时 `write`、`resize` 与 `exit` 事件。
+所有方法以位置 URI 为入口，本机 `file:///abs/path`、远程 `ssh://<设备>/abs/path`，调用方不区分两者。
+
+- **位置**：`realize(uri)` 规范化位置；`ping(device)` 探测一台已登记设备，收设备名而非 URI，因为探测的对象是机器而不是目录。
+- **文件**：`browse`、`createDir`、`list`、`read`、`download`、`write`、`stat`、`mkdir`、`rename`、`delete`，参数是 `root + segments`。
+- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`，`cwdUri` 必须是已存在的目录。
+- **观测**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`、`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` + `query_only = true`）。
+- **Git**：`engine.git.status / branches / push / pull / diff / stage / unstage / commit`，类型由子出口 `@ursi/resource-engine/git` 导出。单独一个子出口是为了让「谁依赖 Git」在 import 图里可见：仓库里只有 fs-web 用它。
+
+`openPty` 基于 `portable-pty`，支持实时 `write`、`resize` 与 `exit` 事件；`watch` 基于 `notify`，通过 `Cancel` 帧关闭。远程 Git 只读（`status` `branches` `diff`），写操作返回 `git_unavailable`。

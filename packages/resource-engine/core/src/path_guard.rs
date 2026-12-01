@@ -123,6 +123,69 @@ pub fn resolve_inside_root(root: &str, segments: &[String]) -> Result<(PathBuf, 
     Ok((real_root, resolved))
 }
 
+/// 展开 home 简写：`~`、`~/x` 按本机 `HOME`；`/~`、`/~/x` 是远程位置送到对端的同一写法（位置契约里
+/// `ssh://<设备>/~` 原样透传），也按本机 `HOME` 展开。在 `ursi-agent` 里调用时本机就是对端。
+pub fn expand_home_shorthand(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed == "/~" || trimmed.starts_with("/~/") {
+        expand_tilde(&trimmed[1..])
+    } else {
+        expand_tilde(trimmed)
+    }
+}
+
+/// 把进程的工作目录解析成真实路径：展开 `~`、必须是已存在的目录。
+///
+/// 与 [`resolve_inside_root`] 的区别是这里没有「根」的概念：进程的 cwd 是一个位置，不是「某根下的文件」，
+/// 所以不做包含校验。`~` 的展开只在执行的那台机器上有意义，这是远程 home 能被正确解析的唯一地方。
+pub fn resolve_cwd(cwd: &str) -> Result<PathBuf> {
+    let expanded = expand_home_shorthand(cwd);
+    let real = fs::canonicalize(&expanded).map_err(|e| map_io_error(&e, &[]))?;
+    let meta = fs::metadata(&real).map_err(|e| map_io_error(&e, &[]))?;
+    if !meta.is_dir() {
+        return Err(ResourceError::not_dir("进程工作目录必须是目录"));
+    }
+    Ok(real)
+}
+
 pub fn path_to_utf8(path: &Path) -> String {
     path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn home_shorthand_expands_local_and_remote_forms() {
+        std::env::set_var("HOME", "/home/tester");
+        assert_eq!(expand_home_shorthand("~"), "/home/tester");
+        assert_eq!(expand_home_shorthand("~/proj"), "/home/tester/proj");
+        // 远程位置 ssh://dev/~ 透传到对端是 /~，与 ~ 同义
+        assert_eq!(expand_home_shorthand("/~"), "/home/tester");
+        assert_eq!(expand_home_shorthand("/~/proj"), "/home/tester/proj");
+        // 普通绝对路径原样
+        assert_eq!(expand_home_shorthand("/srv/x"), "/srv/x");
+        // 不在开头的 ~ 不是简写
+        assert_eq!(expand_home_shorthand("/srv/~x"), "/srv/~x");
+    }
+
+    #[test]
+    fn resolve_cwd_requires_existing_directory() {
+        let dir = std::env::temp_dir().join(format!("ursi-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("f");
+        std::fs::write(&file, "x").unwrap();
+
+        let real = resolve_cwd(dir.to_str().unwrap()).unwrap();
+        assert!(real.is_dir());
+
+        let err = resolve_cwd(file.to_str().unwrap()).unwrap_err();
+        assert_eq!(err.code.as_str(), "not_dir");
+
+        let err = resolve_cwd(dir.join("missing").to_str().unwrap()).unwrap_err();
+        assert_eq!(err.code.as_str(), "not_found");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

@@ -4,13 +4,15 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./ts/index.ts"
+    ".": "./ts/index.ts",
+    "./git": "./ts/git.ts"
   },
   "engines": {
     "node": ">=24 <25"
   },
   "scripts": {
     "build:native": "bash scripts/build.sh",
+    "test": "node --test test/*.test.ts",
     "test:rust": "cargo test --workspace",
     "typecheck": "tsc --noEmit"
   },

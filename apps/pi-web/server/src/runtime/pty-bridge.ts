@@ -228,7 +228,7 @@ export async function killManagedTmuxSessionWhere(
   const tmuxSession = tmuxSessionNameOf(sessionId)
   if (locationUri?.startsWith('ssh://')) {
     try {
-      const res = await getResourceEngine().exec(locationUri, [], 'tmux', ['kill-session', '-t', tmuxSession], 4_000)
+      const res = await getResourceEngine().exec(locationUri, 'tmux', ['kill-session', '-t', tmuxSession], 4_000)
       return res.exitCode === 0
     } catch {
       return false
@@ -507,7 +507,6 @@ export async function handleTerminalUpgrade(
   void getResourceEngine()
     .openPty(
       launch.locationUri,
-      [],
       {
         command: launch.command[0],
         args: launch.command.slice(1),

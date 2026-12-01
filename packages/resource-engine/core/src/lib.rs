@@ -89,21 +89,11 @@ impl ResourceEngine {
         }
     }
 
-    pub async fn ping(&self, target: &ResourceTarget) -> Result<(u64, AgentHandshake)> {
-        match target {
-            ResourceTarget::Local { .. } => Ok((
-                0,
-                AgentHandshake {
-                    version: env!("CARGO_PKG_VERSION").to_string(),
-                    os: std::env::consts::OS.to_string(),
-                    arch: std::env::consts::ARCH.to_string(),
-                    git: true,
-                },
-            )),
-            ResourceTarget::Ssh {
-                device, ssh_args, ..
-            } => self.ssh.ping(device, ssh_args).await,
-        }
+    /// 探测一台已登记设备：握手往返时延与对端 `ursi-agent` 的能力清单。
+    ///
+    /// 收设备名而不是位置 URI：探测的对象是「这台机器能不能连上」，与它上的哪个目录无关。
+    pub async fn ping(&self, device: &str, ssh_args: &[String]) -> Result<(u64, AgentHandshake)> {
+        self.ssh.ping(device, ssh_args).await
     }
 
     pub async fn shutdown(&self) {
@@ -447,7 +437,6 @@ impl ResourceEngine {
     pub async fn exec(
         &self,
         target: &ResourceTarget,
-        segments: Vec<String>,
         command: String,
         args: Vec<String>,
         timeout_ms: Option<u64>,
@@ -456,8 +445,7 @@ impl ResourceEngine {
             .execute(
                 target,
                 Request::Exec {
-                    root: target.root().to_string(),
-                    segments,
+                    cwd: target.root().to_string(),
                     command,
                     args,
                     timeout_ms,
@@ -578,7 +566,6 @@ impl ResourceEngine {
     pub async fn open_pty(
         &self,
         target: &ResourceTarget,
-        segments: Vec<String>,
         command: String,
         args: Vec<String>,
         cols: u16,
@@ -589,7 +576,7 @@ impl ResourceEngine {
             ResourceTarget::Local { root } => {
                 let (ev_tx, ev_rx) = mpsc::unbounded_channel();
                 let (in_tx, handle) =
-                    open_pty_local(root, &segments, &command, &args, cols, rows, &env, ev_tx)?;
+                    open_pty_local(root, &command, &args, cols, rows, &env, ev_tx)?;
                 Ok(PtyHandle {
                     events: ev_rx,
                     write_fn: Arc::new(move |input| {
@@ -608,8 +595,7 @@ impl ResourceEngine {
                 let client: Arc<MuxClient> = self.ssh.client_for(device, ssh_args).await?;
                 let (stream_id, ev_rx) = client
                     .open_stream(Request::PtyOpen {
-                        root: root.clone(),
-                        segments,
+                        cwd: root.clone(),
                         command,
                         args,
                         cols,
@@ -772,8 +758,7 @@ mod tests {
         // Exec via mux
         let exec_out = match client
             .call(Request::Exec {
-                root: root.clone(),
-                segments: vec![],
+                cwd: root.clone(),
                 command: "echo".to_string(),
                 args: vec!["ok".to_string()],
                 timeout_ms: Some(5000),
@@ -876,8 +861,7 @@ mod tests {
         // 3. PTY via mux
         let (pty_id, mut pty_rx) = client
             .open_stream(Request::PtyOpen {
-                root: root.clone(),
-                segments: vec![],
+                cwd: root.clone(),
                 command: "sh".to_string(),
                 args: vec!["-c".to_string(), "read line && echo GOT:$line".to_string()],
                 cols: 80,

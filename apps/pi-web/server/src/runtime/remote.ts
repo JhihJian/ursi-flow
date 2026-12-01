@@ -107,7 +107,6 @@ export async function resolveRemotePiHome(device: string): Promise<string> {
   } catch {
     const out = await engine.exec(
       `ssh://${device}/`,
-      [],
       'sh',
       ['-lc', 'printf %s "${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"'],
       8_000,

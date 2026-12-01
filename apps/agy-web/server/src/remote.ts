@@ -110,7 +110,7 @@ export async function resolveRemoteAgyHome(device: string): Promise<string> {
     })
     return loc.path
   } catch {
-    const out = await engine.exec(`ssh://${device}/`, [], 'sh', [
+    const out = await engine.exec(`ssh://${device}/`, 'sh', [
       '-lc',
       'printf %s "${AGY_HOME:-$HOME/.gemini/antigravity-cli}"',
     ], 8_000)
@@ -133,7 +133,7 @@ export async function resolveRemoteAgyHome(device: string): Promise<string> {
 export async function isSelfDevice(device: string): Promise<boolean> {
   const engine = getResourceEngine()
   try {
-    const out = await engine.exec(`ssh://${device}/`, [], 'hostname', [], 8_000)
+    const out = await engine.exec(`ssh://${device}/`, 'hostname', [], 8_000)
     return out.stdout.trim() === HOSTNAME
   } catch {
     return false
