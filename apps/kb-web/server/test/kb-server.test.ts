@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -401,4 +401,23 @@ test('知识库根目录自动生成 AGENTS.md 维护规范，且不进入待审
 
   const entryRead = await requestJson('/api/entry?path=AGENTS.md')
   assert.equal(entryRead.status, 400)
+
+  // 根目录 README.md 与 .github 等隐藏目录也应作为仓库元文件排除，不进入待审或条目接口
+  writeFileSync(path.join(kbDir, 'README.md'), '# My KB Repo\n', 'utf8')
+  mkdirSync(path.join(kbDir, '.github', 'workflows'), { recursive: true })
+  writeFileSync(path.join(kbDir, '.github', 'workflows', 'notes.md'), '# CI\n', 'utf8')
+
+  const overviewAfterMeta = await requestJson('/api/overview')
+  assert.equal(overviewAfterMeta.status, 200)
+  assert.equal(
+    overviewAfterMeta.body.pendingChanges.some(
+      (c: { path: string }) => c.path.toUpperCase() === 'README.MD' || c.path.startsWith('.github/'),
+    ),
+    false,
+  )
+
+  const readmeRead = await requestJson('/api/entry?path=README.md')
+  assert.equal(readmeRead.status, 400)
+  const hiddenRead = await requestJson('/api/entry?path=.github/workflows/notes.md')
+  assert.equal(hiddenRead.status, 400)
 })

@@ -54,13 +54,14 @@ export function normalizeEntryPath(rawPath: string): { ok: true; path: string } 
     if (!seg || seg === '.' || seg === '..') {
       return { ok: false, message: `文档路径包含非法段: "${rawPath}"` }
     }
-    if (seg === '.git' || seg.startsWith('.kb-')) {
-      return { ok: false, message: `禁止访问受保护目录: "${seg}"` }
+    if (seg.startsWith('.')) {
+      return { ok: false, message: `禁止访问隐藏或受保护路径: "${seg}"` }
     }
   }
   const normalized = segments.join('/')
-  if (normalized.toUpperCase() === 'AGENTS.MD') {
-    return { ok: false, message: 'AGENTS.md 为知识库维护规范文件，不作为知识条目管理' }
+  const upper = normalized.toUpperCase()
+  if (upper === 'AGENTS.MD' || upper === 'README.MD') {
+    return { ok: false, message: `${normalized} 为仓库元文件，不作为知识条目管理` }
   }
   if (!normalized.toLowerCase().endsWith('.md')) {
     return { ok: false, message: '知识文档必须是 .md 文件' }
