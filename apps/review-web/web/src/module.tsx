@@ -54,7 +54,6 @@ function ReviewWorkspace() {
   const { selection, select } = useWorkspace()
   const selected = selection?.kind === SESSION_KIND ? selection.id : null
   const { detail, detailError } = useSessionDetail(selected)
-  const groupCounts = countByCwd(sessions)
 
   // 会话不在当前日期时（换了日期，或链接里带的是别的日子）清掉选中，避免正文栏空转。
   useEffect(() => {
@@ -71,7 +70,6 @@ function ReviewWorkspace() {
           error={sessionsError}
           selected={selected}
           onSelect={(id) => select({ kind: SESSION_KIND, id, label: labelOf(sessions, id) })}
-          groupCounts={groupCounts}
         />
       </section>
       {selected ? (
@@ -86,12 +84,6 @@ function ReviewWorkspace() {
       ) : null}
     </div>
   )
-}
-
-function countByCwd(sessions: SessionSummary[] | null): Map<string, number> {
-  const counts = new Map<string, number>()
-  for (const session of sessions ?? []) counts.set(session.cwd, (counts.get(session.cwd) ?? 0) + 1)
-  return counts
 }
 
 /** 工作区外壳的接入点：外壳只调这个工厂，模块内部的取数与布局留在这里。 */

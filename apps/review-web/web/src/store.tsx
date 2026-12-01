@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { createApi, type Api, type DaySummary, type SessionExtract, type SessionSummary } from './api'
+import { createApi, type Api, type DaySummary, type SessionDetail, type SessionSummary } from './api'
 
 /**
  * 模块内共享状态：日期、当日会话、已打开的会话正文。
@@ -24,7 +24,7 @@ export interface ReviewStore {
   pickDay: (day: string) => void
   sessions: SessionSummary[] | null
   sessionsError: string | null
-  detail: SessionExtract | null
+  detail: SessionDetail | null
   detailError: string | null
   /** 由选中的会话驱动，传 null 清空详情。 */
   readDetail: (id: string | null) => void
@@ -52,9 +52,9 @@ export function ReviewProvider({
   const [day, setDay] = useState<string | null>(initialDay ?? null)
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
   const [sessionsError, setSessionsError] = useState<string | null>(null)
-  const [detail, setDetail] = useState<SessionExtract | null>(null)
+  const [detail, setDetail] = useState<SessionDetail | null>(null)
   const [detailError, setDetailError] = useState<string | null>(null)
-  const cache = useRef(new Map<string, SessionExtract>())
+  const cache = useRef(new Map<string, SessionDetail>())
 
   useEffect(() => {
     let cancelled = false
@@ -149,7 +149,7 @@ export function useReview(): ReviewStore {
 
 /** 选中哪条会话就拉哪条正文；两处入口共用这一个副作用。 */
 export function useSessionDetail(selected: string | null): {
-  detail: SessionExtract | null
+  detail: SessionDetail | null
   detailError: string | null
 } {
   const { detail, detailError, readDetail } = useReview()

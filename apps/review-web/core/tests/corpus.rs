@@ -56,6 +56,7 @@ fn reference(bytes: &[u8]) -> SessionExtract {
         last_message_at: None,
         prompts: vec![],
         replies: vec![],
+        reply_turns: vec![],
         skills_listed: vec![],
         skills_read: vec![],
         llm: LlmStats { requests: 0, sampled: 0, unsampled: 0, avg_context_tokens: None, avg_duration_ms: None, total_tokens: 0, total_cost_usd: 0.0 },

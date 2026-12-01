@@ -47,6 +47,9 @@ pub struct SessionExtract {
     pub last_message_at: Option<i64>,
     pub prompts: Vec<String>,
     pub replies: Vec<String>,
+    /// 每条 reply 所属的 user 轮次（1-based；0 表示首条 user 之前的回复）。
+    #[serde(skip)]
+    pub reply_turns: Vec<usize>,
     pub skills_listed: Vec<SkillRef>,
     pub skills_read: Vec<String>,
     pub llm: LlmStats,
@@ -247,6 +250,7 @@ pub fn extract(bytes: &[u8]) -> SessionExtract {
         last_message_at: None,
         prompts: Vec::new(),
         replies: Vec::new(),
+        reply_turns: Vec::new(),
         skills_listed: Vec::new(),
         skills_read: Vec::new(),
         llm: LlmStats { requests: 0, sampled: 0, unsampled: 0, avg_context_tokens: None, avg_duration_ms: None, total_tokens: 0, total_cost_usd: 0.0 },
@@ -307,6 +311,7 @@ pub fn extract(bytes: &[u8]) -> SessionExtract {
                     }
                     if !text.is_empty() {
                         out.replies.push(text);
+                        out.reply_turns.push(out.prompts.len());
                     }
                     let llm = &mut out.llm;
                     llm.requests += 1;

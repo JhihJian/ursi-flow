@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  displayWorkspace,
   fmtClock,
   fmtDuration,
   fmtNum,
@@ -14,9 +15,12 @@ function totalsOf(sessions: SessionSummary[]) {
   let requests = 0
   let sampled = 0
   let tokens = 0
+  let hasTokens = false
   let cost = 0
-  let prompts = 0
-  let replies = 0
+  let hasCost = false
+  let hasUnknownCost = false
+  let turnCount = 0
+  let replyCount = 0
   let unsampled = 0
   let ctxWeighted = 0
   let ctxN = 0
@@ -24,13 +28,21 @@ function totalsOf(sessions: SessionSummary[]) {
   let durN = 0
   for (const s of sessions) {
     requests += s.llm.requests
-    tokens += s.llm.totalTokens
-    cost += s.llm.totalCostUsd
-    prompts += s.prompts
-    replies += s.replies
-    unsampled += s.llm.unsampled
     sampled += s.llm.sampled
-    if (s.llm.avgContextTokens !== null) {
+    unsampled += Math.max(0, s.llm.requests - s.llm.sampled)
+    if (s.llm.totalTokens !== null) {
+      tokens += s.llm.totalTokens
+      hasTokens = true
+    }
+    if (s.llm.totalCostUsd !== null) {
+      cost += s.llm.totalCostUsd
+      hasCost = true
+    } else if (s.llm.requests > 0) {
+      hasUnknownCost = true
+    }
+    turnCount += s.turnCount
+    replyCount += s.replyCount
+    if (s.llm.avgContextTokens !== null && s.llm.sampled > 0) {
       ctxWeighted += s.llm.avgContextTokens * s.llm.sampled
       ctxN += s.llm.sampled
     }
@@ -42,19 +54,20 @@ function totalsOf(sessions: SessionSummary[]) {
   return {
     requests,
     sampled,
-    tokens,
-    cost,
-    prompts,
-    replies,
+    tokens: hasTokens ? tokens : null,
+    cost: hasCost ? cost : null,
+    hasUnknownCost,
+    turnCount,
+    replyCount,
     unsampled,
     avgContext: ctxN ? ctxWeighted / ctxN : null,
     avgDuration: durN ? durWeighted / durN : null,
   }
 }
 
-function Kpi({ label, value }: { label: string; value: string }) {
+function Kpi({ label, value, title }: { label: string; value: string; title?: string }) {
   return (
-    <div className="kpi">
+    <div className="kpi" title={title}>
       <span className="kpi-label">{label}</span>
       <span className="kpi-value">{value}</span>
     </div>
@@ -62,7 +75,7 @@ function Kpi({ label, value }: { label: string; value: string }) {
 }
 
 interface Group {
-  cwd: string
+  workspace: string
   name: string
   rows: SessionSummary[]
   latest: number
@@ -80,24 +93,18 @@ interface FlatRow {
   open: boolean
 }
 
-function sessionIdOfParent(parent: string): string | null {
-  const match = parent.match(/(?:^|_)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$/i)
-  if (match) return match[1].toLowerCase()
-  return parent.trim() || null
-}
-
 function buildGroupForest(rows: SessionSummary[]): ForestNode[] {
   const nodes = new Map<string, ForestNode>(rows.map((s) => [s.id.toLowerCase(), { session: s, children: [] }]))
   const roots: ForestNode[] = []
   for (const s of rows) {
     const node = nodes.get(s.id.toLowerCase())!
-    const parentId = s.parentSession ? sessionIdOfParent(s.parentSession) : null
+    const parentId = s.parentId ? s.parentId.toLowerCase() : null
     const parent = parentId ? nodes.get(parentId) : undefined
     if (parent && parent !== node) parent.children.push(node)
     else roots.push(node)
   }
   const byLatest = (a: ForestNode, b: ForestNode) =>
-    (b.session.lastMessageAt ?? 0) - (a.session.lastMessageAt ?? 0)
+    (b.session.lastActivityAt ?? 0) - (a.session.lastActivityAt ?? 0)
   const sortTree = (node: ForestNode) => {
     node.children.sort(byLatest)
     node.children.forEach(sortTree)
@@ -132,20 +139,20 @@ function flattenForest(
   return out
 }
 
-/** 按 cwd 分组。组按该组最近一次活动排，组内按末次活动降序，与服务端的排序口径一致。 */
+/** 按 workspace 分组。组按该组最近一次活动排，组内按末次活动降序。 */
 function groupOf(sessions: SessionSummary[]): Group[] {
-  const byCwd = new Map<string, SessionSummary[]>()
+  const byWs = new Map<string, SessionSummary[]>()
   for (const s of sessions) {
-    const list = byCwd.get(s.cwd) ?? []
+    const list = byWs.get(s.workspace) ?? []
     list.push(s)
-    byCwd.set(s.cwd, list)
+    byWs.set(s.workspace, list)
   }
-  return [...byCwd.entries()]
-    .map(([cwd, rows]) => ({
-      cwd,
-      name: projectOf(cwd),
+  return [...byWs.entries()]
+    .map(([workspace, rows]) => ({
+      workspace,
+      name: projectOf(workspace),
       rows,
-      latest: rows.reduce((max, s) => Math.max(max, s.lastMessageAt ?? 0), 0),
+      latest: rows.reduce((max, s) => Math.max(max, s.lastActivityAt ?? 0), 0),
     }))
     .sort((a, b) => b.latest - a.latest)
 }
@@ -156,17 +163,27 @@ export function SessionTable({
   error,
   selected,
   onSelect,
-  groupCounts,
 }: {
   day: string | null
   sessions: SessionSummary[] | null
   error: string | null
   selected: string | null
   onSelect: (id: string) => void
-  groupCounts: Map<string, number>
 }) {
-  const groups = useMemo(() => (sessions ? groupOf(sessions) : null), [sessions])
-  const totals = useMemo(() => (sessions ? totalsOf(sessions) : null), [sessions])
+  const [agentFilter, setAgentFilter] = useState<string>('all')
+  const agents = useMemo(() => {
+    if (!sessions) return []
+    return [...new Set(sessions.map((s) => s.agent))].sort()
+  }, [sessions])
+  const effectiveAgent = agentFilter !== 'all' && agents.includes(agentFilter) ? agentFilter : 'all'
+  const filteredSessions = useMemo(() => {
+    if (!sessions) return null
+    if (effectiveAgent === 'all') return sessions
+    return sessions.filter((s) => s.agent === effectiveAgent)
+  }, [sessions, effectiveAgent])
+
+  const groups = useMemo(() => (filteredSessions ? groupOf(filteredSessions) : null), [filteredSessions])
+  const totals = useMemo(() => (filteredSessions ? totalsOf(filteredSessions) : null), [filteredSessions])
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set())
   const toggleFork = (id: string) => {
     setCollapsed((prev) => {
@@ -177,8 +194,6 @@ export function SessionTable({
     })
   }
 
-  // 列数随宽度收缩。表用 table-layout: fixed 才能稳定单行截断，而固定布局下
-  // display: none 的单元格仍会占列宽，所以按实测宽度决定要不要渲染整列。
   const scrollRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   useEffect(() => {
@@ -188,7 +203,6 @@ export function SessionTable({
     observer.observe(node)
     return () => observer.disconnect()
   }, [])
-  // 正文规模决定「值不值得点开」，所以比上下文与 token 更早出现。
   const show = {
     requests: width >= 380,
     content: width >= 420,
@@ -203,9 +217,23 @@ export function SessionTable({
       <header className="list-header">
         <div className="list-heading">
           <h2 className="list-title">{day ?? '未选日期'}</h2>
+          {agents.length > 1 ? (
+            <div className="agent-filters" role="group" aria-label="按 Agent 筛选">
+              {['all', ...agents].map((a) => (
+                <button
+                  key={a}
+                  type="button"
+                  className={cx('btn btn-sm', effectiveAgent === a && 'is-active')}
+                  onClick={() => setAgentFilter(a)}
+                >
+                  {a === 'all' ? '全部' : a}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {totals ? (
             <p className="list-meta">
-              {sessions?.length} 个会话 · {totals.prompts} 问 {totals.replies} 答
+              {filteredSessions?.length} 个会话 · {totals.turnCount} 问 {totals.replyCount} 答
               {totals.unsampled > 0 ? ` · ${totals.unsampled} 次请求无 usage` : ''}
             </p>
           ) : null}
@@ -214,8 +242,16 @@ export function SessionTable({
           <Kpi label="请求" value={String(totals?.requests ?? '-')} />
           <Kpi label="平均上下文" value={fmtNum(totals?.avgContext ?? null)} />
           <Kpi label="平均延迟" value={fmtDuration(totals?.avgDuration ?? null)} />
-          <Kpi label="token" value={fmtNum(totals && totals.sampled > 0 ? totals.tokens : null)} />
-          <Kpi label="成本" value={fmtUsd(totals && totals.sampled > 0 ? totals.cost : null)} />
+          <Kpi label="token" value={fmtNum(totals?.tokens ?? null)} />
+          <Kpi
+            label="成本"
+            value={
+              totals?.cost !== null && totals?.cost !== undefined
+                ? `${fmtUsd(totals.cost)}${totals.hasUnknownCost ? '+' : ''}`
+                : '-'
+            }
+            title={totals?.hasUnknownCost ? '部分会话未记录价格，仅为已知会话累计' : undefined}
+          />
         </div>
       </header>
       <div className="list-scroll" ref={scrollRef}>
@@ -238,26 +274,28 @@ export function SessionTable({
               </tr>
             </thead>
             {groups.map((group) => (
-              <tbody key={group.cwd}>
+              <tbody key={group.workspace}>
                 <tr className="group-row">
                   <td colSpan={columns}>
                     <div className="group-cell">
-                      <span className="group-name" title={group.cwd}>
+                      <span className="group-name" title={group.workspace}>
                         {group.name}
                       </span>
-                      <span className="group-path">{group.cwd}</span>
-                      <span className="group-count">{groupCounts.get(group.cwd) ?? group.rows.length}</span>
+                      <span className="group-path">{displayWorkspace(group.workspace)}</span>
+                      <span className="group-count">{group.rows.length}</span>
                     </div>
                   </td>
                 </tr>
-                {flattenForest(buildGroupForest(group.rows), collapsed, selected).map(({ session: s, depth, childCount, open }) => (
+                {flattenForest(buildGroupForest(group.rows), collapsed, selected).map(({ session: s, depth, childCount, open }) => {
+                  const isEmpty = s.turnCount === 0 && s.replyCount === 0
+                  return (
                   <tr
                     key={s.id}
-                    className={cx('session-row', s.id === selected && 'is-selected', depth > 0 && 'is-fork-child')}
+                    className={cx('session-row', s.id === selected && 'is-selected', depth > 0 && 'is-fork-child', isEmpty && 'is-empty')}
                     onClick={() => onSelect(s.id)}
-                    title={s.firstPrompt ?? s.id}
+                    title={s.firstPrompt ?? s.title ?? s.id}
                   >
-                    <td className="col-time">{fmtClock(s.lastMessageAt)}</td>
+                    <td className="col-time">{fmtClock(s.lastActivityAt)}</td>
                     <td className="col-session">
                       <div className="session-cell" style={depth > 0 ? { paddingLeft: `${depth * 16}px` } : undefined}>
                         {childCount > 0 ? (
@@ -276,12 +314,15 @@ export function SessionTable({
                         ) : depth > 0 ? (
                           <span className="fork-branch" aria-hidden="true">└</span>
                         ) : null}
-                        {s.parentSession ? <span className="tag">fork</span> : null}
-                        <span className="session-prompt">{s.firstPrompt ?? s.id.slice(0, 8)}</span>
+                        <span className="tag">{s.agent}</span>
+                        {s.parentId ? <span className="tag">{s.agent === 'pi' ? 'fork' : 'sub'}</span> : null}
+                        <span className="session-prompt">
+                          {s.firstPrompt ?? s.title ?? (isEmpty ? `(空会话 · ${s.id.slice(0, 8)})` : s.id.slice(0, 8))}
+                        </span>
                       </div>
                     </td>
                     <td className="col-num">
-                      {s.prompts}/{s.replies}
+                      {s.turnCount}/{s.replyCount}
                     </td>
                     {show.requests ? <td className="col-num col-requests">{s.llm.requests}</td> : null}
                     {show.content ? (
@@ -289,16 +330,14 @@ export function SessionTable({
                     ) : null}
                     {show.ctx ? <td className="col-num col-ctx">{fmtNum(s.llm.avgContextTokens)}</td> : null}
                     {show.tokens ? (
-                      <td className="col-num col-tokens">{fmtNum(s.llm.totalTokens || null)}</td>
+                      <td className="col-num col-tokens">{fmtNum(s.llm.totalTokens)}</td>
                     ) : null}
                     {show.cost ? (
-                      // 没有 usage 的请求不参与成本累计，价格未知与「花了 0 元」不是一回事。
-                      <td className="col-num col-cost">
-                        {s.llm.sampled > 0 ? fmtUsd(s.llm.totalCostUsd) : '-'}
-                      </td>
+                      <td className="col-num col-cost">{fmtUsd(s.llm.totalCostUsd)}</td>
                     ) : null}
                   </tr>
-                ))}
+                  )
+                })}
               </tbody>
             ))}
           </table>

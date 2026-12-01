@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { DayList } from './components/DayList'
 import { SessionDetail } from './components/SessionDetail'
 import { SessionTable } from './components/SessionTable'
-import type { SessionSummary } from './api'
 import { ReviewProvider, useReview, useSessionDetail } from './store'
 
 /** 从地址栏读初始状态，刷新与分享链接都靠它。独立入口专有，进工作区外壳后由外壳管路由。 */
@@ -19,18 +18,11 @@ function writeQuery(day: string | null, session: string | null) {
   window.history.replaceState(null, '', search ? `?${search}` : window.location.pathname)
 }
 
-function groupCountsOf(sessions: SessionSummary[] | null): Map<string, number> {
-  const counts = new Map<string, number>()
-  for (const session of sessions ?? []) counts.set(session.cwd, (counts.get(session.cwd) ?? 0) + 1)
-  return counts
-}
-
 /** 独立入口：三栏铺满视口，日期、会话表、正文并排。 */
 function StandalonePage({ initialSession }: { initialSession: string | null }) {
   const { days, daysError, day, pickDay, sessions, sessionsError } = useReview()
   const [selected, setSelected] = useState<string | null>(initialSession)
   const { detail, detailError } = useSessionDetail(selected)
-  const groupCounts = groupCountsOf(sessions)
 
   // 换日期后旧会话不再属于当天。
   useEffect(() => {
@@ -59,7 +51,6 @@ function StandalonePage({ initialSession }: { initialSession: string | null }) {
           error={sessionsError}
           selected={selected}
           onSelect={setSelected}
-          groupCounts={groupCounts}
         />
       </section>
       {selected ? (

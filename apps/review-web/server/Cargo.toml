@@ -18,6 +18,7 @@ serde_json.workspace = true
 memmap2.workspace = true
 chrono.workspace = true
 chrono-tz.workspace = true
+rusqlite = "0.32"
 
 # 性能门禁：harness = false，自己当 runner，每个用例在独立子进程里跑以隔离峰值内存。
 [[test]]

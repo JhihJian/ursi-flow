@@ -1,48 +1,46 @@
-export interface LlmStats {
+export interface LlmTelemetry {
   requests: number
   sampled: number
-  unsampled: number
   avgContextTokens: number | null
+  totalTokens: number | null
   avgDurationMs: number | null
-  totalTokens: number
-  totalCostUsd: number
+  totalCostUsd: number | null
 }
 
 export interface SessionSummary {
   id: string
-  cwd: string
-  parentSession: string | null
-  firstMessageAt: number | null
-  lastMessageAt: number | null
-  /** 首条 user 消息原文，服务端截断到 200 字符。列表靠它认出是哪个会话。 */
+  agent: string
+  workspace: string
+  parentId: string | null
+  title: string | null
+  startedAt: number | null
+  lastActivityAt: number | null
+  /** 首条 user 消息原文，服务端截断到 200 字符。 */
   firstPrompt: string | null
   /** prompts 与 replies 的字符总数，等于详情接口的正文规模。 */
   contentChars: number
-  prompts: number
-  replies: number
-  llm: LlmStats
-}
-
-export interface SkillRef {
-  name: string
-  location: string
-}
-
-export interface SessionExtract {
-  id: string
-  cwd: string
-  parentSession: string | null
-  piVersion: number | null
-  firstMessageAt: number | null
-  lastMessageAt: number | null
-  prompts: string[]
-  replies: string[]
-  skillsListed: SkillRef[]
-  skillsRead: string[]
-  llm: LlmStats
-  /** 提取到的回复条数。`only=user` 时 replies 为空，这里仍是真实条数。 */
+  turnCount: number
   replyCount: number
-  /** 与列表里的 `contentChars` 同一口径，`only=user` 时也不变。 */
+  llm: LlmTelemetry
+}
+
+export interface QaTurn {
+  prompt: string | null
+  replies: string[]
+}
+
+export interface SessionDetail {
+  id: string
+  agent: string
+  workspace: string
+  parentId: string | null
+  title: string | null
+  startedAt: number | null
+  lastActivityAt: number | null
+  turns: QaTurn[]
+  llm: LlmTelemetry
+  turnCount: number
+  replyCount: number
   contentChars: number
 }
 
@@ -73,6 +71,7 @@ export interface TurnIndex {
 
 export interface TrajectoryIndex {
   sessionId: string
+  agent: string
   revision: string
   len: number
   lines: LineIndex[]
@@ -98,7 +97,7 @@ async function get<T>(url: string): Promise<T> {
 export interface Api {
   days: () => Promise<DaySummary[]>
   sessions: (day: string) => Promise<SessionSummary[]>
-  one: (day: string, id: string) => Promise<SessionExtract>
+  one: (day: string, id: string) => Promise<SessionDetail>
   trajectoryIndex: (id: string) => Promise<TrajectoryIndex>
   trajectoryRange: (id: string, start: number, end: number) => Promise<Uint8Array>
 }
@@ -110,7 +109,7 @@ export function createApi(baseUrl = '/api'): Api {
     sessions: (day) =>
       get<SessionSummary[]>(`${root}/sessions?day=${day}&tz=${encodeURIComponent(tz())}`),
     one: (day, id) =>
-      get<SessionExtract>(
+      get<SessionDetail>(
         `${root}/sessions/${encodeURIComponent(id)}?day=${day}&tz=${encodeURIComponent(tz())}`,
       ),
     trajectoryIndex: (id) =>
@@ -164,10 +163,17 @@ export function fmtDuration(ms: number | null): string {
   return `${(ms / 1000).toFixed(1)}s`
 }
 
-/** cwd 的末段，作为项目名。空路径原样返回。 */
-export function projectOf(cwd: string): string {
-  const parts = cwd.split('/').filter(Boolean)
-  return parts.at(-1) ?? cwd
+/** 去掉 `file://` 等前缀便于展示。 */
+export function displayWorkspace(workspace: string): string {
+  if (workspace.startsWith('file://')) return workspace.slice('file://'.length)
+  return workspace
+}
+
+/** workspace 的末段，作为项目名。 */
+export function projectOf(workspace: string): string {
+  const path = displayWorkspace(workspace)
+  const parts = path.split('/').filter(Boolean)
+  return parts.at(-1) ?? path
 }
 
 /** 日期行的短标签 `MM-DD`。 */

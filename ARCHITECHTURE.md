@@ -59,7 +59,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | Agy Web | [功能与验收规格](apps/agy-web/SPEC.md) · [HTTP 与 WebSocket 接口契约](apps/agy-web/HTTP.md) |
 | kb-web 知识库把关台 | [功能与验收规格](apps/kb-web/SPEC.md) · [HTTP 接口契约](apps/kb-web/server/HTTP.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
-| review-web | [HTTP 契约](apps/review-web/server/HTTP.md) · [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) · [页面：三栏、单选日期、首条 prompt 与外壳接入](docs/design/review-web/PAGE-LAYOUT.md) |
+| review-web | [HTTP 契约](apps/review-web/server/HTTP.md) · [Pi 与 Agy 会话格式对比](docs/design/review-web/SESSION-FORMATS.md) · [多 Agent 通用会话模型与 Agy 适配设计](docs/design/review-web/AGY-ADAPTER.md) · [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) · [页面：三栏、单选日期、首条 prompt 与外壳接入](docs/design/review-web/PAGE-LAYOUT.md) |
 | dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |
 | Pi Web 架构 | [领域模型、状态机与实体契约](docs/design/pi-web/OVERVIEW.md) |
 | Flow Core | [Flow Core SDK 设计](docs/design/flow-runtime/FLOW-CORE.md) |

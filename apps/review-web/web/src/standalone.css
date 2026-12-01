@@ -1,5 +1,4 @@
 /* 独立入口：只有这里能写 html/body 复位与整页网格，模块样式全部来自 module.css。 */
-@import 'pi-agent-trajectory-viewer/style.css';
 @import './module.css';
 
 *,

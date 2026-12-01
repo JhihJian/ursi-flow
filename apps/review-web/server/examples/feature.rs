@@ -78,7 +78,7 @@ fn main() {
         if !seen.insert(day) { continue }
         let (s, e) = day_bounds(day, tz).unwrap();
         let paths = cat.candidates_for_day(day, s, e).unwrap();
-        let bytes: u64 = paths.iter().map(|p| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0)).sum();
+        let bytes: u64 = paths.iter().map(|c| std::fs::metadata(c.path()).map(|m| m.len()).unwrap_or(0)).sum();
         let t = Instant::now();
         let before = peak_kb();
         let list = list_sessions(&cat, day, tz).unwrap();
@@ -104,7 +104,7 @@ fn main() {
         .candidates_for_day(busiest, s, e)
         .unwrap()
         .into_iter()
-        .map(|p| (std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0), p))
+        .map(|c| (std::fs::metadata(c.path()).map(|m| m.len()).unwrap_or(0), c.path().to_path_buf()))
         .collect();
     sized.sort();
     let picks = [("小", 0usize), ("中位", sized.len() / 2), ("大", sized.len().saturating_sub(1))];
@@ -122,7 +122,7 @@ fn main() {
             t.elapsed()
         });
         let d = r.unwrap();
-        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 问 {} 答 {} 次请求 峰值+{peak}kB", format!("点开会话 /api/sessions/{{id}} {label}"), cold, hot, *size as f64 / 1048576.0, d.extract.prompts.len(), d.reply_count, d.extract.llm.requests);
+        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 问 {} 答 {} 次请求 峰值+{peak}kB", format!("点开会话 /api/sessions/{{id}} {label}"), cold, hot, *size as f64 / 1048576.0, d.turn_count, d.reply_count, d.extract.llm.requests);
     }
     // 全语料最大的那个文件，不管在哪天
     let mut biggest: Option<(u64, PathBuf)> = None;
@@ -138,16 +138,17 @@ fn main() {
         }
     }
     if let Some((size, path)) = biggest {
+        let cand = review_web_server::Candidate::Pi { path, title: None };
         let t = Instant::now();
-        let r = cat.extract(&path);
+        let r = cat.extract(&cand);
         let cold = t.elapsed();
         let hot = med(|| {
             let t = Instant::now();
-            let _ = cat.extract(&path);
+            let _ = cat.extract(&cand);
             t.elapsed()
         });
         let d = r.unwrap();
-        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 问 {} 答 {} 次请求（全语料最大）", "点开会话 巨型", cold, hot, size as f64 / 1048576.0, d.prompts.len(), d.replies.len(), d.llm.requests);
+        println!("{:<26} {:>10.1?} {:>11.1?}   {:.1}MB {} 轮 {} 次请求（全语料最大）", "点开会话 巨型", cold, hot, size as f64 / 1048576.0, d.turns.len(), d.llm.requests);
     }
 }
 
@@ -188,13 +189,14 @@ fn child_main(spec: &str) {
         "session" => {
             let path = std::path::PathBuf::from(arg);
             let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let cand = review_web_server::Candidate::Pi { path, title: None };
             let before = peak_kb();
             let t = Instant::now();
-            let d = cat.extract(&path).unwrap();
+            let d = cat.extract(&cand).unwrap();
             let cold = t.elapsed();
             let peak1 = peak_kb().saturating_sub(before);
-            let hot = med(|| { let t = Instant::now(); let _ = cat.extract(&path); t.elapsed() });
-            println!("SESSION size_mb={:.1} prompts={} replies={} req={} cold_us={} hot_us={} peak_kb={peak1}", size as f64 / 1048576.0, d.prompts.len(), d.replies.len(), d.llm.requests, cold.as_micros(), hot.as_micros());
+            let hot = med(|| { let t = Instant::now(); let _ = cat.extract(&cand); t.elapsed() });
+            println!("SESSION size_mb={:.1} turns={} req={} cold_us={} hot_us={} peak_kb={peak1}", size as f64 / 1048576.0, d.turns.len(), d.llm.requests, cold.as_micros(), hot.as_micros());
         }
         _ => {}
     }

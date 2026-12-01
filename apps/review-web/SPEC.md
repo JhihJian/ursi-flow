@@ -5,6 +5,7 @@ references:
   - server/HTTP.md
   - ../../docs/design/review-web/DAY-EXTRACT.md
   - ../../docs/design/review-web/PAGE-LAYOUT.md
+  - ../../docs/design/review-web/AGY-ADAPTER.md
 ---
 
 # review-web
@@ -83,6 +84,7 @@ references:
 #### 验收
 
 - axum 0.8 + tokio，与仓库里 todo-web、tmux-web 一致。监听 `0.0.0.0`，端口由 `PORT` 指定，默认 8097。
+- 多 Agent 聚合：除 `REVIEW_SESSIONS`（默认 `~/.pi/agent/sessions`）外，通过 `REVIEW_AGY_HOME` / `AGY_HOME`（默认 `~/.gemini/antigravity-cli`，设为 `none` 禁用）只读聚合 `agy` 会话（`conversation_summaries.db` + `transcript.jsonl`），统一输出通用会话中间模型（`CanonicalExtract` / `LlmTelemetry`），见 [AGY-ADAPTER.md](../../docs/design/review-web/AGY-ADAPTER.md)。
 - 索引是 `HashMap<路径, 条目>`，进程内存，不落盘。条目存 `review_catalog::scan_root` 的结果：指纹、首尾时间、首条消息、cwd、项目键。指纹是 `(size, mtime_ns, ctime_ns, tail_hash)`，四项全等才视为未变。每次查询前调 `scan_root` 刷新一次，2 秒内复用。
 - 目录遍历、格式判断、首尾读只有 `catalog/` crate 这一份实现。pi-web 的侧栏列表经 `catalog-napi/` 编译出的 Node 原生模块调同一个 `scan_root`，两边口径一致。
 - 提取在 `spawn_blocking` 里跑。

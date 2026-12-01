@@ -158,9 +158,22 @@ fn sessions_root() -> PathBuf {
     PathBuf::from(home).join(".pi").join("agent").join("sessions")
 }
 
+fn agy_home() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("REVIEW_AGY_HOME").or_else(|_| std::env::var("AGY_HOME")) {
+        let trimmed = dir.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            return None;
+        }
+        return Some(PathBuf::from(trimmed));
+    }
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/root".to_string());
+    Some(PathBuf::from(home).join(".gemini").join("antigravity-cli"))
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    let catalog = Arc::new(review_web_server::Catalog::new(sessions_root()));
+    let agy = agy_home();
+    let catalog = Arc::new(review_web_server::Catalog::with_agy(sessions_root(), agy.clone()));
     let root = catalog.root().to_path_buf();
     let state = AppState { catalog, static_dir: static_dir() };
     let index = state.static_dir.join("index.html");
@@ -176,7 +189,11 @@ async fn main() -> anyhow::Result<()> {
     let port = std::env::var("PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(8097);
     let host = std::env::var("HOST").unwrap_or_else(|_| "0.0.0.0".to_string());
     let listener = tokio::net::TcpListener::bind((host.as_str(), port)).await?;
-    eprintln!("review-web listening on {host}:{port}, sessions at {}", root.display());
+    eprintln!(
+        "review-web listening on {host}:{port}, pi at {}, agy at {}",
+        root.display(),
+        agy.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "disabled".to_string())
+    );
     axum::serve(listener, app).await?;
     Ok(())
 }
