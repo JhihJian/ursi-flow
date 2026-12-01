@@ -1174,6 +1174,17 @@ button.wsx-git-sync-status {
   font-weight: 600;
 }
 
+.wsx-device-agent {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 3px;
+  font-family: var(--wsx-mono, var(--ws-mono, monospace));
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+}
+
 .wsx-device-command {
   flex: 1 1 auto;
   min-width: 0;

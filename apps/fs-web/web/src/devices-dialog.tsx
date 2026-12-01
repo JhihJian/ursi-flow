@@ -3,7 +3,7 @@ import { region } from '@demand/react'
 import { parse } from '@ursi/location'
 import { isValidDevice } from '@ursi/location/listing'
 import { ContextMenu, Dialog, type MenuItem, type MenuState } from '@ursi/sidebar'
-import type { DeviceImportResult, DeviceInfo, SshConfigHost } from './api.ts'
+import type { DeviceImportResult, DeviceInfo, DevicePingResult, SshConfigHost } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
 
 /**
@@ -73,6 +73,7 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
   const [version, setVersion] = useState(0)
   const [testing, setTesting] = useState<string | null>(null)
   const [testResult, setTestResult] = useState<{ name: string; ok: boolean; text: string } | null>(null)
+  const [agentByDevice, setAgentByDevice] = useState<Record<string, DevicePingResult>>({})
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [anchor, setAnchor] = useState<HTMLDivElement | null>(null)
 
@@ -110,6 +111,7 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
     setNotice(next)
     setVersion((current) => current + 1)
     setTestResult(null)
+    setAgentByDevice({})
     void useTreeStore.getState().loadWorkspaces()
   }
 
@@ -117,11 +119,12 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
     setTesting(device.name)
     setTestResult(null)
     try {
-      const result = await api.devicesTest(device.command)
+      const ping = await api.devicesPing(device.name)
+      setAgentByDevice((current) => ({ ...current, [device.name]: ping }))
       setTestResult({
         name: device.name,
-        ok: result.ok,
-        text: result.ok ? `连接正常${result.detail ? `：${result.detail}` : ''}` : (result.detail ?? '连接失败'),
+        ok: ping.ok,
+        text: `连接正常 · ursi-agent ${ping.version}（${ping.os}/${ping.arch} · ${ping.rttMs}ms · ${ping.git ? 'git 可用' : '无 git'}）`,
       })
     } catch (error) {
       setTestResult({ name: device.name, ok: false, text: messageOf(error) })
@@ -173,6 +176,14 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
               <li key={device.name} className="wsx-device-row">
                 <div className="wsx-device-main">
                   <span className="wsx-device-name">{device.name}</span>
+                  {agentByDevice[device.name] ? (
+                    <span
+                      className="wsx-device-agent"
+                      title={`${agentByDevice[device.name].os}/${agentByDevice[device.name].arch} · ${agentByDevice[device.name].rttMs}ms`}
+                    >
+                      agent {agentByDevice[device.name].version}
+                    </span>
+                  ) : null}
                   <span className="wsx-device-command" title={device.command}>
                     {device.command}
                   </span>

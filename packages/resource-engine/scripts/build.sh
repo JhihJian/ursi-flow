@@ -33,15 +33,22 @@ cd "$ROOT"
 cargo build -p ursi-resource-napi -p ursi-agent --release
 
 if [ -f "target/release/libursi_resource_napi.so" ]; then
+  rm -f "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
   cp "target/release/libursi_resource_napi.so" "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
 elif [ -f "target/release/libursi_resource_napi.dylib" ]; then
+  rm -f "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
   cp "target/release/libursi_resource_napi.dylib" "$OUT_DIR/ursi-resource.$NAPI_TAG.node"
 else
   echo "Missing libursi_resource_napi shared library" >&2
   exit 1
 fi
 
+rm -f "$OUT_DIR/ursi-agent.$AGENT_TAG"
 cp "target/release/ursi-agent" "$OUT_DIR/ursi-agent.$AGENT_TAG"
+
+if [ "$(uname -s)" = "Darwin" ] && command -v codesign >/dev/null 2>&1; then
+  codesign -f -s - "$OUT_DIR/ursi-resource.$NAPI_TAG.node" "$OUT_DIR/ursi-agent.$AGENT_TAG"
+fi
 
 # Cross-compile static musl agents when targets are installed (optional, best-effort).
 if command -v rustup >/dev/null 2>&1; then
@@ -62,8 +69,11 @@ if [ "${URSI_AGENT_AUTO_DOWNLOAD:-1}" != "0" ] && command -v curl >/dev/null 2>&
   BASE_URL="${URSI_AGENT_RELEASE_BASE_URL:-https://github.com/JhihJian/ursi-flow/releases/download/ursi-agent-v$VERSION}"
   BASE_URL="${BASE_URL%/}"
   for tag in linux-x64 linux-arm64 darwin-arm64 darwin-x64; do
+    if [ "$tag" = "$AGENT_TAG" ]; then
+      continue
+    fi
     dest="$OUT_DIR/ursi-agent.$tag"
-    if [ ! -f "$dest" ]; then
+    if [ ! -f "$dest" ] || ! grep -qaF "$VERSION+" "$dest" 2>/dev/null; then
       tmp="$OUT_DIR/.ursi-agent.$tag.tmp.$$"
       if curl -fsSL --connect-timeout 10 --max-time 60 -o "$tmp" "$BASE_URL/ursi-agent.$tag" 2>/dev/null; then
         chmod +x "$tmp"

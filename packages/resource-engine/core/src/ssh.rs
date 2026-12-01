@@ -197,18 +197,28 @@ impl SshHub {
             ))
         })?;
         let candidate = dir.join(format!("ursi-agent.{target_tag}"));
+        let auto_download = std::env::var("URSI_AGENT_AUTO_DOWNLOAD")
+            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
+            .unwrap_or(true);
         if candidate.exists() {
-            return std::fs::read(&candidate).map_err(|e| {
+            let bytes = std::fs::read(&candidate).map_err(|e| {
                 ResourceError::ssh_unavailable(format!(
                     "读取目标平台代理二进制失败（{}）：{e}",
                     candidate.display()
                 ))
-            });
+            })?;
+            if bytes_contain(&bytes, AGENT_VERSION.as_bytes()) {
+                return Ok(bytes);
+            }
+            if !auto_download {
+                return Err(ResourceError::ssh_unavailable(format!(
+                    "本地缓存的代理二进制已过期（{}，期望版本 {}），请重新构建或发布对应平台代理",
+                    candidate.display(),
+                    AGENT_VERSION
+                )));
+            }
         }
 
-        let auto_download = std::env::var("URSI_AGENT_AUTO_DOWNLOAD")
-            .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
-            .unwrap_or(true);
         if !auto_download {
             return Err(ResourceError::ssh_unavailable(format!(
                 "未找到目标平台代理二进制：{}",
@@ -225,6 +235,10 @@ impl SshHub {
             ))
         })
     }
+}
+
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 fn validate_target_tag(tag: &str) -> Result<()> {
@@ -491,6 +505,24 @@ mod tests {
         let bytes = hub.load_agent_binary("linux-arm64").await.unwrap();
         assert_eq!(bytes, payload);
         assert!(agent_dir.join("ursi-agent.linux-arm64").exists());
+
+        // Stale cached binary without AGENT_VERSION is rejected when auto-download is disabled,
+        // and refreshed from release when auto-download is enabled.
+        unsafe {
+            std::env::set_var("URSI_AGENT_AUTO_DOWNLOAD", "0");
+        }
+        let stale_err = hub.load_agent_binary("linux-arm64").await.unwrap_err();
+        assert!(stale_err.message.contains("已过期"));
+
+        let fresh_payload = format!("fresh-ursi-agent-{}", AGENT_VERSION).into_bytes();
+        std::fs::write(release_dir.join("ursi-agent.linux-arm64"), &fresh_payload).unwrap();
+        unsafe {
+            std::env::remove_var("URSI_AGENT_AUTO_DOWNLOAD");
+        }
+        let refreshed = hub.load_agent_binary("linux-arm64").await.unwrap();
+        assert_eq!(refreshed, fresh_payload);
+        let cached = hub.load_agent_binary("linux-arm64").await.unwrap();
+        assert_eq!(cached, fresh_payload);
 
         // Reject invalid platform tags to prevent path traversal.
         let err = hub.load_agent_binary("../evil").await.unwrap_err();

@@ -56,6 +56,13 @@ impl MuxClient {
             )));
         }
         let handshake: AgentHandshake = decode(&ack.payload)?;
+        let expected_version = env!("CARGO_PKG_VERSION");
+        if handshake.version != expected_version {
+            return Err(ResourceError::ssh_unavailable(format!(
+                "远端代理版本不匹配：远端为 {}，当前需要 {expected_version}",
+                handshake.version
+            )));
+        }
 
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
         let pending: Arc<Mutex<HashMap<u32, oneshot::Sender<Result<Response>>>>> =

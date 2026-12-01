@@ -56,6 +56,16 @@ export interface DeviceTestResult {
   detail: string | null
 }
 
+/** 远端 ursi-agent 探测结果：由 `devices-ping` 返回。 */
+export interface DevicePingResult {
+  ok: boolean
+  rttMs: number
+  version: string
+  os: string
+  arch: string
+  git: boolean
+}
+
 /** 批量导入结果：逐条独立校验，单条失败只记原因。 */
 export interface DeviceImportResult {
   imported: { name: string }[]
@@ -257,6 +267,11 @@ export class WorkspaceApi {
   /** 连接自检：只跑一次远端 `hostname`，不落库。 */
   devicesTest(command: string): Promise<DeviceTestResult> {
     return this.post('devices-test', { command })
+  }
+
+  /** 探测或复用长连接通道的 ursi-agent 版本、RTT 与能力。 */
+  devicesPing(name: string): Promise<DevicePingResult> {
+    return this.post('devices-ping', { name })
   }
 
   devicesCreate(name: string, command: string): Promise<{ name: string }> {
