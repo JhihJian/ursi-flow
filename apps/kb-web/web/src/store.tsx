@@ -1,52 +1,48 @@
 import {
   createContext,
-  useCallback,
   useContext,
   useEffect,
-  useMemo,
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { buildPrRevisePrompt, buildRevisePrompt, buildTidyPrompt } from './annotations'
+import { useWorkspace } from '@ursi/workspace-shell'
 import { createKbApiClient, type KbApiClient } from './api'
+import { parseDraftSelectionId, toDraftSelectionId } from './card-utils'
 import type {
   KbAgentTarget,
-  KbAnnotation,
-  KbAnnotationType,
-  KbEntryDetail,
-  KbGitRemoteStatus,
+  KbCardDetail,
+  KbDraftPayload,
+  KbDraftRecord,
   KbModuleHost,
   KbOverviewResponse,
-  KbPullRequestDetail,
-  KbPullRequestSummary,
+  KbSearchSnippet,
 } from './types'
 
-export type KbViewTab = 'diff' | 'read' | 'edit' | 'history'
+export const KB_ENTRY_KIND = 'kb.entry'
+
+export type KbSidebarMode = 'forest' | 'cards'
 
 interface KbStoreState {
   overview: KbOverviewResponse | null
   loading: boolean
   error: string | null
   notice: string | null
-  selectedPath: string | null
-  entryDetail: KbEntryDetail | null
-  entryLoading: boolean
-  activeTab: KbViewTab
   busyAction: string | null
-  annotationsByPath: Record<string, KbAnnotation[]>
+  activeCardId: string | null
+  activeCardDetail: KbCardDetail | null
+  cardLoading: boolean
+  searchQuery: string
+  searching: boolean
+  searchResults: KbSearchSnippet[] | null
+  sidebarMode: KbSidebarMode
+  cardFilterKind: 'all' | 'knowledge' | 'structure'
+  cardSort: 'id' | 'cited'
   agentTarget: KbAgentTarget
-  remoteStatus: KbGitRemoteStatus | null
-  prs: KbPullRequestSummary[]
-  prsMessage: string | null
-  selectedPrNumber: number | null
-  prDetail: KbPullRequestDetail | null
-  prLoading: boolean
-  selectedPrFilePath: string | null
 }
 
 function loadSavedAgentTarget(storageKey: string): KbAgentTarget {
   try {
-    const raw = localStorage.getItem(`${storageKey}.agentTarget.v1`)
+    const raw = localStorage.getItem(`${storageKey}.agentTarget.v2`)
     return raw === 'agy' || raw === 'pi' ? raw : 'pi'
   } catch {
     return 'pi'
@@ -55,32 +51,9 @@ function loadSavedAgentTarget(storageKey: string): KbAgentTarget {
 
 function saveAgentTarget(storageKey: string, target: KbAgentTarget): void {
   try {
-    localStorage.setItem(`${storageKey}.agentTarget.v1`, target)
+    localStorage.setItem(`${storageKey}.agentTarget.v2`, target)
   } catch {
-    // 忽略无痕窗口或配额限制
-  }
-}
-
-function loadSavedAnnotations(storageKey: string): Record<string, KbAnnotation[]> {
-  try {
-    const raw = localStorage.getItem(`${storageKey}.annotations.v1`)
-    if (!raw) return {}
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
-    return parsed as Record<string, KbAnnotation[]>
-  } catch {
-    return {}
-  }
-}
-
-function saveAnnotationsToStorage(
-  storageKey: string,
-  map: Record<string, KbAnnotation[]>,
-): void {
-  try {
-    localStorage.setItem(`${storageKey}.annotations.v1`, JSON.stringify(map))
-  } catch {
-    // 忽略无痕窗口或配额限制
+    // ignore storage errors
   }
 }
 
@@ -91,29 +64,30 @@ export function createKbController(
 ) {
   const api: KbApiClient = createKbApiClient(apiBaseUrl)
   const listeners = new Set<() => void>()
+  let workspaceSelectFn:
+    | ((sel: { kind: string; id: string; label?: string } | null) => void)
+    | null = null
+  let pendingExternalSelection: { id: string; label?: string } | null = null
+  let cardReqSeq = 0
+  let searchReqSeq = 0
 
   let state: KbStoreState = {
     overview: null,
     loading: false,
     error: null,
     notice: null,
-    selectedPath: null,
-    entryDetail: null,
-    entryLoading: false,
-    activeTab: 'read',
     busyAction: null,
-    annotationsByPath: loadSavedAnnotations(storageKey),
+    activeCardId: null,
+    activeCardDetail: null,
+    cardLoading: false,
+    searchQuery: '',
+    searching: false,
+    searchResults: null,
+    sidebarMode: 'forest',
+    cardFilterKind: 'all',
+    cardSort: 'id',
     agentTarget: loadSavedAgentTarget(storageKey),
-    remoteStatus: null,
-    prs: [],
-    prsMessage: null,
-    selectedPrNumber: null,
-    prDetail: null,
-    prLoading: false,
-    selectedPrFilePath: null,
   }
-
-  let entryReqGen = 0
 
   function emit() {
     for (const fn of listeners) fn()
@@ -124,35 +98,40 @@ export function createKbController(
     emit()
   }
 
-  async function refreshOverview(keepSelection = true): Promise<KbOverviewResponse | null> {
+  function bindWorkspaceSelect(
+    fn: ((sel: { kind: string; id: string; label?: string } | null) => void) | null,
+  ) {
+    workspaceSelectFn = fn
+    if (fn && pendingExternalSelection) {
+      const next = pendingExternalSelection
+      pendingExternalSelection = null
+      fn({ kind: KB_ENTRY_KIND, id: next.id, label: next.label })
+    }
+  }
+
+  function selectTarget(id: string | null, label?: string) {
+    if (!id) {
+      workspaceSelectFn?.(null)
+      return
+    }
+    if (workspaceSelectFn) {
+      workspaceSelectFn({ kind: KB_ENTRY_KIND, id, label })
+    } else {
+      pendingExternalSelection = { id, label }
+    }
+  }
+
+  async function refreshOverview(): Promise<KbOverviewResponse | null> {
     patch({ loading: true, error: null })
     try {
-      const [overview, remoteRes, prsRes] = await Promise.all([
-        api.getOverview(),
-        api.getRemoteStatus().catch(() => null),
-        api.listPrs().catch(() => null),
-      ])
-      patch({
-        overview,
-        loading: false,
-        ...(remoteRes ? { remoteStatus: remoteRes } : {}),
-        ...(prsRes ? { prs: prsRes.prs, prsMessage: prsRes.message ?? null } : {}),
-      })
-      if (keepSelection && state.selectedPrNumber !== null) {
-        const stillOpen = prsRes?.prs.some((p) => p.number === state.selectedPrNumber) ?? false
-        if (stillOpen) {
-          await selectPr(state.selectedPrNumber)
-        } else {
-          patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null })
-        }
-      } else if (keepSelection && state.selectedPath) {
-        const stillExists =
-          overview.pendingChanges.some((p) => p.path === state.selectedPath) ||
-          overview.headEntries.some((e) => e.path === state.selectedPath)
+      const overview = await api.getOverview()
+      patch({ overview, loading: false })
+      if (state.activeCardId) {
+        const stillExists = overview.cards.some((c) => c.id === state.activeCardId)
         if (stillExists) {
-          await selectEntry(state.selectedPath, { preserveTab: true })
+          await loadCardDetail(state.activeCardId)
         } else {
-          patch({ selectedPath: null, entryDetail: null })
+          patch({ activeCardId: null, activeCardDetail: null })
         }
       }
       return overview
@@ -165,359 +144,201 @@ export function createKbController(
     }
   }
 
-  async function selectPr(prNumber: number | null): Promise<void> {
-    if (prNumber === null) {
-      patch({ selectedPrNumber: null, prDetail: null, prLoading: false, selectedPrFilePath: null })
+  async function loadCardDetail(cardId: string | null): Promise<void> {
+    if (!cardId || parseDraftSelectionId(cardId)) {
+      patch({ activeCardId: null, activeCardDetail: null, cardLoading: false })
       return
     }
-    patch({
-      selectedPrNumber: prNumber,
-      selectedPath: null,
-      entryDetail: null,
-      prLoading: true,
-      error: null,
-    })
+    const seq = ++cardReqSeq
+    patch({ activeCardId: cardId, cardLoading: true, error: null })
     try {
-      const detail = await api.getPrDetail(prNumber)
-      const firstFile = detail.files[0]?.path ?? null
+      const res = await api.getCard(cardId)
+      if (seq !== cardReqSeq) return
       patch({
-        prDetail: detail,
-        prLoading: false,
-        selectedPrFilePath:
-          state.selectedPrFilePath && detail.files.some((f) => f.path === state.selectedPrFilePath)
-            ? state.selectedPrFilePath
-            : firstFile,
+        activeCardId: cardId,
+        activeCardDetail: res.card,
+        cardLoading: false,
       })
     } catch (err) {
+      if (seq !== cardReqSeq) return
       patch({
-        prLoading: false,
+        cardLoading: false,
         error: err instanceof Error ? err.message : String(err),
       })
     }
   }
 
-  function selectPrFile(filePath: string | null) {
-    patch({ selectedPrFilePath: filePath })
-  }
-
-  async function selectEntry(
-    path: string | null,
-    opts?: { preserveTab?: boolean; preferTab?: KbViewTab },
-  ): Promise<void> {
-    if (!path) {
-      patch({ selectedPath: null, entryDetail: null, entryLoading: false })
+  async function runSearch(query: string): Promise<void> {
+    patch({ searchQuery: query })
+    const trimmed = query.trim()
+    if (!trimmed) {
+      searchReqSeq += 1
+      patch({ searching: false, searchResults: null })
       return
     }
-    const myGen = ++entryReqGen
-    patch({
-      selectedPath: path,
-      selectedPrNumber: null,
-      prDetail: null,
-      selectedPrFilePath: null,
-      entryLoading: true,
-      error: null,
-    })
+    const seq = ++searchReqSeq
+    patch({ searching: true })
     try {
-      const detail = await api.getEntry(path)
-      if (myGen !== entryReqGen) return
-      let nextTab = state.activeTab
-      if (opts?.preferTab) {
-        nextTab = opts.preferTab
-      } else if (!opts?.preserveTab) {
-        nextTab = detail.working ? 'diff' : 'read'
-      } else if (nextTab === 'diff' && !detail.working) {
-        nextTab = 'read'
-      }
-      patch({
-        entryDetail: detail,
-        entryLoading: false,
-        activeTab: nextTab,
-      })
+      const res = await api.search({ query: trimmed, limit: 15 })
+      if (seq !== searchReqSeq) return
+      patch({ searching: false, searchResults: res.snippets })
     } catch (err) {
-      if (myGen !== entryReqGen) return
+      if (seq !== searchReqSeq) return
       patch({
-        entryLoading: false,
+        searching: false,
         error: err instanceof Error ? err.message : String(err),
       })
     }
   }
 
-  function setActiveTab(tab: KbViewTab) {
-    patch({ activeTab: tab })
-  }
-
-  function setNotice(notice: string | null) {
-    patch({ notice })
-  }
-
-  function clearError() {
-    patch({ error: null })
-  }
-
-  function addAnnotation(input: {
-    path: string
-    type: KbAnnotationType
-    quote: string
-    comment?: string
-    lineStart: number
-    lineEnd: number
-  }) {
-    const ann: KbAnnotation = {
-      id: `ann_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
-      path: input.path,
-      type: input.type,
-      quote: input.quote,
-      comment: input.comment?.trim() || undefined,
-      lineStart: input.lineStart,
-      lineEnd: input.lineEnd,
-      createdAt: Date.now(),
-    }
-    const existing = state.annotationsByPath[input.path] ?? []
-    const nextMap = {
-      ...state.annotationsByPath,
-      [input.path]: [...existing, ann],
-    }
-    saveAnnotationsToStorage(storageKey, nextMap)
-    patch({ annotationsByPath: nextMap })
-  }
-
-  function removeAnnotation(path: string, id: string) {
-    const existing = state.annotationsByPath[path] ?? []
-    const filtered = existing.filter((a) => a.id !== id)
-    const nextMap = { ...state.annotationsByPath }
-    if (filtered.length > 0) {
-      nextMap[path] = filtered
-    } else {
-      delete nextMap[path]
-    }
-    saveAnnotationsToStorage(storageKey, nextMap)
-    patch({ annotationsByPath: nextMap })
-  }
-
-  function clearAnnotations(path: string) {
-    if (!state.annotationsByPath[path]) return
-    const nextMap = { ...state.annotationsByPath }
-    delete nextMap[path]
-    saveAnnotationsToStorage(storageKey, nextMap)
-    patch({ annotationsByPath: nextMap })
-  }
-
-  async function approveEntry(path: string, message?: string): Promise<boolean> {
-    patch({ busyAction: 'approve', error: null, notice: null })
+  async function createDraft(payload: KbDraftPayload): Promise<KbDraftRecord | null> {
+    patch({ busyAction: 'save-draft', error: null, notice: null })
     try {
-      await api.approveChanges(path, message)
-      clearAnnotations(path)
-      const overview = await api.getOverview()
-      const stillInHead = overview.headEntries.some((h) => h.path === path)
-      patch({
-        overview,
-        busyAction: null,
-        notice: `已 Approve 入库：${path}`,
-      })
-      if (stillInHead) {
-        await selectEntry(path, { preferTab: 'read' })
-      } else {
-        patch({ selectedPath: null, entryDetail: null })
-      }
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function discardEntry(path: string): Promise<boolean> {
-    patch({ busyAction: 'discard', error: null, notice: null })
-    try {
-      await api.discardChanges(path)
-      clearAnnotations(path)
-      const overview = await api.getOverview()
-      const existsInHead = overview.headEntries.some((h) => h.path === path)
-      patch({
-        overview,
-        busyAction: null,
-        notice: `已丢弃未入库变更：${path}`,
-      })
-      if (existsInHead) {
-        await selectEntry(path, { preferTab: 'read' })
-      } else {
-        patch({ selectedPath: null, entryDetail: null })
-      }
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function saveEntryContent(input: {
-    path: string
-    content: string
-    commit?: boolean
-    message?: string
-  }): Promise<boolean> {
-    patch({ busyAction: input.commit ? 'save-commit' : 'save-draft', error: null, notice: null })
-    try {
-      const detail = await api.saveEntry(input)
-      const overview = await api.getOverview()
-      if (input.commit) clearAnnotations(input.path)
-      patch({
-        overview,
-        selectedPath: detail.path,
-        entryDetail: detail,
-        activeTab: detail.working ? 'diff' : 'read',
-        busyAction: null,
-        notice: input.commit ? `已保存并入库：${detail.path}` : `已写入工作区待审：${detail.path}`,
-      })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function deleteEntryPath(path: string, commit = false): Promise<boolean> {
-    patch({ busyAction: 'delete', error: null, notice: null })
-    try {
-      await api.deleteEntry(path, commit)
-      clearAnnotations(path)
-      const overview = await api.getOverview()
-      const stillPending = overview.pendingChanges.some((p) => p.path === path)
-      patch({
-        overview,
-        busyAction: null,
-        notice: commit ? `已删除并提交：${path}` : `已在工作区标记删除：${path}`,
-      })
-      if (stillPending) {
-        await selectEntry(path, { preferTab: 'diff' })
-      } else {
-        patch({ selectedPath: null, entryDetail: null })
-      }
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  function setAgentTarget(target: KbAgentTarget) {
-    saveAgentTarget(storageKey, target)
-    patch({ agentTarget: target })
-  }
-
-  async function runAgentInstruct(instruct: string, cwd: string): Promise<void> {
-    if (host.dispatchAgent) {
-      await host.dispatchAgent({ target: state.agentTarget, instruct, cwd, wait: true })
-      return
-    }
-    if (host.prompt) {
-      await host.prompt({ instruct, cwd, wait: true })
-      return
-    }
-    throw new Error('当前环境未注入 Agent 执行能力')
-  }
-
-  async function reviseWithAgent(path: string, globalNote?: string): Promise<boolean> {
-    if (!host.dispatchAgent && !host.prompt) {
-      patch({ error: '当前环境未注入 Agent 执行能力，请点击「复制返工指令」交给 CLI 执行' })
-      return false
-    }
-    const rootDir = state.overview?.rootDir
-    if (!rootDir) return false
-
-    const annotations = state.annotationsByPath[path] ?? []
-    const currentDetail = state.entryDetail?.path === path ? state.entryDetail : null
-    const lintIssues = currentDetail?.working?.lintIssues
-    const kind = currentDetail?.working?.kind ?? currentDetail?.head?.kind
-
-    const instruct = buildRevisePrompt({
-      rootDir,
-      path,
-      kind,
-      annotations,
-      lintIssues,
-      globalNote,
-    })
-
-    patch({ busyAction: 'revise', error: null, notice: `正在调用 Agent (${state.agentTarget}) 按批注返工 ${path}…` })
-    try {
-      await runAgentInstruct(instruct, rootDir)
-      clearAnnotations(path)
-      const overview = await api.getOverview()
-      patch({
-        overview,
-        busyAction: null,
-        notice: `Agent 已完成修订：${path}，请核对最新 Diff 后 Approve 入库`,
-      })
-      await selectEntry(path, { preferTab: 'diff' })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: `Agent 返工失败：${err instanceof Error ? err.message : String(err)}`,
-      })
-      return false
-    }
-  }
-
-  async function tidyFolder(folderPrefix: string, extraInstruction?: string): Promise<boolean> {
-    if (!host.dispatchAgent && !host.prompt) {
-      patch({ error: '当前环境未注入 Agent 执行能力，无法直接发起自动整理' })
-      return false
-    }
-    const rootDir = state.overview?.rootDir
-    if (!rootDir) return false
-
-    const instruct = buildTidyPrompt({ rootDir, folderPrefix, extraInstruction })
-    const label = folderPrefix || '全库'
-    patch({ busyAction: 'tidy', error: null, notice: `正在由 Agent (${state.agentTarget}) 整理 ${label}…` })
-    try {
-      await runAgentInstruct(instruct, rootDir)
+      const { draft } = await api.createDraft(payload)
       const overview = await api.getOverview()
       patch({
         overview,
         busyAction: null,
         notice:
-          overview.pendingChanges.length > 0
-            ? `整理完成：产生 ${overview.pendingChanges.length} 项待审变更，请逐项核对`
-            : `${label} 结构良好，无需改动（Nothing to change）`,
+          draft.lintIssues.length === 0
+            ? `草稿已入队并通过门禁：${draft.summaryTitle}`
+            : `草稿已保存（尚有 ${draft.lintIssues.length} 项门禁待完善）`,
       })
+      selectTarget(toDraftSelectionId(draft.draftId), draft.summaryTitle)
+      return draft
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
+  async function updateDraft(
+    draftId: string,
+    payload: KbDraftPayload,
+  ): Promise<KbDraftRecord | null> {
+    patch({ busyAction: 'save-draft', error: null, notice: null })
+    try {
+      const { draft } = await api.updateDraft(draftId, payload)
+      const overview = await api.getOverview()
+      patch({
+        overview,
+        busyAction: null,
+        notice:
+          draft.lintIssues.length === 0
+            ? `草稿已更新，五项门禁全部通过`
+            : `草稿已更新（剩余 ${draft.lintIssues.length} 项门禁待修正）`,
+      })
+      return draft
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
+  async function approveDraft(draftId: string, message?: string): Promise<string | null> {
+    patch({ busyAction: 'approve', error: null, notice: null })
+    try {
+      const res = await api.approveDraft(draftId, message)
+      const overview = await api.getOverview()
+      const committedCard = overview.cards.find((c) => c.id === res.primaryId)
+      const displayId = res.primaryId.startsWith('S') ? res.primaryId : `#${res.primaryId}`
+      patch({
+        overview,
+        busyAction: null,
+        notice: `已确认入盒：${displayId}${committedCard ? ` · ${committedCard.title}` : ''}`,
+      })
+      if (state.searchQuery.trim()) {
+        void runSearch(state.searchQuery)
+      }
+      selectTarget(
+        res.primaryId,
+        committedCard ? `${committedCard.id} · ${committedCard.title}` : res.primaryId,
+      )
+      await loadCardDetail(res.primaryId)
+      return res.primaryId
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return null
+    }
+  }
+
+  async function discardDraft(draftId: string): Promise<boolean> {
+    patch({ busyAction: 'discard', error: null, notice: null })
+    try {
+      await api.discardDraft(draftId)
+      const overview = await api.getOverview()
+      patch({
+        overview,
+        busyAction: null,
+        notice: `已丢弃草稿 ${draftId}`,
+      })
+      const nextCard = overview.cards.find((c) => !c.isNursery) ?? overview.cards[0]
+      if (nextCard) {
+        selectTarget(nextCard.id, `${nextCard.id} · ${nextCard.title}`)
+      } else {
+        selectTarget(null)
+      }
       return true
     } catch (err) {
       patch({
         busyAction: null,
-        error: `目录整理失败：${err instanceof Error ? err.message : String(err)}`,
+        error: err instanceof Error ? err.message : String(err),
       })
       return false
     }
   }
 
-  async function updateKbHome(nextHome: string, cloneUrl?: string): Promise<boolean> {
+  async function deleteCard(cardId: string): Promise<boolean> {
+    patch({ busyAction: 'delete', error: null, notice: null })
+    try {
+      await api.deleteCard(cardId)
+      const overview = await api.getOverview()
+      patch({
+        overview,
+        activeCardId: null,
+        activeCardDetail: null,
+        busyAction: null,
+        notice: `已从基线移除卡片 ${cardId}`,
+      })
+      const fallback = overview.cards.find((c) => !c.isNursery) ?? overview.cards[0]
+      selectTarget(fallback ? fallback.id : null, fallback ? `${fallback.id} · ${fallback.title}` : undefined)
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function updateKbHome(nextHome: string): Promise<boolean> {
     patch({ busyAction: 'config', error: null, notice: null })
     try {
-      await api.updateConfig(nextHome, cloneUrl)
+      await api.updateConfig(nextHome)
       patch({
-        selectedPath: null,
-        entryDetail: null,
-        selectedPrNumber: null,
-        prDetail: null,
-        selectedPrFilePath: null,
+        activeCardId: null,
+        activeCardDetail: null,
+        searchQuery: '',
+        searchResults: null,
         busyAction: null,
       })
-      await refreshOverview(false)
-      patch({ notice: cloneUrl ? '已克隆 GitHub 仓库并初始化知识库' : '已切换知识库根目录' })
+      selectTarget(null)
+      const overview = await refreshOverview()
+      const initialCard = overview?.cards.find((c) => !c.isNursery) ?? overview?.cards[0]
+      if (initialCard) {
+        selectTarget(initialCard.id, `${initialCard.id} · ${initialCard.title}`)
+      }
+      patch({ notice: `已切换卡片盒根目录：${nextHome}` })
       return true
     } catch (err) {
       patch({
@@ -528,117 +349,35 @@ export function createKbController(
     }
   }
 
-  async function bindRemote(remoteUrl: string): Promise<boolean> {
-    patch({ busyAction: 'remote', error: null, notice: null })
-    try {
-      await api.bindRemote(remoteUrl)
-      await refreshOverview(true)
-      patch({ busyAction: null, notice: `已绑定 origin 远端：${remoteUrl}` })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function pullMain(): Promise<boolean> {
-    patch({ busyAction: 'pull', error: null, notice: '正在从 origin 拉取最新 main…' })
-    try {
-      const res = await api.pullMain()
-      await refreshOverview(true)
-      patch({ busyAction: null, notice: `已同步最新 main：${res.output}` })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function mergePr(prNumber: number): Promise<boolean> {
-    patch({ busyAction: 'merge-pr', error: null, notice: `正在校验门禁并合并 PR #${prNumber}…` })
-    try {
-      await api.mergePr(prNumber)
-      patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null, busyAction: null })
-      await refreshOverview(false)
-      patch({ notice: `PR #${prNumber} 已通过门禁并合入 main（已同步最新 HEAD）` })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function closePr(prNumber: number): Promise<boolean> {
-    patch({ busyAction: 'close-pr', error: null, notice: null })
-    try {
-      await api.closePr(prNumber)
-      patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null, busyAction: null })
-      await refreshOverview(false)
-      patch({ notice: `已关闭 PR #${prNumber}` })
-      return true
-    } catch (err) {
-      patch({
-        busyAction: null,
-        error: err instanceof Error ? err.message : String(err),
-      })
-      return false
-    }
-  }
-
-  async function revisePrWithAgent(
-    prNumber: number,
-    filePath: string,
-    globalNote?: string,
-  ): Promise<boolean> {
+  async function polishWithAgent(instruct: string): Promise<string | null> {
     if (!host.dispatchAgent && !host.prompt) {
-      patch({ error: '当前环境未注入 Agent 执行能力，请复制返工指令交给 CLI 执行' })
-      return false
+      patch({ error: '当前宿主未注入无状态 Agent 执行能力' })
+      return null
     }
-    const detail = state.prDetail
-    const file = detail?.files.find((f) => f.path === filePath)
-    if (!detail || !file) return false
-
-    patch({
-      busyAction: 'revise',
-      error: null,
-      notice: `正在准备 PR #${prNumber} worktree 并调用 Agent (${state.agentTarget}) 返工…`,
-    })
+    const cwd = state.overview?.rootDir
+    patch({ busyAction: 'agent', error: null, notice: `正在请求 Agent (${state.agentTarget}) 辅助润色…` })
     try {
-      const { worktreePath, branch } = await api.preparePrWorktree(prNumber)
-      const annotations = state.annotationsByPath[filePath] ?? []
-      const instruct = buildPrRevisePrompt({
-        worktreePath,
-        prNumber,
-        branch,
-        path: filePath,
-        kind: file.kind,
-        annotations,
-        lintIssues: file.lintIssues,
-        globalNote,
-      })
-      await runAgentInstruct(instruct, worktreePath)
-      clearAnnotations(filePath)
-      await selectPr(prNumber)
-      patch({
-        busyAction: null,
-        notice: `Agent 已在分支 ${branch} 完成返工并更新 PR #${prNumber}，请核对最新 Diff`,
-      })
-      return true
+      let answer: string | null = null
+      if (host.dispatchAgent) {
+        const res = await host.dispatchAgent({
+          target: state.agentTarget,
+          instruct,
+          cwd,
+          wait: true,
+        })
+        answer = res.answer
+      } else if (host.prompt) {
+        const res = await host.prompt({ instruct, cwd, wait: true })
+        answer = res.answer
+      }
+      patch({ busyAction: null, notice: 'Agent 已返回建议结果' })
+      return answer
     } catch (err) {
       patch({
         busyAction: null,
-        error: `PR 返工失败：${err instanceof Error ? err.message : String(err)}`,
+        error: `Agent 调用失败：${err instanceof Error ? err.message : String(err)}`,
       })
-      return false
+      return null
     }
   }
 
@@ -649,29 +388,28 @@ export function createKbController(
       listeners.add(fn)
       return () => listeners.delete(fn)
     },
+    bindWorkspaceSelect,
+    selectTarget,
     refreshOverview,
-    selectEntry,
-    selectPr,
-    selectPrFile,
-    setActiveTab,
-    setNotice,
-    clearError,
-    addAnnotation,
-    removeAnnotation,
-    clearAnnotations,
-    approveEntry,
-    discardEntry,
-    saveEntryContent,
-    deleteEntryPath,
-    setAgentTarget,
-    reviseWithAgent,
-    revisePrWithAgent,
-    tidyFolder,
+    loadCardDetail,
+    runSearch,
+    createDraft,
+    updateDraft,
+    approveDraft,
+    discardDraft,
+    deleteCard,
     updateKbHome,
-    bindRemote,
-    pullMain,
-    mergePr,
-    closePr,
+    polishWithAgent,
+    setSidebarMode: (sidebarMode: KbSidebarMode) => patch({ sidebarMode }),
+    setCardFilterKind: (cardFilterKind: 'all' | 'knowledge' | 'structure') =>
+      patch({ cardFilterKind }),
+    setCardSort: (cardSort: 'id' | 'cited') => patch({ cardSort }),
+    setAgentTarget: (target: KbAgentTarget) => {
+      saveAgentTarget(storageKey, target)
+      patch({ agentTarget: target })
+    },
+    clearError: () => patch({ error: null }),
+    clearNotice: () => patch({ notice: null }),
   }
 }
 
@@ -686,11 +424,45 @@ export function KbProvider({
   controller: KbController
   children: ReactNode
 }) {
+  const { selection, select } = useWorkspace()
+
   useEffect(() => {
-    if (!controller.getState().overview && !controller.getState().loading) {
-      void controller.refreshOverview(true)
+    controller.bindWorkspaceSelect(select)
+    return () => controller.bindWorkspaceSelect(null)
+  }, [controller, select])
+
+  useEffect(() => {
+    const snap = controller.getState()
+    if (!snap.overview && !snap.loading) {
+      void controller.refreshOverview().then((ov) => {
+        if (!ov) return
+        if (!selection) {
+          const firstDraft = ov.drafts[0]
+          if (firstDraft) {
+            controller.selectTarget(
+              toDraftSelectionId(firstDraft.draftId),
+              firstDraft.summaryTitle,
+            )
+            return
+          }
+          const firstRoot = ov.forest.roots[0] ?? ov.forest.nursery
+          if (firstRoot) {
+            controller.selectTarget(firstRoot.id, `${firstRoot.id} · ${firstRoot.title}`)
+          }
+        }
+      })
     }
-  }, [controller])
+  }, [controller, selection])
+
+  useEffect(() => {
+    if (selection?.kind !== KB_ENTRY_KIND) return
+    const draftId = parseDraftSelectionId(selection.id)
+    if (draftId) {
+      void controller.loadCardDetail(null)
+    } else if (controller.getState().activeCardId !== selection.id) {
+      void controller.loadCardDetail(selection.id)
+    }
+  }, [controller, selection])
 
   return <KbContext.Provider value={controller}>{children}</KbContext.Provider>
 }
@@ -698,26 +470,11 @@ export function KbProvider({
 export function useKbStore() {
   const controller = useContext(KbContext)
   if (!controller) {
-    throw new Error('useKbStore 必须在 KbProvider 内部调用')
+    throw new Error('useKbStore 必须在 KbProvider 内调用')
   }
   const snap = useSyncExternalStore(controller.subscribe, controller.getState, controller.getState)
-
-  const currentAnnotations = useMemo(
-    () => (snap.selectedPath ? (snap.annotationsByPath[snap.selectedPath] ?? []) : []),
-    [snap.annotationsByPath, snap.selectedPath],
-  )
-
-  const openEntry = useCallback(
-    (path: string | null, preferTab?: KbViewTab) => {
-      void controller.selectEntry(path, preferTab ? { preferTab } : undefined)
-    },
-    [controller],
-  )
-
   return {
     ...snap,
-    currentAnnotations,
     controller,
-    openEntry,
   }
 }

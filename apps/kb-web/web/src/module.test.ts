@@ -1,201 +1,84 @@
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import {
-  buildDefaultEntryTemplate,
-  buildKnowledgeTree,
-  buildPrRevisePrompt,
-  buildRevisePrompt,
-  computeBodyStartLine,
-  computeSiblingNavigation,
-  parseMarkdownBlocks,
-  parseUnifiedDiff,
-} from './annotations'
-import { createKbModule, KB_ENTRY_KIND, type KbCatalogItem } from './module'
+  countCardWords,
+  countInlineWords,
+  parseDraftSelectionId,
+  SAMPLE_SVG_TEMPLATE,
+  sanitizeSvgMarkup,
+  toDraftSelectionId,
+} from './card-utils'
+import { createKbModule, KB_ENTRY_KIND } from './module'
 
-describe('kb-web Markdown 语义块解析与批注编译', () => {
-  it('准确计算跳过 Frontmatter 后的正文起始行号与各语义块行跨度', () => {
-    const raw = [
-      '---',
-      'title: nm105 网关规程',
-      'when: 涉及 nm105 时必读',
-      'tags: [device:nm105]',
-      '---',
-      '',
-      '## 关键路径',
-      '',
-      '配置文件位于 `/etc/dae/config.dae`。',
-      '',
-      '```bash',
-      'dae reload',
-      '```',
-    ].join('\n')
+const HERE = path.dirname(fileURLToPath(import.meta.url))
 
-    const startLine = computeBodyStartLine(raw)
-    expect(startLine).toBe(7)
+describe('kb-web 卡片盒工具与模块契约', () => {
+  it('混合字数统计严格豁免内联 SVG，并准确统计中日韩单字与英文/数字词元', () => {
+    expect(countInlineWords('虚拟地址映射反查')).toBe(8)
+    expect(countInlineWords('FakeIP无状态反查')).toBe(6)
+    expect(countInlineWords('透明代理DNS防污染机制超长标题')).toBeGreaterThan(9)
 
-    const body = raw.split('\n').slice(6).join('\n')
-    const blocks = parseMarkdownBlocks(body, startLine)
-    expect(blocks.map((b) => [b.kind, b.startLine, b.endLine])).toEqual([
-      ['heading', 7, 7],
-      ['paragraph', 9, 9],
-      ['code', 11, 13],
-    ])
+    const prose =
+      '在透明代理网关中，客户端发起域名解析请求时，控制面可立即返回保留网段 198.18.0.0/15 内的虚拟地址并建立双向映射表。'
+    const baseCount = countCardWords(prose)
+    expect(baseCount.svgCount).toBe(0)
+    expect(baseCount.hasUnclosedSvg).toBe(false)
+
+    const withSvg = `${prose}\n\n${SAMPLE_SVG_TEMPLATE}`
+    const svgStats = countCardWords(withSvg)
+    expect(svgStats.svgCount).toBe(1)
+    expect(svgStats.hasUnclosedSvg).toBe(false)
+    // 内嵌整张 SVG 不增加任何正文字数统计
+    expect(svgStats.total).toBe(baseCount.total)
+
+    const withTwoSvgs = `${prose}\n${SAMPLE_SVG_TEMPLATE}\n${SAMPLE_SVG_TEMPLATE}`
+    expect(countCardWords(withTwoSvgs).svgCount).toBe(2)
+
+    const unclosed = `${prose}\n<svg viewBox="0 0 10 10"><rect width="5" height="5"/>`
+    expect(countCardWords(unclosed).hasUnclosedSvg).toBe(true)
   })
 
-  it('解析 unified diff 的旧/新行号并按体裁组装返工 Prompt', () => {
-    const diff = [
-      'diff --git a/devices/nm105.md b/devices/nm105.md',
-      '--- a/devices/nm105.md',
-      '+++ b/devices/nm105.md',
-      '@@ -6,2 +6,3 @@',
-      ' ## 关键路径',
-      '-端口 1080',
-      '+端口 8096',
-      '+冗余说明待删',
-    ].join('\n')
-
-    const parsed = parseUnifiedDiff(diff)
-    const adds = parsed.filter((l) => l.kind === 'add')
-    expect(adds).toHaveLength(2)
-    expect(adds[0]?.newLine).toBe(7)
-    expect(adds[1]?.newLine).toBe(8)
-
-    const prompt = buildRevisePrompt({
-      rootDir: '/home/test/.ursi/kb',
-      path: 'netops/01-arch.md',
-      kind: 'article',
-      annotations: [
-        {
-          id: 'a1',
-          path: 'netops/01-arch.md',
-          type: 'DELETION',
-          quote: '冗余说明待删',
-          lineStart: 8,
-          lineEnd: 8,
-          createdAt: 1,
-        },
-        {
-          id: 'a2',
-          path: 'netops/01-arch.md',
-          type: 'COMMENT',
-          quote: '端口 8096',
-          comment: '补充说明仅绑定 127.0.0.1',
-          lineStart: 7,
-          lineEnd: 7,
-          createdAt: 2,
-        },
-      ],
-      lintIssues: [{ code: 'section_too_long', message: '章节超过 200 行' }],
-    })
-
-    expect(prompt).toContain('/home/test/.ursi/kb/AGENTS.md')
-    expect(prompt).toContain('/home/test/.ursi/kb/netops/01-arch.md')
-    expect(prompt).toContain('kind: article')
-    expect(prompt).toContain('[划线删除 Redline] (第 8 行)')
-    expect(prompt).toContain('[行内批注 Comment] (第 7 行)')
-    expect(prompt).toContain('[section_too_long] 章节超过 200 行')
-    expect(prompt).toContain('严禁执行 `git add` 或 `git commit`')
-
-    const prPrompt = buildPrRevisePrompt({
-      worktreePath: '/home/test/.ursi/kb/.kb-worktrees/pr-12',
-      prNumber: 12,
-      branch: 'kb/lan',
-      path: 'lan/ports.md',
-      kind: 'card',
-      annotations: [],
-      globalNote: '补充 caddy 端口',
-    })
-    expect(prPrompt).toContain('PR #12')
-    expect(prPrompt).toContain('git push origin kb/lan')
-    expect(prPrompt).toContain('补充 caddy 端口')
+  it('安全清洗内联 SVG，移除脚本、foreignObject 与内联事件属性', () => {
+    const dirty = `<svg onload="alert(1)" viewBox="0 0 100 40"><script>evil()</script><a href="javascript:xss()"><text onclick="steal()">节点A</text></a></svg>`
+    const clean = sanitizeSvgMarkup(dirty)
+    expect(clean).not.toContain('<script')
+    expect(clean).not.toContain('onload=')
+    expect(clean).not.toContain('onclick=')
+    expect(clean).not.toContain('javascript:')
+    expect(clean).toContain('<text>节点A</text>')
   })
 
-  it('构建多级专题目录树（INDEX.md 置顶 + 自然数字序）并计算上下篇连读导航', () => {
-    const entries: KbCatalogItem[] = [
-      {
-        path: 'netops/10-advanced.md',
-        kind: 'article',
-        isIndex: false,
-        title: '进阶篇',
-        when: '进阶',
-        tags: ['role:netops'],
-        lineCount: 180,
-        sections: [{ heading: '高可用', slug: '高可用', lineCount: 60 }],
-      },
-      {
-        path: 'netops/02-security.md',
-        kind: 'article',
-        isIndex: false,
-        title: '安全边界篇',
-        when: '安全',
-        tags: ['role:netops'],
-        lineCount: 160,
-        sections: [{ heading: '边界', slug: '边界', lineCount: 50 }],
-      },
-      {
-        path: 'netops/INDEX.md',
-        kind: 'article',
-        isIndex: true,
-        title: '网关专题总纲',
-        when: '总纲',
-        tags: ['role:netops'],
-        lineCount: 40,
-        sections: [{ heading: '导读', slug: '导读', lineCount: 20 }],
-      },
-      {
-        path: 'netops/runbooks/nm105.md',
-        kind: 'card',
-        isIndex: false,
-        title: 'nm105 参数卡',
-        when: 'nm105',
-        tags: ['device:nm105'],
-        lineCount: 35,
-        sections: [],
-      },
-    ]
-
-    const tree = buildKnowledgeTree(entries)
-    expect(tree.folders).toHaveLength(1)
-    const netops = tree.folders[0]!
-    expect(netops.hasIndex).toBe(true)
-    expect(netops.totalCount).toBe(4)
-    expect(netops.entries.map((e) => e.path)).toEqual([
-      'netops/INDEX.md',
-      'netops/02-security.md',
-      'netops/10-advanced.md',
-    ])
-    expect(netops.children[0]?.prefix).toBe('netops/runbooks/')
-
-    const nav = computeSiblingNavigation(entries, 'netops/02-security.md')
-    expect(nav.indexEntry?.path).toBe('netops/INDEX.md')
-    expect(nav.prevEntry?.path).toBe('netops/INDEX.md')
-    expect(nav.nextEntry?.path).toBe('netops/10-advanced.md')
+  it('草稿选中标识编解码对称且不污染正式卡片编号', () => {
+    const sel = toDraftSelectionId('draft_12ab34cd')
+    expect(sel).toBe('draft:draft_12ab34cd')
+    expect(parseDraftSelectionId(sel)).toBe('draft_12ab34cd')
+    expect(parseDraftSelectionId('42')).toBeNull()
+    expect(parseDraftSelectionId('S3')).toBeNull()
   })
 
-  it('生成 card / article / index 三种合规模板并导出标准 WorkspaceModule 契约', () => {
-    const cardTpl = buildDefaultEntryTemplate({
-      preset: 'card',
-      title: '测试词条',
-      when: '涉及测试时必读',
-      tags: ['project:ursi-flow', 'role:dev'],
-    })
-    expect(cardTpl).not.toContain('kind: article')
-    expect(cardTpl).toContain('title: 测试词条')
-
-    const articleTpl = buildDefaultEntryTemplate({
-      preset: 'article',
-      title: '测试长文',
-      when: '涉及架构时必读',
-      tags: ['project:ursi-flow'],
-    })
-    expect(articleTpl).toContain('kind: article')
-    expect(articleTpl).toContain('## 核心原理与设计取舍')
-
+  it('导出符合 MODULE-CONTRACT 规范的 WorkspaceModule 与样式作用域', () => {
     const mod = createKbModule({ apiBaseUrl: '/api/kb-web' })
     expect(mod.id).toBe('kb')
+    expect(mod.title).toBe('知识库')
     expect(mod.context.kind).toBe(KB_ENTRY_KIND)
+    expect(typeof mod.commands.openCard).toBe('function')
     expect(typeof mod.commands.openEntry).toBe('function')
     expect(typeof mod.commands.search).toBe('function')
-    expect(typeof mod.commands.queryCatalog).toBe('function')
-    expect(typeof mod.commands.readDocs).toBe('function')
+    expect(typeof mod.commands.query).toBe('function')
+    expect(typeof mod.commands.getForest).toBe('function')
+    expect(typeof mod.commands.getCard).toBe('function')
+    expect(mod.actions?.map((a) => a.id)).toEqual([
+      'kb.approve',
+      'kb.copy-markdown',
+      'kb.open-in-files',
+      'kb.delete-card',
+    ])
+
+    const css = readFileSync(path.join(HERE, 'module.css'), 'utf8')
+    const strippedComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+    expect(strippedComments).not.toMatch(/(?:^|\n)\s*(?:html|body|:root|#root)\b/)
+    expect(strippedComments).not.toContain('position: fixed')
   })
 })

@@ -1,8 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
-import { randomUUID } from 'node:crypto'
 import {
   buildEntityUri,
   parseEntityUri,
@@ -12,10 +12,9 @@ import {
   type EntityUri,
   type ObjectStatus,
 } from '@ursi/entity'
-import { DEFAULT_STATE_DIR, resolveLocalKbHome, type KbConfigStore } from './config.ts'
+import { DEFAULT_STATE_DIR, type KbConfigStore } from './config.ts'
 import { KbRepoError, type KbRepository } from './git-repo.ts'
-import { createKbPrService, type KbPrService } from './pr-service.ts'
-import type { KbLintIssue } from './types.ts'
+import type { KbDraftAction, KbDraftPayload, KbLintIssue } from './types.ts'
 
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -80,13 +79,102 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
+const VALID_DRAFT_ACTIONS = new Set<KbDraftAction>([
+  'create_knowledge',
+  'create_twin',
+  'update_card',
+  'evolve_structure',
+])
+
+function normalizeDraftPayload(body: Record<string, unknown>): KbDraftPayload {
+  const action = body.action as KbDraftAction
+  if (!VALID_DRAFT_ACTIONS.has(action)) {
+    throw new KbRepoError(
+      400,
+      'bad_request',
+      '缺少或不支持的草稿动作类型（支持 create_knowledge / create_twin / update_card / evolve_structure）',
+    )
+  }
+  const toStringList = (val: unknown): string[] | undefined => {
+    if (!Array.isArray(val)) return undefined
+    return val
+      .map((item) => (typeof item === 'string' ? item.trim() : String(item ?? '').trim()))
+      .filter(Boolean)
+  }
+
+  return {
+    action,
+    targetId: typeof body.targetId === 'string' ? body.targetId : undefined,
+    mainId: typeof body.mainId === 'string' ? body.mainId : undefined,
+    title: typeof body.title === 'string' ? body.title : undefined,
+    cues: toStringList(body.cues),
+    refs: toStringList(body.refs),
+    content: typeof body.content === 'string' ? body.content : undefined,
+    placements: Array.isArray(body.placements)
+      ? body.placements.map((p) => {
+          const item = (p ?? {}) as Record<string, unknown>
+          return {
+            structureId: typeof item.structureId === 'string' ? item.structureId : '',
+            portName: typeof item.portName === 'string' ? item.portName : '',
+            reason: typeof item.reason === 'string' ? item.reason : '',
+          }
+        })
+      : undefined,
+    ports: Array.isArray(body.ports)
+      ? body.ports.map((p) => {
+          const port = (p ?? {}) as Record<string, unknown>
+          const entries = Array.isArray(port.entries) ? port.entries : []
+          return {
+            name: typeof port.name === 'string' ? port.name : '',
+            entries: entries.map((e) => {
+              const entry = (e ?? {}) as Record<string, unknown>
+              return {
+                targetId: typeof entry.targetId === 'string' ? entry.targetId : '',
+                reason: typeof entry.reason === 'string' ? entry.reason : '',
+              }
+            }),
+          }
+        })
+      : undefined,
+    structures: Array.isArray(body.structures)
+      ? body.structures.map((s) => {
+          const st = (s ?? {}) as Record<string, unknown>
+          const ports = Array.isArray(st.ports) ? st.ports : []
+          return {
+            id: typeof st.id === 'string' ? st.id : undefined,
+            tempRef: typeof st.tempRef === 'string' ? st.tempRef : undefined,
+            title: typeof st.title === 'string' ? st.title : '',
+            cues: toStringList(st.cues),
+            content: typeof st.content === 'string' ? st.content : '',
+            ports: ports.map((p) => {
+              const port = (p ?? {}) as Record<string, unknown>
+              const entries = Array.isArray(port.entries) ? port.entries : []
+              return {
+                name: typeof port.name === 'string' ? port.name : '',
+                entries: entries.map((e) => {
+                  const entry = (e ?? {}) as Record<string, unknown>
+                  return {
+                    targetId: typeof entry.targetId === 'string' ? entry.targetId : '',
+                    reason: typeof entry.reason === 'string' ? entry.reason : '',
+                  }
+                }),
+              }
+            }),
+          }
+        })
+      : undefined,
+    note: typeof body.note === 'string' ? body.note : undefined,
+  }
+}
+
 export function createApiHandler(deps: {
   configStore: KbConfigStore
   repo: KbRepository
-  prService?: KbPrService
+  stateDir?: string
 }) {
   const { configStore, repo } = deps
-  const prService = deps.prService ?? createKbPrService({ repo })
+  const stateDir = deps.stateDir ?? DEFAULT_STATE_DIR
+  const itemsDir = path.join(stateDir, 'items')
 
   return async function handleApiRequest(
     req: IncomingMessage,
@@ -101,7 +189,7 @@ export function createApiHandler(deps: {
     const method = req.method ?? 'GET'
 
     try {
-      // 1. 健康检查
+      // 1. 健康检查与目录配置
       if (pathname === '/api/health' && method === 'GET') {
         const { kbHome, rootDir } = configStore.get()
         const headSha = await repo.getHeadSha(rootDir)
@@ -109,7 +197,6 @@ export function createApiHandler(deps: {
         return true
       }
 
-      // 2. 知识库目录配置
       if (pathname === '/api/config' && method === 'GET') {
         const { kbHome, rootDir } = configStore.get()
         const headSha = await repo.getHeadSha(rootDir)
@@ -123,78 +210,134 @@ export function createApiHandler(deps: {
           sendError(res, 400, 'bad_request', '缺少字符串字段 kbHome')
           return true
         }
-        if (typeof body.cloneUrl === 'string' && body.cloneUrl.trim()) {
-          const preview = resolveLocalKbHome(body.kbHome)
-          if (!preview.ok) {
-            sendError(res, 400, 'bad_request', preview.message)
-            return true
-          }
-          await repo.cloneFromRemote(body.cloneUrl, preview.rootDir)
-        }
-        const saved = configStore.set(body.kbHome)
-        if (!saved.ok) {
-          sendError(res, 400, 'bad_request', saved.message)
+        const updated = configStore.set(body.kbHome)
+        if (!updated.ok) {
+          sendError(res, 400, 'bad_request', updated.message)
           return true
         }
-        const headSha = await repo.getHeadSha(saved.rootDir)
+        await repo.ensureRepo(updated.rootDir, {
+          bootstrapBaseline: body.bootstrapBaseline !== false,
+        })
+        const headSha = await repo.getHeadSha(updated.rootDir)
         sendJson(res, 200, {
-          kbHome: saved.kbHome,
-          rootDir: saved.rootDir,
+          kbHome: updated.kbHome,
+          rootDir: updated.rootDir,
           headSha,
         })
         return true
       }
 
-      // 2.5 Git 远端状态、绑定与拉取同步
-      if (pathname === '/api/git/remote' && method === 'GET') {
-        const { rootDir } = configStore.get()
-        const [gitInfo, ghStatus] = await Promise.all([
-          repo.getGitRemoteInfo(rootDir),
-          prService.checkGhStatus(rootDir),
-        ])
-        sendJson(res, 200, { ...gitInfo, ...ghStatus })
-        return true
-      }
-
-      if (pathname === '/api/git/remote' && method === 'POST') {
-        const body = await readJsonBody(req)
-        if (typeof body.remoteUrl !== 'string' || !body.remoteUrl.trim()) {
-          sendError(res, 400, 'bad_request', '缺少字符串字段 remoteUrl')
-          return true
-        }
-        const { rootDir } = configStore.get()
-        const bound = await repo.bindRemote(rootDir, body.remoteUrl)
-        sendJson(res, 200, { ok: true, ...bound })
-        return true
-      }
-
-      if (pathname === '/api/git/pull' && method === 'POST') {
-        const { rootDir } = configStore.get()
-        const pulled = await repo.pullMain(rootDir)
-        sendJson(res, 200, { ok: true, ...pulled })
-        return true
-      }
-
-      // 3. Router Agent 只读检索接口（严格只读 Git HEAD）
+      // 2. 只读基线检索与森林导航（严格只读 Git HEAD）
       if (pathname === '/api/search' && method === 'GET') {
         const { rootDir } = configStore.get()
         const q = searchParams.get('q') ?? ''
         const rawLimit = Number(searchParams.get('limit') ?? '6')
         const limit = Number.isFinite(rawLimit) ? rawLimit : 6
-        const result = await repo.searchSnippets(rootDir, q, limit)
+        const result = await repo.search(rootDir, q, limit)
         sendJson(res, 200, result)
         return true
       }
 
-      // 3.5 公共实体与结果留痕接口 (@ursi/entity)
-      const itemsDir = path.join(DEFAULT_STATE_DIR, 'items')
+      if (pathname === '/api/forest' && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const result = await repo.getForest(rootDir)
+        sendJson(res, 200, result)
+        return true
+      }
+
+      if (pathname === '/api/cards' && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const rawKind = searchParams.get('kind')
+        if (rawKind && rawKind !== 'knowledge' && rawKind !== 'structure') {
+          sendError(res, 400, 'bad_request', '参数 kind 仅支持 knowledge 或 structure')
+          return true
+        }
+        const kind = rawKind === 'knowledge' || rawKind === 'structure' ? rawKind : undefined
+        const q = searchParams.get('q') ?? undefined
+        const sort = searchParams.get('sort') === 'cited' ? 'cited' : 'id'
+        const result = await repo.listCards(rootDir, { kind, q, sort })
+        sendJson(res, 200, result)
+        return true
+      }
+
+      const cardMatch = /^\/api\/cards\/([^/]+)$/.exec(pathname)
+      if (cardMatch) {
+        const cardId = decodeURIComponent(cardMatch[1]!)
+        const { rootDir } = configStore.get()
+        if (method === 'GET') {
+          const detail = await repo.getCardDetail(rootDir, cardId)
+          sendJson(res, 200, detail)
+          return true
+        }
+        if (method === 'DELETE') {
+          const deleted = await repo.deleteCard(rootDir, cardId)
+          sendJson(res, 200, deleted)
+          return true
+        }
+      }
+
+      // 3. 工作台全局概览与单轨草稿把关接口
+      if (pathname === '/api/overview' && method === 'GET') {
+        const { kbHome, rootDir } = configStore.get()
+        const overview = await repo.getOverview(rootDir, kbHome)
+        sendJson(res, 200, overview)
+        return true
+      }
+
+      if (pathname === '/api/drafts' && method === 'POST') {
+        const body = await readJsonBody(req)
+        const payload = normalizeDraftPayload(body)
+        const { rootDir } = configStore.get()
+        const draft = await repo.createDraft(rootDir, payload)
+        sendJson(res, 201, { draft })
+        return true
+      }
+
+      const draftApproveMatch = /^\/api\/drafts\/([^/]+)\/approve$/.exec(pathname)
+      if (draftApproveMatch && method === 'POST') {
+        const draftId = decodeURIComponent(draftApproveMatch[1]!)
+        const body = await readJsonBody(req)
+        const { rootDir } = configStore.get()
+        const result = await repo.approveDraft(
+          rootDir,
+          draftId,
+          typeof body.message === 'string' ? body.message : undefined,
+        )
+        sendJson(res, 200, result)
+        return true
+      }
+
+      const draftMatch = /^\/api\/drafts\/([^/]+)$/.exec(pathname)
+      if (draftMatch) {
+        const draftId = decodeURIComponent(draftMatch[1]!)
+        const { rootDir } = configStore.get()
+        if (method === 'GET') {
+          const draft = await repo.getDraft(rootDir, draftId)
+          sendJson(res, 200, { draft })
+          return true
+        }
+        if (method === 'PUT') {
+          const body = await readJsonBody(req)
+          const payload = normalizeDraftPayload(body)
+          const draft = await repo.updateDraft(rootDir, draftId, payload)
+          sendJson(res, 200, { draft })
+          return true
+        }
+        if (method === 'DELETE') {
+          const result = await repo.discardDraft(rootDir, draftId)
+          sendJson(res, 200, result)
+          return true
+        }
+      }
+
+      // 4. 公共实体契约 (@ursi/entity)
       if (pathname === '/api/entity/meta' && method === 'GET') {
         const meta: EntityMeta = {
           app: 'kb',
           title: '知识库',
           primaryObjectKind: 'proposal',
-          objectKinds: [{ kind: 'proposal', label: '待审变更' }],
-          itemKinds: [{ kind: 'query', label: '知识检索' }],
+          objectKinds: [{ kind: 'proposal', label: '待入盒草稿' }],
+          itemKinds: [{ kind: 'query', label: '卡片检索' }],
         }
         sendJson(res, 200, meta)
         return true
@@ -206,28 +349,38 @@ export function createApiHandler(deps: {
         const queryParam = (searchParams.get('query') ?? '').trim().toLowerCase()
         const locationParam = searchParams.get('locationUri') ?? ''
         const limit = Number(searchParams.get('limit') ?? '50')
-        const prs = await prService.listOpenPrs(rootDir).catch(() => ({ available: false, prs: [], error: '' }))
+
+        const overview = await repo.getOverview(rootDir, kbHome)
         const cards: EntityCard[] = []
-        for (const pr of prs.prs) {
+        for (const draft of overview.drafts) {
           const status: ObjectStatus = 'pending'
           if (statusParam.length > 0 && !statusParam.includes(status)) continue
           if (locationParam && kbHome !== locationParam) continue
-          if (queryParam && !pr.title.toLowerCase().includes(queryParam)) continue
+          if (queryParam && !draft.summaryTitle.toLowerCase().includes(queryParam)) continue
           cards.push({
-            uri: buildEntityUri({ app: 'kb', entityType: 'object', kind: 'proposal', localId: String(pr.number) }),
+            uri: buildEntityUri({
+              app: 'kb',
+              entityType: 'object',
+              kind: 'proposal',
+              localId: draft.draftId,
+            }),
             app: 'kb',
             entityType: 'object',
             kind: 'proposal',
             status,
-            title: `PR #${pr.number}: ${pr.title}`,
+            title: draft.summaryTitle,
             locationUri: kbHome,
-            badges: [{ label: 'OPEN', tone: 'neutral' }],
-            fields: [
-              { key: 'branch', label: '分支', value: pr.headRefName, format: 'mono' },
-              { key: 'author', label: '作者', value: pr.author },
+            badges: [
+              {
+                label: draft.lintIssues.length === 0 ? '门禁通过' : `${draft.lintIssues.length} 项待修`,
+                tone: 'neutral',
+              },
             ],
-            createdAt: pr.updatedAt,
-            updatedAt: pr.updatedAt,
+            fields: [
+              { key: 'action', label: '动作', value: draft.payload.action, format: 'mono' },
+            ],
+            createdAt: draft.createdAt,
+            updatedAt: draft.updatedAt,
           })
           if (cards.length >= limit) break
         }
@@ -241,24 +394,34 @@ export function createApiHandler(deps: {
         const { kbHome, rootDir } = configStore.get()
         const cards: EntityCard[] = []
         const missing: EntityUri[] = []
-        const prCache = new Map<string, EntityCard>()
 
         const needProposals = uris.some((u) => tryParseEntityUri(u)?.kind === 'proposal')
+        const draftMap = new Map<string, EntityCard>()
         if (needProposals) {
-          const prs = await prService.listOpenPrs(rootDir).catch(() => ({ available: false, prs: [], error: '' }))
-          for (const pr of prs.prs) {
-            const uri = buildEntityUri({ app: 'kb', entityType: 'object', kind: 'proposal', localId: String(pr.number) })
-            prCache.set(uri, {
+          const overview = await repo.getOverview(rootDir, kbHome)
+          for (const draft of overview.drafts) {
+            const uri = buildEntityUri({
+              app: 'kb',
+              entityType: 'object',
+              kind: 'proposal',
+              localId: draft.draftId,
+            })
+            draftMap.set(uri, {
               uri,
               app: 'kb',
               entityType: 'object',
               kind: 'proposal',
               status: 'pending',
-              title: `PR #${pr.number}: ${pr.title}`,
+              title: draft.summaryTitle,
               locationUri: kbHome,
-              badges: [{ label: 'OPEN', tone: 'neutral' }],
-              createdAt: pr.updatedAt,
-              updatedAt: pr.updatedAt,
+              badges: [
+                {
+                  label: draft.lintIssues.length === 0 ? '门禁通过' : `${draft.lintIssues.length} 项待修`,
+                  tone: 'neutral',
+                },
+              ],
+              createdAt: draft.createdAt,
+              updatedAt: draft.updatedAt,
             })
           }
         }
@@ -270,7 +433,7 @@ export function createApiHandler(deps: {
             continue
           }
           if (parsed.entityType === 'object' && parsed.kind === 'proposal') {
-            const hit = prCache.get(parsed.uri)
+            const hit = draftMap.get(parsed.uri)
             if (hit) cards.push(hit)
             else missing.push(rawUri)
             continue
@@ -283,7 +446,7 @@ export function createApiHandler(deps: {
                 cards.push(card)
                 continue
               } catch {
-                // fallthrough to missing
+                // ignore broken snapshot
               }
             }
             missing.push(rawUri)
@@ -310,26 +473,29 @@ export function createApiHandler(deps: {
         const q = String(body.query ?? '')
         const rawLimit = Number(body.limit ?? 6)
         const limit = Number.isFinite(rawLimit) ? rawLimit : 6
-        const result = await repo.searchSnippets(rootDir, q, limit)
+        const result = await repo.search(rootDir, q, limit)
 
         const localId = `kbq_${randomUUID().slice(0, 8)}`
         const uri = buildEntityUri({ app: 'kb', entityType: 'item', kind: 'query', localId })
         const now = new Date().toISOString()
-        const snippetTitles = result.snippets.map((s) => `- ${s.title} (${s.path})`).join('\n')
+        const snippetTitles = result.snippets
+          .map((s) => `- [${s.id}] ${s.title} (${s.filename})`)
+          .join('\n')
+
         const card: EntityCard = {
           uri,
           app: 'kb',
           entityType: 'item',
           kind: 'query',
-          title: `知识检索: ${q || '(空)'}`,
+          title: `卡片检索: ${q || '(全览)'}`,
           locationUri: kbHome,
           fields: [
             { key: 'query', label: '查询词', value: q || '-' },
-            { key: 'hits', label: '命中数', value: String(result.snippets.length), format: 'mono' },
+            { key: 'hits', label: '命中组数', value: String(result.snippets.length), format: 'mono' },
           ],
           excerpt: {
             format: 'list',
-            content: snippetTitles || '未命中任何知识片段',
+            content: snippetTitles || '未命中任何卡片',
           },
           createdAt: now,
           updatedAt: now,
@@ -340,177 +506,6 @@ export function createApiHandler(deps: {
         return true
       }
 
-      if (pathname === '/api/catalog' && method === 'GET') {
-        const { rootDir } = configStore.get()
-        const rawTags = searchParams.getAll('tag')
-        const tags: string[] = []
-        for (const t of rawTags) {
-          for (const piece of t.split(',')) {
-            if (piece.trim()) tags.push(piece.trim())
-          }
-        }
-        const rawKind = searchParams.get('kind')
-        if (rawKind && rawKind !== 'card' && rawKind !== 'article') {
-          sendError(res, 400, 'bad_request', '查询参数 kind 仅支持 card 或 article')
-          return true
-        }
-        const kind = rawKind === 'card' || rawKind === 'article' ? rawKind : undefined
-        const match = searchParams.get('match') === 'all' ? 'all' : 'any'
-        const prefix = searchParams.get('prefix') ?? undefined
-        const q = searchParams.get('q') ?? undefined
-
-        const result = await repo.queryCatalog(rootDir, { kind, tags, match, prefix, q })
-        sendJson(res, 200, result)
-        return true
-      }
-
-      if (pathname === '/api/docs' && method === 'GET') {
-        const { rootDir } = configStore.get()
-        const specs: string[] = []
-        // 单独的 ?path=... 参数不按逗号拆，允许章节标题包含逗号；?paths=a.md,b.md 支持逗号分隔批量读取
-        for (const single of searchParams.getAll('path')) {
-          if (single.trim()) specs.push(single.trim())
-        }
-        for (const batch of searchParams.getAll('paths')) {
-          for (const piece of batch.split(',')) {
-            if (piece.trim()) specs.push(piece.trim())
-          }
-        }
-        if (specs.length === 0) {
-          sendError(res, 400, 'bad_request', '请通过 paths 或 path 参数指定至少一个文档路径（支持 path.md#章节名）')
-          return true
-        }
-        const result = await repo.readHeadDocs(rootDir, specs)
-        sendJson(res, 200, result)
-        return true
-      }
-
-      // 4. 工作台聚合概览（HEAD 正式词条 + Working Tree 待审变更）
-      if (pathname === '/api/overview' && method === 'GET') {
-        const { kbHome, rootDir } = configStore.get()
-        const overview = await repo.getOverview(kbHome, rootDir)
-        sendJson(res, 200, overview)
-        return true
-      }
-
-      // 5. 单词条详情读取 / 写入 / 删除
-      if (pathname === '/api/entry' && method === 'GET') {
-        const relPath = searchParams.get('path') ?? ''
-        if (!relPath) {
-          sendError(res, 400, 'bad_request', '缺少查询参数 path')
-          return true
-        }
-        const { rootDir } = configStore.get()
-        const detail = await repo.getEntryDetail(rootDir, relPath)
-        sendJson(res, 200, detail)
-        return true
-      }
-
-      if (pathname === '/api/entry' && method === 'PUT') {
-        const body = await readJsonBody(req)
-        if (typeof body.path !== 'string' || typeof body.content !== 'string') {
-          sendError(res, 400, 'bad_request', '请求体需包含字符串字段 path 与 content')
-          return true
-        }
-        const { rootDir } = configStore.get()
-        const detail = await repo.writeEntry(rootDir, body.path, body.content, {
-          commit: body.commit === true,
-          message: typeof body.message === 'string' ? body.message : undefined,
-        })
-        sendJson(res, 200, detail)
-        return true
-      }
-
-      if (pathname === '/api/entry' && method === 'DELETE') {
-        const relPath = searchParams.get('path') ?? ''
-        if (!relPath) {
-          sendError(res, 400, 'bad_request', '缺少查询参数 path')
-          return true
-        }
-        const commit = searchParams.get('commit') === 'true'
-        const { rootDir } = configStore.get()
-        const result = await repo.deleteEntry(rootDir, relPath, { commit })
-        sendJson(res, 200, result)
-        return true
-      }
-
-      // 6. 变更把关动作：Approve 入库 / Discard 丢弃
-      if (pathname === '/api/changes/approve' && method === 'POST') {
-        const body = await readJsonBody(req)
-        const paths: string[] = []
-        if (typeof body.path === 'string' && body.path.trim()) {
-          paths.push(body.path.trim())
-        }
-        if (Array.isArray(body.paths)) {
-          for (const p of body.paths) {
-            if (typeof p === 'string' && p.trim()) paths.push(p.trim())
-          }
-        }
-        const { rootDir } = configStore.get()
-        const result = await repo.approveChanges(
-          rootDir,
-          paths,
-          typeof body.message === 'string' ? body.message : undefined,
-        )
-        sendJson(res, 200, result)
-        return true
-      }
-
-      if (pathname === '/api/changes/discard' && method === 'POST') {
-        const body = await readJsonBody(req)
-        if (typeof body.path !== 'string' || !body.path.trim()) {
-          sendError(res, 400, 'bad_request', '缺少字符串字段 path')
-          return true
-        }
-        const { rootDir } = configStore.get()
-        const result = await repo.discardChanges(rootDir, body.path)
-        sendJson(res, 200, result)
-        return true
-      }
-
-      // 7. GitHub PR 列表、详情评审、worktree 返工准备与合并/关闭
-      if (pathname === '/api/prs' && method === 'GET') {
-        const { rootDir } = configStore.get()
-        const result = await prService.listOpenPrs(rootDir)
-        sendJson(res, 200, result)
-        return true
-      }
-
-      const prDetailMatch = /^\/api\/prs\/(\d+)$/.exec(pathname)
-      if (prDetailMatch && method === 'GET') {
-        const { rootDir } = configStore.get()
-        const detail = await prService.getPrDetail(rootDir, Number(prDetailMatch[1]))
-        sendJson(res, 200, detail)
-        return true
-      }
-
-      const prActionMatch = /^\/api\/prs\/(\d+)\/(merge|close|worktree)$/.exec(pathname)
-      if (prActionMatch) {
-        const prNumber = Number(prActionMatch[1])
-        const action = prActionMatch[2]
-        const { rootDir } = configStore.get()
-        if (action === 'merge' && method === 'POST') {
-          const result = await prService.mergePr(rootDir, prNumber)
-          sendJson(res, 200, result)
-          return true
-        }
-        if (action === 'close' && method === 'POST') {
-          const result = await prService.closePr(rootDir, prNumber)
-          sendJson(res, 200, result)
-          return true
-        }
-        if (action === 'worktree' && method === 'POST') {
-          const result = await prService.preparePrWorktree(rootDir, prNumber)
-          sendJson(res, 200, result)
-          return true
-        }
-        if (action === 'worktree' && method === 'DELETE') {
-          await prService.cleanupPrWorktree(rootDir, prNumber)
-          sendJson(res, 200, { ok: true, prNumber })
-          return true
-        }
-      }
-
       sendError(res, 404, 'not_found', `未找到接口: ${method} ${pathname}`)
       return true
     } catch (err) {
@@ -518,12 +513,7 @@ export function createApiHandler(deps: {
         sendError(res, err.status, err.code, err.message, err.issues)
         return true
       }
-      sendError(
-        res,
-        500,
-        'internal',
-        err instanceof Error ? err.message : String(err),
-      )
+      sendError(res, 500, 'internal', err instanceof Error ? err.message : String(err))
       return true
     }
   }

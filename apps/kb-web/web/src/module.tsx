@@ -1,52 +1,56 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { copyText } from '@ursi/clipboard'
 import { DirCompleter } from '@ursi/directory-picker'
 import { build } from '@ursi/location'
-import { ContextMenu, Dialog, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
+import { Dialog, SidebarGroup, SidebarRow } from '@ursi/sidebar'
 import type { EntityProvider } from '@ursi/entity'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
 import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
 import {
-  buildDefaultEntryTemplate,
-  buildKnowledgeTree,
-  buildRevisePrompt,
-  computeSiblingNavigation,
-  type KbFolderNode,
-  type KbTemplatePreset,
-} from './annotations'
+  countCardWords,
+  countInlineWords,
+  parseCommaList,
+  parseDraftSelectionId,
+  SAMPLE_SVG_TEMPLATE,
+  toDraftSelectionId,
+} from './card-utils'
+import { KbCardContentRenderer } from './markdown-view'
 import {
-  KbAnnotationTray,
-  KbDiffView,
-  KbRenderedMarkdownView,
-} from './markdown-view'
-import { KbPrReviewView } from './pr-review-view'
-import { createKbController, KbProvider, useKbStore, type KbController } from './store'
+  createKbController,
+  KB_ENTRY_KIND,
+  KbProvider,
+  useKbStore,
+  type KbController,
+} from './store'
 import type {
-  KbCatalogItem,
+  KbCardDetail,
+  KbCardSummary,
   KbCommands,
-  KbEntryKind,
+  KbDraftPayload,
+  KbDraftPlacementInput,
+  KbDraftRecord,
+  KbDraftStructurePatch,
+  KbDraftStructurePortInput,
+  KbForestNode,
   KbModuleHost,
-  KbPendingChange,
 } from './types'
 
+export { KB_ENTRY_KIND }
 export type {
-  KbAnnotation,
-  KbCatalogItem,
-  KbCatalogQueryParams,
+  KbCardDetail,
+  KbCardKind,
+  KbCardSummary,
   KbCommands,
-  KbDocItem,
-  KbEntryDetail,
-  KbEntryKind,
+  KbDraftAction,
+  KbDraftPayload,
+  KbDraftRecord,
+  KbForestNode,
+  KbLintIssue,
   KbModuleHost,
   KbOverviewResponse,
-  KbPendingChange,
   KbSearchSnippet,
-  KbSectionSummary,
 } from './types'
-
-/** 本模块发布到工作区外壳的全局唯一选中类型。 */
-export const KB_ENTRY_KIND = 'kb.entry'
 
 export interface KbModuleOptions {
   apiBaseUrl?: string
@@ -54,1255 +58,1605 @@ export interface KbModuleOptions {
   host?: KbModuleHost
 }
 
-export interface CreateDialogRequest {
-  folderPrefix: string
-  preset: KbTemplatePreset
+interface ComposerLaunchState {
+  mode: 'closed' | 'open'
+  initialPayload: KbDraftPayload | null
 }
 
 // ---------------------------------------------------------------------------
-// 递归渲染多级专题目录节点（INDEX.md 置顶 + 长文/词条徽标）
+// 递归渲染结构森林节点（无子类型区分：同构展示分叉端口及下属结构卡/知识卡）
 // ---------------------------------------------------------------------------
 
-function KbFolderTreeSection({
+function KbForestTreeItem({
   node,
-  selectedPath,
-  pendingPaths,
-  closedGroups,
-  onToggleGroup,
-  onSelectEntry,
-  onFolderContextMenu,
-  onEntryContextMenu,
+  selectedId,
+  closedNodes,
+  onToggleNode,
+  onSelectCard,
 }: {
-  node: KbFolderNode
-  selectedPath: string | null
-  pendingPaths: Set<string>
-  closedGroups: Record<string, boolean>
-  onToggleGroup: (prefix: string) => void
-  onSelectEntry: (item: KbCatalogItem) => void
-  onFolderContextMenu: (e: React.MouseEvent, node: KbFolderNode) => void
-  onEntryContextMenu: (e: React.MouseEvent, item: KbCatalogItem) => void
+  node: KbForestNode
+  selectedId: string | null
+  closedNodes: Record<string, boolean>
+  onToggleNode: (key: string) => void
+  onSelectCard: (id: string, label: string) => void
 }) {
-  const isOpen = !closedGroups[node.prefix]
+  const groupKey = `struct:${node.id}`
+  const isOpen = !closedNodes[groupKey]
+
   return (
     <SidebarGroup
-      label={node.name}
-      title={node.prefix}
       open={isOpen}
-      onToggle={() => onToggleGroup(node.prefix)}
-      onContextMenu={(e) => onFolderContextMenu(e, node)}
-      trailing={<span className="kb-group-count">{node.totalCount}</span>}
+      onToggle={() => onToggleNode(groupKey)}
+      onClick={() => onSelectCard(node.id, `${node.id} · ${node.title}`)}
+      active={selectedId === node.id}
+      label={
+        <span className="kb-tree-label">
+          <span className="kb-id-pill is-structure kb-mono">{node.id}</span>
+          <span>{node.title}</span>
+        </span>
+      }
+      title={`${node.id}-${node.title}.md · 独立逻辑单元 ${node.totalUnitCount} 组`}
+      trailing={<span className="kb-group-count kb-mono">{node.totalUnitCount}组</span>}
     >
-      {node.entries.map((item) => {
-        const hasPendingOverlay = pendingPaths.has(item.path)
-        const kindBadge = item.isIndex
-          ? '总纲'
-          : item.kind === 'article'
-            ? `${item.sections.length}节`
-            : null
+      {node.ports.map((port) => {
+        const portKey = `port:${node.id}:${port.name}`
+        const portOpen = !closedNodes[portKey]
         return (
-          <SidebarRow
-            key={item.path}
-            active={selectedPath === item.path}
-            className={`kb-entry-row${item.isIndex ? ' is-index-row' : ''}`}
-            label={item.title}
-            meta={item.when || item.path}
-            title={`${item.path}\n体裁: ${item.isIndex ? '专题总纲' : item.kind === 'article' ? '体系长文' : '原子词条'}\n触发条件: ${item.when}`}
-            trailing={
-              hasPendingOverlay ? (
-                <span className="kb-dot-modified" title="工作区有未提交修改" />
-              ) : kindBadge ? (
-                <span className={`kb-kind-chip${item.isIndex ? ' is-index' : ''}`}>
-                  {kindBadge}
-                </span>
-              ) : undefined
-            }
-            onClick={() => onSelectEntry(item)}
-            onContextMenu={(e) => onEntryContextMenu(e, item)}
-          />
+          <SidebarGroup
+            key={portKey}
+            open={portOpen}
+            onToggle={() => onToggleNode(portKey)}
+            label={<span className="kb-port-tree-label">{port.name}</span>}
+            title={`差异分叉：${port.name}（${port.unitCount} 组）`}
+            trailing={<span className="kb-group-count kb-mono">{port.unitCount}</span>}
+          >
+            {port.entries.length === 0 ? (
+              <div className="kb-tree-empty">（空端口）</div>
+            ) : (
+              port.entries.map((entry) => {
+                if (entry.kind === 'structure' && entry.childNode) {
+                  return (
+                    <KbForestTreeItem
+                      key={entry.id}
+                      node={entry.childNode}
+                      selectedId={selectedId}
+                      closedNodes={closedNodes}
+                      onToggleNode={onToggleNode}
+                      onSelectCard={onSelectCard}
+                    />
+                  )
+                }
+                return (
+                  <SidebarRow
+                    key={entry.id}
+                    data-card-id={entry.id}
+                    active={selectedId === entry.id}
+                    label={
+                      <span className="kb-tree-label">
+                        <span
+                          className={`kb-id-pill kb-mono ${
+                            entry.kind === 'structure' ? 'is-structure' : ''
+                          }`}
+                        >
+                          {entry.kind === 'structure' ? entry.id : `#${entry.id}`}
+                        </span>
+                        <span>{entry.title}</span>
+                      </span>
+                    }
+                    meta={entry.reason}
+                    title={`${entry.id}-${entry.title}.md\n思考原因：${entry.reason}`}
+                    trailing={
+                      entry.twinIds.length > 0 ? (
+                        <span className="kb-twin-badge kb-mono">+{entry.twinIds.length}续</span>
+                      ) : undefined
+                    }
+                    onClick={() => onSelectCard(entry.id, `${entry.id} · ${entry.title}`)}
+                  />
+                )
+              })
+            )}
+          </SidebarGroup>
         )
       })}
-      {node.children.map((child) => (
-        <KbFolderTreeSection
-          key={child.prefix}
-          node={child}
-          selectedPath={selectedPath}
-          pendingPaths={pendingPaths}
-          closedGroups={closedGroups}
-          onToggleGroup={onToggleGroup}
-          onSelectEntry={onSelectEntry}
-          onFolderContextMenu={onFolderContextMenu}
-          onEntryContextMenu={onEntryContextMenu}
-        />
-      ))}
     </SidebarGroup>
   )
 }
 
 // ---------------------------------------------------------------------------
-// 侧边栏：上方「待审变更 (Working Tree)」+ 下方「多级专题与词条树 (Git HEAD)」
+// 侧边栏
 // ---------------------------------------------------------------------------
 
-export function KbSidebar({
+function KbSidebar({
   collapsed,
   collapse,
   expand,
-  host,
-  onOpenCreateDialog,
-  onOpenConfigDialog,
+  dock,
+  onLaunchComposer,
+  onOpenConfig,
 }: ModuleSidebarProps & {
-  host: KbModuleHost
-  onOpenCreateDialog: (req: CreateDialogRequest) => void
-  onOpenConfigDialog: () => void
+  onLaunchComposer: (payload: KbDraftPayload) => void
+  onOpenConfig: () => void
 }) {
+  const { selection } = useWorkspace()
   const {
     overview,
-    selectedPath,
-    busyAction,
-    agentTarget,
-    remoteStatus,
-    prs,
-    prsMessage,
-    selectedPrNumber,
-    openEntry,
+    loading,
+    searchQuery,
+    searching,
+    searchResults,
+    sidebarMode,
+    cardFilterKind,
+    cardSort,
     controller,
   } = useKbStore()
-  const hasAgent = Boolean(host.dispatchAgent || host.prompt)
-  const { selection, select } = useWorkspace()
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [query, setQuery] = useState('')
-  const [kindFilter, setKindFilter] = useState<'all' | KbEntryKind>('all')
-  const [activeTag, setActiveTag] = useState<string | null>(null)
-  const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
-  const [menu, setMenu] = useState<MenuState | null>(null)
-  const [tidyDialogFolder, setTidyDialogFolder] = useState<string | null>(null)
-  const [tidyNote, setTidyNote] = useState('')
 
-  const pendingChanges = overview?.pendingChanges ?? []
-  const headEntries = overview?.headEntries ?? []
-  const allTags = overview?.allTags ?? []
+  const [closedNodes, setClosedNodes] = useState<Record<string, boolean>>({})
 
-  const pendingPaths = useMemo(
-    () => new Set(pendingChanges.map((p) => p.path)),
-    [pendingChanges],
-  )
+  const selectedId = selection?.kind === KB_ENTRY_KIND ? selection.id : null
+  const stats = overview?.stats
 
-  const handleSelectPath = useCallback(
-    (path: string, title: string, isPending: boolean) => {
-      openEntry(path, isPending ? 'diff' : 'read')
-      select({
-        kind: KB_ENTRY_KIND,
-        id: path,
-        label: `${title} (${path})`,
-      })
-    },
-    [openEntry, select],
-  )
+  const toggleNode = (key: string) => {
+    setClosedNodes((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
 
-  useEffect(() => {
-    if (!selectedPath && selection?.kind === KB_ENTRY_KIND) {
-      select(null)
+  const handleQuickNewKnowledge = () => {
+    const activeCard = controller.getState().activeCardDetail
+    let defaultStructId = 'S0'
+    let defaultPortName = '待归拢前沿卡片'
+    if (activeCard?.kind === 'structure' && activeCard.ports.length > 0) {
+      defaultStructId = activeCard.id
+      defaultPortName = activeCard.ports[0]!.name
+    } else if (activeCard?.kind === 'knowledge' && activeCard.placements.length > 0) {
+      defaultStructId = activeCard.placements[0]!.structureId
+      defaultPortName = activeCard.placements[0]!.portName
+    } else if (overview?.forest.roots[0]?.ports[0]) {
+      defaultStructId = overview.forest.roots[0].id
+      defaultPortName = overview.forest.roots[0].ports[0].name
     }
-  }, [selectedPath, selection, select])
 
-  const filteredHead = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    return headEntries.filter((item) => {
-      if (kindFilter !== 'all' && item.kind !== kindFilter) return false
-      if (activeTag && !item.tags.includes(activeTag)) return false
-      if (!q) return true
-      const secText = item.sections.map((s) => s.heading).join(' ')
-      const hay = `${item.path} ${item.title} ${item.when} ${item.tags.join(' ')} ${secText}`.toLowerCase()
-      return hay.includes(q)
+    onLaunchComposer({
+      action: 'create_knowledge',
+      title: '',
+      cues: [],
+      refs: [],
+      content: '',
+      placements: [
+        {
+          structureId: defaultStructId,
+          portName: defaultPortName,
+          reason: '',
+        },
+      ],
     })
-  }, [headEntries, kindFilter, activeTag, query])
+  }
 
-  const tree = useMemo(() => buildKnowledgeTree(filteredHead), [filteredHead])
-
-  const openMenuAt = useCallback((e: React.MouseEvent, next: Omit<MenuState, 'x' | 'y'>) => {
-    e.preventDefault()
-    const container = containerRef.current
-    if (!container) return
-    const rect = container.getBoundingClientRect()
-    setMenu({
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
-      ...next,
+  const handleQuickNewStructure = () => {
+    onLaunchComposer({
+      action: 'evolve_structure',
+      note: '新建结构卡',
+      structures: [
+        {
+          id: 'NEW',
+          tempRef: '$NEW_1',
+          title: '',
+          cues: [],
+          content: '',
+          ports: [
+            { name: '', entries: [] },
+            { name: '', entries: [] },
+          ],
+        },
+      ],
     })
-  }, [])
+  }
 
-  const handlePendingContextMenu = useCallback(
-    (e: React.MouseEvent, item: KbPendingChange) => {
-      const canApprove = item.status === 'D' || item.lintIssues.length === 0
-      openMenuAt(e, {
-        items: [
-          {
-            label: 'Approve 入库 (git commit)',
-            disabled: !canApprove,
-            reason: canApprove ? undefined : '存在未通过的格式门禁问题',
-            onSelect: () => {
-              void controller.approveEntry(item.path)
-            },
-          },
-          {
-            label: '复制相对路径',
-            onSelect: () => {
-              void copyText(item.path)
-            },
-          },
-          { type: 'separator' },
-          {
-            label: 'Discard 丢弃未提交变更…',
-            danger: true,
-            onSelect: () => {
-              setMenu({
-                x: 16,
-                y: 64,
-                heading: `确认丢弃 ${item.path} 的未入库修改？`,
-                items: [
-                  {
-                    label: '确认丢弃变更',
-                    danger: true,
-                    onSelect: () => {
-                      void controller.discardEntry(item.path)
-                    },
-                  },
-                ],
-              })
-            },
-          },
-        ],
-      })
-    },
-    [controller, openMenuAt],
-  )
+  const filteredCards = useMemo(() => {
+    const all = overview?.cards ?? []
+    let list = all
+    if (cardFilterKind !== 'all') {
+      list = list.filter((c) => c.kind === cardFilterKind)
+    }
+    if (cardSort === 'cited') {
+      list = [...list].sort((a, b) => b.citedBy.length - a.citedBy.length)
+    }
+    return list
+  }, [overview?.cards, cardFilterKind, cardSort])
 
-  const handleFolderContextMenu = useCallback(
-    (e: React.MouseEvent, node: KbFolderNode) => {
-      const folderDir = node.prefix.replace(/\/+$/, '')
-      openMenuAt(e, {
-        items: [
-          {
-            label: '新建原子词条 (Card)',
-            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'card' }),
-          },
-          {
-            label: '新建体系长文 (Article)',
-            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'article' }),
-          },
-          {
-            label: '创建本目录总纲 (INDEX.md)',
-            disabled: node.hasIndex,
-            reason: node.hasIndex ? '该目录已存在 INDEX.md' : undefined,
-            onSelect: () => onOpenCreateDialog({ folderPrefix: node.prefix, preset: 'index' }),
-          },
-          { type: 'separator' },
-          {
-            label: '整理此专题 (Tidy)…',
-            disabled: !hasAgent || Boolean(busyAction),
-            reason: !hasAgent ? '未注入 Agent 执行能力' : undefined,
-            onSelect: () => {
-              setTidyNote('')
-              setTidyDialogFolder(node.prefix)
-            },
-          },
-          {
-            label: '在文件栏打开目录',
-            disabled: !host.openInFiles || !overview?.rootDir,
-            onSelect: () => {
-              if (!host.openInFiles || !overview?.rootDir) return
-              const abs = `${overview.rootDir}/${folderDir}`
-              void host.openInFiles({
-                uri: build('file', abs).uri,
-                source: '知识库',
-                label: node.name,
-              })
-            },
-          },
-        ],
-      })
-    },
-    [busyAction, host, onOpenCreateDialog, openMenuAt, overview?.rootDir],
-  )
+  const body = (
+    <div className="kb-module kb-sidebar">
+      <div className="kb-sidebar-inner">
+        <div className="kb-sidebar-toolbar">
+          <input
+            type="search"
+            className="kb-sidebar-search"
+            data-testid="kb-search-input"
+            aria-label="BM25 检索卡片"
+            placeholder="BM25 检索标题 / 钩子词 / 正文…"
+            value={searchQuery}
+            onChange={(e) => void controller.runSearch(e.target.value)}
+          />
+          <button
+            type="button"
+            className="kb-icon-btn"
+            data-testid="kb-new-knowledge-btn"
+            title="新建知识卡草稿（延迟赋号）"
+            aria-label="新建知识卡"
+            onClick={handleQuickNewKnowledge}
+          >
+            +卡
+          </button>
+          <button
+            type="button"
+            className="kb-icon-btn"
+            data-testid="kb-new-structure-btn"
+            title="新建或演化结构卡"
+            aria-label="结构演化"
+            onClick={handleQuickNewStructure}
+          >
+            +树
+          </button>
+          <button
+            type="button"
+            className="kb-icon-btn"
+            data-testid="kb-config-btn"
+            title="切换卡片盒根目录"
+            aria-label="目录设置"
+            onClick={onOpenConfig}
+          >
+            ⚙
+          </button>
+          <button
+            type="button"
+            className="kb-icon-btn"
+            title="刷新基线与待入盒草稿"
+            aria-label="刷新"
+            onClick={() => void controller.refreshOverview()}
+          >
+            ↻
+          </button>
+        </div>
 
-  const handleHeadEntryContextMenu = useCallback(
-    (e: React.MouseEvent, item: KbCatalogItem) => {
-      openMenuAt(e, {
-        items: [
-          {
-            label: '打开并阅读',
-            onSelect: () => handleSelectPath(item.path, item.title, false),
-          },
-          {
-            label: '复制文档路径',
-            onSelect: () => {
-              void copyText(item.path)
-            },
-          },
-          {
-            label: '在文件栏定位文件',
-            disabled: !host.openInFiles || !overview?.rootDir,
-            onSelect: () => {
-              if (!host.openInFiles || !overview?.rootDir) return
-              void host.openInFiles({
-                uri: build('file', overview.rootDir).uri,
-                filePath: `${overview.rootDir}/${item.path}`,
-                source: '知识库',
-                label: item.path,
-              })
-            },
-          },
-          { type: 'separator' },
-          {
-            label: '删除文档…',
-            danger: true,
-            onSelect: () => {
-              setMenu({
-                x: 16,
-                y: 80,
-                heading: `在工作区标记删除 ${item.path}？`,
-                items: [
-                  {
-                    label: '标记删除（进入待审变更）',
-                    danger: true,
-                    onSelect: () => {
-                      void controller.deleteEntryPath(item.path, false)
-                    },
-                  },
-                ],
-              })
-            },
-          },
-        ],
-      })
-    },
-    [controller, handleSelectPath, host, openMenuAt, overview?.rootDir],
-  )
-
-  const toggleGroup = useCallback((prefix: string) => {
-    setClosedGroups((prev) => ({ ...prev, [prefix]: !prev[prefix] }))
-  }, [])
-
-  return (
-    <div className="kb-module kb-sidebar" ref={containerRef}>
-      <SidebarFrame
-        title="知识库"
-        collapsed={collapsed}
-        collapse={collapse}
-        expand={expand}
-        items={[
-          { label: '待审', value: String(pendingChanges.length) },
-          { label: '已入库', value: String(headEntries.length) },
-        ]}
-      >
-        <div className="kb-sidebar-inner">
-          <div className="kb-sidebar-toolbar">
-            <input
-              type="search"
-              className="kb-sidebar-search"
-              placeholder="搜标题、章节、触发条件或路径…"
-              aria-label="搜索知识库"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button
-              type="button"
-              className="kb-icon-btn"
-              title="新建知识（词条 / 长文 / 专题总纲）"
-              onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'card' })}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="kb-icon-btn"
-              title="刷新知识库状态"
-              onClick={() => void controller.refreshOverview(true)}
-            >
-              ↻
-            </button>
-            <button
-              type="button"
-              className="kb-icon-btn"
-              title="切换知识库根目录"
-              onClick={onOpenConfigDialog}
-            >
-              ⚙
-            </button>
-          </div>
-
-          <div className="kb-filter-bar">
-            <div className="kb-remote-strip" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6, fontSize: 12 }}>
-              {remoteStatus?.hasOrigin ? (
-                <>
-                  <span className="kb-entry-path" title={remoteStatus.remoteUrl ?? ''}>
-                    GitHub · {remoteStatus.branch ?? 'main'}
-                    {remoteStatus.behind > 0 ? ` ↓${remoteStatus.behind}` : ''}
-                    {remoteStatus.ahead > 0 ? ` ↑${remoteStatus.ahead}` : ''}
-                  </span>
-                  <button
-                    type="button"
-                    className="kb-mini-btn"
-                    disabled={Boolean(busyAction)}
-                    title="从 origin 拉取最新 main"
-                    onClick={() => void controller.pullMain()}
-                  >
-                    {busyAction === 'pull' ? '拉取中…' : 'Pull'}
-                  </button>
-                </>
-              ) : (
-                <>
-                  <span className="kb-entry-path">纯本地仓（未绑定 GitHub）</span>
-                  <button
-                    type="button"
-                    className="kb-mini-btn"
-                    onClick={onOpenConfigDialog}
-                  >
-                    绑定 / 克隆
-                  </button>
-                </>
-              )}
+        {/* 待入盒草稿队列 */}
+        {(overview?.drafts.length ?? 0) > 0 ? (
+          <div className="kb-draft-queue" data-testid="kb-draft-queue">
+            <div className="kb-section-cap">
+              <span>待入盒草稿</span>
+              <span className="kb-mono">{overview!.drafts.length}</span>
             </div>
-            {remoteStatus?.hasOrigin && prsMessage ? (
-              <div
-                className="kb-entry-path"
-                style={{ fontSize: 11, marginBottom: 6, opacity: 0.8 }}
-                title={prsMessage}
-              >
-                PR 不可用：{prsMessage}
-              </div>
-            ) : null}
-            <div className="kb-kind-switch" role="group" aria-label="知识体裁过滤">
-              {(
-                [
-                  ['all', '全部'],
-                  ['article', '体系长文'],
-                  ['card', '词条'],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`kb-kind-filter-btn${kindFilter === k ? ' is-active' : ''}`}
-                  onClick={() => setKindFilter(k)}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-
-            {allTags.length > 0 ? (
-              <div className="kb-tag-strip" role="list" aria-label="标签筛选">
-                {activeTag ? (
-                  <button
-                    type="button"
-                    className="kb-tag-chip is-active"
-                    onClick={() => setActiveTag(null)}
-                  >
-                    {activeTag} ×
-                  </button>
-                ) : (
-                  allTags.slice(0, 6).map((t) => (
-                    <button
-                      key={t.tag}
-                      type="button"
-                      className="kb-tag-chip"
-                      title={`按标签 ${t.tag} 筛选 (${t.count})`}
-                      onClick={() => setActiveTag(t.tag)}
-                    >
-                      {t.tag}
-                    </button>
-                  ))
-                )}
-              </div>
-            ) : null}
+            {overview!.drafts.map((draft) => {
+              const selKey = toDraftSelectionId(draft.draftId)
+              const ok = draft.lintIssues.length === 0
+              return (
+                <SidebarRow
+                  key={draft.draftId}
+                  data-testid={`kb-draft-row-${draft.draftId}`}
+                  active={selectedId === selKey}
+                  label={draft.summaryTitle}
+                  meta={
+                    ok
+                      ? '门禁通过 · 点击审阅入盒'
+                      : `${draft.lintIssues.length} 项未过：${draft.lintIssues[0]?.message ?? ''}`
+                  }
+                  trailing={
+                    <span className={`kb-lint-pill kb-mono ${ok ? 'is-ok' : 'is-err'}`}>
+                      {ok ? '✓可入盒' : `!${draft.lintIssues.length}项`}
+                    </span>
+                  }
+                  onClick={() => controller.selectTarget(selKey, draft.summaryTitle)}
+                />
+              )
+            })}
           </div>
+        ) : null}
 
-          <div className="kb-sidebar-list">
-            {/* 0. GitHub Open PRs（PR 评审队列） */}
-            {prs.length > 0 ? (
-              <SidebarGroup
-                label="待审 PRs"
-                title="GitHub 仓库中的 Open Pull Requests（审阅通过并 Merge 后合入 main）"
-                open={!closedGroups['__prs__']}
-                onToggle={() => toggleGroup('__prs__')}
-                trailing={<span className="kb-count-pill is-pending">{prs.length}</span>}
-              >
-                {prs.map((pr) => (
-                  <SidebarRow
-                    key={`pr:${pr.number}`}
-                    active={selectedPrNumber === pr.number}
-                    className="kb-entry-row is-pending-row"
-                    label={`#${pr.number} ${pr.title}`}
-                    meta={`${pr.headRefName} · @${pr.author} · +${pr.additions}/-${pr.deletions}`}
-                    trailing={<span className="kb-status-badge is-a">PR</span>}
-                    onClick={() => {
-                      select(null)
-                      void controller.selectPr(pr.number)
-                    }}
-                  />
-                ))}
-              </SidebarGroup>
-            ) : null}
-
-            {/* 1. 待审变更（Working Tree Diff） */}
-            {pendingChanges.length > 0 ? (
-              <SidebarGroup
-                label="待审变更"
-                title="工作区未提交变更（对 Router 不可见，Approve 后入库生效）"
-                open={!closedGroups['__pending__']}
-                onToggle={() => toggleGroup('__pending__')}
-                trailing={<span className="kb-count-pill is-pending">{pendingChanges.length}</span>}
-              >
-                {pendingChanges.map((item) => {
-                  const hasLint = item.status !== 'D' && item.lintIssues.length > 0
-                  const kindWord = item.isIndex
-                    ? '总纲'
-                    : item.kind === 'article'
-                      ? '长文'
-                      : '词条'
-                  const statText =
-                    item.status === 'D'
-                      ? `${kindWord} · -${item.removedLines} 待删`
-                      : `${kindWord} · +${item.addedLines}${
-                          item.removedLines ? `/-${item.removedLines}` : ''
-                        }${hasLint ? ` · 校验 ${item.lintIssues.length} 项` : ''}`
-                  return (
-                    <SidebarRow
-                      key={`pending:${item.path}`}
-                      active={selectedPath === item.path}
-                      className="kb-entry-row is-pending-row"
-                      label={item.title || item.path}
-                      meta={`${item.path} · ${statText}`}
-                      trailing={
-                        <span
-                          className={`kb-status-badge is-${item.status.toLowerCase()}${
-                            hasLint ? ' has-lint' : ''
-                          }`}
-                          title={
-                            hasLint
-                              ? item.lintIssues.map((i) => i.message).join('；')
-                              : `Git 工作区状态: ${item.status}`
-                          }
-                        >
-                          {hasLint ? '!' : item.status}
-                        </span>
-                      }
-                      onClick={() => handleSelectPath(item.path, item.title || item.path, true)}
-                      onContextMenu={(e) => handlePendingContextMenu(e, item)}
-                    />
-                  )
-                })}
-              </SidebarGroup>
-            ) : null}
-
-            {/* 2. 多级专题与词条树（Git HEAD） */}
-            {tree.rootEntries.length === 0 && tree.folders.length === 0 ? (
-              <div className="kb-sidebar-empty">
-                {headEntries.length === 0
-                  ? '正式库（HEAD）暂无文档。点击右上角「+」创建专题总纲、体系长文或原子词条。'
-                  : '没有匹配当前筛选条件的文档'}
-              </div>
+        {/* BM25 实时检索结果层 */}
+        {searchQuery.trim() ? (
+          <div className="kb-sidebar-scroll" data-testid="kb-search-results">
+            <div className="kb-section-cap">
+              <span>BM25 检索结果（只读 HEAD）</span>
+              <span className="kb-mono">
+                {searching ? '检索中…' : `${searchResults?.length ?? 0} 组`}
+              </span>
+            </div>
+            {(searchResults ?? []).length === 0 && !searching ? (
+              <div className="kb-empty-hint">未命中相关已入盒卡片</div>
             ) : (
-              <>
-                {tree.rootEntries.map((item) => {
-                  const hasPendingOverlay = pendingPaths.has(item.path)
-                  const kindBadge = item.isIndex
-                    ? '总纲'
-                    : item.kind === 'article'
-                      ? `${item.sections.length}节`
-                      : null
-                  return (
-                    <SidebarRow
-                      key={item.path}
-                      active={selectedPath === item.path}
-                      className={`kb-entry-row${item.isIndex ? ' is-index-row' : ''}`}
-                      label={item.title}
-                      meta={item.when || item.path}
-                      trailing={
-                        hasPendingOverlay ? (
-                          <span className="kb-dot-modified" title="工作区有未提交修改" />
-                        ) : kindBadge ? (
-                          <span className={`kb-kind-chip${item.isIndex ? ' is-index' : ''}`}>
-                            {kindBadge}
-                          </span>
-                        ) : undefined
-                      }
-                      onClick={() => handleSelectPath(item.path, item.title, false)}
-                      onContextMenu={(e) => handleHeadEntryContextMenu(e, item)}
-                    />
-                  )
-                })}
-                {tree.folders.map((folder) => (
-                  <KbFolderTreeSection
-                    key={folder.prefix}
-                    node={folder}
-                    selectedPath={selectedPath}
-                    pendingPaths={pendingPaths}
-                    closedGroups={closedGroups}
-                    onToggleGroup={toggleGroup}
-                    onSelectEntry={(item) => handleSelectPath(item.path, item.title, false)}
-                    onFolderContextMenu={handleFolderContextMenu}
-                    onEntryContextMenu={handleHeadEntryContextMenu}
+              (searchResults ?? []).map((hit) => {
+                const pl = hit.placements[0]
+                return (
+                  <SidebarRow
+                    key={hit.id}
+                    data-testid={`kb-search-hit-${hit.id}`}
+                    active={selectedId === hit.id}
+                    label={
+                      <span className="kb-tree-label">
+                        <span
+                          className={`kb-id-pill kb-mono ${
+                            hit.kind === 'structure' ? 'is-structure' : ''
+                          }`}
+                        >
+                          {hit.kind === 'structure' ? hit.id : `#${hit.id}`}
+                        </span>
+                        <span>{hit.title}</span>
+                      </span>
+                    }
+                    meta={
+                      pl
+                        ? `${pl.structureId}#${pl.portName}：${pl.reason}`
+                        : hit.cues.join(' · ') || hit.filename
+                    }
+                    trailing={<span className="kb-score-pill kb-mono">{hit.score.toFixed(1)}</span>}
+                    onClick={() => controller.selectTarget(hit.id, `${hit.id} · ${hit.title}`)}
                   />
-                ))}
-              </>
+                )
+              })
             )}
           </div>
-        </div>
-      </SidebarFrame>
+        ) : (
+          <>
+            <div className="kb-mode-bar">
+              <div className="kb-seg-switch" role="tablist" aria-label="侧栏浏览模式">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarMode === 'forest'}
+                  className={sidebarMode === 'forest' ? 'is-active' : ''}
+                  onClick={() => controller.setSidebarMode('forest')}
+                >
+                  结构森林
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sidebarMode === 'cards'}
+                  className={sidebarMode === 'cards' ? 'is-active' : ''}
+                  onClick={() => controller.setSidebarMode('cards')}
+                >
+                  卡片清单
+                </button>
+              </div>
 
-      <ContextMenu state={menu} onClose={() => setMenu(null)} container={containerRef.current} />
+              {sidebarMode === 'cards' ? (
+                <div className="kb-subfilter-row">
+                  <div className="kb-seg-switch is-compact">
+                    <button
+                      type="button"
+                      className={cardFilterKind === 'all' ? 'is-active' : ''}
+                      onClick={() => controller.setCardFilterKind('all')}
+                    >
+                      全部
+                    </button>
+                    <button
+                      type="button"
+                      className={cardFilterKind === 'knowledge' ? 'is-active' : ''}
+                      onClick={() => controller.setCardFilterKind('knowledge')}
+                    >
+                      知识卡
+                    </button>
+                    <button
+                      type="button"
+                      className={cardFilterKind === 'structure' ? 'is-active' : ''}
+                      onClick={() => controller.setCardFilterKind('structure')}
+                    >
+                      结构卡
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="kb-mini-btn kb-mono"
+                    title="切换排序方式"
+                    onClick={() =>
+                      controller.setCardSort(cardSort === 'id' ? 'cited' : 'id')
+                    }
+                  >
+                    {cardSort === 'id' ? '按编号' : '按被引'}
+                  </button>
+                </div>
+              ) : null}
+            </div>
 
-      <Dialog
-        open={tidyDialogFolder !== null}
-        title={`整理专题 · ${tidyDialogFolder || '全库根目录'}`}
-        onClose={() => setTidyDialogFolder(null)}
-        width={480}
-      >
-        <div className="kb-dialog-body">
-          <p className="kb-dialog-desc">
-            调用无头 Agent 对该专题执行双层归纳整理：把零散词条沉淀出的共性规律升华进 <code>INDEX.md</code> 或体系长文（<code>kind: article</code>），保留现场参数与标准步骤为精悍词条（<code>kind: card</code>）。所有修改均留在「待审变更」等待人工 Approve。
-          </p>
-          {host.dispatchAgent ? (
-            <label className="kb-field-label">
-              执行 Agent
-              <select
-                className="kb-input"
-                value={agentTarget}
-                onChange={(e) => controller.setAgentTarget(e.target.value as 'pi' | 'agy')}
-              >
-                <option value="pi">Pi (pi-web)</option>
-                <option value="agy">Antigravity (agy-web)</option>
-              </select>
-            </label>
-          ) : null}
-          <label className="kb-field-label">
-            附加整理意图（可选）
-            <input
-              type="text"
-              className="kb-input"
-              placeholder="例如：将近期网关排障词条中的共性原理归纳进 01-architecture.md…"
-              value={tidyNote}
-              onChange={(e) => setTidyNote(e.target.value)}
-            />
-          </label>
-          <div className="kb-dialog-foot">
-            <button
-              type="button"
-              className="kb-ghost-btn"
-              onClick={() => setTidyDialogFolder(null)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="kb-primary-btn"
-              disabled={Boolean(busyAction)}
-              onClick={() => {
-                const target = tidyDialogFolder ?? ''
-                setTidyDialogFolder(null)
-                void controller.tidyFolder(target, tidyNote)
-              }}
-            >
-              开始整理
-            </button>
-          </div>
-        </div>
-      </Dialog>
+            <div className="kb-sidebar-scroll" data-testid="kb-sidebar-tree">
+              {loading && !overview ? (
+                <div className="kb-empty-hint">正在加载卡片盒基线…</div>
+              ) : sidebarMode === 'forest' ? (
+                <>
+                  {(overview?.forest.roots ?? []).map((root) => (
+                    <KbForestTreeItem
+                      key={root.id}
+                      node={root}
+                      selectedId={selectedId}
+                      closedNodes={closedNodes}
+                      onToggleNode={toggleNode}
+                      onSelectCard={(id, label) => controller.selectTarget(id, label)}
+                    />
+                  ))}
+                  {overview?.forest.nursery ? (
+                    <KbForestTreeItem
+                      node={overview.forest.nursery}
+                      selectedId={selectedId}
+                      closedNodes={closedNodes}
+                      onToggleNode={toggleNode}
+                      onSelectCard={(id, label) => controller.selectTarget(id, label)}
+                    />
+                  ) : null}
+                  {!overview?.forest.roots.length && !overview?.forest.nursery ? (
+                    <div className="kb-empty-hint">
+                      空卡片盒：点击上方「+卡」起草第一张知识卡片，入盒时将自动初始化 S0 苗圃基线。
+                    </div>
+                  ) : null}
+                </>
+              ) : (
+                filteredCards.map((c: KbCardSummary) => (
+                  <SidebarRow
+                    key={c.id}
+                    data-card-id={c.id}
+                    active={selectedId === c.id}
+                    label={
+                      <span className="kb-tree-label">
+                        <span
+                          className={`kb-id-pill kb-mono ${
+                            c.kind === 'structure' ? 'is-structure' : ''
+                          }`}
+                        >
+                          {c.kind === 'structure' ? c.id : `#${c.id}`}
+                        </span>
+                        <span>{c.title}</span>
+                      </span>
+                    }
+                    meta={`${c.filename} · ${c.wordCount}字${c.svgCount ? ' · SVG' : ''}`}
+                    trailing={
+                      c.citedBy.length > 0 ? (
+                        <span className="kb-twin-badge kb-mono">被引{c.citedBy.length}</span>
+                      ) : c.twinIds.length > 0 ? (
+                        <span className="kb-twin-badge kb-mono">+{c.twinIds.length}续</span>
+                      ) : undefined
+                    }
+                    onClick={() => controller.selectTarget(c.id, `${c.id} · ${c.title}`)}
+                  />
+                ))
+              )}
+            </div>
+          </>
+        )}
+      </div>
     </div>
+  )
+
+  if (dock === 'right') {
+    return collapsed ? null : body
+  }
+
+  return (
+    <SidebarFrame
+      title="知识库"
+      collapsed={collapsed}
+      collapse={collapse}
+      expand={expand}
+      items={[
+        { label: '知识', value: String(stats?.knowledgeMainCount ?? 0) },
+        { label: '结构', value: String(stats?.structureCount ?? 0) },
+        { label: '待入盒', value: String(stats?.draftCount ?? 0) },
+      ]}
+    >
+      {body}
+    </SidebarFrame>
   )
 }
 
 // ---------------------------------------------------------------------------
-// 主工作区：体系长文大纲阅读 / 专题翻页 / Diff 把关 / 行内划线批注返工
+// 单轨草稿起草与门禁审阅台（支持 新知识卡 / 孪生续卡 / 修订卡片 / 结构演化）
 // ---------------------------------------------------------------------------
 
-export function KbWorkspace({
+function KbDraftWorkbench({
+  existingDraft,
+  initialPayload,
+  onCancelNew,
   host,
-  onOpenCreateDialog,
-  onOpenConfigDialog,
 }: {
+  existingDraft: KbDraftRecord | null
+  initialPayload: KbDraftPayload | null
+  onCancelNew?: () => void
   host: KbModuleHost
-  onOpenCreateDialog: (req: CreateDialogRequest) => void
-  onOpenConfigDialog: () => void
 }) {
-  const {
-    overview,
-    error,
-    notice,
-    selectedPath,
-    entryDetail,
-    entryLoading,
-    activeTab,
-    busyAction,
-    agentTarget,
-    remoteStatus,
-    selectedPrNumber,
-    prDetail,
-    prLoading,
-    currentAnnotations,
-    openEntry,
-    controller,
-  } = useKbStore()
-  const hasAgent = Boolean(host.dispatchAgent || host.prompt)
-  const { select } = useWorkspace()
+  const { overview, busyAction, agentTarget, controller } = useKbStore()
+  const basePayload: KbDraftPayload = useMemo(
+    () =>
+      existingDraft?.payload ??
+      initialPayload ?? {
+        action: 'create_knowledge',
+        title: '',
+        cues: [],
+        refs: [],
+        content: '',
+        placements: [{ structureId: 'S0', portName: '待归拢前沿卡片', reason: '' }],
+      },
+    [existingDraft, initialPayload],
+  )
 
-  const [editorText, setEditorText] = useState('')
-  const [commitMsg, setCommitMsg] = useState('')
-  const [globalNote, setGlobalNote] = useState('')
-  const [confirmDiscard, setConfirmDiscard] = useState(false)
-  const [copiedPrompt, setCopiedPrompt] = useState(false)
+  const [action, setAction] = useState(basePayload.action)
+  const [targetId, setTargetId] = useState(basePayload.targetId ?? '')
+  const [mainId, setMainId] = useState(basePayload.mainId ?? '')
+  const [title, setTitle] = useState(basePayload.title ?? '')
+  const [cuesInput, setCuesInput] = useState((basePayload.cues ?? []).join(', '))
+  const [refsInput, setRefsInput] = useState((basePayload.refs ?? []).join(', '))
+  const [content, setContent] = useState(basePayload.content ?? '')
+  const [placements, setPlacements] = useState<KbDraftPlacementInput[]>(
+    basePayload.placements && basePayload.placements.length > 0
+      ? basePayload.placements
+      : [{ structureId: 'S0', portName: '待归拢前沿卡片', reason: '' }],
+  )
+  const [ports, setPorts] = useState<KbDraftStructurePortInput[]>(
+    basePayload.ports ?? [
+      { name: '', entries: [] },
+      { name: '', entries: [] },
+    ],
+  )
+  const [structures, setStructures] = useState<KbDraftStructurePatch[]>(
+    basePayload.structures ?? [],
+  )
+  const [note, setNote] = useState(basePayload.note ?? '')
+  const [dirty, setDirty] = useState(!existingDraft)
 
+  // 切换不同草稿或新发起草稿时同步表单状态
+  const syncKey = existingDraft ? `${existingDraft.draftId}:${existingDraft.updatedAt}` : JSON.stringify(initialPayload)
   useEffect(() => {
-    setConfirmDiscard(false)
-    setGlobalNote('')
-    setCommitMsg('')
-    if (entryDetail) {
-      const sourceRaw = entryDetail.working?.raw || entryDetail.head?.raw || ''
-      setEditorText(sourceRaw)
+    setAction(basePayload.action)
+    setTargetId(basePayload.targetId ?? '')
+    setMainId(basePayload.mainId ?? '')
+    setTitle(basePayload.title ?? '')
+    setCuesInput((basePayload.cues ?? []).join(', '))
+    setRefsInput((basePayload.refs ?? []).join(', '))
+    setContent(basePayload.content ?? '')
+    setPlacements(
+      basePayload.placements && basePayload.placements.length > 0
+        ? basePayload.placements
+        : [{ structureId: 'S0', portName: '待归拢前沿卡片', reason: '' }],
+    )
+    setPorts(
+      basePayload.ports ?? [
+        { name: '', entries: [] },
+        { name: '', entries: [] },
+      ],
+    )
+    setStructures(basePayload.structures ?? [])
+    setNote(basePayload.note ?? '')
+    setDirty(!existingDraft)
+  }, [syncKey])
+
+  const allStructureCards = useMemo(() => {
+    const list = (overview?.cards ?? []).filter((c) => c.kind === 'structure')
+    if (!list.some((c) => c.id === 'S0')) {
+      return [
+        {
+          id: 'S0',
+          title: '未分化前沿苗圃',
+          ports: ['待归拢前沿卡片'],
+        },
+      ]
     }
-  }, [entryDetail?.path, entryDetail?.working?.raw, entryDetail?.head?.raw])
-
-  const activeDoc = useMemo(() => {
-    if (!entryDetail) return null
-    if (entryDetail.working && entryDetail.working.status !== 'D') {
-      return entryDetail.working
+    const portLookup = new Map<string, string[]>()
+    const collectPorts = (node: KbForestNode) => {
+      portLookup.set(
+        node.id,
+        node.ports.map((p) => p.name),
+      )
+      for (const p of node.ports) {
+        for (const e of p.entries) {
+          if (e.childNode) collectPorts(e.childNode)
+        }
+      }
     }
-    return entryDetail.head
-  }, [entryDetail])
+    for (const r of overview?.forest.roots ?? []) collectPorts(r)
+    if (overview?.forest.nursery) collectPorts(overview.forest.nursery)
 
-  const siblingNav = useMemo(() => {
-    if (!entryDetail || !overview) return undefined
-    return computeSiblingNavigation(overview.headEntries, entryDetail.path)
-  }, [entryDetail, overview])
+    return list.map((sc) => ({
+      id: sc.id,
+      title: sc.title,
+      ports: portLookup.get(sc.id) ?? (sc.isNursery ? ['待归拢前沿卡片'] : []),
+    }))
+  }, [overview])
 
-  const lintIssues = entryDetail?.working?.lintIssues ?? []
-  const isDeletedPending = entryDetail?.working?.status === 'D'
-  const canApprove =
-    Boolean(entryDetail?.working) && (isDeletedPending || lintIssues.length === 0)
-  const hasFeedback = currentAnnotations.length > 0 || Boolean(globalNote.trim())
+  const titleWords = countInlineWords(title)
+  const contentStats = countCardWords(content)
+  const isUpdatingStructure =
+    action === 'update_card' && targetId.startsWith('S')
+  const isNurseryTarget = isUpdatingStructure && targetId === 'S0'
 
-  const articleCount = useMemo(
-    () => (overview?.headEntries ?? []).filter((e) => e.kind === 'article').length,
-    [overview?.headEntries],
-  )
-  const cardCount = useMemo(
-    () => (overview?.headEntries ?? []).filter((e) => e.kind === 'card').length,
-    [overview?.headEntries],
-  )
-
-  const handleCopyRevisePrompt = () => {
-    if (!entryDetail || !overview) return
-    const text = buildRevisePrompt({
-      rootDir: overview.rootDir,
-      path: entryDetail.path,
-      kind: activeDoc?.kind,
-      annotations: currentAnnotations,
-      lintIssues,
-      globalNote,
-    })
-    void copyText(text).then(() => {
-      setCopiedPrompt(true)
-      setTimeout(() => setCopiedPrompt(false), 1600)
-    })
+  const buildPayloadFromForm = (): KbDraftPayload => {
+    if (action === 'evolve_structure') {
+      return {
+        action: 'evolve_structure',
+        note: note.trim() || undefined,
+        structures,
+      }
+    }
+    if (action === 'create_twin') {
+      return {
+        action: 'create_twin',
+        mainId: mainId.trim(),
+        title: title.trim(),
+        cues: parseCommaList(cuesInput),
+        refs: parseCommaList(refsInput),
+        content,
+      }
+    }
+    if (action === 'update_card') {
+      if (isUpdatingStructure) {
+        return {
+          action: 'update_card',
+          targetId: targetId.trim(),
+          title: title.trim(),
+          cues: parseCommaList(cuesInput),
+          content,
+          ports,
+        }
+      }
+      return {
+        action: 'update_card',
+        targetId: targetId.trim(),
+        title: title.trim(),
+        cues: parseCommaList(cuesInput),
+        refs: parseCommaList(refsInput),
+        content,
+        placements: /^\d+$/.test(targetId.trim()) ? placements : undefined,
+      }
+    }
+    return {
+      action: 'create_knowledge',
+      title: title.trim(),
+      cues: parseCommaList(cuesInput),
+      refs: parseCommaList(refsInput),
+      content,
+      placements,
+    }
   }
 
-  const handleNavigateSibling = useCallback(
-    (item: KbCatalogItem) => {
-      openEntry(item.path, 'read')
-      select({
-        kind: KB_ENTRY_KIND,
-        id: item.path,
-        label: `${item.title} (${item.path})`,
-      })
-    },
-    [openEntry, select],
-  )
+  const handleSaveDraft = async () => {
+    const payload = buildPayloadFromForm()
+    if (existingDraft) {
+      const updated = await controller.updateDraft(existingDraft.draftId, payload)
+      if (updated) setDirty(false)
+    } else {
+      const created = await controller.createDraft(payload)
+      if (created) {
+        setDirty(false)
+        onCancelNew?.()
+      }
+    }
+  }
+
+  const handleApprove = async () => {
+    if (!existingDraft) return
+    await controller.approveDraft(existingDraft.draftId)
+  }
+
+  const toggleRefChip = (refId: string) => {
+    const cur = parseCommaList(refsInput)
+    const next = cur.includes(refId) ? cur.filter((x) => x !== refId) : [...cur, refId]
+    setRefsInput(next.join(', '))
+    setDirty(true)
+  }
+
+  const canApprove =
+    Boolean(existingDraft) &&
+    !dirty &&
+    (existingDraft?.lintIssues.length ?? 1) === 0 &&
+    !busyAction
 
   return (
-    <div className="kb-module kb-workspace">
-      {error ? (
-        <div className="kb-banner is-error" role="alert">
-          <span>{error}</span>
+    <div className="kb-workbench" data-testid="kb-draft-workbench">
+      <div className="kb-workbench-head">
+        <div>
+          <div className="kb-eyebrow kb-mono">
+            {existingDraft ? `待入盒草稿 · ${existingDraft.draftId}` : '起草新提案（未入盒）'}
+          </div>
+          <h2 className="kb-serif-title">
+            {existingDraft ? existingDraft.summaryTitle : '卡片起草与结构门禁工作台'}
+          </h2>
+        </div>
+
+        <div className="kb-head-actions">
+          {!existingDraft && onCancelNew ? (
+            <button type="button" className="kb-ghost-btn" onClick={onCancelNew}>
+              取消
+            </button>
+          ) : null}
+          {existingDraft ? (
+            <button
+              type="button"
+              className="kb-ghost-btn"
+              data-testid="kb-discard-draft-btn"
+              disabled={Boolean(busyAction)}
+              onClick={() => void controller.discardDraft(existingDraft.draftId)}
+            >
+              丢弃草稿
+            </button>
+          ) : null}
           <button
             type="button"
-            className="kb-mini-btn"
-            onClick={() => controller.clearError()}
+            className="kb-secondary-btn"
+            data-testid="kb-save-draft-btn"
+            disabled={Boolean(busyAction)}
+            onClick={() => void handleSaveDraft()}
           >
-            关闭
+            {busyAction === 'save-draft'
+              ? '校验保存中…'
+              : existingDraft
+                ? '保存并重跑门禁'
+                : '提交进待入盒队列'}
           </button>
+          {existingDraft ? (
+            <button
+              type="button"
+              className="kb-primary-btn"
+              data-testid="kb-approve-draft-btn"
+              disabled={!canApprove}
+              title={
+                dirty
+                  ? '请先点击「保存并重跑门禁」校验最新改动'
+                  : existingDraft.lintIssues.length > 0
+                    ? existingDraft.lintIssues[0]?.message
+                    : '原子赋号并提交进 Git HEAD 基线'
+              }
+              onClick={() => void handleApprove()}
+            >
+              {busyAction === 'approve' ? '入盒提交中…' : 'Approve 确认入盒'}
+            </button>
+          ) : null}
+        </div>
+      </div>
+
+      {/* 门禁校验横幅 */}
+      {existingDraft ? (
+        <div
+          className={`kb-lint-box ${
+            existingDraft.lintIssues.length === 0 && !dirty ? 'is-ok' : 'is-warn'
+          }`}
+          data-testid="kb-lint-status-box"
+        >
+          {dirty ? (
+            <div className="kb-lint-summary">
+              表单有未保存改动，请点击右上角「保存并重跑门禁」执行五项全库校验。
+            </div>
+          ) : existingDraft.lintIssues.length === 0 ? (
+            <div className="kb-lint-summary">
+              ✓ 五项门禁校验全部通过（标题 ≤ 9 字、正文 150–350 字、SVG 豁免、结构覆盖无环、引文有效），可一键确认入盒。
+            </div>
+          ) : (
+            <div>
+              <div className="kb-lint-summary">
+                ! 门禁拦截（共 {existingDraft.lintIssues.length} 项未通过，Approve 已锁定）：
+              </div>
+              <ul className="kb-lint-list">
+                {existingDraft.lintIssues.map((iss, idx) => (
+                  <li key={idx} data-testid="kb-lint-issue-item">
+                    <span className="kb-mono">[{iss.code}]</span> {iss.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
       ) : null}
 
-      {notice ? (
-        <div className="kb-banner is-notice">
-          <span>{notice}</span>
-          <button
-            type="button"
-            className="kb-mini-btn"
-            onClick={() => controller.setNotice(null)}
-          >
-            知道了
-          </button>
-        </div>
-      ) : null}
-
-      {selectedPrNumber !== null ? (
-        prLoading || !prDetail ? (
-          <div className="kb-loading">正在读取 PR #{selectedPrNumber}…</div>
-        ) : (
-          <KbPrReviewView detail={prDetail} host={host} />
-        )
-      ) : !selectedPath ? (
-        <div className="kb-home-empty">
-          <div className="kb-home-card">
-            <h2 className="kb-serif-title">体系文章 + 原子词条 知识把关台</h2>
-            <p className="kb-home-lead">
-              用 <strong>专题总纲（INDEX.md）与体系长文（Article）</strong> 立住架构原理，用 <strong>原子词条（Card）</strong> 沉淀现场参数与排障经验；Router Agent 只读 <code>Git HEAD</code> 真知并支持按 <code>#章节</code> 精确切片。
-            </p>
-            <dl className="kb-home-facts">
-              <div>
-                <dt>知识库位置</dt>
-                <dd>{overview?.kbHome ?? '加载中…'}</dd>
-              </div>
-              <div>
-                <dt>HEAD 版本</dt>
-                <dd>{overview?.headSha ? overview.headSha.slice(0, 8) : '空仓（尚无提交）'}</dd>
-              </div>
-              <div>
-                <dt>已入库构成</dt>
-                <dd>
-                  长文 {articleCount} 篇 · 词条 {cardCount} 张
-                </dd>
-              </div>
-              <div>
-                <dt>待审变更</dt>
-                <dd>{overview?.pendingChanges.length ?? 0} 项</dd>
-              </div>
-            </dl>
-            <div className="kb-home-actions">
-              <button
-                type="button"
-                className="kb-primary-btn"
-                onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'article' })}
-              >
-                + 新建体系长文
-              </button>
-              <button
-                type="button"
-                className="kb-ghost-btn"
-                onClick={() => onOpenCreateDialog({ folderPrefix: '', preset: 'card' })}
-              >
-                + 新建原子词条
-              </button>
-              <button
-                type="button"
-                className="kb-ghost-btn"
-                onClick={onOpenConfigDialog}
-              >
-                切换知识库目录
-              </button>
-              {hasAgent && (overview?.headEntries.length ?? 0) > 0 ? (
-                <button
-                  type="button"
-                  className="kb-ghost-btn"
-                  disabled={Boolean(busyAction)}
-                  onClick={() => void controller.tidyFolder('')}
-                >
-                  全库归纳整理 (Tidy)
-                </button>
-              ) : null}
-            </div>
-          </div>
-        </div>
-      ) : entryLoading || !entryDetail ? (
-        <div className="kb-loading">正在读取 {selectedPath}…</div>
-      ) : (
-        <div className="kb-entry-shell">
-          {/* 1. 顶栏：路径、体裁、行数/章节指标 + 自适应决策控件 */}
-          <header className="kb-entry-header">
-            <div className="kb-entry-header-top">
-              <div className="kb-entry-identity">
-                <span className="kb-entry-path">{entryDetail.path}</span>
-                {activeDoc ? (
-                  <span className="kb-pill">
-                    {activeDoc.isIndex
-                      ? '专题总纲 INDEX'
-                      : activeDoc.kind === 'article'
-                        ? `体系长文 ARTICLE · ${activeDoc.sections.length} 节`
-                        : '原子词条 CARD'}
-                  </span>
-                ) : null}
-                {entryDetail.working ? (
-                  <span
-                    className={`kb-pill is-pending is-${entryDetail.working.status.toLowerCase()}`}
-                  >
-                    待审 ·{' '}
-                    {entryDetail.working.status === 'A'
-                      ? '新增 A'
-                      : entryDetail.working.status === 'M'
-                        ? '修改 M'
-                        : '删除 D'}
-                  </span>
-                ) : (
-                  <span className="kb-pill is-approved">已入库 HEAD</span>
-                )}
-                {activeDoc ? (
-                  <span
-                    className={`kb-line-meter${
-                      activeDoc.kind === 'card' && activeDoc.lineCount > 150 ? ' is-over' : ''
-                    }`}
-                  >
-                    {activeDoc.kind === 'article'
-                      ? `${activeDoc.lineCount} 行（单节 ≤ 200 行）`
-                      : `${activeDoc.lineCount} / 150 行`}
-                  </span>
-                ) : null}
-                {entryDetail.working && !isDeletedPending ? (
-                  lintIssues.length === 0 ? (
-                    <span className="kb-pill is-valid">格式合规 ✓</span>
-                  ) : (
-                    <span className="kb-pill is-invalid">
-                      校验未过 ({lintIssues.length})
-                    </span>
-                  )
-                ) : null}
-              </div>
-
-              <div className="kb-decision-bar">
-                {activeTab === 'edit' ? (
-                  <>
-                    <button
-                      type="button"
-                      className="kb-ghost-btn"
-                      disabled={Boolean(busyAction)}
-                      onClick={() =>
-                        controller.setActiveTab(entryDetail.working ? 'diff' : 'read')
-                      }
-                    >
-                      取消编辑
-                    </button>
-                    <button
-                      type="button"
-                      className={remoteStatus?.hasOrigin ? 'kb-primary-btn' : 'kb-ghost-btn'}
-                      disabled={Boolean(busyAction)}
-                      onClick={() =>
-                        void controller.saveEntryContent({
-                          path: entryDetail.path,
-                          content: editorText,
-                          commit: false,
-                        })
-                      }
-                    >
-                      保存工作区草稿
-                    </button>
-                    {!remoteStatus?.hasOrigin ? (
-                      <button
-                        type="button"
-                        className="kb-primary-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() =>
-                          void controller.saveEntryContent({
-                            path: entryDetail.path,
-                            content: editorText,
-                            commit: true,
-                            message: commitMsg || undefined,
-                          })
-                        }
-                      >
-                        保存并直接入库
-                      </button>
-                    ) : null}
-                  </>
-                ) : hasFeedback ? (
-                  <>
-                    {hasAgent && host.dispatchAgent ? (
-                      <select
-                        className="kb-ghost-btn"
-                        aria-label="选择执行 Agent"
-                        value={agentTarget}
-                        disabled={Boolean(busyAction)}
-                        onChange={(e) => controller.setAgentTarget(e.target.value as 'pi' | 'agy')}
-                      >
-                        <option value="pi">Pi</option>
-                        <option value="agy">Agy</option>
-                      </select>
-                    ) : null}
-                    {hasAgent ? (
-                      <button
-                        type="button"
-                        className="kb-primary-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() =>
-                          void controller.reviseWithAgent(entryDetail.path, globalNote)
-                        }
-                      >
-                        {busyAction === 'revise'
-                          ? 'Agent 返工中…'
-                          : `Revise 返工 (${currentAnnotations.length})`}
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className={hasAgent ? 'kb-ghost-btn' : 'kb-primary-btn'}
-                      onClick={handleCopyRevisePrompt}
-                    >
-                      {copiedPrompt ? '已复制指令 ✓' : '复制返工指令'}
-                    </button>
-                  </>
-                ) : entryDetail.working ? (
-                  <>
-                    {lintIssues.length > 0 && hasAgent ? (
-                      <button
-                        type="button"
-                        className="kb-ghost-btn"
-                        disabled={Boolean(busyAction)}
-                        title="调用 Agent 自动修复结构门禁问题"
-                        onClick={() => void controller.reviseWithAgent(entryDetail.path)}
-                      >
-                        {busyAction === 'revise' ? '修复中…' : 'AI 修复格式'}
-                      </button>
-                    ) : null}
-                    {!isDeletedPending ? (
-                      <button
-                        type="button"
-                        className="kb-ghost-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => controller.setActiveTab('edit')}
-                      >
-                        编辑源码
-                      </button>
-                    ) : null}
-                    {confirmDiscard ? (
-                      <>
-                        <button
-                          type="button"
-                          className="kb-danger-btn"
-                          disabled={Boolean(busyAction)}
-                          onClick={() => {
-                            setConfirmDiscard(false)
-                            void controller.discardEntry(entryDetail.path)
-                          }}
-                        >
-                          确认丢弃
-                        </button>
-                        <button
-                          type="button"
-                          className="kb-ghost-btn"
-                          onClick={() => setConfirmDiscard(false)}
-                        >
-                          保留
-                        </button>
-                      </>
-                    ) : (
-                      <button
-                        type="button"
-                        className="kb-ghost-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() => setConfirmDiscard(true)}
-                      >
-                        Discard 丢弃
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="kb-primary-btn"
-                      disabled={!canApprove || Boolean(busyAction)}
-                      title={
-                        !canApprove
-                          ? `无法入库：${lintIssues.map((i) => i.message).join('；')}`
-                          : '校验通过，执行单文件 git commit 合入正式库 HEAD'
-                      }
-                      onClick={() => void controller.approveEntry(entryDetail.path)}
-                    >
-                      {busyAction === 'approve' ? '入库中…' : 'Approve 入库'}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    <button
-                      type="button"
-                      className="kb-ghost-btn"
-                      onClick={() => {
-                        if (activeDoc?.raw) void copyText(activeDoc.raw)
-                      }}
-                    >
-                      复制全文
-                    </button>
-                    <button
-                      type="button"
-                      className="kb-ghost-btn"
-                      onClick={() => controller.setActiveTab('edit')}
-                    >
-                      编辑源码
-                    </button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="kb-entry-meta-bar">
-              <div className="kb-entry-meta-info">
-                <h1 className="kb-entry-title">{activeDoc?.title || entryDetail.path}</h1>
-                {activeDoc?.when ? (
-                  <div className="kb-entry-when">
-                    <span className="kb-meta-key">WHEN</span>
-                    <span>{activeDoc.when}</span>
-                  </div>
-                ) : null}
-                {activeDoc?.tags?.length ? (
-                  <div className="kb-entry-tags">
-                    {activeDoc.tags.map((tag) => (
-                      <span key={tag} className="kb-tag-pill">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              <nav className="kb-view-tabs" aria-label="文档视图切换">
-                {entryDetail.working ? (
-                  <button
-                    type="button"
-                    className={`kb-tab-btn${activeTab === 'diff' ? ' is-active' : ''}`}
-                    onClick={() => controller.setActiveTab('diff')}
-                  >
-                    变更对比 Diff
-                  </button>
-                ) : null}
-                {!isDeletedPending ? (
-                  <button
-                    type="button"
-                    className={`kb-tab-btn${activeTab === 'read' ? ' is-active' : ''}`}
-                    onClick={() => controller.setActiveTab('read')}
-                  >
-                    阅读与划线批注
-                  </button>
-                ) : null}
-                {!isDeletedPending ? (
-                  <button
-                    type="button"
-                    className={`kb-tab-btn${activeTab === 'edit' ? ' is-active' : ''}`}
-                    onClick={() => controller.setActiveTab('edit')}
-                  >
-                    源码编辑
-                  </button>
-                ) : null}
-                <button
-                  type="button"
-                  className={`kb-tab-btn${activeTab === 'history' ? ' is-active' : ''}`}
-                  onClick={() => controller.setActiveTab('history')}
-                >
-                  历史 ({entryDetail.commits.length})
-                </button>
-              </nav>
-            </div>
-
-            {lintIssues.length > 0 ? (
-              <div className="kb-lint-panel" role="status">
-                <strong>门禁校验未通过（修正后方可 Approve 入库）：</strong>
-                <ul>
-                  {lintIssues.map((iss, idx) => (
-                    <li key={idx}>
-                      <code>{iss.code}</code>：{iss.message}
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            ) : null}
-          </header>
-
-          {/* 2. 主画布区 */}
-          <div className="kb-entry-body">
-            {activeTab === 'diff' && entryDetail.working ? (
-              <KbDiffView
-                diff={entryDetail.working.diff}
-                annotations={currentAnnotations}
-                onAddAnnotation={(ann) =>
-                  controller.addAnnotation({ ...ann, path: entryDetail.path })
-                }
-              />
-            ) : activeTab === 'edit' ? (
-              <div className="kb-editor-pane">
-                <div className="kb-editor-toolbar">
-                  <span>
-                    编辑 Markdown 源码（当前{' '}
-                    {editorText ? editorText.replace(/\r\n/g, '\n').split('\n').length : 0} 行 ·
-                    词条 ≤ 150 行 / 长文设 <code>kind: article</code> 按 <code>##</code> 分节且单节 ≤ 200 行）
-                  </span>
-                  {!remoteStatus?.hasOrigin ? (
-                    <input
-                      type="text"
-                      className="kb-input kb-commit-msg-input"
-                      placeholder="可选：直接入库时的提交说明…"
-                      value={commitMsg}
-                      onChange={(e) => setCommitMsg(e.target.value)}
-                    />
-                  ) : null}
-                </div>
-                <textarea
-                  className="kb-source-textarea"
-                  value={editorText}
-                  onChange={(e) => setEditorText(e.target.value)}
-                  spellCheck={false}
-                />
-              </div>
-            ) : activeTab === 'history' ? (
-              <div className="kb-history-pane">
-                {entryDetail.commits.length === 0 ? (
-                  <div className="kb-empty-note">该文档尚未提交进 Git HEAD</div>
-                ) : (
-                  <table className="kb-history-table">
-                    <thead>
-                      <tr>
-                        <th>Commit</th>
-                        <th>提交说明</th>
-                        <th>提交时间</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {entryDetail.commits.map((c) => (
-                        <tr key={c.sha}>
-                          <td className="kb-mono">{c.shortSha}</td>
-                          <td>{c.subject}</td>
-                          <td className="kb-mono">{c.committedAt.slice(0, 19).replace('T', ' ')}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            ) : activeDoc ? (
-              <KbRenderedMarkdownView
-                entryPath={entryDetail.path}
-                kind={activeDoc.kind}
-                raw={activeDoc.raw}
-                body={activeDoc.body}
-                annotations={currentAnnotations}
-                siblingNav={siblingNav}
-                onNavigateEntry={handleNavigateSibling}
-                onAddAnnotation={(ann) =>
-                  controller.addAnnotation({ ...ann, path: entryDetail.path })
-                }
-              />
-            ) : (
-              <div className="kb-empty-note">该文档在工作区已被标记删除，请切换到 Diff 视图确认。</div>
-            )}
-          </div>
-
-          {activeTab !== 'edit' && activeTab !== 'history' ? (
-            <KbAnnotationTray
-              annotations={currentAnnotations}
-              globalNote={globalNote}
-              onGlobalNoteChange={setGlobalNote}
-              onRemove={(id) => controller.removeAnnotation(entryDetail.path, id)}
-              onClearAll={() => {
-                controller.clearAnnotations(entryDetail.path)
-                setGlobalNote('')
+      {action === 'evolve_structure' ? (
+        /* 多结构卡原子演化编辑器 */
+        <div className="kb-evolve-editor">
+          <label className="kb-field">
+            <span className="kb-field-title">演化提案说明（可选）</span>
+            <input
+              type="text"
+              className="kb-input"
+              placeholder="例如：从 S0 苗圃收编提炼 S1，或将分叉抽枝分裂为子结构卡"
+              value={note}
+              onChange={(e) => {
+                setNote(e.target.value)
+                setDirty(true)
               }}
             />
-          ) : null}
+          </label>
+
+          {structures.map((st, sIdx) => {
+            const stTitleWords = countInlineWords(st.title)
+            const stContentStats = countCardWords(st.content)
+            const isS0 = st.id === 'S0'
+            return (
+              <div key={sIdx} className="kb-struct-patch-card" data-testid={`kb-struct-patch-${sIdx}`}>
+                <div className="kb-struct-patch-head">
+                  <span className="kb-mono">
+                    结构卡 #{sIdx + 1} ·{' '}
+                    {!st.id || st.id === 'NEW'
+                      ? `新建结构卡（占位符 ${st.tempRef || `$NEW_${sIdx + 1}`}）`
+                      : `更新现有结构卡 ${st.id}`}
+                  </span>
+                  {structures.length > 1 ? (
+                    <button
+                      type="button"
+                      className="kb-mini-btn"
+                      onClick={() => {
+                        setStructures((prev) => prev.filter((_, i) => i !== sIdx))
+                        setDirty(true)
+                      }}
+                    >
+                      移除此卡变更
+                    </button>
+                  ) : null}
+                </div>
+
+                <div className="kb-form-grid">
+                  <label className="kb-field">
+                    <span className="kb-field-title">
+                      目标结构卡编号（填 NEW 自动分配 S&lt;n&gt;，或填既有 S0/S1…）
+                    </span>
+                    <input
+                      type="text"
+                      className="kb-input kb-mono"
+                      value={st.id ?? 'NEW'}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setStructures((prev) =>
+                          prev.map((item, i) => (i === sIdx ? { ...item, id: val } : item)),
+                        )
+                        setDirty(true)
+                      }}
+                    />
+                  </label>
+
+                  <label className="kb-field">
+                    <span className="kb-field-title">
+                      共性概念标题
+                      <span
+                        className={`kb-counter kb-mono ${
+                          stTitleWords > 9 || stTitleWords === 0 ? 'is-bad' : 'is-good'
+                        }`}
+                      >
+                        {stTitleWords} / 9 字
+                      </span>
+                    </span>
+                    <input
+                      type="text"
+                      className="kb-input"
+                      data-testid={`kb-struct-title-${sIdx}`}
+                      disabled={isS0}
+                      placeholder="≤ 9 字共性句柄"
+                      value={isS0 ? '未分化前沿苗圃' : st.title}
+                      onChange={(e) => {
+                        const val = e.target.value
+                        setStructures((prev) =>
+                          prev.map((item, i) => (i === sIdx ? { ...item, title: val } : item)),
+                        )
+                        setDirty(true)
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <label className="kb-field">
+                  <span className="kb-field-title">
+                    共性思考正文
+                    {!isS0 ? (
+                      <span
+                        className={`kb-counter kb-mono ${
+                          stContentStats.total < 150 ||
+                          stContentStats.total > 350 ||
+                          stContentStats.svgCount > 1
+                            ? 'is-bad'
+                            : 'is-good'
+                        }`}
+                      >
+                        {stContentStats.total} 字 [150–350] · SVG {stContentStats.svgCount}/1
+                      </span>
+                    ) : (
+                      <span className="kb-counter kb-mono">S0 苗圃豁免字数下限</span>
+                    )}
+                  </span>
+                  <textarea
+                    rows={5}
+                    className="kb-textarea"
+                    data-testid={`kb-struct-content-${sIdx}`}
+                    placeholder="提炼所统摄卡片集合背后的共同本质、核心假设与统一视角（150–350 字，可内嵌 1 张 SVG 图）…"
+                    value={st.content}
+                    onChange={(e) => {
+                      const val = e.target.value
+                      setStructures((prev) =>
+                        prev.map((item, i) => (i === sIdx ? { ...item, content: val } : item)),
+                      )
+                      setDirty(true)
+                    }}
+                  />
+                </label>
+
+                <div className="kb-ports-editor">
+                  <div className="kb-ports-editor-head">
+                    <span className="kb-field-title">
+                      差异分叉端口（{isS0 ? '苗圃端口' : '须 2~4 路，以二叉为主'} · 当前 {st.ports.length} 路）
+                    </span>
+                    {st.ports.length < 4 ? (
+                      <button
+                        type="button"
+                        className="kb-mini-btn"
+                        onClick={() => {
+                          setStructures((prev) =>
+                            prev.map((item, i) =>
+                              i === sIdx
+                                ? { ...item, ports: [...item.ports, { name: '', entries: [] }] }
+                                : item,
+                            ),
+                          )
+                          setDirty(true)
+                        }}
+                      >
+                        + 新增分叉端口
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {st.ports.map((port, pIdx) => (
+                    <div key={pIdx} className="kb-port-edit-box">
+                      <div className="kb-port-edit-top">
+                        <input
+                          type="text"
+                          className="kb-input"
+                          data-testid={`kb-struct-${sIdx}-port-${pIdx}-name`}
+                          placeholder={`分叉 ${pIdx + 1} 差异切面名称（共性中的差异思考）`}
+                          value={port.name}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setStructures((prev) =>
+                              prev.map((item, i) =>
+                                i === sIdx
+                                  ? {
+                                      ...item,
+                                      ports: item.ports.map((p, pi) =>
+                                        pi === pIdx ? { ...p, name: val } : p,
+                                      ),
+                                    }
+                                  : item,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="kb-mini-btn"
+                          data-testid={`kb-struct-${sIdx}-port-${pIdx}-add-entry`}
+                          onClick={() => {
+                            setStructures((prev) =>
+                              prev.map((item, i) =>
+                                i === sIdx
+                                  ? {
+                                      ...item,
+                                      ports: item.ports.map((p, pi) =>
+                                        pi === pIdx
+                                          ? {
+                                              ...p,
+                                              entries: [...p.entries, { targetId: '', reason: '' }],
+                                            }
+                                          : p,
+                                      ),
+                                    }
+                                  : item,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        >
+                          + 挂入卡片
+                        </button>
+                        {st.ports.length > (isS0 ? 1 : 2) ? (
+                          <button
+                            type="button"
+                            className="kb-mini-btn"
+                            onClick={() => {
+                              setStructures((prev) =>
+                                prev.map((item, i) =>
+                                  i === sIdx
+                                    ? {
+                                        ...item,
+                                        ports: item.ports.filter((_, pi) => pi !== pIdx),
+                                      }
+                                    : item,
+                                ),
+                              )
+                              setDirty(true)
+                            }}
+                          >
+                            删端口
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {port.entries.map((entry, eIdx) => (
+                        <div key={eIdx} className="kb-port-entry-row">
+                          <input
+                            type="text"
+                            className="kb-input kb-mono is-id-input"
+                            data-testid={`kb-struct-${sIdx}-port-${pIdx}-entry-${eIdx}-id`}
+                            placeholder="编号(如 1 或 $NEW_2)"
+                            value={entry.targetId}
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setStructures((prev) =>
+                                prev.map((item, i) =>
+                                  i === sIdx
+                                    ? {
+                                        ...item,
+                                        ports: item.ports.map((p, pi) =>
+                                          pi === pIdx
+                                            ? {
+                                                ...p,
+                                                entries: p.entries.map((en, ei) =>
+                                                  ei === eIdx ? { ...en, targetId: val } : en,
+                                                ),
+                                              }
+                                            : p,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              )
+                              setDirty(true)
+                            }}
+                          />
+                          <input
+                            type="text"
+                            className="kb-input"
+                            data-testid={`kb-struct-${sIdx}-port-${pIdx}-entry-${eIdx}-reason`}
+                            placeholder="必填：加入本分叉端口的一行精简思考原因"
+                            value={entry.reason}
+                            onChange={(e) => {
+                              const val = e.target.value
+                              setStructures((prev) =>
+                                prev.map((item, i) =>
+                                  i === sIdx
+                                    ? {
+                                        ...item,
+                                        ports: item.ports.map((p, pi) =>
+                                          pi === pIdx
+                                            ? {
+                                                ...p,
+                                                entries: p.entries.map((en, ei) =>
+                                                  ei === eIdx ? { ...en, reason: val } : en,
+                                                ),
+                                              }
+                                            : p,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              )
+                              setDirty(true)
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="kb-mini-btn"
+                            onClick={() => {
+                              setStructures((prev) =>
+                                prev.map((item, i) =>
+                                  i === sIdx
+                                    ? {
+                                        ...item,
+                                        ports: item.ports.map((p, pi) =>
+                                          pi === pIdx
+                                            ? {
+                                                ...p,
+                                                entries: p.entries.filter((_, ei) => ei !== eIdx),
+                                              }
+                                            : p,
+                                        ),
+                                      }
+                                    : item,
+                                ),
+                              )
+                              setDirty(true)
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )
+          })}
+
+          <button
+            type="button"
+            className="kb-secondary-btn"
+            onClick={() => {
+              const idx = structures.length + 1
+              setStructures((prev) => [
+                ...prev,
+                {
+                  id: 'NEW',
+                  tempRef: `$NEW_${idx}`,
+                  title: '',
+                  cues: [],
+                  content: '',
+                  ports: [
+                    { name: '', entries: [] },
+                    { name: '', entries: [] },
+                  ],
+                },
+              ])
+              setDirty(true)
+            }}
+          >
+            + 联动修改/新增另一张结构卡（支持原子分裂、收编或换根旋转）
+          </button>
+        </div>
+      ) : (
+        /* 单卡编辑器（新知识卡 / 孪生续卡 / 修订知识卡或单张结构卡） */
+        <div className="kb-editor-split">
+          <div className="kb-editor-form">
+            {action === 'create_twin' ? (
+              <div className="kb-info-banner">
+                同源孪生续卡绑定主知识卡 <strong className="kb-mono">#{mainId}</strong>：
+                共享主卡的结构分叉槽位，合并计为 <strong>1 个逻辑知识单元</strong>，绝不触发结构分裂、换根或旋转。
+              </div>
+            ) : null}
+
+            <div className="kb-form-grid">
+              <label className="kb-field">
+                <span className="kb-field-title">
+                  卡片标题（上限 9 字）
+                  <span
+                    className={`kb-counter kb-mono ${
+                      titleWords > 9 || titleWords === 0 ? 'is-bad' : 'is-good'
+                    }`}
+                    data-testid="kb-title-word-counter"
+                  >
+                    {titleWords} / 9 字
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  className="kb-input"
+                  data-testid="kb-draft-title-input"
+                  disabled={isNurseryTarget}
+                  placeholder="高密度概念句柄（如：虚拟地址映射反查）"
+                  value={title}
+                  onChange={(e) => {
+                    setTitle(e.target.value)
+                    setDirty(true)
+                  }}
+                />
+              </label>
+
+              <label className="kb-field">
+                <span className="kb-field-title">BM25 检索钩子词 cues（逗号分隔，可选）</span>
+                <input
+                  type="text"
+                  className="kb-input kb-mono"
+                  data-testid="kb-draft-cues-input"
+                  placeholder="例如：FakeIP, 198.18.0.0/15, UDP443"
+                  value={cuesInput}
+                  onChange={(e) => {
+                    setCuesInput(e.target.value)
+                    setDirty(true)
+                  }}
+                />
+              </label>
+            </div>
+
+            {/* 有效参考引文链 refs（知识卡专属） */}
+            {!isUpdatingStructure ? (
+              <div className="kb-field">
+                <span className="kb-field-title">
+                  有效参考引文链 refs（声明写作本卡时读取并有效参考的既有卡片编号）
+                </span>
+                <input
+                  type="text"
+                  className="kb-input kb-mono"
+                  data-testid="kb-draft-refs-input"
+                  placeholder="填卡片编号，逗号分隔（如：1, 2a, S1）；一手原生观察留空"
+                  value={refsInput}
+                  onChange={(e) => {
+                    setRefsInput(e.target.value)
+                    setDirty(true)
+                  }}
+                />
+                {(overview?.cards.length ?? 0) > 0 ? (
+                  <div className="kb-quick-chips">
+                    {(overview?.cards ?? [])
+                      .filter((c) => !c.isNursery && c.id !== targetId)
+                      .slice(0, 12)
+                      .map((c) => {
+                        const selected = parseCommaList(refsInput).includes(c.id)
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            data-testid={`kb-ref-chip-${c.id}`}
+                            className={`kb-chip kb-mono ${selected ? 'is-selected' : ''}`}
+                            onClick={() => toggleRefChip(c.id)}
+                          >
+                            {c.kind === 'structure' ? c.id : `#${c.id}`} {c.title}
+                          </button>
+                        )
+                      })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* 结构分叉挂载区（新主知识卡 / 修订主知识卡） */}
+            {(action === 'create_knowledge' ||
+              (action === 'update_card' && /^\d+$/.test(targetId))) ? (
+              <div className="kb-placements-editor">
+                <div className="kb-ports-editor-head">
+                  <span className="kb-field-title">
+                    结构卡分叉端口挂载（至少 1 处，必填一行思考原因）
+                  </span>
+                  <button
+                    type="button"
+                    className="kb-mini-btn"
+                    onClick={() => {
+                      const def = allStructureCards[0]
+                      setPlacements((prev) => [
+                        ...prev,
+                        {
+                          structureId: def?.id ?? 'S0',
+                          portName: def?.ports[0] ?? '待归拢前沿卡片',
+                          reason: '',
+                        },
+                      ])
+                      setDirty(true)
+                    }}
+                  >
+                    + 增加跨结构挂载
+                  </button>
+                </div>
+
+                {placements.map((pl, idx) => {
+                  const matchedStruct = allStructureCards.find((s) => s.id === pl.structureId)
+                  const availablePorts = matchedStruct?.ports ?? []
+                  return (
+                    <div key={idx} className="kb-placement-row">
+                      <select
+                        className="kb-select kb-mono"
+                        data-testid={`kb-placement-${idx}-structure`}
+                        aria-label="目标结构卡"
+                        value={pl.structureId}
+                        onChange={(e) => {
+                          const nextStructId = e.target.value
+                          const nextStruct = allStructureCards.find((s) => s.id === nextStructId)
+                          setPlacements((prev) =>
+                            prev.map((item, i) =>
+                              i === idx
+                                ? {
+                                    ...item,
+                                    structureId: nextStructId,
+                                    portName: nextStruct?.ports[0] ?? '',
+                                  }
+                                : item,
+                            ),
+                          )
+                          setDirty(true)
+                        }}
+                      >
+                        {allStructureCards.map((sc) => (
+                          <option key={sc.id} value={sc.id}>
+                            {sc.id} · {sc.title}
+                          </option>
+                        ))}
+                      </select>
+
+                      {availablePorts.length > 0 ? (
+                        <select
+                          className="kb-select"
+                          data-testid={`kb-placement-${idx}-port`}
+                          aria-label="目标分叉端口"
+                          value={pl.portName}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setPlacements((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, portName: val } : item,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        >
+                          {availablePorts.map((pName) => (
+                            <option key={pName} value={pName}>
+                              {pName}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          type="text"
+                          className="kb-input"
+                          placeholder="分叉端口名"
+                          value={pl.portName}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setPlacements((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, portName: val } : item,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        />
+                      )}
+
+                      <input
+                        type="text"
+                        className="kb-input"
+                        data-testid={`kb-placement-${idx}-reason`}
+                        placeholder="必填：加入该分叉端口的一行精简思考原因"
+                        value={pl.reason}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setPlacements((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, reason: val } : item)),
+                          )
+                          setDirty(true)
+                        }}
+                      />
+
+                      {placements.length > 1 ? (
+                        <button
+                          type="button"
+                          className="kb-mini-btn"
+                          onClick={() => {
+                            setPlacements((prev) => prev.filter((_, i) => i !== idx))
+                            setDirty(true)
+                          }}
+                        >
+                          ×
+                        </button>
+                      ) : null}
+                    </div>
+                  )
+                })}
+              </div>
+            ) : null}
+
+            {/* 正文编辑器 + 单 SVG 插入工具 */}
+            <div className="kb-field">
+              <div className="kb-ports-editor-head">
+                <span className="kb-field-title">
+                  {isUpdatingStructure ? '共性思考正文' : '原子论述正文'}
+                  {!isNurseryTarget ? (
+                    <span
+                      className={`kb-counter kb-mono ${
+                        contentStats.total < 150 ||
+                        contentStats.total > 350 ||
+                        contentStats.svgCount > 1 ||
+                        contentStats.hasUnclosedSvg
+                          ? 'is-bad'
+                          : 'is-good'
+                      }`}
+                      data-testid="kb-content-word-counter"
+                    >
+                      {contentStats.total} 字 [150–350] · SVG {contentStats.svgCount}/1（不计字数）
+                    </span>
+                  ) : null}
+                </span>
+
+                <div className="kb-inline-tools">
+                  <button
+                    type="button"
+                    className="kb-mini-btn"
+                    data-testid="kb-insert-svg-btn"
+                    disabled={contentStats.svgCount >= 1}
+                    title="插入 1 张可编辑 SVG 矢量示意图（不计入 150–350 字数统计）"
+                    onClick={() => {
+                      setContent((prev) =>
+                        prev.trim() ? `${prev.trim()}\n\n${SAMPLE_SVG_TEMPLATE}` : SAMPLE_SVG_TEMPLATE,
+                      )
+                      setDirty(true)
+                    }}
+                  >
+                    + 插入 SVG 图
+                  </button>
+
+                  {host.dispatchAgent || host.prompt ? (
+                    <>
+                      {host.dispatchAgent ? (
+                        <select
+                          className="kb-select is-compact kb-mono"
+                          value={agentTarget}
+                          onChange={(e) =>
+                            controller.setAgentTarget(e.target.value as 'pi' | 'agy')
+                          }
+                        >
+                          <option value="pi">pi</option>
+                          <option value="agy">agy</option>
+                        </select>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="kb-mini-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() => {
+                          const instruct = `请将以下卡片草稿精炼为严格 150–350 字的自包含高密度论述（保持至多 1 张 SVG 原样不动），仅输出正文内容：\n标题：${title}\n草稿：\n${content}`
+                          void controller.polishWithAgent(instruct).then((ans) => {
+                            if (ans && ans.trim()) {
+                              setContent(ans.trim())
+                              setDirty(true)
+                            }
+                          })
+                        }}
+                      >
+                        Agent 润色
+                      </button>
+                    </>
+                  ) : null}
+                </div>
+              </div>
+
+              <textarea
+                rows={10}
+                className="kb-textarea"
+                data-testid="kb-draft-content-textarea"
+                placeholder="撰写 150–350 字的自包含因果论述（无状态 Agent 单卡可读，禁止 `## ` 章节切分；可内嵌最多 1 张 <svg>...</svg>）…"
+                value={content}
+                onChange={(e) => {
+                  setContent(e.target.value)
+                  setDirty(true)
+                }}
+              />
+            </div>
+
+            {/* 单张结构卡修订时的分叉端口编辑器 */}
+            {isUpdatingStructure ? (
+              <div className="kb-ports-editor">
+                <div className="kb-ports-editor-head">
+                  <span className="kb-field-title">
+                    差异分叉端口（{isNurseryTarget ? '苗圃端口' : '2~4 路'}）
+                  </span>
+                  {ports.length < 4 ? (
+                    <button
+                      type="button"
+                      className="kb-mini-btn"
+                      onClick={() => {
+                        setPorts((prev) => [...prev, { name: '', entries: [] }])
+                        setDirty(true)
+                      }}
+                    >
+                      + 新增端口
+                    </button>
+                  ) : null}
+                </div>
+                {ports.map((port, pIdx) => (
+                  <div key={pIdx} className="kb-port-edit-box">
+                    <div className="kb-port-edit-top">
+                      <input
+                        type="text"
+                        className="kb-input"
+                        placeholder="差异分叉名"
+                        value={port.name}
+                        onChange={(e) => {
+                          const val = e.target.value
+                          setPorts((prev) =>
+                            prev.map((p, i) => (i === pIdx ? { ...p, name: val } : p)),
+                          )
+                          setDirty(true)
+                        }}
+                      />
+                      <button
+                        type="button"
+                        className="kb-mini-btn"
+                        onClick={() => {
+                          setPorts((prev) =>
+                            prev.map((p, i) =>
+                              i === pIdx
+                                ? { ...p, entries: [...p.entries, { targetId: '', reason: '' }] }
+                                : p,
+                            ),
+                          )
+                          setDirty(true)
+                        }}
+                      >
+                        + 挂载项
+                      </button>
+                    </div>
+                    {port.entries.map((en, eIdx) => (
+                      <div key={eIdx} className="kb-port-entry-row">
+                        <input
+                          type="text"
+                          className="kb-input kb-mono is-id-input"
+                          placeholder="编号"
+                          value={en.targetId}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setPorts((prev) =>
+                              prev.map((p, i) =>
+                                i === pIdx
+                                  ? {
+                                      ...p,
+                                      entries: p.entries.map((item, ei) =>
+                                        ei === eIdx ? { ...item, targetId: val } : item,
+                                      ),
+                                    }
+                                  : p,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        />
+                        <input
+                          type="text"
+                          className="kb-input"
+                          placeholder="一行精简思考原因"
+                          value={en.reason}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setPorts((prev) =>
+                              prev.map((p, i) =>
+                                i === pIdx
+                                  ? {
+                                      ...p,
+                                      entries: p.entries.map((item, ei) =>
+                                        ei === eIdx ? { ...item, reason: val } : item,
+                                      ),
+                                    }
+                                  : p,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="kb-mini-btn"
+                          onClick={() => {
+                            setPorts((prev) =>
+                              prev.map((p, i) =>
+                                i === pIdx
+                                  ? { ...p, entries: p.entries.filter((_, ei) => ei !== eIdx) }
+                                  : p,
+                              ),
+                            )
+                            setDirty(true)
+                          }}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+              </div>
+            ) : null}
+          </div>
+
+          {/* 右侧实时渲染预览 */}
+          <div className="kb-editor-preview">
+            <div className="kb-section-cap">
+              <span>实时卡片与 SVG 预览</span>
+              <span className="kb-mono">{title || '未命名标题'}</span>
+            </div>
+            <div className="kb-preview-card">
+              <h3 className="kb-serif-title">{title || '（待填写 ≤ 9 字标题）'}</h3>
+              <KbCardContentRenderer
+                content={content}
+                onSelectCard={(id) => controller.selectTarget(id)}
+              />
+            </div>
+
+            {existingDraft && existingDraft.previewFiles.length > 0 ? (
+              <details className="kb-raw-preview">
+                <summary className="kb-mono">
+                  即将写入的 Markdown 文件预览（{existingDraft.previewFiles.length} 个文件）
+                </summary>
+                {existingDraft.previewFiles.map((f) => (
+                  <div key={f.id} className="kb-raw-file-block">
+                    <div className="kb-raw-filename kb-mono">{f.filename}</div>
+                    <pre className="kb-code-block kb-mono">{f.raw}</pre>
+                  </div>
+                ))}
+              </details>
+            ) : null}
+          </div>
         </div>
       )}
     </div>
@@ -1310,298 +1664,660 @@ export function KbWorkspace({
 }
 
 // ---------------------------------------------------------------------------
-// 新建文档（支持 Card / Article / INDEX.md 三种预设）与根目录设置弹框
+// 已入盒卡片详情阅读器（同构结构卡视图 + 知识卡三条正交链路视图）
 // ---------------------------------------------------------------------------
 
-function KbDialogs({
+function KbCardDetailView({
+  card,
+  onLaunchComposer,
+}: {
+  card: KbCardDetail
+  onLaunchComposer: (payload: KbDraftPayload) => void
+}) {
+  const { controller } = useKbStore()
+  const [expandAllTwins, setExpandAllTwins] = useState(false)
+
+  const handleJumpCard = (id: string, title?: string) => {
+    controller.selectTarget(id, title ? `${id} · ${title}` : id)
+  }
+
+  const handleEditCard = () => {
+    if (card.kind === 'structure') {
+      onLaunchComposer({
+        action: 'update_card',
+        targetId: card.id,
+        title: card.title,
+        cues: card.cues,
+        content: card.content,
+        ports: card.ports.map((p) => ({
+          name: p.name,
+          entries: p.entries.map((e) => ({ targetId: e.targetId, reason: e.reason })),
+        })),
+      })
+      return
+    }
+    onLaunchComposer({
+      action: 'update_card',
+      targetId: card.id,
+      title: card.title,
+      cues: card.cues,
+      refs: card.refs.map((r) => r.id),
+      content: card.content,
+      placements:
+        card.twinSuffix === null
+          ? card.placements.map((pl) => ({
+              structureId: pl.structureId,
+              portName: pl.portName,
+              reason: pl.reason,
+            }))
+          : undefined,
+    })
+  }
+
+  const handleCreateTwin = () => {
+    const mainId = card.mainId ?? card.id
+    onLaunchComposer({
+      action: 'create_twin',
+      mainId,
+      title: '',
+      cues: [...card.cues],
+      refs: [card.id],
+      content: '',
+    })
+  }
+
+  const handleSplitPort = (portIndex: number) => {
+    const targetPort = card.ports[portIndex]
+    if (!targetPort) return
+    const entries = targetPort.entries
+    const mid = Math.max(1, Math.ceil(entries.length / 2))
+    const leftEntries = entries
+      .slice(0, mid)
+      .map((e) => ({ targetId: e.targetId, reason: e.reason }))
+    const rightEntries = entries
+      .slice(mid)
+      .map((e) => ({ targetId: e.targetId, reason: e.reason }))
+
+    const updatedParentPorts: KbDraftStructurePortInput[] = card.isNursery
+      ? card.ports.map((p, idx) =>
+          idx === portIndex ? { name: p.name, entries: [] } : {
+            name: p.name,
+            entries: p.entries.map((e) => ({ targetId: e.targetId, reason: e.reason })),
+          },
+        )
+      : card.ports.map((p, idx) =>
+          idx === portIndex
+            ? {
+                name: p.name,
+                entries: [{ targetId: '$NEW_1', reason: `承接「${p.name}」进一步分化的子共性与差异` }],
+              }
+            : {
+                name: p.name,
+                entries: p.entries.map((e) => ({ targetId: e.targetId, reason: e.reason })),
+              },
+        )
+
+    onLaunchComposer({
+      action: 'evolve_structure',
+      note: card.isNursery
+        ? `从苗圃 ${card.id} 收编提炼新结构卡`
+        : `将 ${card.id} 分叉「${targetPort.name}」抽枝分裂为子结构卡`,
+      structures: [
+        {
+          id: 'NEW',
+          tempRef: '$NEW_1',
+          title: '',
+          cues: [],
+          content: '',
+          ports: [
+            { name: '', entries: leftEntries },
+            { name: '', entries: rightEntries },
+          ],
+        },
+        {
+          id: card.id,
+          title: card.title,
+          cues: card.cues,
+          content: card.content,
+          ports: updatedParentPorts,
+        },
+      ],
+    })
+  }
+
+  const handleRerootAbove = () => {
+    onLaunchComposer({
+      action: 'evolve_structure',
+      note: `在结构卡 ${card.id} 之上立新根（换根旋转）`,
+      structures: [
+        {
+          id: 'NEW',
+          tempRef: '$NEW_ROOT',
+          title: '',
+          cues: [],
+          content: '',
+          ports: [
+            {
+              name: '',
+              entries: [{ targetId: card.id, reason: '' }],
+            },
+            {
+              name: '',
+              entries: [],
+            },
+          ],
+        },
+      ],
+    })
+  }
+
+  const totalUnits = card.ports.reduce((s, p) => s + p.unitCount, 0)
+
+  return (
+    <div className="kb-card-view" data-testid={`kb-card-view-${card.id}`}>
+      <div className="kb-card-header">
+        <div>
+          <div className="kb-card-meta-line kb-mono">
+            <span className={`kb-id-pill ${card.kind === 'structure' ? 'is-structure' : ''}`}>
+              {card.kind === 'structure' ? card.id : `#${card.id}`}
+            </span>
+            <span>{card.filename}</span>
+            <span>·</span>
+            <span>
+              {card.wordCount} 字{card.svgCount > 0 ? ` + ${card.svgCount} SVG` : ''}
+            </span>
+            {card.kind === 'structure' ? (
+              <>
+                <span>·</span>
+                <span data-testid="kb-structure-unit-count">逻辑单元 {totalUnits} 组</span>
+              </>
+            ) : null}
+            <span>·</span>
+            <span>{card.created}</span>
+          </div>
+          <h1 className="kb-serif-title kb-card-main-title">{card.title}</h1>
+          {card.cues.length > 0 ? (
+            <div className="kb-cues-row">
+              {card.cues.map((cue) => (
+                <span key={cue} className="kb-cue-tag kb-mono">
+                  {cue}
+                </span>
+              ))}
+            </div>
+          ) : null}
+        </div>
+
+        <div className="kb-head-actions">
+          <button
+            type="button"
+            className="kb-ghost-btn"
+            data-testid="kb-edit-card-btn"
+            onClick={handleEditCard}
+          >
+            编辑修订
+          </button>
+          {card.kind === 'knowledge' ? (
+            <button
+              type="button"
+              className="kb-secondary-btn"
+              data-testid="kb-new-twin-btn"
+              onClick={handleCreateTwin}
+            >
+              + 同源孪生续卡
+            </button>
+          ) : (
+            <>
+              {!card.isNursery ? (
+                <button
+                  type="button"
+                  className="kb-ghost-btn"
+                  data-testid="kb-reroot-btn"
+                  onClick={handleRerootAbove}
+                >
+                  向上换根
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="kb-secondary-btn"
+                data-testid="kb-add-knowledge-under-struct-btn"
+                onClick={() =>
+                  onLaunchComposer({
+                    action: 'create_knowledge',
+                    title: '',
+                    cues: [],
+                    refs: [],
+                    content: '',
+                    placements: [
+                      {
+                        structureId: card.id,
+                        portName: card.ports[0]?.name ?? '待归拢前沿卡片',
+                        reason: '',
+                      },
+                    ],
+                  })
+                }
+              >
+                + 挂入新知识卡
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+
+      {/* 同源孪生连载条（链路二） */}
+      {card.kind === 'knowledge' && card.twins.length > 1 ? (
+        <div className="kb-twins-bar" data-testid="kb-twins-bar">
+          <div className="kb-twins-tabs">
+            <span className="kb-eyebrow kb-mono">同源连载（计 1 逻辑单元）：</span>
+            {card.twins.map((tw) => (
+              <button
+                key={tw.id}
+                type="button"
+                data-testid={`kb-twin-tab-${tw.id}`}
+                className={`kb-twin-tab kb-mono ${tw.id === card.id ? 'is-active' : ''}`}
+                onClick={() => handleJumpCard(tw.id, tw.title)}
+              >
+                #{tw.id} {tw.title}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className="kb-mini-btn"
+            onClick={() => setExpandAllTwins((v) => !v)}
+          >
+            {expandAllTwins ? '仅看当前页' : `连读全组 (${card.twins.length} 张)`}
+          </button>
+        </div>
+      ) : null}
+
+      {/* 卡片正文与矢量图 */}
+      {card.kind === 'knowledge' && expandAllTwins && card.twins.length > 1 ? (
+        <div className="kb-twin-stack">
+          {card.twins.map((tw) => (
+            <article key={tw.id} className="kb-card-paper">
+              <div className="kb-section-cap">
+                <span className="kb-mono">
+                  #{tw.id} · {tw.title}
+                </span>
+                <span className="kb-mono">{tw.wordCount} 字</span>
+              </div>
+              <KbCardContentRenderer
+                content={tw.content}
+                onSelectCard={(id) => handleJumpCard(id)}
+              />
+            </article>
+          ))}
+        </div>
+      ) : (
+        <article className="kb-card-paper">
+          {card.kind === 'structure' ? (
+            <div className="kb-section-cap">
+              <span>共性思考</span>
+              <span className="kb-mono">{card.wordCount} 字</span>
+            </div>
+          ) : null}
+          <KbCardContentRenderer
+            content={card.content}
+            onSelectCard={(id) => handleJumpCard(id)}
+          />
+        </article>
+      )}
+
+      {/* 结构卡专属：共性中的差异分叉端口列表 */}
+      {card.kind === 'structure' ? (
+        <section className="kb-ports-section" data-testid="kb-structure-ports">
+          <div className="kb-section-cap">
+            <span>共性中的差异 · 分叉端口（{card.ports.length} 路）</span>
+            <span className="kb-mono">孪生续卡随主卡合一计数</span>
+          </div>
+
+          <div className="kb-ports-grid">
+            {card.ports.map((port, pIdx) => (
+              <div key={port.name} className="kb-port-panel" data-testid={`kb-port-panel-${pIdx}`}>
+                <div className="kb-port-panel-head">
+                  <div>
+                    <h3 className="kb-port-title">{port.name}</h3>
+                    <span className="kb-port-count kb-mono">{port.unitCount} 组逻辑单元</span>
+                  </div>
+                  <div className="kb-inline-tools">
+                    <button
+                      type="button"
+                      className="kb-mini-btn"
+                      onClick={() =>
+                        onLaunchComposer({
+                          action: 'create_knowledge',
+                          title: '',
+                          cues: [],
+                          refs: [],
+                          content: '',
+                          placements: [
+                            {
+                              structureId: card.id,
+                              portName: port.name,
+                              reason: '',
+                            },
+                          ],
+                        })
+                      }
+                    >
+                      + 挂知识卡
+                    </button>
+                    {port.entries.length >= 2 ? (
+                      <button
+                        type="button"
+                        className="kb-mini-btn"
+                        data-testid={`kb-split-port-btn-${pIdx}`}
+                        title={
+                          card.isNursery
+                            ? '将苗圃中的卡片收编提炼为正式结构卡'
+                            : '将该分叉端口下属卡片提炼抽枝为下一级子结构卡'
+                        }
+                        onClick={() => handleSplitPort(pIdx)}
+                      >
+                        {card.isNursery ? '提炼新结构卡' : '抽枝分裂'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {port.entries.length === 0 ? (
+                  <div className="kb-empty-hint">暂无挂载卡片</div>
+                ) : (
+                  <ul className="kb-port-entry-list">
+                    {port.entries.map((entry) => (
+                      <li key={entry.targetId} className="kb-port-entry-item">
+                        <div className="kb-port-entry-main">
+                          <button
+                            type="button"
+                            className="kb-card-link"
+                            data-testid={`kb-port-link-${entry.targetId}`}
+                            onClick={() => handleJumpCard(entry.targetId, entry.title)}
+                          >
+                            <span
+                              className={`kb-id-pill kb-mono ${
+                                entry.targetKind === 'structure' ? 'is-structure' : ''
+                              }`}
+                            >
+                              {entry.targetKind === 'structure'
+                                ? entry.targetId
+                                : `#${entry.targetId}`}
+                            </span>
+                            <strong>{entry.title}</strong>
+                          </button>
+                          {entry.twinIds.map((tid) => (
+                            <button
+                              key={tid}
+                              type="button"
+                              className="kb-twin-badge kb-mono"
+                              title={`查看同源续卡 #${tid}`}
+                              onClick={() => handleJumpCard(tid)}
+                            >
+                              +{tid}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="kb-port-reason">思考原因：{entry.reason}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
+
+      {/* 三条正交链路底栏（结构归属 + 认知血缘引文网） */}
+      <section className="kb-links-panel" data-testid="kb-links-panel">
+        <div className="kb-links-col">
+          <div className="kb-section-cap">
+            <span>
+              {card.kind === 'structure' ? '上位父结构归属' : '链路一 · 所属结构卡与差异原因'}
+            </span>
+            <span className="kb-mono">{card.placements.length}</span>
+          </div>
+          {card.placements.length === 0 ? (
+            <div className="kb-empty-hint">
+              {card.kind === 'structure'
+                ? card.isNursery
+                  ? '系统预置前沿苗圃根卡'
+                  : '顶层根结构卡（无上位父节点）'
+                : '未挂载结构卡'}
+            </div>
+          ) : (
+            card.placements.map((pl, idx) => (
+              <div key={idx} className="kb-placement-card">
+                <div className="kb-placement-path">
+                  {pl.path.map((node, ni) => (
+                    <span key={node.id}>
+                      {ni > 0 ? <span className="kb-sep"> › </span> : null}
+                      <button
+                        type="button"
+                        className="kb-link-inline"
+                        data-testid={`kb-placement-jump-${node.id}`}
+                        onClick={() => handleJumpCard(node.id, node.title)}
+                      >
+                        <span className="kb-mono">{node.id}</span> {node.title}
+                      </button>
+                    </span>
+                  ))}
+                  <span className="kb-sep"> # </span>
+                  <span className="kb-port-chip">{pl.portName}</span>
+                </div>
+                <div className="kb-port-reason">思考原因：{pl.reason}</div>
+              </div>
+            ))
+          )}
+        </div>
+
+        <div className="kb-links-col">
+          <div className="kb-section-cap">
+            <span>链路三 · 认知血缘引文网（refs / citedBy）</span>
+            <span className="kb-mono">
+              参考 {card.refs.length} · 被引 {card.citedBy.length}
+            </span>
+          </div>
+
+          <div className="kb-citations-split">
+            <div>
+              <div className="kb-subcap">有效参考（refs · 站在谁的肩膀上）</div>
+              {card.refs.length === 0 ? (
+                <div className="kb-empty-hint">原生一手卡片（无前置参考）</div>
+              ) : (
+                <div className="kb-ref-list">
+                  {card.refs.map((r) => (
+                    <button
+                      key={r.id}
+                      type="button"
+                      className="kb-ref-row"
+                      data-testid={`kb-ref-link-${r.id}`}
+                      onClick={() => handleJumpCard(r.id, r.title)}
+                    >
+                      <span
+                        className={`kb-id-pill kb-mono ${
+                          r.kind === 'structure' ? 'is-structure' : ''
+                        }`}
+                      >
+                        {r.kind === 'structure' ? r.id : `#${r.id}`}
+                      </span>
+                      <span>{r.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <div className="kb-subcap">后继衍生（citedBy · 谁有效参考了本卡）</div>
+              {card.citedBy.length === 0 ? (
+                <div className="kb-empty-hint">暂无下游卡片引用</div>
+              ) : (
+                <div className="kb-ref-list">
+                  {card.citedBy.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className="kb-ref-row"
+                      data-testid={`kb-citedby-link-${c.id}`}
+                      onClick={() => handleJumpCard(c.id, c.title)}
+                    >
+                      <span
+                        className={`kb-id-pill kb-mono ${
+                          c.kind === 'structure' ? 'is-structure' : ''
+                        }`}
+                      >
+                        {c.kind === 'structure' ? c.id : `#${c.id}`}
+                      </span>
+                      <span>{c.title}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      </section>
+    </div>
+  )
+}
+
+// ---------------------------------------------------------------------------
+// 主工作区与目录配置对话框
+// ---------------------------------------------------------------------------
+
+function KbWorkspace({
   host,
-  createReq,
-  onCloseCreate,
+  composer,
+  onLaunchComposer,
+  onCloseComposer,
   configOpen,
   onCloseConfig,
 }: {
   host: KbModuleHost
-  createReq: CreateDialogRequest | null
-  onCloseCreate: () => void
+  composer: ComposerLaunchState
+  onLaunchComposer: (payload: KbDraftPayload) => void
+  onCloseComposer: () => void
   configOpen: boolean
   onCloseConfig: () => void
 }) {
-  const { overview, remoteStatus, busyAction, controller } = useKbStore()
-  const { select } = useWorkspace()
-
-  const [preset, setPreset] = useState<KbTemplatePreset>('card')
-  const [newPath, setNewPath] = useState('')
-  const [newTitle, setNewTitle] = useState('')
-  const [newWhen, setNewWhen] = useState('')
-  const [newTags, setNewTags] = useState('project:ursi-flow')
-  const [commitImmediately, setCommitImmediately] = useState(false)
-  const [formErr, setFormErr] = useState<string | null>(null)
-
-  const [homeInput, setHomeInput] = useState('')
-  const [cloneUrl, setCloneUrl] = useState('')
-  const [remoteUrlInput, setRemoteUrlInput] = useState('')
-  const [configTab, setConfigTab] = useState<'local' | 'clone'>('local')
-  const [homeErr, setHomeErr] = useState<string | null>(null)
-
-  const defaultPathForPreset = (folderPrefix: string, nextPreset: KbTemplatePreset): string => {
-    const base = folderPrefix || 'topics/'
-    if (nextPreset === 'index') return `${base}INDEX.md`
-    if (nextPreset === 'article') return `${base}01-architecture.md`
-    return `${folderPrefix || 'devices/'}untitled.md`
-  }
-
-  useEffect(() => {
-    if (createReq !== null) {
-      setPreset(createReq.preset)
-      setNewPath(defaultPathForPreset(createReq.folderPrefix, createReq.preset))
-      setNewTitle('')
-      setNewWhen('')
-      setNewTags('project:ursi-flow')
-      setCommitImmediately(false)
-      setFormErr(null)
-    }
-  }, [createReq])
+  const { selection } = useWorkspace()
+  const { overview, activeCardDetail, cardLoading, error, notice, busyAction, controller } =
+    useKbStore()
+  const [manualHomeInput, setManualHomeInput] = useState('')
 
   useEffect(() => {
     if (configOpen) {
-      setHomeInput(overview?.kbHome ?? '')
-      setRemoteUrlInput(remoteStatus?.remoteUrl ?? '')
-      setCloneUrl('')
-      setConfigTab('local')
-      setHomeErr(null)
+      setManualHomeInput(overview?.kbHome ?? '')
     }
-  }, [configOpen, overview?.kbHome, remoteStatus?.remoteUrl])
+  }, [configOpen, overview?.kbHome])
 
-  const handlePresetChange = (next: KbTemplatePreset) => {
-    setPreset(next)
-    setNewPath(defaultPathForPreset(createReq?.folderPrefix ?? '', next))
-  }
-
-  const handleCreateSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const cleanPath = newPath.trim().replace(/^\/+/, '')
-    if (!cleanPath.endsWith('.md')) {
-      setFormErr('文档路径必须以 .md 结尾（如 netops-gateway/01-architecture.md）')
-      return
-    }
-    if (!newTitle.trim() || !newWhen.trim()) {
-      setFormErr('请填写标题与 Router 触发条件（when）')
-      return
-    }
-    const tags = newTags
-      .split(',')
-      .map((t) => t.trim())
-      .filter(Boolean)
-    if (tags.length === 0) {
-      setFormErr('请至少填写 1 个标签（如 project:ursi-flow, device:nm105）')
-      return
-    }
-    const content = buildDefaultEntryTemplate({
-      preset,
-      title: newTitle,
-      when: newWhen,
-      tags,
-    })
-    const ok = await controller.saveEntryContent({
-      path: cleanPath,
-      content,
-      commit: commitImmediately,
-    })
-    if (ok) {
-      select({
-        kind: KB_ENTRY_KIND,
-        id: cleanPath,
-        label: `${newTitle.trim()} (${cleanPath})`,
-      })
-      onCloseCreate()
-    }
-  }
-
-  const applyNewHome = async (uriOrPath: string, optionalCloneUrl?: string) => {
-    setHomeErr(null)
-    if (uriOrPath.trim().startsWith('ssh://')) {
-      setHomeErr('知识库根目录必须是本机目录（不支持 ssh://）')
-      return
-    }
-    const ok = await controller.updateKbHome(uriOrPath, optionalCloneUrl)
-    if (ok) {
-      onCloseConfig()
-    } else {
-      setHomeErr(controller.getState().error ?? '保存失败')
-    }
-  }
-
-  const applyBindRemote = async () => {
-    setHomeErr(null)
-    if (!remoteUrlInput.trim()) {
-      setHomeErr('请输入 GitHub 远端地址')
-      return
-    }
-    const ok = await controller.bindRemote(remoteUrlInput.trim())
-    if (ok) {
-      onCloseConfig()
-    } else {
-      setHomeErr(controller.getState().error ?? '绑定失败')
-    }
-  }
+  const selectedId = selection?.kind === KB_ENTRY_KIND ? selection.id : null
+  const selectedDraftId = parseDraftSelectionId(selectedId)
+  const selectedDraft = useMemo(
+    () =>
+      selectedDraftId
+        ? (overview?.drafts.find((d) => d.draftId === selectedDraftId) ?? null)
+        : null,
+    [overview?.drafts, selectedDraftId],
+  )
 
   return (
-    <>
-      <Dialog
-        open={createReq !== null}
-        title="新建结构化知识文档"
-        onClose={onCloseCreate}
-        width={520}
-      >
-        <form className="kb-module kb-dialog-body" onSubmit={(e) => void handleCreateSubmit(e)}>
-          <div className="kb-preset-picker" role="radiogroup" aria-label="选择知识体裁">
-            <button
-              type="button"
-              className={`kb-preset-card${preset === 'card' ? ' is-selected' : ''}`}
-              onClick={() => handlePresetChange('card')}
-            >
-              <strong>原子词条 (Card)</strong>
-              <span>≤150 行 · 设备参数、SOP、排障避坑</span>
-            </button>
-            <button
-              type="button"
-              className={`kb-preset-card${preset === 'article' ? ' is-selected' : ''}`}
-              onClick={() => handlePresetChange('article')}
-            >
-              <strong>体系长文 (Article)</strong>
-              <span>按 ## 分节 · 原理推演、架构与边界</span>
-            </button>
-            <button
-              type="button"
-              className={`kb-preset-card${preset === 'index' ? ' is-selected' : ''}`}
-              onClick={() => handlePresetChange('index')}
-            >
-              <strong>专题总纲 (INDEX.md)</strong>
-              <span>置顶导读 · 全局拓扑与章节路由表</span>
-            </button>
-          </div>
+    <div className="kb-module kb-workspace">
+      {error ? (
+        <div className="kb-banner is-error" role="alert" data-testid="kb-error-banner">
+          <span>{error}</span>
+          <button type="button" className="kb-mini-btn" onClick={() => controller.clearError()}>
+            关闭
+          </button>
+        </div>
+      ) : null}
 
-          <label className="kb-field-label">
-            相对路径（支持多级专题目录，如 `netops-gateway/01-architecture.md`）
-            <input
-              type="text"
-              className="kb-input kb-mono"
-              value={newPath}
-              onChange={(e) => setNewPath(e.target.value)}
-            />
-          </label>
-          <label className="kb-field-label">
-            标题（`title`）
-            <input
-              type="text"
-              className="kb-input"
-              placeholder={
-                preset === 'article'
-                  ? '例如：网关流量分流原理与链路设计'
-                  : preset === 'index'
-                    ? '例如：内网与边缘网关体系总纲'
-                    : '例如：nm105 网关运维与 dae 热加载规程'
-              }
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
-            />
-          </label>
-          <label className="kb-field-label">
-            触发条件（`when` · 写给 Router Agent 看何时必读本篇）
-            <input
-              type="text"
-              className="kb-input"
-              placeholder="例如：当任务涉及理解网关分流架构或评估规则改动影响时必读"
-              value={newWhen}
-              onChange={(e) => setNewWhen(e.target.value)}
-            />
-          </label>
-          <label className="kb-field-label">
-            三维坐标标签（`tags`，逗号分隔）
-            <input
-              type="text"
-              className="kb-input kb-mono"
-              placeholder="project:ursi-flow, device:nm105, role:netops"
-              value={newTags}
-              onChange={(e) => setNewTags(e.target.value)}
-            />
-          </label>
-          {!remoteStatus?.hasOrigin ? (
-            <label className="kb-checkbox-row">
-              <input
-                type="checkbox"
-                checked={commitImmediately}
-                onChange={(e) => setCommitImmediately(e.target.checked)}
-              />
-              <span>创建后直接提交进正式库 HEAD（不勾选则先进入待审区继续完善正文）</span>
-            </label>
-          ) : (
-            <div className="kb-entry-path" style={{ fontSize: 12 }}>
-              当前已绑定 GitHub 远端：文档将创建在工作区，请通过特性分支提交 PR 合并入库。
+      {notice ? (
+        <div className="kb-banner is-notice" data-testid="kb-notice-banner">
+          <span>{notice}</span>
+          <button type="button" className="kb-mini-btn" onClick={() => controller.clearNotice()}>
+            ×
+          </button>
+        </div>
+      ) : null}
+
+      <div className="kb-workspace-scroll">
+        {composer.mode === 'open' ? (
+          <KbDraftWorkbench
+            existingDraft={null}
+            initialPayload={composer.initialPayload}
+            onCancelNew={onCloseComposer}
+            host={host}
+          />
+        ) : selectedDraft ? (
+          <KbDraftWorkbench existingDraft={selectedDraft} initialPayload={null} host={host} />
+        ) : cardLoading ? (
+          <div className="kb-empty-state">正在读取卡片详情…</div>
+        ) : activeCardDetail ? (
+          <KbCardDetailView card={activeCardDetail} onLaunchComposer={onLaunchComposer} />
+        ) : (
+          <div className="kb-empty-state">
+            <h2 className="kb-serif-title">卡片盒知识库</h2>
+            <p>
+              在左侧选择结构森林中的分叉路标或知识卡片，或点击「+卡」起草自包含的 150–350 字原子卡片。
+            </p>
+            <div className="kb-head-actions">
+              <button
+                type="button"
+                className="kb-primary-btn"
+                onClick={() =>
+                  onLaunchComposer({
+                    action: 'create_knowledge',
+                    title: '',
+                    cues: [],
+                    refs: [],
+                    content: '',
+                    placements: [
+                      { structureId: 'S0', portName: '待归拢前沿卡片', reason: '' },
+                    ],
+                  })
+                }
+              >
+                + 起草第一张知识卡
+              </button>
             </div>
-          )}
-          {formErr ? <div className="kb-inline-err">{formErr}</div> : null}
-          <div className="kb-dialog-foot">
-            <button type="button" className="kb-ghost-btn" onClick={onCloseCreate}>
-              取消
-            </button>
-            <button type="submit" className="kb-primary-btn" disabled={Boolean(busyAction)}>
-              创建文档
-            </button>
           </div>
-        </form>
-      </Dialog>
+        )}
+      </div>
 
-      <Dialog
-        open={configOpen}
-        title="知识库仓库与 GitHub 远端"
-        onClose={onCloseConfig}
-        width={560}
-      >
-        <div className="kb-module kb-dialog-body">
-          <div className="kb-kind-switch" style={{ marginBottom: 8 }}>
-            <button
-              type="button"
-              className={`kb-kind-filter-btn${configTab === 'local' ? ' is-active' : ''}`}
-              onClick={() => setConfigTab('local')}
-            >
-              本地目录 / 绑定远端
-            </button>
-            <button
-              type="button"
-              className={`kb-kind-filter-btn${configTab === 'clone' ? ' is-active' : ''}`}
-              onClick={() => setConfigTab('clone')}
-            >
-              从 GitHub 仓库克隆
-            </button>
-          </div>
-
-          {configTab === 'clone' ? (
-            <>
-              <p className="kb-dialog-desc">
-                从已有 GitHub 私有/公开仓库克隆到本地目录（复用本机 git SSH/凭据），并自动补齐 <code>AGENTS.md</code> 规范。
-              </p>
-              <label className="kb-field-label">
-                GitHub 仓库地址（SSH / HTTPS）
-                <input
-                  type="text"
-                  className="kb-input kb-mono"
-                  placeholder="例如 git@github.com:your-name/my-kb.git"
-                  value={cloneUrl}
-                  onChange={(e) => setCloneUrl(e.target.value)}
-                />
-              </label>
-              <label className="kb-field-label">
-                本机存放目录或 `file://` URI
-                <input
-                  type="text"
-                  className="kb-input kb-mono"
-                  placeholder="例如 ~/.ursi/kb 或 /data/kb"
-                  value={homeInput}
-                  onChange={(e) => setHomeInput(e.target.value)}
-                />
-              </label>
-              {homeErr ? <div className="kb-inline-err">{homeErr}</div> : null}
+      <Dialog open={configOpen} title="切换卡片盒根目录" width={540} onClose={onCloseConfig}>
+        <div className="kb-module kb-dialog-content">
+          <p className="kb-dialog-desc">
+            指定本机版本化扁平 Markdown 卡片盒目录（仅接受 <code>file://</code> 或本机绝对路径）。初始化时自动生成{' '}
+            <code>AGENTS.md</code> 与 <code>S0-未分化前沿苗圃.md</code>。
+          </p>
+          {host.listDir ? (
+            <DirCompleter
+              variant="dialog"
+              initial={overview?.kbHome ?? '~'}
+              listDir={host.listDir}
+              createDir={host.createDir}
+              submitLabel="使用此目录"
+              pending={busyAction === 'config'}
+              onPick={(uri) => {
+                void controller.updateKbHome(uri).then((ok) => {
+                  if (ok) onCloseConfig()
+                })
+              }}
+              onCancel={onCloseConfig}
+            />
+          ) : (
+            <div className="kb-dialog-form">
+              <input
+                type="text"
+                className="kb-input kb-mono"
+                data-testid="kb-config-path-input"
+                placeholder="例如 /home/user/.ursi/kb 或 file:///data/kb"
+                value={manualHomeInput}
+                onChange={(e) => setManualHomeInput(e.target.value)}
+              />
               <div className="kb-dialog-foot">
                 <button type="button" className="kb-ghost-btn" onClick={onCloseConfig}>
                   取消
@@ -1609,228 +2325,234 @@ function KbDialogs({
                 <button
                   type="button"
                   className="kb-primary-btn"
-                  disabled={!cloneUrl.trim() || !homeInput.trim() || busyAction === 'config'}
-                  onClick={() => void applyNewHome(homeInput, cloneUrl.trim())}
+                  data-testid="kb-config-save-btn"
+                  disabled={!manualHomeInput.trim() || busyAction === 'config'}
+                  onClick={() => {
+                    void controller.updateKbHome(manualHomeInput).then((ok) => {
+                      if (ok) onCloseConfig()
+                    })
+                  }}
                 >
-                  {busyAction === 'config' ? '克隆中…' : '克隆并使用'}
+                  保存并加载
                 </button>
               </div>
-            </>
-          ) : (
-            <>
-              <p className="kb-dialog-desc">
-                接受本机位置契约 URI（<code>file:///abs/path</code>）或本机绝对路径；目录不存在时自动初始化为 Git 仓库并生成 <code>AGENTS.md</code>。
-              </p>
-              <label className="kb-field-label">
-                绑定 GitHub 远端（`origin`，可选）
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <input
-                    type="text"
-                    className="kb-input kb-mono"
-                    placeholder="例如 git@github.com:your-name/my-kb.git"
-                    value={remoteUrlInput}
-                    onChange={(e) => setRemoteUrlInput(e.target.value)}
-                  />
-                  <button
-                    type="button"
-                    className="kb-ghost-btn"
-                    disabled={!remoteUrlInput.trim() || busyAction === 'remote'}
-                    onClick={() => void applyBindRemote()}
-                  >
-                    {busyAction === 'remote' ? '绑定中…' : '绑定 origin'}
-                  </button>
-                </div>
-              </label>
-              {host.listDir ? (
-                <DirCompleter
-                  variant="dialog"
-                  initial={overview?.kbHome ?? '~'}
-                  listDir={host.listDir}
-                  createDir={host.createDir}
-                  submitLabel="使用此目录"
-                  pending={busyAction === 'config'}
-                  error={homeErr}
-                  onPick={(uri) => void applyNewHome(uri)}
-                  onCancel={onCloseConfig}
-                />
-              ) : (
-                <>
-                  <label className="kb-field-label">
-                    本机目录路径或 `file://` URI
-                    <input
-                      type="text"
-                      className="kb-input kb-mono"
-                      placeholder="例如 /home/user/.ursi/kb 或 file:///data/kb"
-                      value={homeInput}
-                      onChange={(e) => setHomeInput(e.target.value)}
-                    />
-                  </label>
-                  {homeErr ? <div className="kb-inline-err">{homeErr}</div> : null}
-                  <div className="kb-dialog-foot">
-                    <button type="button" className="kb-ghost-btn" onClick={onCloseConfig}>
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      className="kb-primary-btn"
-                      disabled={!homeInput.trim() || busyAction === 'config'}
-                      onClick={() => void applyNewHome(homeInput)}
-                    >
-                      保存并重扫
-                    </button>
-                  </div>
-                </>
-              )}
-            </>
+            </div>
           )}
         </div>
       </Dialog>
-    </>
+    </div>
   )
 }
 
 function KbStatus() {
-  const { overview, selectedPath } = useKbStore()
-  const pending = overview?.pendingChanges.length ?? 0
-  const head = overview?.headEntries.length ?? 0
+  const { selection } = useWorkspace()
+  const { overview } = useKbStore()
+  const s = overview?.stats
+  const cur = selection?.kind === KB_ENTRY_KIND ? selection.id : null
   return (
     <span>
-      知识库 已入库 {head} · 待审 {pending}
-      {selectedPath ? ` · ${selectedPath}` : ''}
+      卡片盒 知识 {s?.knowledgeMainCount ?? 0}
+      {s?.knowledgeTwinCount ? `(+${s.knowledgeTwinCount}续)` : ''} · 结构 {s?.structureCount ?? 0} · 待入盒{' '}
+      {s?.draftCount ?? 0}
+      {cur ? ` · ${cur}` : ''}
     </span>
   )
 }
 
+// ---------------------------------------------------------------------------
+// 模块工厂（符合 MODULE-CONTRACT 规范）
+// ---------------------------------------------------------------------------
+
 export function createKbModule(
   options: KbModuleOptions = {},
-): WorkspaceModule & { commands: KbCommands; controller: KbController; entityProvider: EntityProvider } {
+): WorkspaceModule & {
+  commands: KbCommands
+  controller: KbController
+  entityProvider: EntityProvider
+} {
   const apiBaseUrl = options.apiBaseUrl ?? '/api/kb-web'
   const storageKey = options.storageKey ?? 'ursi.kb'
   const host: KbModuleHost = options.host ?? {}
+
   const controller = createKbController(apiBaseUrl, storageKey, host)
 
-  const dialogListeners = new Set<() => void>()
-  let dialogState: { createReq: CreateDialogRequest | null; configOpen: boolean } = {
-    createReq: null,
+  const uiListeners = new Set<() => void>()
+  let uiState: {
+    composer: ComposerLaunchState
+    configOpen: boolean
+  } = {
+    composer: { mode: 'closed', initialPayload: null },
     configOpen: false,
   }
-  const setDialogs = (next: Partial<typeof dialogState>) => {
-    dialogState = { ...dialogState, ...next }
-    for (const fn of dialogListeners) fn()
+
+  function patchUi(partial: Partial<typeof uiState>) {
+    uiState = { ...uiState, ...partial }
+    for (const fn of uiListeners) fn()
   }
 
-  function SidebarWithDialogs(props: ModuleSidebarProps) {
+  function SidebarWrapper(props: ModuleSidebarProps) {
     const [, force] = useState(0)
     useEffect(() => {
       const fn = () => force((n) => n + 1)
-      dialogListeners.add(fn)
+      uiListeners.add(fn)
       return () => {
-        dialogListeners.delete(fn)
+        uiListeners.delete(fn)
       }
     }, [])
     return (
       <KbSidebar
         {...props}
-        host={host}
-        onOpenCreateDialog={(req) => setDialogs({ createReq: req })}
-        onOpenConfigDialog={() => setDialogs({ configOpen: true })}
+        onLaunchComposer={(payload) =>
+          patchUi({ composer: { mode: 'open', initialPayload: payload } })
+        }
+        onOpenConfig={() => patchUi({ configOpen: true })}
       />
     )
   }
 
-  function WorkspaceWithDialogs() {
+  function WorkspaceWrapper() {
+    const { selection } = useWorkspace()
     const [, force] = useState(0)
     useEffect(() => {
       const fn = () => force((n) => n + 1)
-      dialogListeners.add(fn)
+      uiListeners.add(fn)
       return () => {
-        dialogListeners.delete(fn)
+        uiListeners.delete(fn)
       }
     }, [])
+
+    const prevSelRef = useRef(selection?.id)
+    useEffect(() => {
+      if (prevSelRef.current !== selection?.id) {
+        prevSelRef.current = selection?.id
+        if (uiState.composer.mode === 'open') {
+          patchUi({ composer: { mode: 'closed', initialPayload: null } })
+        }
+      }
+    }, [selection?.id])
+
     return (
-      <>
-        <KbWorkspace
-          host={host}
-          onOpenCreateDialog={(req) => setDialogs({ createReq: req })}
-          onOpenConfigDialog={() => setDialogs({ configOpen: true })}
-        />
-        <KbDialogs
-          host={host}
-          createReq={dialogState.createReq}
-          onCloseCreate={() => setDialogs({ createReq: null })}
-          configOpen={dialogState.configOpen}
-          onCloseConfig={() => setDialogs({ configOpen: false })}
-        />
-      </>
+      <KbWorkspace
+        host={host}
+        composer={uiState.composer}
+        onLaunchComposer={(payload) =>
+          patchUi({ composer: { mode: 'open', initialPayload: payload } })
+        }
+        onCloseComposer={() => patchUi({ composer: { mode: 'closed', initialPayload: null } })}
+        configOpen={uiState.configOpen}
+        onCloseConfig={() => patchUi({ configOpen: false })}
+      />
     )
   }
 
   const actions: WorkspaceAction[] = [
     {
       id: 'kb.approve',
-      label: 'Approve 入库',
+      label: 'Approve 确认入盒',
       appliesTo: (sel) => sel?.kind === KB_ENTRY_KIND,
       disabledReason: (sel) => {
-        if (!sel) return '未选中文档'
-        const pending = controller
-          .getState()
-          .overview?.pendingChanges.find((p) => p.path === sel.id)
-        if (!pending) return '该文档已在正式库 HEAD 中，无未提交变更'
-        if (pending.status !== 'D' && pending.lintIssues.length > 0) {
-          return `门禁校验未通过：${pending.lintIssues[0]?.message}`
+        if (!sel) return '未选中条目'
+        const draftId = parseDraftSelectionId(sel.id)
+        if (!draftId) return '当前卡片已在正式基线 HEAD 中'
+        const draft = controller.getState().overview?.drafts.find((d) => d.draftId === draftId)
+        if (!draft) return '未找到待入盒草稿'
+        if (draft.lintIssues.length > 0) {
+          return `门禁未通过：${draft.lintIssues[0]?.message}`
         }
         return null
       },
-      confirm: (sel) => `确认将文档 ${sel.id} 提交进知识库 Git HEAD（对 Router Agent 生效）？`,
+      confirm: (sel) => `确认将草稿 ${sel.label ?? sel.id} 原子赋号并提交至卡片盒基线？`,
       run: async (sel) => {
         if (!sel) return
-        await controller.approveEntry(sel.id)
+        const draftId = parseDraftSelectionId(sel.id)
+        if (draftId) {
+          await controller.approveDraft(draftId)
+        }
       },
     },
     {
       id: 'kb.copy-markdown',
-      label: '复制文档全文',
+      label: '复制卡片全文',
       appliesTo: (sel) => sel?.kind === KB_ENTRY_KIND,
       run: async (sel) => {
         if (!sel) return
-        const detail = await controller.api.getEntry(sel.id)
-        const text = detail.working?.raw || detail.head?.raw || ''
-        if (text) await copyText(text)
+        const draftId = parseDraftSelectionId(sel.id)
+        if (draftId) {
+          const draft = controller.getState().overview?.drafts.find((d) => d.draftId === draftId)
+          const raw = draft?.previewFiles.map((f) => f.raw).join('\n') ?? ''
+          if (raw) await copyText(raw)
+          return
+        }
+        const res = await controller.api.getCard(sel.id)
+        if (res.card.raw) await copyText(res.card.raw)
       },
     },
     {
       id: 'kb.open-in-files',
-      label: '在文件栏打开知识文件',
+      label: '在文件栏打开卡片文件',
       appliesTo: (sel) => sel?.kind === KB_ENTRY_KIND,
-      disabledReason: (_sel, shell) => {
+      disabledReason: (sel, shell) => {
         if (!host.openInFiles) return '未注入文件模块能力'
         if (!shell.enabled('fs-web')) return '文件模块未在当前 profile 中启用'
+        if (!sel || parseDraftSelectionId(sel.id)) return '未入盒草稿尚未落盘为基线文件'
         if (!controller.getState().overview?.rootDir) return '知识库根目录尚未就绪'
         return null
       },
       run: async (sel, shell) => {
         if (!sel || !host.openInFiles) return
-        const rootDir = controller.getState().overview?.rootDir
-        if (!rootDir) return
+        const ov = controller.getState().overview
+        if (!ov?.rootDir) return
+        const card = ov.cards.find((c) => c.id === sel.id)
+        const filename = card?.filename
         await host.openInFiles({
-          uri: build('file', rootDir).uri,
-          filePath: `${rootDir}/${sel.id}`,
+          uri: build('file', ov.rootDir).uri,
+          filePath: filename ? `${ov.rootDir}/${filename}` : undefined,
           source: '知识库',
-          label: sel.id,
+          label: filename ?? sel.id,
         })
         shell.reveal('fs-web')
+      },
+    },
+    {
+      id: 'kb.delete-card',
+      label: '删除已入盒卡片',
+      appliesTo: (sel) =>
+        Boolean(sel?.kind === KB_ENTRY_KIND && !parseDraftSelectionId(sel.id) && sel.id !== 'S0'),
+      disabledReason: (sel) => {
+        if (!sel) return '未选中卡片'
+        const card = controller.getState().overview?.cards.find((c) => c.id === sel.id)
+        if (!card) return '卡片不存在'
+        if (card.citedBy.length > 0) {
+          return `仍被卡片 ${card.citedBy.join('、')} 在 refs 中有效引用`
+        }
+        if (card.twinIds.length > 0) {
+          return `主卡仍包含孪生续卡 ${card.twinIds.join('、')}`
+        }
+        return null
+      },
+      confirm: (sel) => `确认从版本基线中安全移除卡片 ${sel.label ?? sel.id}？`,
+      run: async (sel) => {
+        if (!sel) return
+        await controller.deleteCard(sel.id)
       },
     },
   ]
 
   const commands: KbCommands = {
+    openCard: ({ id }) => {
+      const clean = id.trim()
+      controller.selectTarget(clean, clean)
+    },
     openEntry: ({ path }) => {
-      void controller.selectEntry(path)
+      const clean = path.trim().replace(/\.md$/, '')
+      const dash = clean.indexOf('-')
+      const id = clean.startsWith( 'draft:') ? clean : dash > 0 ? clean.slice(0, dash) : clean
+      controller.selectTarget(id, clean)
     },
     search: (params) => controller.api.search(params),
     query: (input) => controller.api.entityQuery(input),
-    queryCatalog: (params) => controller.api.queryCatalog(params),
-    readDocs: (paths) => controller.api.readDocs(paths),
+    getForest: () => controller.api.getForest(),
+    getCard: (id) => controller.api.getCard(id),
   }
 
   const entityProvider: EntityProvider = {
@@ -1844,8 +2566,8 @@ export function createKbModule(
     title: '知识库',
     version,
     Provider: ({ children }) => <KbProvider controller={controller}>{children}</KbProvider>,
-    Sidebar: SidebarWithDialogs,
-    Workspace: WorkspaceWithDialogs,
+    Sidebar: SidebarWrapper,
+    Workspace: WorkspaceWrapper,
     context: {
       kind: KB_ENTRY_KIND,
       summary: (selection) => selection.label ?? selection.id,
@@ -1853,7 +2575,7 @@ export function createKbModule(
     },
     actions,
     collapsedSidebarSize: 32,
-    minSidebarSize: 250,
+    minSidebarSize: 260,
     keepMounted: false,
     commands,
     controller,

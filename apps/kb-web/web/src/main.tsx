@@ -20,7 +20,7 @@ function StandaloneApp() {
       <Provider>
         <div className="kb-standalone-shell">
           <div className="kb-standalone-topbar">
-            <span className="kb-standalone-brand">kb-web · 知识库把关台</span>
+            <span className="kb-standalone-brand">kb-web · 卡片盒知识库</span>
             <span className="kb-standalone-ver">v{version}</span>
           </div>
           <div className="kb-standalone-main">

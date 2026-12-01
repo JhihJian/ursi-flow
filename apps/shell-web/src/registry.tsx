@@ -516,6 +516,14 @@ const crossingModule = createCrossingModule({
     if (sel.kind === 'flow.run') {
       return buildEntityUri({ app: 'flow', entityType: 'object', kind: 'run', localId: sel.id })
     }
+    if (sel.kind === 'kb.entry' && sel.id.startsWith('draft:')) {
+      return buildEntityUri({
+        app: 'kb',
+        entityType: 'object',
+        kind: 'proposal',
+        localId: sel.id.slice('draft:'.length),
+      })
+    }
     return null
   },
   onNavigateEntity: async (uri, shell) => {
@@ -538,6 +546,7 @@ const crossingModule = createCrossingModule({
       piModule.commands.openSession({ sessionId: parsed.localId })
     } else if (parsed.app === 'kb' && parsed.kind === 'proposal') {
       if (shell?.enabled('kb')) shell.reveal('kb')
+      kbModule.commands.openCard({ id: `draft:${parsed.localId}` })
     } else if (parsed.app === 'flow' && parsed.kind === 'run') {
       if (shell?.enabled('flow')) shell.reveal('flow')
     }
@@ -634,7 +643,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'kb',
     to: 'agent-web',
     capability:
-      'host.dispatchAgent → agent-web.commands.dispatch（支持选择 pi / agy 执行批注返工与目录整理）',
+      'host.dispatchAgent → agent-web.commands.dispatch（支持选择 pi / agy 辅助起草与润色卡片草稿）',
   },
   {
     from: 'trigger',

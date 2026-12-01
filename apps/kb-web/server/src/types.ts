@@ -1,200 +1,269 @@
-export type KbEntryKind = 'card' | 'article'
+export type KbCardKind = 'knowledge' | 'structure'
 
-export type KbLintCode =
-  | 'invalid_path'
-  | 'missing_frontmatter'
-  | 'invalid_kind'
-  | 'missing_title'
-  | 'missing_when'
-  | 'missing_tags'
-  | 'empty_body'
-  | 'too_long'
-  | 'article_missing_sections'
-  | 'section_too_long'
+export interface KbWordStats {
+  total: number
+  cjkChars: number
+  wordTokens: number
+  svgCount: number
+  hasUnclosedSvg: boolean
+}
 
 export interface KbLintIssue {
-  code: KbLintCode
+  code: string
   message: string
+  cardId?: string
+  file?: string
   line?: number
 }
 
-export interface KbSectionOutline {
-  heading: string
-  slug: string
-  level: 2 | 3
-  startLine: number
-  endLine: number
-  lineCount: number
+export interface KbRawPortEntry {
+  targetId: string
+  reason: string
+  line: number
 }
 
-export interface KbSectionSummary {
-  heading: string
-  slug: string
-  lineCount: number
-  subheadings?: string[]
+export interface KbRawBranchPort {
+  name: string
+  entries: KbRawPortEntry[]
+  line: number
 }
 
-export interface KbParsedEntry {
-  kind: KbEntryKind
-  rawKind: string | null
-  title: string
-  when: string
-  tags: string[]
-  body: string
-  raw: string
-  lineCount: number
-  bodyStartLine: number
-  sections: KbSectionOutline[]
+export interface KbParsedCardFile {
+  filename: string
+  fileId: string | null
+  fileTitle: string | null
   hasFrontmatter: boolean
-}
-
-export interface KbCatalogItem {
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
+  id: string
+  kind: KbCardKind
+  isNursery: boolean
+  rootNumber: number | null
+  twinSuffix: string | null
+  mainId: string | null
   title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  sections: KbSectionSummary[]
-}
-
-export interface KbDocItem extends KbCatalogItem {
-  body: string
+  cues: string[]
+  refs: string[]
+  created: string
+  /** 知识卡全文正文，或结构卡首个 `## ` 之前的共性思考正文 */
+  content: string
   raw: string
-  requestedRef?: string
-  slicedSection?: string | null
+  wordStats: KbWordStats
+  /** 仅结构卡拥有分叉端口 */
+  ports: KbRawBranchPort[]
+  /** 知识卡中是否误写了 `## ` 二级标题分叉 */
+  unexpectedHeadings: number[]
+  syntaxIssues: KbLintIssue[]
 }
 
-export type KbChangeStatus = 'A' | 'M' | 'D'
-
-export interface KbPendingChange {
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
-  status: KbChangeStatus
+export interface KbCardRefSummary {
+  id: string
+  kind: KbCardKind
   title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  sections: KbSectionSummary[]
-  addedLines: number
-  removedLines: number
-  lintIssues: KbLintIssue[]
+  filename: string
 }
 
-export interface KbCommitRecord {
-  sha: string
-  shortSha: string
-  subject: string
-  committedAt: string
+export interface KbPlacementInfo {
+  structureId: string
+  structureTitle: string
+  portName: string
+  reason: string
+  /** 从根结构卡到当前宿主结构卡的祖先路径（含宿主自身） */
+  path: Array<{ id: string; title: string }>
+  /** 同端口下的相邻条目摘要 */
+  siblings: Array<{ id: string; kind: KbCardKind; title: string; reason: string }>
 }
 
-export interface KbEntryWorkingDetail {
-  status: KbChangeStatus
-  kind: KbEntryKind
-  isIndex: boolean
+export interface KbResolvedPortEntry {
+  targetId: string
+  targetKind: KbCardKind
+  title: string
+  filename: string
+  twinIds: string[]
+  reason: string
+}
+
+export interface KbResolvedBranchPort {
+  name: string
+  /** 独立逻辑单元计数：主卡及其所有孪生续卡合并计为 1，子结构卡计为 1 */
+  unitCount: number
+  entries: KbResolvedPortEntry[]
+}
+
+export interface KbCardSummary {
+  id: string
+  kind: KbCardKind
+  isNursery: boolean
+  mainId: string | null
+  twinSuffix: string | null
+  twinIds: string[]
+  title: string
+  filename: string
+  cues: string[]
+  refs: string[]
+  citedBy: string[]
+  created: string
+  wordCount: number
+  svgCount: number
+  /** 结构卡分叉数量；知识卡为 0 */
+  portCount: number
+  /** 结构卡挂载的独立逻辑单元总数；知识卡为所属结构卡数 */
+  unitCount: number
+}
+
+export interface KbCardDetail {
+  id: string
+  kind: KbCardKind
+  isNursery: boolean
+  mainId: string | null
+  twinSuffix: string | null
+  twins: Array<{
+    id: string
+    title: string
+    filename: string
+    content: string
+    cues: string[]
+    refs: string[]
+    wordCount: number
+    svgCount: number
+  }>
+  title: string
+  filename: string
+  cues: string[]
+  created: string
+  content: string
   raw: string
+  wordCount: number
+  svgCount: number
+  refs: KbCardRefSummary[]
+  citedBy: KbCardRefSummary[]
+  placements: KbPlacementInfo[]
+  ports: KbResolvedBranchPort[]
+}
+
+export interface KbForestNode {
+  id: string
   title: string
-  when: string
-  tags: string[]
-  body: string
-  lineCount: number
-  sections: KbSectionSummary[]
-  addedLines: number
-  removedLines: number
-  diff: string
-  lintIssues: KbLintIssue[]
+  isNursery: boolean
+  wordCount: number
+  totalUnitCount: number
+  ports: Array<{
+    name: string
+    unitCount: number
+    entries: Array<{
+      id: string
+      kind: KbCardKind
+      title: string
+      twinIds: string[]
+      reason: string
+      childNode?: KbForestNode
+    }>
+  }>
 }
 
-export interface KbEntryDetail {
+export interface KbSearchSnippet {
+  /** 兼容上游 Router 调用契约：卡片唯一编号 */
+  ref: string
+  id: string
+  /** 兼容上游 Router 调用契约：文件名 */
   path: string
-  inHead: boolean
-  head: KbDocItem | null
-  working: KbEntryWorkingDetail | null
-  commits: KbCommitRecord[]
+  filename: string
+  kind: KbCardKind
+  title: string
+  cues: string[]
+  content: string
+  /** 面向无状态 Agent 组装的带脉络正文（含孪生续卡、宿主结构原因与引文摘要） */
+  enrichedContent: string
+  wordCount: number
+  svgCount: number
+  score: number
+  twins: Array<{ id: string; title: string; content: string }>
+  placements: Array<{
+    structureId: string
+    structureTitle: string
+    portName: string
+    reason: string
+    ancestors: Array<{ id: string; title: string }>
+    siblings: Array<{ id: string; title: string; reason: string }>
+  }>
+  refs: KbCardRefSummary[]
+  citedBy: KbCardRefSummary[]
 }
 
-export interface KbTagStat {
-  tag: string
-  count: number
+export type KbDraftAction =
+  | 'create_knowledge'
+  | 'create_twin'
+  | 'update_card'
+  | 'evolve_structure'
+
+export interface KbDraftPlacementInput {
+  structureId: string
+  portName: string
+  reason: string
+}
+
+export interface KbDraftStructurePortInput {
+  name: string
+  entries: Array<{
+    targetId: string
+    reason: string
+  }>
+}
+
+export interface KbDraftStructurePatch {
+  /** 若为空或 'NEW' 表示新建一张结构卡（入盒时自动分配 S<n>），否则为更新既有 S<n> */
+  id?: string
+  /** 在同一演化提案内部供父结构卡引用的临时占位符（例如 '$NEW_1'） */
+  tempRef?: string
+  title: string
+  cues?: string[]
+  content: string
+  ports: KbDraftStructurePortInput[]
+}
+
+export interface KbDraftPayload {
+  action: KbDraftAction
+  /** create_knowledge / create_twin / update_card 使用 */
+  targetId?: string
+  mainId?: string
+  title?: string
+  cues?: string[]
+  refs?: string[]
+  content?: string
+  placements?: KbDraftPlacementInput[]
+  /** update_card（针对结构卡）使用 */
+  ports?: KbDraftStructurePortInput[]
+  /** evolve_structure（支持多张结构卡原子分裂/换根/立树）使用 */
+  structures?: KbDraftStructurePatch[]
+  note?: string
+}
+
+export interface KbDraftRecord {
+  draftId: string
+  createdAt: string
+  updatedAt: string
+  payload: KbDraftPayload
+  summaryTitle: string
+  lintIssues: KbLintIssue[]
+  previewFiles: Array<{
+    id: string
+    filename: string
+    raw: string
+  }>
 }
 
 export interface KbOverviewResponse {
   kbHome: string
   rootDir: string
   headSha: string | null
-  headEntries: KbCatalogItem[]
-  pendingChanges: KbPendingChange[]
-  allTags: KbTagStat[]
-}
-
-export interface KbCatalogQuery {
-  kind?: KbEntryKind
-  tags?: string[]
-  match?: 'any' | 'all'
-  prefix?: string
-  q?: string
-}
-
-export interface KbSearchSnippet {
-  /** 引用定位符：词条为 `path.md`，长文章节切片为 `path.md#章节名` */
-  ref: string
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
-  title: string
-  when: string
-  tags: string[]
-  slicedSection: string | null
-  content: string
-  lineCount: number
-  score: number
-}
-
-export interface KbGitRemoteStatus {
-  hasOrigin: boolean
-  remoteUrl: string | null
-  branch: string | null
-  ahead: number
-  behind: number
-  ghAvailable: boolean
-  ghAuthenticated: boolean
-}
-
-export interface KbPullRequestSummary {
-  number: number
-  title: string
-  headRefName: string
-  baseRefName: string
-  author: string
-  url: string
-  updatedAt: string
-  additions: number
-  deletions: number
-  changedFiles: number
-}
-
-export interface KbPullRequestFile {
-  path: string
-  isKbEntry: boolean
-  kind: KbEntryKind
-  isIndex: boolean
-  status: KbChangeStatus
-  title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  addedLines: number
-  removedLines: number
-  diff: string
-  raw: string | null
-  lintIssues: KbLintIssue[]
-}
-
-export interface KbPullRequestDetail {
-  pr: KbPullRequestSummary
-  files: KbPullRequestFile[]
-  lintIssues: Array<{ path: string; issues: KbLintIssue[] }>
-  worktreePath: string | null
+  cards: KbCardSummary[]
+  forest: {
+    roots: KbForestNode[]
+    nursery: KbForestNode | null
+  }
+  drafts: KbDraftRecord[]
+  stats: {
+    knowledgeMainCount: number
+    knowledgeTwinCount: number
+    structureCount: number
+    draftCount: number
+  }
 }

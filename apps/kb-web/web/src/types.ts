@@ -1,112 +1,223 @@
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 import type { ItemAction } from '@ursi/entity'
 
-export type KbEntryKind = 'card' | 'article'
-export type KbChangeStatus = 'A' | 'M' | 'D'
+export type KbCardKind = 'knowledge' | 'structure'
+
+export interface KbWordStats {
+  total: number
+  cjkChars: number
+  wordTokens: number
+  svgCount: number
+  hasUnclosedSvg: boolean
+}
 
 export interface KbLintIssue {
   code: string
   message: string
+  cardId?: string
+  file?: string
   line?: number
 }
 
-export interface KbSectionSummary {
-  heading: string
-  slug: string
-  lineCount: number
-  subheadings?: string[]
-}
-
-export interface KbCatalogItem {
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
+export interface KbCardRefSummary {
+  id: string
+  kind: KbCardKind
   title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  sections: KbSectionSummary[]
+  filename: string
 }
 
-export interface KbDocItem extends KbCatalogItem {
-  body: string
+export interface KbPlacementInfo {
+  structureId: string
+  structureTitle: string
+  portName: string
+  reason: string
+  path: Array<{ id: string; title: string }>
+  siblings: Array<{ id: string; kind: KbCardKind; title: string; reason: string }>
+}
+
+export interface KbResolvedPortEntry {
+  targetId: string
+  targetKind: KbCardKind
+  title: string
+  filename: string
+  twinIds: string[]
+  reason: string
+}
+
+export interface KbResolvedBranchPort {
+  name: string
+  unitCount: number
+  entries: KbResolvedPortEntry[]
+}
+
+export interface KbCardSummary {
+  id: string
+  kind: KbCardKind
+  isNursery: boolean
+  mainId: string | null
+  twinSuffix: string | null
+  twinIds: string[]
+  title: string
+  filename: string
+  cues: string[]
+  refs: string[]
+  citedBy: string[]
+  created: string
+  wordCount: number
+  svgCount: number
+  portCount: number
+  unitCount: number
+}
+
+export interface KbCardDetail {
+  id: string
+  kind: KbCardKind
+  isNursery: boolean
+  mainId: string | null
+  twinSuffix: string | null
+  twins: Array<{
+    id: string
+    title: string
+    filename: string
+    content: string
+    cues: string[]
+    refs: string[]
+    wordCount: number
+    svgCount: number
+  }>
+  title: string
+  filename: string
+  cues: string[]
+  created: string
+  content: string
   raw: string
-  requestedRef?: string
-  slicedSection?: string | null
+  wordCount: number
+  svgCount: number
+  refs: KbCardRefSummary[]
+  citedBy: KbCardRefSummary[]
+  placements: KbPlacementInfo[]
+  ports: KbResolvedBranchPort[]
 }
 
-export interface KbPendingChange {
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
-  status: KbChangeStatus
+export interface KbForestNode {
+  id: string
   title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  sections: KbSectionSummary[]
-  addedLines: number
-  removedLines: number
-  lintIssues: KbLintIssue[]
+  isNursery: boolean
+  wordCount: number
+  totalUnitCount: number
+  ports: Array<{
+    name: string
+    unitCount: number
+    entries: Array<{
+      id: string
+      kind: KbCardKind
+      title: string
+      twinIds: string[]
+      reason: string
+      childNode?: KbForestNode
+    }>
+  }>
 }
 
-export interface KbCommitRecord {
-  sha: string
-  shortSha: string
-  subject: string
-  committedAt: string
-}
-
-export interface KbEntryWorkingDetail {
-  status: KbChangeStatus
-  kind: KbEntryKind
-  isIndex: boolean
-  raw: string
-  title: string
-  when: string
-  tags: string[]
-  body: string
-  lineCount: number
-  sections: KbSectionSummary[]
-  addedLines: number
-  removedLines: number
-  diff: string
-  lintIssues: KbLintIssue[]
-}
-
-export interface KbEntryDetail {
+export interface KbSearchSnippet {
+  ref: string
+  id: string
   path: string
-  inHead: boolean
-  head: KbDocItem | null
-  working: KbEntryWorkingDetail | null
-  commits: KbCommitRecord[]
+  filename: string
+  kind: KbCardKind
+  title: string
+  cues: string[]
+  content: string
+  enrichedContent: string
+  wordCount: number
+  svgCount: number
+  score: number
+  twins: Array<{ id: string; title: string; content: string }>
+  placements: Array<{
+    structureId: string
+    structureTitle: string
+    portName: string
+    reason: string
+    ancestors: Array<{ id: string; title: string }>
+    siblings: Array<{ id: string; title: string; reason: string }>
+  }>
+  refs: KbCardRefSummary[]
+  citedBy: KbCardRefSummary[]
 }
 
-export interface KbTagStat {
-  tag: string
-  count: number
+export type KbDraftAction =
+  | 'create_knowledge'
+  | 'create_twin'
+  | 'update_card'
+  | 'evolve_structure'
+
+export interface KbDraftPlacementInput {
+  structureId: string
+  portName: string
+  reason: string
+}
+
+export interface KbDraftStructurePortInput {
+  name: string
+  entries: Array<{
+    targetId: string
+    reason: string
+  }>
+}
+
+export interface KbDraftStructurePatch {
+  id?: string
+  tempRef?: string
+  title: string
+  cues?: string[]
+  content: string
+  ports: KbDraftStructurePortInput[]
+}
+
+export interface KbDraftPayload {
+  action: KbDraftAction
+  targetId?: string
+  mainId?: string
+  title?: string
+  cues?: string[]
+  refs?: string[]
+  content?: string
+  placements?: KbDraftPlacementInput[]
+  ports?: KbDraftStructurePortInput[]
+  structures?: KbDraftStructurePatch[]
+  note?: string
+}
+
+export interface KbDraftRecord {
+  draftId: string
+  createdAt: string
+  updatedAt: string
+  payload: KbDraftPayload
+  summaryTitle: string
+  lintIssues: KbLintIssue[]
+  previewFiles: Array<{
+    id: string
+    filename: string
+    raw: string
+  }>
 }
 
 export interface KbOverviewResponse {
   kbHome: string
   rootDir: string
   headSha: string | null
-  headEntries: KbCatalogItem[]
-  pendingChanges: KbPendingChange[]
-  allTags: KbTagStat[]
-}
-
-export type KbAnnotationType = 'DELETION' | 'COMMENT'
-
-export interface KbAnnotation {
-  id: string
-  path: string
-  type: KbAnnotationType
-  quote: string
-  comment?: string
-  lineStart: number
-  lineEnd: number
-  createdAt: number
+  cards: KbCardSummary[]
+  forest: {
+    roots: KbForestNode[]
+    nursery: KbForestNode | null
+  }
+  drafts: KbDraftRecord[]
+  stats: {
+    knowledgeMainCount: number
+    knowledgeTwinCount: number
+    structureCount: number
+    draftCount: number
+  }
 }
 
 export type KbAgentTarget = 'agy' | 'pi'
@@ -136,103 +247,31 @@ export interface KbDispatchAgentResponse {
 }
 
 export interface KbModuleHost {
-  /** 目录浏览器数据源（来自 fs-web commands.browse） */
   listDir?: ListDirFn
-  /** 新建目录（来自 fs-web commands.createDir） */
   createDir?: CreateDirFn
-  /** 在右侧常驻 fs-web 文件管理器中打开知识文件或目录 */
   openInFiles?: (target: {
     uri: string
     source?: string
     label?: string
     filePath?: string
   }) => Promise<void>
-  /** 统一 Agent 派发能力（来自 agent-web commands.dispatch），支持在 pi / agy 之间选择 */
   dispatchAgent?: (options: KbDispatchAgentRequest) => Promise<KbDispatchAgentResponse>
-  /** 兼容单执行器无头 Agent 调用能力 */
   prompt?: (options: KbPromptRequest) => Promise<KbPromptResponse>
 }
 
-export interface KbCatalogQueryParams {
-  kind?: KbEntryKind
-  tags?: string[]
-  match?: 'any' | 'all'
-  prefix?: string
-  q?: string
-}
-
-export interface KbSearchSnippet {
-  ref: string
-  path: string
-  kind: KbEntryKind
-  isIndex: boolean
-  title: string
-  when: string
-  tags: string[]
-  slicedSection: string | null
-  content: string
-  lineCount: number
-  score: number
-}
-
-export interface KbGitRemoteStatus {
-  hasOrigin: boolean
-  remoteUrl: string | null
-  branch: string | null
-  ahead: number
-  behind: number
-  ghAvailable: boolean
-  ghAuthenticated: boolean
-}
-
-export interface KbPullRequestSummary {
-  number: number
-  title: string
-  headRefName: string
-  baseRefName: string
-  author: string
-  url: string
-  updatedAt: string
-  additions: number
-  deletions: number
-  changedFiles: number
-}
-
-export interface KbPullRequestFile {
-  path: string
-  isKbEntry: boolean
-  kind: KbEntryKind
-  isIndex: boolean
-  status: KbChangeStatus
-  title: string
-  when: string
-  tags: string[]
-  lineCount: number
-  addedLines: number
-  removedLines: number
-  diff: string
-  raw: string | null
-  lintIssues: KbLintIssue[]
-}
-
-export interface KbPullRequestDetail {
-  pr: KbPullRequestSummary
-  files: KbPullRequestFile[]
-  lintIssues: Array<{ path: string; issues: KbLintIssue[] }>
-  worktreePath: string | null
-}
-
 export interface KbCommands {
-  /** 在知识库工作区打开并选中指定文档 */
+  /** 在工作区选中指定卡片（如 "42"、"S1"）或待入盒草稿（"draft:xxx"） */
+  openCard: (target: { id: string }) => void
+  /** 兼容旧调用方的路径/编号打开入口 */
   openEntry: (target: { path: string }) => void
-  /** 极简知识检索唯一抽象：按自由查询词从 Git HEAD 召回词条或长文章节切片 */
+  /** 面向 Router 与无状态 Agent 的只读 BM25 + 脉络检索契约 */
   search: (params: { query: string; limit?: number }) => Promise<{
     headSha: string | null
     query: string
     total: number
     snippets: KbSearchSnippet[]
   }>
-  /** 契约化获取结果型动作：检索知识库并留存 item 快照 */
+  /** 公共实体契约化检索动作（留存查询快照） */
   query: ItemAction<
     { query: string; limit?: number },
     {
@@ -242,16 +281,15 @@ export interface KbCommands {
       snippets: KbSearchSnippet[]
     }
   >
-  /** 查询 Git HEAD 已入库知识目录清单（含体裁与长文章节大纲） */
-  queryCatalog: (params?: KbCatalogQueryParams) => Promise<{
+  /** 读取已确认基线的结构卡森林骨架 */
+  getForest: () => Promise<{
     headSha: string | null
-    total: number
-    entries: KbCatalogItem[]
+    roots: KbForestNode[]
+    nursery: KbForestNode | null
   }>
-  /** 读取 Git HEAD 指定路径全文或 `path.md#章节名` 精确切片 */
-  readDocs: (paths: string[]) => Promise<{
-    headSha: string | null
-    docs: KbDocItem[]
-    missing: string[]
+  /** 读取单张已确认基线卡片详情 */
+  getCard: (id: string) => Promise<{
+    headSha: string
+    card: KbCardDetail
   }>
 }

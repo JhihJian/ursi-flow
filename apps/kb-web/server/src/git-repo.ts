@@ -1,97 +1,70 @@
 import { execFile } from 'node:child_process'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
   realpathSync,
   renameSync,
-  rmSync,
-  rmdirSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { CardBm25Index } from './bm25.ts'
 import {
-  buildSyntheticDiff,
-  countDiffStats,
-  filterAndRankCatalog,
-  isIndexPath,
-  lintEntry,
-  normalizeEntryPath,
-  parseEntryContent,
-  searchHeadSnippets,
-  sliceDocBySection,
-  splitDocSpec,
-  summarizeSections,
-} from './frontmatter.ts'
+  buildCardFilename,
+  buildInitialNurseryCard,
+  classifyCardId,
+  compareCardIds,
+  isIgnoredRootFile,
+  lintCardSnapshot,
+  NURSERY_FILENAME,
+  NURSERY_ID,
+  NURSERY_TITLE,
+  parseCardMarkdown,
+  serializeKnowledgeCard,
+  serializeStructureCard,
+} from './card-parser.ts'
+import { DEFAULT_STATE_DIR } from './config.ts'
 import type {
-  KbCatalogItem,
-  KbCatalogQuery,
-  KbChangeStatus,
-  KbCommitRecord,
-  KbDocItem,
-  KbEntryDetail,
+  KbCardDetail,
+  KbCardRefSummary,
+  KbCardSummary,
+  KbDraftPayload,
+  KbDraftRecord,
+  KbDraftStructurePortInput,
+  KbForestNode,
   KbLintIssue,
   KbOverviewResponse,
-  KbPendingChange,
+  KbParsedCardFile,
+  KbPlacementInfo,
+  KbResolvedBranchPort,
   KbSearchSnippet,
-  KbTagStat,
 } from './types.ts'
 
 const execFileAsync = promisify(execFile)
 
-/**
- * 知识库根目录自动生成的 AGENTS.md 维护规范：
- * 主流 Agent 在本目录工作时会自动读取该文件，遵循双体裁结构、门禁限制与 Git 读写隔离约定。
- */
-export const KB_AGENTS_MD = `# 知识库维护规范（AGENTS.md）
+export const KB_AGENTS_MD = `# 卡片盒知识库维护规范（AGENTS.md）
 
-本目录是由 \`kb-web\` 可视化托管的 Git / GitHub 结构化 Markdown 知识库。所有在本目录创建、修改或整理知识文档的 Agent 必须遵守以下规范。
+本目录是由 \`kb-web\` 托管的纯文本扁平 Markdown 卡片盒知识库。所有在本目录检索、起草或演化卡片的 Agent 必须遵守以下契约：
 
-## 1. Git / GitHub 协作铁律（PR 驱动）
+## 1. 核心原则
 
-- **严禁直接向 \`main\` 分支提交或推送**：\`main\` 分支代表已验收的正式知识真源（\`Router Agent\` 只读 \`main\` 的 \`HEAD\`）。
-- **标准提交流程（绑定了 GitHub 远端时）**：
-  1. 从最新 \`main\` 拉出独立特性分支（例如 \`git checkout -b kb/lan-services\`）；
-  2. 在分支内创建、修改或整理 \`.md\` 文档，并自检满足下方双体裁与门禁限制；
-  3. 在特性分支执行 \`git add\` / \`git commit\`，推送并使用 \`gh pr create\` 创建 Pull Request，等待人工在 \`kb-web\`（或 GitHub）审阅并合并；
-  4. 合并后切换回干净的 \`main\` 分支。
-- **纯本地未绑定远端时**：只写工作区（Working Tree），**严禁执行 \`git add\` 或 \`git commit\`**，留给人工在 \`kb-web\` 审阅 Approve 入库。
+- **无预设目录分类、无长文**：所有卡片（含知识卡与结构卡）均以独立 \`.md\` 文件平铺存放在根目录，文件名格式为 \`{编号}-{标题}.md\`，禁止创建分类子目录，禁止编写多章节长文。
+- **读写隔离**：对外检索与结构导航严格只读 \`Git HEAD\` 已确认基线；新卡片与结构调整通过待入盒草稿队列提交，经门禁校验并由人工确认后原子赋号入盒。
 
-## 2. 双体裁知识模型与门禁限制
+## 2. 卡片规格与篇幅门禁
 
-知识库采用「专题总纲 + 体系长文 + 原子词条」的分层结构（支持任意多级子目录）：
-
-1. **专题总纲（\`<dir>/INDEX.md\`）**：每个专题目录的入口地图，说明顶层原则、整体架构与各篇阅读路由，\`kind\` 设为 \`article\`。
-2. **体系长文（\`kind: article\`）**：承载慢变量（原理、架构边界、设计取舍）。不限全文总行数，但正文（围栏代码块之外）**必须至少包含 1 个 \`## \` 二级标题**，且**单个 \`## \` 章节不超过 200 行**。
-3. **原子词条（\`kind: card\`，默认）**：承载快变量（设备参数、标准命令、单点排障避坑）。**整文件总行数不得超过 150 行**。
-
-### 必填 YAML Frontmatter
-
-每篇知识文档顶部必须包含合法的 YAML Frontmatter：
-
-\`\`\`yaml
----
-kind: card # 可选：card（默认，原子词条）| article（体系长文）
-title: 简明单行标题
-when: 什么时候需要读这篇文档（供 Router Agent 判断召回的触发条件）
-tags: [project:ursi-flow, role:netops]
----
-\`\`\`
-
-- \`title\`：非空单行文本。
-- \`when\`：非空文本，清楚说明适用场景或问题特征。
-- \`tags\`：至少包含 1 个非空标签。
-- 正文：非空。
-
-## 3. 写入与整理（Tidy）工作流
-
-- **先读后写**：新增文档前先查看对应目录的 \`INDEX.md\` 与现有文件，避免重复建卡或内容冲突。
-- **快慢分离**：多张零散 \`card\` 沉淀出共性规律或架构边界时，将其归纳升华进目录 \`INDEX.md\` 或 \`kind: article\` 长文的对应 \`## \` 章节，并清理已被覆盖的临时碎词条；高频变动的参数、命令与坑点保留为精悍的 \`card\`。
-- **保留元文件**：根目录 \`AGENTS.md\`、\`README.md\` 与 \`.\` 开头的隐藏目录（如 \`.github/\`）不作为知识条目参与检索、门禁或入库。
+- **标题（\`title\`）**：\`<= 9 字\`（高密度概念句柄，禁止包含路径分隔符）。
+- **正文（\`content\`）**：\`150–350 字\`（中日韩字符按 1 字计，连续英文/数字词元按 1 字计）；允许内嵌**最多 1 张 \`<svg>...<\/svg>\` 图**，SVG 完全不计入字数。
+- **知识卡（\`1\`, \`2\`, \`42\`, \`42a\`）**：
+  - 主卡使用全局递增正整数编号；同一论点超出 350 字需连贯续写时使用单层小写字母尾缀（如 \`42a\`），孪生续卡与主卡视为同一逻辑单元，不触发结构卡分裂、换根或旋转。
+  - 元信息 \`refs: [...]\` 声明写作本卡时**实际读取并有效参考**的既有卡片编号。
+- **结构卡（\`S1\`, \`S2\`... 及苗圃 \`S0\`）**：
+  - 全库结构卡不做子类型区分：首个 \`## \` 之前写 150–350 字「共性思考」，其后开设 **2~4 个** \`## <差异分叉名>\` 端口写「共性中的差异思考」。
+  - 每个接入分叉端口的主知识卡或子结构卡必须写明单行思考原因：\`- [[编号]]：一行思考原因\`。
+  - **全库覆盖不变量**：每张主知识卡至少挂载在 1 张结构卡（含 \`S0\`）中。
 `
 
 export class KbRepoError extends Error {
@@ -121,7 +94,7 @@ async function runGit(
     const { stdout, stderr } = await execFileAsync(
       'git',
       ['-C', rootDir, '-c', 'core.quotepath=false', ...args],
-      { maxBuffer: 16 * 1024 * 1024 },
+      { maxBuffer: 32 * 1024 * 1024 },
     )
     return { stdout, stderr, code: 0 }
   } catch (err: unknown) {
@@ -142,105 +115,184 @@ async function runGit(
   }
 }
 
-function resolveSafeWorkingFile(rootDir: string, rawRelPath: string): {
-  relPath: string
-  absPath: string
-} {
-  const checked = normalizeEntryPath(rawRelPath)
-  if (!checked.ok) {
-    throw new KbRepoError(400, 'bad_request', checked.message)
-  }
-  const realRoot = realpathSync(rootDir)
-  const absPath = path.resolve(realRoot, checked.path)
-  if (absPath !== realRoot && !absPath.startsWith(`${realRoot}${path.sep}`)) {
-    throw new KbRepoError(400, 'bad_request', '文档路径超出知识库根目录')
-  }
+/**
+ * 解析 POSIX / PAX tar 归档字节流：
+ * 单次 `git archive --format=tar HEAD` 即可在 1 个子进程内流式读取上千张 UTF-8 中文命名卡片，
+ * 避免逐文件 `git show` 造成的 O(N) 进程派生开销。
+ */
+export function extractTarFiles(tarBuf: Buffer): Array<{ path: string; content: string }> {
+  const files: Array<{ path: string; content: string }> = []
+  let offset = 0
+  let nextPaxPath: string | null = null
 
-  const relSegments = checked.path.split('/')
-  let cursor = realRoot
-  for (const seg of relSegments) {
-    cursor = path.join(cursor, seg)
-    if (existsSync(cursor)) {
-      const st = lstatSync(cursor)
-      if (st.isSymbolicLink()) {
-        throw new KbRepoError(400, 'bad_request', `禁止通过符号链接读写文档: "${checked.path}"`)
+  while (offset + 512 <= tarBuf.length) {
+    const header = tarBuf.subarray(offset, offset + 512)
+    let allZero = true
+    for (let i = 0; i < 512; i += 1) {
+      if (header[i] !== 0) {
+        allZero = false
+        break
       }
     }
-  }
+    if (allZero) break
 
-  return { relPath: checked.path, absPath }
-}
+    const sizeRaw = header
+      .subarray(124, 136)
+      .toString('ascii')
+      .replace(/\0.*$/, '')
+      .trim()
+    const size = sizeRaw ? Number.parseInt(sizeRaw, 8) : 0
+    const typeFlag = header[156]!
+    const dataStart = offset + 512
+    const dataEnd = dataStart + size
+    const paddedSize = Math.ceil(size / 512) * 512
 
-function pruneEmptyParents(rootDir: string, startDir: string): void {
-  const realRoot = realpathSync(rootDir)
-  let current = path.resolve(startDir)
-  while (current !== realRoot && current.startsWith(`${realRoot}${path.sep}`)) {
-    try {
-      const entries = readdirSync(current)
-      if (entries.length > 0) break
-      rmdirSync(current)
-      current = path.dirname(current)
-    } catch {
-      break
+    if (typeFlag === 0x78 /* 'x' PAX 扩展头 */) {
+      const paxRaw = tarBuf.subarray(dataStart, dataEnd).toString('utf8')
+      let cursor = 0
+      while (cursor < paxRaw.length) {
+        const spaceIdx = paxRaw.indexOf(' ', cursor)
+        if (spaceIdx === -1) break
+        const recLen = Number.parseInt(paxRaw.slice(cursor, spaceIdx), 10)
+        if (!Number.isFinite(recLen) || recLen <= 0) break
+        const recBytes = Buffer.from(paxRaw.slice(cursor), 'utf8').subarray(0, recLen).toString('utf8')
+        const eqIdx = recBytes.indexOf('=')
+        if (eqIdx !== -1) {
+          const k = recBytes.slice(recBytes.indexOf(' ') + 1, eqIdx)
+          const v = recBytes.slice(eqIdx + 1).replace(/\n$/, '')
+          if (k === 'path') {
+            nextPaxPath = v
+          }
+        }
+        cursor += recBytes.length
+      }
+    } else if (typeFlag === 0x30 /* '0' */ || typeFlag === 0x00) {
+      let filePath = nextPaxPath
+      nextPaxPath = null
+      if (!filePath) {
+        const namePart = header.subarray(0, 100).toString('utf8').replace(/\0.*$/, '')
+        const prefixPart = header.subarray(345, 500).toString('utf8').replace(/\0.*$/, '')
+        filePath = prefixPart ? `${prefixPart}/${namePart}` : namePart
+      }
+      const content = tarBuf.subarray(dataStart, dataEnd).toString('utf8')
+      files.push({ path: filePath, content })
+    } else {
+      nextPaxPath = null
     }
+
+    offset = dataStart + paddedSize
   }
+
+  return files
 }
 
-interface HeadCacheSnapshot {
-  rootDir: string
+interface HeadBaselineIndex {
   headSha: string
-  docs: KbDocItem[]
-  byPath: Map<string, KbDocItem>
-  allTags: KbTagStat[]
+  byId: Map<string, KbParsedCardFile>
+  sortedCards: KbParsedCardFile[]
+  twinsByMainId: Map<string, KbParsedCardFile[]>
+  citedByMap: Map<string, string[]>
+  placementsByTarget: Map<string, KbPlacementInfo[]>
+  structureParents: Map<string, string[]>
+  forest: {
+    roots: KbForestNode[]
+    nursery: KbForestNode | null
+  }
+  summaries: KbCardSummary[]
+  bm25: CardBm25Index
+}
+
+interface StoredDraftEntry {
+  draftId: string
+  createdAt: string
+  updatedAt: string
+  payload: KbDraftPayload
 }
 
 export class KbRepository {
-  private initializedRoots = new Set<string>()
-  private headCache: HeadCacheSnapshot | null = null
-  private writeChain: Promise<unknown> = Promise.resolve()
+  private readonly stateDir: string
+  private readonly cacheByRoot = new Map<string, HeadBaselineIndex>()
 
-  private serializeWrite<T>(fn: () => Promise<T>): Promise<T> {
-    const next = this.writeChain.then(fn, fn)
-    this.writeChain = next.then(
-      () => undefined,
-      () => undefined,
-    )
-    return next
+  constructor(opts?: { stateDir?: string }) {
+    this.stateDir = opts?.stateDir ?? DEFAULT_STATE_DIR
   }
 
-  async ensureRepo(rootDir: string): Promise<string> {
+  private draftStorePath(rootDir: string): string {
+    const real = existsSync(rootDir) ? realpathSync(rootDir) : path.resolve(rootDir)
+    const key = createHash('sha256').update(real).digest('hex').slice(0, 16)
+    return path.join(this.stateDir, 'drafts', `${key}.json`)
+  }
+
+  private readStoredDrafts(rootDir: string): StoredDraftEntry[] {
+    const file = this.draftStorePath(rootDir)
+    if (!existsSync(file)) return []
+    try {
+      const raw = JSON.parse(readFileSync(file, 'utf8')) as unknown
+      return Array.isArray(raw) ? (raw as StoredDraftEntry[]) : []
+    } catch {
+      return []
+    }
+  }
+
+  private writeStoredDrafts(rootDir: string, entries: StoredDraftEntry[]): void {
+    const file = this.draftStorePath(rootDir)
+    mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.tmp.${process.pid}.${Date.now()}`
+    writeFileSync(tmp, `${JSON.stringify(entries, null, 2)}\n`, 'utf8')
+    renameSync(tmp, file)
+  }
+
+  private async ensureGitIdentity(rootDir: string): Promise<void> {
+    const nameRes = await runGit(rootDir, ['config', '--get', 'user.name'], {
+      allowExitCodes: [1],
+    })
+    if (!nameRes.stdout.trim()) {
+      await runGit(rootDir, ['config', 'user.name', 'kb-web'])
+    }
+    const emailRes = await runGit(rootDir, ['config', '--get', 'user.email'], {
+      allowExitCodes: [1],
+    })
+    if (!emailRes.stdout.trim()) {
+      await runGit(rootDir, ['config', 'user.email', 'kb-web@ursi.local'])
+    }
+  }
+
+  /**
+   * 初始化知识库根目录：
+   * - 确保为合法本机 Git 仓库
+   * - 同步根目录 `AGENTS.md`
+   * - 若传 `bootstrapBaseline: true` 且尚无提交，则自动初始化 `S0-未分化前沿苗圃.md` 并生成首个基线提交
+   */
+  async ensureRepo(rootDir: string, opts?: { bootstrapBaseline?: boolean }): Promise<void> {
     mkdirSync(rootDir, { recursive: true })
-    const realRoot = realpathSync(rootDir)
-    const gitDir = path.join(realRoot, '.git')
-    if (!existsSync(gitDir)) {
-      await runGit(realRoot, ['init', '-q'])
-      this.initializedRoots.delete(realRoot)
-    }
-    if (!this.initializedRoots.has(realRoot)) {
-      const nameRes = await runGit(realRoot, ['config', '--get', 'user.name'], {
-        allowExitCodes: [1],
+    if (!existsSync(path.join(rootDir, '.git'))) {
+      await runGit(rootDir, ['init', '-b', 'main']).catch(async () => {
+        await runGit(rootDir, ['init'])
       })
-      if (!nameRes.stdout.trim()) {
-        await runGit(realRoot, ['config', 'user.name', 'kb-web'])
-      }
-      const emailRes = await runGit(realRoot, ['config', '--get', 'user.email'], {
-        allowExitCodes: [1],
-      })
-      if (!emailRes.stdout.trim()) {
-        await runGit(realRoot, ['config', 'user.email', 'kb-web@ursi.local'])
-      }
-      const agentsMdPath = path.join(realRoot, 'AGENTS.md')
-      if (!existsSync(agentsMdPath)) {
-        writeFileSync(agentsMdPath, KB_AGENTS_MD, 'utf8')
-      }
-      this.initializedRoots.add(realRoot)
     }
-    return realRoot
+    await this.ensureGitIdentity(rootDir)
+
+    const agentsPath = path.join(rootDir, 'AGENTS.md')
+    if (!existsSync(agentsPath)) {
+      writeFileSync(agentsPath, KB_AGENTS_MD, 'utf8')
+    }
+
+    if (opts?.bootstrapBaseline) {
+      const headSha = await this.getHeadSha(rootDir)
+      if (!headSha) {
+        const nurseryPath = path.join(rootDir, NURSERY_FILENAME)
+        if (!existsSync(nurseryPath)) {
+          writeFileSync(nurseryPath, buildInitialNurseryCard(), 'utf8')
+        }
+        await runGit(rootDir, ['add', '--', 'AGENTS.md', NURSERY_FILENAME])
+        await runGit(rootDir, ['commit', '-m', 'chore(kb): 初始化卡片盒基线与 S0 前沿苗圃'])
+      }
+    }
   }
 
   async getHeadSha(rootDir: string): Promise<string | null> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const res = await runGit(realRoot, ['rev-parse', '--verify', 'HEAD'], {
+    if (!existsSync(path.join(rootDir, '.git'))) return null
+    const res = await runGit(rootDir, ['rev-parse', '--verify', 'HEAD'], {
       allowExitCodes: [1, 128],
     })
     if (res.code !== 0) return null
@@ -248,762 +300,1219 @@ export class KbRepository {
     return sha || null
   }
 
-  invalidateCache(): void {
-    this.headCache = null
-  }
-
-  async cloneFromRemote(remoteUrl: string, targetDir: string): Promise<string> {
-    const cleanUrl = remoteUrl.trim()
-    if (!cleanUrl || /[\r\n\0]/.test(cleanUrl)) {
-      throw new KbRepoError(400, 'bad_request', 'Git 仓库地址不合法')
-    }
-    const resolvedTarget = path.resolve(targetDir)
-    let shouldClone = true
-    if (existsSync(resolvedTarget)) {
-      const entries = readdirSync(resolvedTarget)
-      const hasGit = existsSync(path.join(resolvedTarget, '.git'))
-      if (!hasGit && entries.length > 0) {
-        throw new KbRepoError(409, 'conflict', `目标目录非空且不是 Git 仓库: "${resolvedTarget}"`)
-      }
-      if (hasGit) {
-        const originRes = await runGit(resolvedTarget, ['remote', 'get-url', 'origin'], {
-          allowExitCodes: [2, 128],
-        })
-        const existingOrigin = originRes.code === 0 ? originRes.stdout.trim() : ''
-        if (existingOrigin === cleanUrl) {
-          shouldClone = false
-        } else if (existingOrigin) {
-          throw new KbRepoError(
-            409,
-            'conflict',
-            `目标目录已绑定其他 Git 远端 (${existingOrigin})，请更换新目录`,
-          )
-        } else {
-          const headCheck = await runGit(resolvedTarget, ['rev-parse', '--verify', 'HEAD'], {
-            allowExitCodes: [1, 128],
-          })
-          const nonMeta = entries.filter((e) => e !== '.git' && e !== 'AGENTS.md')
-          if (headCheck.code === 0 || nonMeta.length > 0) {
-            throw new KbRepoError(
-              409,
-              'conflict',
-              '目标目录已有本地提交或知识文件，请更换新目录或使用「绑定 origin」',
-            )
-          }
-          // 仅是 kb-web 自动初始化的空仓：清理后执行真正的 git clone
-          rmSync(resolvedTarget, { recursive: true, force: true })
-          mkdirSync(path.dirname(resolvedTarget), { recursive: true })
-        }
-      }
-    } else {
-      mkdirSync(path.dirname(resolvedTarget), { recursive: true })
-    }
-
-    if (shouldClone && !existsSync(path.join(resolvedTarget, '.git'))) {
-      try {
-        await execFileAsync('git', ['clone', cleanUrl, resolvedTarget], {
-          maxBuffer: 16 * 1024 * 1024,
-        })
-      } catch (err: unknown) {
-        const e = err as { stderr?: string; message?: string }
-        throw new KbRepoError(
-          400,
-          'bad_request',
-          `克隆仓库失败：${(e.stderr || e.message || '').trim()}`,
-        )
-      }
-    }
-
-    this.headCache = null
-    this.initializedRoots.delete(resolvedTarget)
-    return this.ensureRepo(resolvedTarget)
-  }
-
-  async bindRemote(rootDir: string, remoteUrl: string): Promise<{ remoteUrl: string }> {
-    const cleanUrl = remoteUrl.trim()
-    if (!cleanUrl || /[\r\n\0]/.test(cleanUrl)) {
-      throw new KbRepoError(400, 'bad_request', 'Git 远端地址不合法')
-    }
-    const realRoot = await this.ensureRepo(rootDir)
-    const existing = await runGit(realRoot, ['remote', 'get-url', 'origin'], {
-      allowExitCodes: [2, 128],
-    })
-    if (existing.code === 0) {
-      await runGit(realRoot, ['remote', 'set-url', 'origin', cleanUrl])
-    } else {
-      await runGit(realRoot, ['remote', 'add', 'origin', cleanUrl])
-    }
-    return { remoteUrl: cleanUrl }
-  }
-
-  async pullMain(rootDir: string): Promise<{ headSha: string | null; output: string }> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const remoteRes = await runGit(realRoot, ['remote', 'get-url', 'origin'], {
-      allowExitCodes: [2, 128],
-    })
-    if (remoteRes.code !== 0 || !remoteRes.stdout.trim()) {
-      throw new KbRepoError(400, 'bad_request', '当前知识库尚未绑定 origin 远端仓库')
-    }
-    const pullRes = await runGit(realRoot, ['pull', '--ff-only'])
-    this.headCache = null
-    const headSha = await this.getHeadSha(realRoot)
-    return { headSha, output: pullRes.stdout.trim() || 'Already up to date.' }
-  }
-
-  async getGitRemoteInfo(rootDir: string): Promise<{
-    hasOrigin: boolean
-    remoteUrl: string | null
-    branch: string | null
-    ahead: number
-    behind: number
-  }> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const [remoteRes, branchRes] = await Promise.all([
-      runGit(realRoot, ['remote', 'get-url', 'origin'], { allowExitCodes: [2, 128] }),
-      runGit(realRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowExitCodes: [128] }),
-    ])
-    const remoteUrl = remoteRes.code === 0 ? remoteRes.stdout.trim() || null : null
-    const branch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null
-    let ahead = 0
-    let behind = 0
-    if (remoteUrl && branch) {
-      const counts = await runGit(
-        realRoot,
-        ['rev-list', '--left-right', '--count', `HEAD...@{upstream}`],
-        { allowExitCodes: [128] },
-      )
-      if (counts.code === 0) {
-        const [a, b] = counts.stdout.trim().split(/\s+/).map((n) => Number(n) || 0)
-        ahead = a ?? 0
-        behind = b ?? 0
-      }
-    }
-    return {
-      hasOrigin: Boolean(remoteUrl),
-      remoteUrl,
-      branch,
-      ahead,
-      behind,
-    }
-  }
-
-  async loadHeadSnapshot(rootDir: string): Promise<{
-    headSha: string | null
-    docs: KbDocItem[]
-    byPath: Map<string, KbDocItem>
-    allTags: KbTagStat[]
-  }> {
-    const realRoot = await this.ensureRepo(rootDir)
+  private async loadHeadIndex(rootDir: string): Promise<HeadBaselineIndex | null> {
+    const realRoot = existsSync(rootDir) ? realpathSync(rootDir) : path.resolve(rootDir)
     const headSha = await this.getHeadSha(realRoot)
     if (!headSha) {
-      return { headSha: null, docs: [], byPath: new Map(), allTags: [] }
+      this.cacheByRoot.delete(realRoot)
+      return null
     }
 
-    if (
-      this.headCache &&
-      this.headCache.rootDir === realRoot &&
-      this.headCache.headSha === headSha
-    ) {
-      return this.headCache
+    const cached = this.cacheByRoot.get(realRoot)
+    if (cached && cached.headSha === headSha) {
+      return cached
     }
 
-    const lsTree = await runGit(realRoot, ['ls-tree', '-r', '-z', '--name-only', headSha])
-    const mdPaths = lsTree.stdout
-      .split('\0')
-      .filter((p) => p.length > 0 && p.toLowerCase().endsWith('.md'))
-      .filter((p) => normalizeEntryPath(p).ok)
-      .sort((a, b) => a.localeCompare(b, undefined, { numeric: true }))
-
-    const docs: KbDocItem[] = []
-    const byPath = new Map<string, KbDocItem>()
-    const tagCounts = new Map<string, number>()
-
-    await Promise.all(
-      mdPaths.map(async (relPath) => {
-        const blob = await runGit(realRoot, ['show', `${headSha}:${relPath}`], {
-          allowExitCodes: [128],
-        })
-        if (blob.code !== 0) return
-        const parsed = parseEntryContent(blob.stdout)
-        const doc: KbDocItem = {
-          path: relPath,
-          kind: parsed.kind,
-          isIndex: isIndexPath(relPath),
-          title: parsed.title || relPath,
-          when: parsed.when,
-          tags: parsed.tags,
-          body: parsed.body,
-          raw: parsed.raw,
-          lineCount: parsed.lineCount,
-          sections: summarizeSections(parsed.sections),
-        }
-        byPath.set(relPath, doc)
-      }),
+    const { stdout: tarBuffer } = await execFileAsync(
+      'git',
+      ['-C', realRoot, 'archive', '--format=tar', headSha],
+      { encoding: 'buffer', maxBuffer: 64 * 1024 * 1024 },
     )
 
-    for (const relPath of mdPaths) {
-      const doc = byPath.get(relPath)
-      if (!doc) continue
-      docs.push(doc)
-      for (const tag of doc.tags) {
-        tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
+    const rawFiles = extractTarFiles(tarBuffer)
+    const parsedCards: KbParsedCardFile[] = []
+    for (const f of rawFiles) {
+      if (f.path.includes('/')) continue
+      if (isIgnoredRootFile(f.path)) continue
+      if (!f.path.endsWith('.md')) continue
+      parsedCards.push(parseCardMarkdown(f.path, f.content))
+    }
+
+    const index = this.buildBaselineIndex(headSha, parsedCards)
+    this.cacheByRoot.set(realRoot, index)
+    return index
+  }
+
+  private buildBaselineIndex(headSha: string, parsedCards: KbParsedCardFile[]): HeadBaselineIndex {
+    const sortedCards = [...parsedCards].sort((a, b) => compareCardIds(a.id, b.id))
+    const byId = new Map<string, KbParsedCardFile>()
+    for (const c of sortedCards) {
+      if (c.id) byId.set(c.id, c)
+    }
+
+    const twinsByMainId = new Map<string, KbParsedCardFile[]>()
+    for (const c of sortedCards) {
+      if (c.kind === 'knowledge' && c.twinSuffix !== null && c.mainId) {
+        let list = twinsByMainId.get(c.mainId)
+        if (!list) {
+          list = []
+          twinsByMainId.set(c.mainId, list)
+        }
+        list.push(c)
       }
     }
 
-    const allTags: KbTagStat[] = [...tagCounts.entries()]
-      .map(([tag, count]) => ({ tag, count }))
-      .sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag))
-
-    const snapshot: HeadCacheSnapshot = {
-      rootDir: realRoot,
-      headSha,
-      docs,
-      byPath,
-      allTags,
+    // 构建反向引文 citedBy
+    const citedByMap = new Map<string, string[]>()
+    for (const c of sortedCards) {
+      for (const refId of c.refs) {
+        if (!byId.has(refId)) continue
+        let list = citedByMap.get(refId)
+        if (!list) {
+          list = []
+          citedByMap.set(refId, list)
+        }
+        list.push(c.id)
+      }
     }
-    this.headCache = snapshot
-    return snapshot
+
+    // 构建结构父子关系与挂载信息
+    const structureParents = new Map<string, string[]>()
+    for (const c of sortedCards) {
+      if (c.kind !== 'structure') continue
+      for (const port of c.ports) {
+        for (const entry of port.entries) {
+          const target = byId.get(entry.targetId)
+          if (target?.kind === 'structure') {
+            let parents = structureParents.get(target.id)
+            if (!parents) {
+              parents = []
+              structureParents.set(target.id, parents)
+            }
+            parents.push(c.id)
+          }
+        }
+      }
+    }
+
+    const computeAncestorChain = (structId: string): Array<{ id: string; title: string }> => {
+      const chain: Array<{ id: string; title: string }> = []
+      const visited = new Set<string>()
+      let cur: string | undefined = structId
+      while (cur && !visited.has(cur)) {
+        visited.add(cur)
+        const sc = byId.get(cur)
+        if (!sc) break
+        chain.unshift({ id: sc.id, title: sc.title })
+        const parents = structureParents.get(cur)
+        cur = parents?.[0]
+      }
+      return chain
+    }
+
+    const placementsByTarget = new Map<string, KbPlacementInfo[]>()
+    for (const c of sortedCards) {
+      if (c.kind !== 'structure') continue
+      const ancestorPath = computeAncestorChain(c.id)
+      for (const port of c.ports) {
+        const resolvedEntries = port.entries
+          .map((e) => {
+            const t = byId.get(e.targetId)
+            return t ? { id: t.id, kind: t.kind, title: t.title, reason: e.reason } : null
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+
+        for (const entry of port.entries) {
+          const target = byId.get(entry.targetId)
+          if (!target) continue
+          const siblings = resolvedEntries.filter((s) => s.id !== target.id)
+          const placement: KbPlacementInfo = {
+            structureId: c.id,
+            structureTitle: c.title,
+            portName: port.name,
+            reason: entry.reason,
+            path: ancestorPath,
+            siblings,
+          }
+          let list = placementsByTarget.get(target.id)
+          if (!list) {
+            list = []
+            placementsByTarget.set(target.id, list)
+          }
+          list.push(placement)
+
+          // 孪生续卡共享主卡的结构归属链
+          if (target.kind === 'knowledge' && target.twinSuffix === null) {
+            for (const twin of twinsByMainId.get(target.id) ?? []) {
+              let twinList = placementsByTarget.get(twin.id)
+              if (!twinList) {
+                twinList = []
+                placementsByTarget.set(twin.id, twinList)
+              }
+              twinList.push(placement)
+            }
+          }
+        }
+      }
+    }
+
+    // 构建结构森林树
+    const buildForestNode = (structCard: KbParsedCardFile, trail: Set<string>): KbForestNode => {
+      const nextTrail = new Set(trail)
+      nextTrail.add(structCard.id)
+      let totalUnitCount = 0
+
+      const ports = structCard.ports.map((port) => {
+        const entries = port.entries
+          .map((e) => {
+            const target = byId.get(e.targetId)
+            if (!target) return null
+            const twinIds =
+              target.kind === 'knowledge'
+                ? (twinsByMainId.get(target.id) ?? []).map((t) => t.id)
+                : []
+            const childNode =
+              target.kind === 'structure' && !nextTrail.has(target.id)
+                ? buildForestNode(target, nextTrail)
+                : undefined
+            return {
+              id: target.id,
+              kind: target.kind,
+              title: target.title,
+              twinIds,
+              reason: e.reason,
+              ...(childNode ? { childNode } : {}),
+            }
+          })
+          .filter((x): x is NonNullable<typeof x> => x !== null)
+
+        // 孪生续卡已归并在主卡槽位内，此处 entries.length 即为严格的独立逻辑单元数
+        totalUnitCount += entries.length
+        return {
+          name: port.name,
+          unitCount: entries.length,
+          entries,
+        }
+      })
+
+      return {
+        id: structCard.id,
+        title: structCard.title,
+        isNursery: structCard.isNursery,
+        wordCount: structCard.wordStats.total,
+        totalUnitCount,
+        ports,
+      }
+    }
+
+    const roots: KbForestNode[] = []
+    let nursery: KbForestNode | null = null
+    for (const c of sortedCards) {
+      if (c.kind !== 'structure') continue
+      if (c.isNursery) {
+        nursery = buildForestNode(c, new Set())
+      } else if ((structureParents.get(c.id)?.length ?? 0) === 0) {
+        roots.push(buildForestNode(c, new Set()))
+      }
+    }
+
+    const summaries: KbCardSummary[] = sortedCards.map((c) => {
+      const twinIds =
+        c.kind === 'knowledge' && c.twinSuffix === null
+          ? (twinsByMainId.get(c.id) ?? []).map((t) => t.id)
+          : []
+      const citedBy = citedByMap.get(c.id) ?? []
+      const unitCount =
+        c.kind === 'structure'
+          ? c.ports.reduce((acc, p) => acc + p.entries.length, 0)
+          : (placementsByTarget.get(c.id)?.length ?? 0)
+      return {
+        id: c.id,
+        kind: c.kind,
+        isNursery: c.isNursery,
+        mainId: c.mainId,
+        twinSuffix: c.twinSuffix,
+        twinIds,
+        title: c.title,
+        filename: c.filename,
+        cues: c.cues,
+        refs: c.refs,
+        citedBy,
+        created: c.created,
+        wordCount: c.wordStats.total,
+        svgCount: c.wordStats.svgCount,
+        portCount: c.ports.length,
+        unitCount,
+      }
+    })
+
+    const bm25Docs = sortedCards.map((c) => {
+      const placements = placementsByTarget.get(c.id) ?? []
+      const portReasons =
+        c.kind === 'structure'
+          ? c.ports.flatMap((p) => [p.name, ...p.entries.map((e) => e.reason)])
+          : placements.map((p) => `${p.portName} ${p.reason}`)
+      return {
+        id: c.id,
+        title: c.title,
+        cues: c.cues,
+        portReasons,
+        content: c.content,
+        citedByCount: (citedByMap.get(c.id) ?? []).length,
+      }
+    })
+
+    const bm25 = new CardBm25Index(bm25Docs)
+
+    return {
+      headSha,
+      byId,
+      sortedCards,
+      twinsByMainId,
+      citedByMap,
+      placementsByTarget,
+      structureParents,
+      forest: { roots, nursery },
+      summaries,
+      bm25,
+    }
   }
 
   /**
-   * Router Agent 极简单一检索接口抽象：
-   * 只读 Git HEAD，传入自由查询词 query，一次性返回相关性最高的词条或长文章节切片。
+   * 在内存基线副本上模拟应用一条待入盒草稿，产出：
+   * - 变更或新增的文件集合
+   * - 待删除的旧重命名文件名集合
+   * - 全库五项门禁校验结果
    */
-  async searchSnippets(
+  private simulateDraftOnSnapshot(
+    baselineCards: Map<string, KbParsedCardFile>,
+    payload: KbDraftPayload,
+  ): {
+    summaryTitle: string
+    primaryId: string
+    changedFiles: Array<{ id: string; filename: string; raw: string; oldFilename?: string }>
+    lintIssues: KbLintIssue[]
+  } {
+    const working = new Map<string, KbParsedCardFile>(baselineCards)
+    const changedFiles: Array<{ id: string; filename: string; raw: string; oldFilename?: string }> = []
+
+    // 确保冷启动基线具备 S0 苗圃卡
+    if (!working.has(NURSERY_ID)) {
+      const nurseryRaw = buildInitialNurseryCard()
+      const parsedNursery = parseCardMarkdown(NURSERY_FILENAME, nurseryRaw)
+      working.set(NURSERY_ID, parsedNursery)
+      changedFiles.push({
+        id: NURSERY_ID,
+        filename: NURSERY_FILENAME,
+        raw: nurseryRaw,
+      })
+    }
+
+    const nextKnowledgeRootId = (): string => {
+      let maxNum = 0
+      for (const c of working.values()) {
+        if (c.kind === 'knowledge' && c.rootNumber !== null && c.rootNumber > maxNum) {
+          maxNum = c.rootNumber
+        }
+      }
+      return String(maxNum + 1)
+    }
+
+    const nextStructureId = (): string => {
+      let maxNum = 0
+      for (const c of working.values()) {
+        if (c.kind === 'structure' && c.rootNumber !== null && c.rootNumber > maxNum) {
+          maxNum = c.rootNumber
+        }
+      }
+      return `S${maxNum + 1}`
+    }
+
+    const putCard = (id: string, title: string, raw: string, oldFilename?: string) => {
+      const safeTitle = title.trim() || '未命名'
+      const filename = buildCardFilename(id, safeTitle)
+      const parsed = parseCardMarkdown(filename, raw)
+      working.set(id, parsed)
+      const existingIdx = changedFiles.findIndex((f) => f.id === id)
+      const record = { id, filename, raw, ...(oldFilename ? { oldFilename } : {}) }
+      if (existingIdx >= 0) {
+        const prevOld = changedFiles[existingIdx]!.oldFilename
+        changedFiles[existingIdx] = {
+          ...record,
+          ...(prevOld ? { oldFilename: prevOld } : {}),
+        }
+      } else {
+        changedFiles.push(record)
+      }
+    }
+
+    const applyPlacementsToStructures = (
+      mainCardId: string,
+      placements: Array<{ structureId: string; portName: string; reason: string }>,
+      removeExistingFirst: boolean,
+    ): KbLintIssue[] => {
+      const preIssues: KbLintIssue[] = []
+
+      if (removeExistingFirst) {
+        for (const sc of working.values()) {
+          if (sc.kind !== 'structure') continue
+          const hadTarget = sc.ports.some((p) => p.entries.some((e) => e.targetId === mainCardId))
+          if (!hadTarget) continue
+          const nextPorts: KbDraftStructurePortInput[] = sc.ports.map((p) => ({
+            name: p.name,
+            entries: p.entries
+              .filter((e) => e.targetId !== mainCardId)
+              .map((e) => ({ targetId: e.targetId, reason: e.reason })),
+          }))
+          const raw = serializeStructureCard({
+            id: sc.id,
+            title: sc.title,
+            cues: sc.cues,
+            created: sc.created,
+            content: sc.content,
+            ports: nextPorts,
+          })
+          putCard(sc.id, sc.title, raw)
+        }
+      }
+
+      for (const pl of placements) {
+        const structId = pl.structureId.trim()
+        const sc = working.get(structId)
+        if (!sc || sc.kind !== 'structure') {
+          preIssues.push({
+            code: 'target_structure_not_found',
+            message: `目标结构卡「${structId}」不存在`,
+            cardId: mainCardId,
+          })
+          continue
+        }
+
+        const nextPorts: KbDraftStructurePortInput[] = sc.ports.map((p) => ({
+          name: p.name,
+          entries: p.entries.map((e) => ({ targetId: e.targetId, reason: e.reason })),
+        }))
+
+        const wantedPort = pl.portName.trim()
+        let matchedPort = nextPorts.find((p) => p.name === wantedPort)
+        if (!matchedPort && sc.isNursery) {
+          if (nextPorts.length === 0) {
+            matchedPort = { name: wantedPort || '待归拢前沿卡片', entries: [] }
+            nextPorts.push(matchedPort)
+          } else {
+            matchedPort = nextPorts[0]!
+          }
+        }
+
+        if (!matchedPort) {
+          preIssues.push({
+            code: 'target_port_not_found',
+            message: `结构卡「${structId}」不存在分叉端口「${wantedPort}」`,
+            cardId: structId,
+          })
+          continue
+        }
+
+        const existingEntry = matchedPort.entries.find((e) => e.targetId === mainCardId)
+        if (existingEntry) {
+          existingEntry.reason = pl.reason.trim()
+        } else {
+          matchedPort.entries.push({
+            targetId: mainCardId,
+            reason: pl.reason.trim(),
+          })
+        }
+
+        const raw = serializeStructureCard({
+          id: sc.id,
+          title: sc.title,
+          cues: sc.cues,
+          created: sc.created,
+          content: sc.content,
+          ports: nextPorts,
+        })
+        putCard(sc.id, sc.title, raw)
+      }
+
+      return preIssues
+    }
+
+    const extraIssues: KbLintIssue[] = []
+    let summaryTitle = ''
+    let primaryId = ''
+
+    if (payload.action === 'create_knowledge') {
+      const assignedId = nextKnowledgeRootId()
+      primaryId = assignedId
+      const title = (payload.title ?? '').trim()
+      summaryTitle = `新知识卡 [待赋号 #${assignedId}] ${title || '未命名'}`
+      const raw = serializeKnowledgeCard({
+        id: assignedId,
+        title,
+        cues: payload.cues,
+        refs: payload.refs,
+        content: payload.content ?? '',
+      })
+      putCard(assignedId, title, raw)
+      extraIssues.push(
+        ...applyPlacementsToStructures(assignedId, payload.placements ?? [], false),
+      )
+    } else if (payload.action === 'create_twin') {
+      const mainId = (payload.mainId ?? '').trim()
+      const mainCard = working.get(mainId)
+      let assignedId = `${mainId || '1'}a`
+      if (!mainCard || mainCard.kind !== 'knowledge' || mainCard.twinSuffix !== null) {
+        extraIssues.push({
+          code: 'invalid_main_card',
+          message: `指定的孪生主卡「${mainId}」不存在或不是主知识卡`,
+          cardId: mainId,
+        })
+      } else {
+        const usedLetters = new Set<string>()
+        for (const c of working.values()) {
+          if (c.kind === 'knowledge' && c.mainId === mainId && c.twinSuffix) {
+            usedLetters.add(c.twinSuffix)
+          }
+        }
+        let chosen: string | null = null
+        for (let code = 97; code <= 122; code += 1) {
+          const ch = String.fromCharCode(code)
+          if (!usedLetters.has(ch)) {
+            chosen = ch
+            break
+          }
+        }
+        if (!chosen) {
+          extraIssues.push({
+            code: 'twin_limit_exceeded',
+            message: `主知识卡「${mainId}」的同源续卡已达 26 张上限`,
+            cardId: mainId,
+          })
+        } else {
+          assignedId = `${mainId}${chosen}`
+        }
+      }
+      primaryId = assignedId
+      const title = (payload.title ?? '').trim()
+      summaryTitle = `孪生续卡 [待赋号 #${assignedId}] ${title || '未命名'}`
+      const raw = serializeKnowledgeCard({
+        id: assignedId,
+        title,
+        cues: payload.cues,
+        refs: payload.refs,
+        content: payload.content ?? '',
+      })
+      putCard(assignedId, title, raw)
+    } else if (payload.action === 'update_card') {
+      const targetId = (payload.targetId ?? '').trim()
+      primaryId = targetId
+      const existing = working.get(targetId)
+      if (!existing) {
+        extraIssues.push({
+          code: 'card_not_found',
+          message: `待修订卡片「${targetId}」不存在`,
+          cardId: targetId,
+        })
+        summaryTitle = `修订不存在卡片 ${targetId}`
+      } else {
+        const title = (payload.title ?? existing.title).trim()
+        summaryTitle = `修订卡片 [${targetId}] ${title}`
+        const oldFilename =
+          buildCardFilename(targetId, title) !== existing.filename
+            ? existing.filename
+            : undefined
+
+        if (existing.kind === 'knowledge') {
+          const raw = serializeKnowledgeCard({
+            id: targetId,
+            title,
+            cues: payload.cues ?? existing.cues,
+            refs: payload.refs ?? existing.refs,
+            created: existing.created,
+            content: payload.content ?? existing.content,
+          })
+          putCard(targetId, title, raw, oldFilename)
+          if (payload.placements && existing.twinSuffix === null) {
+            extraIssues.push(
+              ...applyPlacementsToStructures(targetId, payload.placements, true),
+            )
+          }
+        } else {
+          const ports: KbDraftStructurePortInput[] =
+            payload.ports ??
+            existing.ports.map((p) => ({
+              name: p.name,
+              entries: p.entries.map((e) => ({ targetId: e.targetId, reason: e.reason })),
+            }))
+          const raw = serializeStructureCard({
+            id: targetId,
+            title: existing.isNursery ? NURSERY_TITLE : title,
+            cues: payload.cues ?? existing.cues,
+            created: existing.created,
+            content: payload.content ?? existing.content,
+            ports,
+          })
+          putCard(
+            targetId,
+            existing.isNursery ? NURSERY_TITLE : title,
+            raw,
+            existing.isNursery ? undefined : oldFilename,
+          )
+        }
+      }
+    } else if (payload.action === 'evolve_structure') {
+      const patches = payload.structures ?? []
+      if (patches.length === 0) {
+        extraIssues.push({
+          code: 'empty_structure_evolution',
+          message: '结构演化提案至少需包含 1 张新建或调整的结构卡',
+        })
+      }
+      const tempIdMap = new Map<string, string>()
+      const resolvedPatches: Array<{
+        finalId: string
+        isNew: boolean
+        patch: (typeof patches)[number]
+      }> = []
+
+      for (const patch of patches) {
+        const rawId = (patch.id ?? '').trim()
+        const isNew = !rawId || rawId.toUpperCase() === 'NEW' || rawId.startsWith('$')
+        let finalId = rawId
+        if (isNew) {
+          finalId = nextStructureId()
+          // 预占位防止同一提案多张新结构卡撞号
+          working.set(
+            finalId,
+            parseCardMarkdown(
+              buildCardFilename(finalId, patch.title || '新结构'),
+              serializeStructureCard({
+                id: finalId,
+                title: patch.title || '新结构',
+                content: patch.content,
+                ports: [],
+              }),
+            ),
+          )
+          if (patch.tempRef) tempIdMap.set(patch.tempRef.trim(), finalId)
+          if (rawId.startsWith('$')) tempIdMap.set(rawId, finalId)
+        } else if (!working.has(finalId)) {
+          extraIssues.push({
+            code: 'structure_not_found',
+            message: `待调整的结构卡「${finalId}」不存在`,
+            cardId: finalId,
+          })
+          continue
+        }
+        resolvedPatches.push({ finalId, isNew, patch })
+      }
+
+      for (const { finalId, isNew, patch } of resolvedPatches) {
+        if (!primaryId) primaryId = finalId
+        const prev = isNew ? undefined : baselineCards.get(finalId)
+        const finalTitle = finalId === NURSERY_ID ? NURSERY_TITLE : patch.title.trim()
+        const oldFilename =
+          prev && buildCardFilename(finalId, finalTitle) !== prev.filename
+            ? prev.filename
+            : undefined
+
+        const mappedPorts: KbDraftStructurePortInput[] = patch.ports.map((p) => ({
+          name: p.name,
+          entries: p.entries.map((e) => ({
+            targetId: tempIdMap.get(e.targetId.trim()) ?? e.targetId.trim(),
+            reason: e.reason,
+          })),
+        }))
+
+        const raw = serializeStructureCard({
+          id: finalId,
+          title: finalTitle,
+          cues: patch.cues ?? prev?.cues,
+          created: prev?.created,
+          content: patch.content,
+          ports: mappedPorts,
+        })
+        putCard(finalId, finalTitle, raw, oldFilename)
+      }
+
+      const labelList = resolvedPatches.map((r) => `${r.finalId}(${r.patch.title.trim()})`).join('、')
+      summaryTitle = payload.note?.trim()
+        ? `结构演化：${payload.note.trim()}`
+        : `结构演化 [${labelList || '未命名'}]`
+    }
+
+    const snapshotIssues = lintCardSnapshot([...working.values()])
+    return {
+      summaryTitle,
+      primaryId,
+      changedFiles,
+      lintIssues: [...extraIssues, ...snapshotIssues],
+    }
+  }
+
+  private async hydrateDraftRecords(rootDir: string): Promise<KbDraftRecord[]> {
+    const index = await this.loadHeadIndex(rootDir)
+    const baselineMap = index ? index.byId : new Map<string, KbParsedCardFile>()
+    const stored = this.readStoredDrafts(rootDir)
+    return stored.map((entry) => {
+      const sim = this.simulateDraftOnSnapshot(baselineMap, entry.payload)
+      return {
+        draftId: entry.draftId,
+        createdAt: entry.createdAt,
+        updatedAt: entry.updatedAt,
+        payload: entry.payload,
+        summaryTitle: sim.summaryTitle,
+        lintIssues: sim.lintIssues,
+        previewFiles: sim.changedFiles.map(({ id, filename, raw }) => ({ id, filename, raw })),
+      }
+    })
+  }
+
+  async getOverview(rootDir: string, kbHome: string): Promise<KbOverviewResponse> {
+    const index = await this.loadHeadIndex(rootDir)
+    const drafts = await this.hydrateDraftRecords(rootDir)
+
+    if (!index) {
+      return {
+        kbHome,
+        rootDir,
+        headSha: null,
+        cards: [],
+        forest: { roots: [], nursery: null },
+        drafts,
+        stats: {
+          knowledgeMainCount: 0,
+          knowledgeTwinCount: 0,
+          structureCount: 0,
+          draftCount: drafts.length,
+        },
+      }
+    }
+
+    let knowledgeMainCount = 0
+    let knowledgeTwinCount = 0
+    let structureCount = 0
+    for (const c of index.sortedCards) {
+      if (c.kind === 'structure') {
+        if (!c.isNursery) structureCount += 1
+      } else if (c.twinSuffix === null) {
+        knowledgeMainCount += 1
+      } else {
+        knowledgeTwinCount += 1
+      }
+    }
+
+    return {
+      kbHome,
+      rootDir,
+      headSha: index.headSha,
+      cards: index.summaries,
+      forest: index.forest,
+      drafts,
+      stats: {
+        knowledgeMainCount,
+        knowledgeTwinCount,
+        structureCount,
+        draftCount: drafts.length,
+      },
+    }
+  }
+
+  async getForest(rootDir: string): Promise<{
+    headSha: string | null
+    roots: KbForestNode[]
+    nursery: KbForestNode | null
+  }> {
+    const index = await this.loadHeadIndex(rootDir)
+    if (!index) {
+      return { headSha: null, roots: [], nursery: null }
+    }
+    return {
+      headSha: index.headSha,
+      roots: index.forest.roots,
+      nursery: index.forest.nursery,
+    }
+  }
+
+  async listCards(
+    rootDir: string,
+    opts?: { kind?: 'knowledge' | 'structure'; q?: string; sort?: 'id' | 'cited' },
+  ): Promise<{ headSha: string | null; total: number; cards: KbCardSummary[] }> {
+    const index = await this.loadHeadIndex(rootDir)
+    if (!index) return { headSha: null, total: 0, cards: [] }
+
+    let list = index.summaries
+    if (opts?.kind) {
+      list = list.filter((c) => c.kind === opts.kind)
+    }
+    if (opts?.q && opts.q.trim()) {
+      const hits = index.bm25.search(opts.q, 50)
+      const rank = new Map(hits.map((h, i) => [h.id, i]))
+      list = list
+        .filter((c) => rank.has(c.id))
+        .sort((a, b) => (rank.get(a.id) ?? 999) - (rank.get(b.id) ?? 999))
+    } else if (opts?.sort === 'cited') {
+      list = [...list].sort(
+        (a, b) => b.citedBy.length - a.citedBy.length || compareCardIds(a.id, b.id),
+      )
+    }
+
+    return {
+      headSha: index.headSha,
+      total: list.length,
+      cards: list,
+    }
+  }
+
+  async getCardDetail(rootDir: string, cardId: string): Promise<{
+    headSha: string
+    card: KbCardDetail
+  }> {
+    const index = await this.loadHeadIndex(rootDir)
+    if (!index) {
+      throw new KbRepoError(404, 'not_found', '知识库尚无已确认基线')
+    }
+    const target = index.byId.get(cardId.trim())
+    if (!target) {
+      throw new KbRepoError(404, 'not_found', `未找到卡片编号「${cardId}」`)
+    }
+
+    const toRefSummary = (id: string): KbCardRefSummary | null => {
+      const c = index.byId.get(id)
+      if (!c) return null
+      return { id: c.id, kind: c.kind, title: c.title, filename: c.filename }
+    }
+
+    const mainId = target.kind === 'knowledge' ? target.mainId : null
+    const twinGroupCards: KbParsedCardFile[] = []
+    if (target.kind === 'knowledge' && mainId) {
+      const mainCard = index.byId.get(mainId)
+      if (mainCard) twinGroupCards.push(mainCard)
+      for (const tw of index.twinsByMainId.get(mainId) ?? []) {
+        twinGroupCards.push(tw)
+      }
+    }
+
+    const resolvedPorts: KbResolvedBranchPort[] =
+      target.kind === 'structure'
+        ? target.ports.map((p) => {
+            const entries = p.entries
+              .map((e) => {
+                const tc = index.byId.get(e.targetId)
+                if (!tc) return null
+                const twinIds =
+                  tc.kind === 'knowledge'
+                    ? (index.twinsByMainId.get(tc.id) ?? []).map((t) => t.id)
+                    : []
+                return {
+                  targetId: tc.id,
+                  targetKind: tc.kind,
+                  title: tc.title,
+                  filename: tc.filename,
+                  twinIds,
+                  reason: e.reason,
+                }
+              })
+              .filter((x): x is NonNullable<typeof x> => x !== null)
+            return {
+              name: p.name,
+              unitCount: entries.length,
+              entries,
+            }
+          })
+        : []
+
+    const refs = target.refs
+      .map(toRefSummary)
+      .filter((x): x is KbCardRefSummary => x !== null)
+    const citedBy = (index.citedByMap.get(target.id) ?? [])
+      .map(toRefSummary)
+      .filter((x): x is KbCardRefSummary => x !== null)
+
+    return {
+      headSha: index.headSha,
+      card: {
+        id: target.id,
+        kind: target.kind,
+        isNursery: target.isNursery,
+        mainId,
+        twinSuffix: target.twinSuffix,
+        twins: twinGroupCards.map((c) => ({
+          id: c.id,
+          title: c.title,
+          filename: c.filename,
+          content: c.content,
+          cues: c.cues,
+          refs: c.refs,
+          wordCount: c.wordStats.total,
+          svgCount: c.wordStats.svgCount,
+        })),
+        title: target.title,
+        filename: target.filename,
+        cues: target.cues,
+        created: target.created,
+        content: target.content,
+        raw: target.raw,
+        wordCount: target.wordStats.total,
+        svgCount: target.wordStats.svgCount,
+        refs,
+        citedBy,
+        placements: index.placementsByTarget.get(target.id) ?? [],
+        ports: resolvedPorts,
+      },
+    }
+  }
+
+  /**
+   * 面向 Router 与无状态 Agent 的只读 BM25 检索契约（严格只读 Git HEAD）：
+   * 返回完整原子卡片及同组孪生续卡、宿主结构归属路径（含单行原因）与正反向引文脉络。
+   */
+  async search(
     rootDir: string,
     query: string,
     limit = 6,
-  ): Promise<{ headSha: string | null; query: string; total: number; snippets: KbSearchSnippet[] }> {
-    const snap = await this.loadHeadSnapshot(rootDir)
-    const snippets = searchHeadSnippets(snap.docs, query, limit)
+  ): Promise<{
+    headSha: string | null
+    query: string
+    total: number
+    snippets: KbSearchSnippet[]
+  }> {
+    const index = await this.loadHeadIndex(rootDir)
+    if (!index) {
+      return { headSha: null, query, total: 0, snippets: [] }
+    }
+
+    const cappedLimit = Math.max(1, Math.min(20, Math.floor(limit)))
+    const rawHits = index.bm25.search(query, cappedLimit * 2)
+
+    const seenGroups = new Set<string>()
+    const snippets: KbSearchSnippet[] = []
+
+    const toRefSummary = (id: string): KbCardRefSummary | null => {
+      const c = index.byId.get(id)
+      if (!c) return null
+      return { id: c.id, kind: c.kind, title: c.title, filename: c.filename }
+    }
+
+    for (const hit of rawHits) {
+      const card = index.byId.get(hit.id)
+      if (!card || card.isNursery) continue
+
+      const groupKey = card.kind === 'knowledge' && card.mainId ? `k:${card.mainId}` : `s:${card.id}`
+      if (seenGroups.has(groupKey)) continue
+      seenGroups.add(groupKey)
+
+      const twins: Array<{ id: string; title: string; content: string }> = []
+      if (card.kind === 'knowledge' && card.mainId) {
+        const mainCard = index.byId.get(card.mainId)
+        if (mainCard && mainCard.id !== card.id) {
+          twins.push({ id: mainCard.id, title: mainCard.title, content: mainCard.content })
+        }
+        for (const tw of index.twinsByMainId.get(card.mainId) ?? []) {
+          if (tw.id !== card.id) {
+            twins.push({ id: tw.id, title: tw.title, content: tw.content })
+          }
+        }
+      }
+
+      const placements = (index.placementsByTarget.get(card.id) ?? []).map((p) => ({
+        structureId: p.structureId,
+        structureTitle: p.structureTitle,
+        portName: p.portName,
+        reason: p.reason,
+        ancestors: p.path,
+        siblings: p.siblings.map((s) => ({ id: s.id, title: s.title, reason: s.reason })),
+      }))
+
+      const refs = card.refs.map(toRefSummary).filter((x): x is KbCardRefSummary => x !== null)
+      const citedBy = (index.citedByMap.get(card.id) ?? [])
+        .map(toRefSummary)
+        .filter((x): x is KbCardRefSummary => x !== null)
+
+      const contextLines: string[] = [`[${card.id}] ${card.title}`, card.content]
+      if (twins.length > 0) {
+        for (const tw of twins) {
+          contextLines.push(`\n--- 同源续卡 [${tw.id}] ${tw.title} ---\n${tw.content}`)
+        }
+      }
+      if (placements.length > 0) {
+        const plSummary = placements
+          .map(
+            (p) =>
+              `${p.ancestors.map((a) => `${a.id}:${a.title}`).join(' › ')} # ${p.portName}（原因：${p.reason}）`,
+          )
+          .join('；')
+        contextLines.push(`\n[结构定位] ${plSummary}`)
+      }
+      if (refs.length > 0) {
+        contextLines.push(`[前序参考 refs] ${refs.map((r) => `${r.id}:${r.title}`).join(', ')}`)
+      }
+      if (citedBy.length > 0) {
+        contextLines.push(`[后继衍生 citedBy] ${citedBy.map((r) => `${r.id}:${r.title}`).join(', ')}`)
+      }
+
+      snippets.push({
+        ref: card.id,
+        id: card.id,
+        path: card.filename,
+        filename: card.filename,
+        kind: card.kind,
+        title: card.title,
+        cues: card.cues,
+        content: contextLines.join('\n'),
+        enrichedContent: contextLines.join('\n'),
+        wordCount: card.wordStats.total,
+        svgCount: card.wordStats.svgCount,
+        score: hit.score,
+        twins,
+        placements,
+        refs,
+        citedBy,
+      })
+
+      if (snippets.length >= cappedLimit) break
+    }
+
     return {
-      headSha: snap.headSha,
+      headSha: index.headSha,
       query,
       total: snippets.length,
       snippets,
     }
   }
 
+  async createDraft(rootDir: string, payload: KbDraftPayload): Promise<KbDraftRecord> {
+    const now = new Date().toISOString()
+    const draftId = `draft_${randomUUID().slice(0, 8)}`
+    const entries = this.readStoredDrafts(rootDir)
+    entries.unshift({
+      draftId,
+      createdAt: now,
+      updatedAt: now,
+      payload,
+    })
+    this.writeStoredDrafts(rootDir, entries)
+    const hydrated = await this.hydrateDraftRecords(rootDir)
+    return hydrated.find((d) => d.draftId === draftId)!
+  }
+
+  async getDraft(rootDir: string, draftId: string): Promise<KbDraftRecord> {
+    const hydrated = await this.hydrateDraftRecords(rootDir)
+    const hit = hydrated.find((d) => d.draftId === draftId)
+    if (!hit) {
+      throw new KbRepoError(404, 'not_found', `未找到待入盒草稿「${draftId}」`)
+    }
+    return hit
+  }
+
+  async updateDraft(rootDir: string, draftId: string, payload: KbDraftPayload): Promise<KbDraftRecord> {
+    const entries = this.readStoredDrafts(rootDir)
+    const idx = entries.findIndex((d) => d.draftId === draftId)
+    if (idx === -1) {
+      throw new KbRepoError(404, 'not_found', `未找到待入盒草稿「${draftId}」`)
+    }
+    entries[idx] = {
+      ...entries[idx]!,
+      updatedAt: new Date().toISOString(),
+      payload,
+    }
+    this.writeStoredDrafts(rootDir, entries)
+    const hydrated = await this.hydrateDraftRecords(rootDir)
+    return hydrated.find((d) => d.draftId === draftId)!
+  }
+
+  async discardDraft(rootDir: string, draftId: string): Promise<{ ok: true; draftId: string }> {
+    const entries = this.readStoredDrafts(rootDir)
+    const next = entries.filter((d) => d.draftId !== draftId)
+    if (next.length === entries.length) {
+      throw new KbRepoError(404, 'not_found', `未找到待入盒草稿「${draftId}」`)
+    }
+    this.writeStoredDrafts(rootDir, next)
+    return { ok: true, draftId }
+  }
+
   /**
-   * Router Agent 专用：查询 `Git HEAD` 目录（含 `kind`、`isIndex` 与长文章节大纲 `sections`）。
+   * 单轨原子确认入盒：
+   * 1. 重新基于最新 Git HEAD 执行模拟与全库五项门禁校验
+   * 2. 任一门禁失败立即返回 422 lint_failed，不产生任何提交
+   * 3. 校验通过则原子写入/重命名卡片文件并执行 git commit
    */
-  async queryCatalog(
+  async approveDraft(
     rootDir: string,
-    query: KbCatalogQuery = {},
-  ): Promise<{ headSha: string | null; total: number; entries: KbCatalogItem[] }> {
-    const snap = await this.loadHeadSnapshot(rootDir)
-    const entries = filterAndRankCatalog(snap.docs, query)
+    draftId: string,
+    commitMessage?: string,
+  ): Promise<{
+    ok: true
+    headSha: string
+    primaryId: string
+    committedFiles: string[]
+  }> {
+    await this.ensureRepo(rootDir)
+    const realRoot = realpathSync(rootDir)
+    const entries = this.readStoredDrafts(realRoot)
+    const found = entries.find((d) => d.draftId === draftId)
+    if (!found) {
+      throw new KbRepoError(404, 'not_found', `未找到待入盒草稿「${draftId}」`)
+    }
+
+    const index = await this.loadHeadIndex(realRoot)
+    const baselineMap = index ? index.byId : new Map<string, KbParsedCardFile>()
+    const sim = this.simulateDraftOnSnapshot(baselineMap, found.payload)
+
+    if (sim.lintIssues.length > 0) {
+      throw new KbRepoError(
+        422,
+        'lint_failed',
+        `门禁校验未通过（共 ${sim.lintIssues.length} 项）：${sim.lintIssues[0]!.message}`,
+        sim.lintIssues,
+      )
+    }
+
+    const pathsToStage = new Set<string>()
+    if (!index) {
+      const agentsPath = path.join(realRoot, 'AGENTS.md')
+      if (!existsSync(agentsPath)) {
+        writeFileSync(agentsPath, KB_AGENTS_MD, 'utf8')
+      }
+      pathsToStage.add('AGENTS.md')
+    }
+
+    for (const fileChange of sim.changedFiles) {
+      if (fileChange.oldFilename && fileChange.oldFilename !== fileChange.filename) {
+        const oldAbs = path.join(realRoot, fileChange.oldFilename)
+        if (existsSync(oldAbs)) {
+          unlinkSync(oldAbs)
+        }
+        pathsToStage.add(fileChange.oldFilename)
+      }
+      const nextAbs = path.join(realRoot, fileChange.filename)
+      writeFileSync(nextAbs, fileChange.raw, 'utf8')
+      pathsToStage.add(fileChange.filename)
+    }
+
+    const stageList = [...pathsToStage]
+    await runGit(realRoot, ['add', '-A', '--', ...stageList])
+    const msg = commitMessage?.trim() || `kb: ${sim.summaryTitle}`
+    await runGit(realRoot, ['commit', '--only', '-m', msg, '--', ...stageList])
+
+    // 清理已入盒草稿并刷新缓存
+    const remaining = entries.filter((d) => d.draftId !== draftId)
+    this.writeStoredDrafts(realRoot, remaining)
+    this.cacheByRoot.delete(realRoot)
+    const newHeadSha = (await this.getHeadSha(realRoot))!
+
     return {
-      headSha: snap.headSha,
-      total: entries.length,
-      entries,
+      ok: true,
+      headSha: newHeadSha,
+      primaryId: sim.primaryId,
+      committedFiles: sim.changedFiles.map((f) => f.filename),
     }
   }
 
   /**
-   * Router Agent 专用：读取 `Git HEAD` 全文或 `path#章节名` 精确切片。
+   * 安全删除已入盒卡片：
+   * 若仍有 `refs` 引用、结构卡挂载引用，或删除结构卡会导致下属主知识卡失联，则拒绝删除（422 lint_failed）。
    */
-  async readHeadDocs(
+  async deleteCard(
     rootDir: string,
-    rawSpecs: string[],
-  ): Promise<{ headSha: string | null; docs: KbDocItem[]; missing: string[] }> {
-    const snap = await this.loadHeadSnapshot(rootDir)
-    const docs: KbDocItem[] = []
-    const missing: string[] = []
-    const seen = new Set<string>()
-
-    for (const rawSpec of rawSpecs) {
-      const { pathPart, sectionRef } = splitDocSpec(rawSpec)
-      const checked = normalizeEntryPath(pathPart)
-      if (!checked.ok) {
-        missing.push(rawSpec)
-        continue
-      }
-      const dedupeKey = sectionRef ? `${checked.path}#${sectionRef}` : checked.path
-      if (seen.has(dedupeKey)) continue
-      seen.add(dedupeKey)
-
-      const found = snap.byPath.get(checked.path)
-      if (!found) {
-        missing.push(dedupeKey)
-        continue
-      }
-
-      if (!sectionRef) {
-        docs.push({
-          ...found,
-          requestedRef: checked.path,
-          slicedSection: null,
-        })
-      } else {
-        const sliced = sliceDocBySection(found, sectionRef)
-        if (!sliced) {
-          missing.push(dedupeKey)
-        } else {
-          docs.push({
-            ...sliced,
-            requestedRef: dedupeKey,
-          })
-        }
-      }
+    cardId: string,
+  ): Promise<{ ok: true; headSha: string; deletedId: string }> {
+    const realRoot = realpathSync(rootDir)
+    const index = await this.loadHeadIndex(realRoot)
+    if (!index) {
+      throw new KbRepoError(404, 'not_found', '知识库尚无已确认基线')
+    }
+    const target = index.byId.get(cardId.trim())
+    if (!target) {
+      throw new KbRepoError(404, 'not_found', `未找到卡片「${cardId}」`)
+    }
+    if (target.isNursery) {
+      throw new KbRepoError(400, 'bad_request', `禁止删除系统苗圃结构卡「${NURSERY_ID}」`)
     }
 
-    return { headSha: snap.headSha, docs, missing }
-  }
+    const blockingIssues: KbLintIssue[] = []
 
-  async listPendingChanges(rootDir: string): Promise<KbPendingChange[]> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const headSnap = await this.loadHeadSnapshot(realRoot)
-    const st = await runGit(realRoot, ['status', '--porcelain=v1', '-z', '-uall'])
-
-    const tokens = st.stdout.split('\0')
-    const changeMap = new Map<string, KbChangeStatus>()
-
-    for (let i = 0; i < tokens.length; i++) {
-      const entry = tokens[i]!
-      if (entry.length < 4) continue
-      const xy = entry.slice(0, 2)
-      const pathPart = entry.slice(3)
-
-      if (xy.includes('R') || xy.includes('C')) {
-        const oldPath = tokens[i + 1] ?? ''
-        i++
-        if (normalizeEntryPath(pathPart).ok) {
-          changeMap.set(pathPart, headSnap.byPath.has(pathPart) ? 'M' : 'A')
-        }
-        if (
-          xy.includes('R') &&
-          oldPath &&
-          normalizeEntryPath(oldPath).ok &&
-          !existsSync(path.join(realRoot, oldPath))
-        ) {
-          if (headSnap.byPath.has(oldPath)) {
-            changeMap.set(oldPath, 'D')
-          }
-        }
-        continue
-      }
-
-      if (!normalizeEntryPath(pathPart).ok) continue
-
-      const abs = path.join(realRoot, pathPart)
-      const inHead = headSnap.byPath.has(pathPart)
-      const onDisk = existsSync(abs)
-
-      if (!onDisk && inHead) {
-        changeMap.set(pathPart, 'D')
-      } else if (onDisk && !inHead) {
-        changeMap.set(pathPart, 'A')
-      } else if (onDisk && inHead) {
-        const headRaw = headSnap.byPath.get(pathPart)!.raw
-        const diskRaw = readFileSync(abs, 'utf8').replace(/\r\n/g, '\n')
-        if (diskRaw !== headRaw || xy.trim().length > 0) {
-          changeMap.set(pathPart, 'M')
-        }
-      }
-    }
-
-    const sortedPaths = [...changeMap.keys()].sort((a, b) =>
-      a.localeCompare(b, undefined, { numeric: true }),
-    )
-    const out: KbPendingChange[] = []
-
-    for (const relPath of sortedPaths) {
-      const status = changeMap.get(relPath)!
-      const headDoc = headSnap.byPath.get(relPath) ?? null
-
-      if (status === 'D') {
-        const syn = buildSyntheticDiff(relPath, headDoc?.raw ?? '', null)
-        out.push({
-          path: relPath,
-          kind: headDoc?.kind ?? 'card',
-          isIndex: isIndexPath(relPath),
-          status: 'D',
-          title: headDoc?.title ?? relPath,
-          when: headDoc?.when ?? '',
-          tags: headDoc?.tags ?? [],
-          lineCount: 0,
-          sections: [],
-          addedLines: 0,
-          removedLines: syn.removedLines,
-          lintIssues: [],
-        })
-        continue
-      }
-
-      const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
-      const raw = readFileSync(absPath, 'utf8')
-      const { parsed, issues } = lintEntry(relPath, raw)
-
-      let addedLines = 0
-      let removedLines = 0
-      if (status === 'A' || !headSnap.headSha) {
-        const syn = buildSyntheticDiff(relPath, null, parsed.raw)
-        addedLines = syn.addedLines
-      } else {
-        const diffRes = await runGit(realRoot, ['diff', 'HEAD', '--', relPath])
-        const stats = countDiffStats(diffRes.stdout)
-        addedLines = stats.addedLines
-        removedLines = stats.removedLines
-      }
-
-      out.push({
-        path: relPath,
-        kind: parsed.kind,
-        isIndex: isIndexPath(relPath),
-        status,
-        title: parsed.title || relPath,
-        when: parsed.when,
-        tags: parsed.tags,
-        lineCount: parsed.lineCount,
-        sections: summarizeSections(parsed.sections),
-        addedLines,
-        removedLines,
-        lintIssues: issues,
+    const citedBy = index.citedByMap.get(target.id) ?? []
+    if (citedBy.length > 0) {
+      blockingIssues.push({
+        code: 'referenced_by_refs',
+        message: `卡片「${target.id}」仍被以下卡片的有效参考 refs 引用：${citedBy.join('、')}`,
+        cardId: target.id,
       })
     }
 
-    return out
-  }
+    if (target.kind === 'knowledge' && target.twinSuffix === null) {
+      const twins = index.twinsByMainId.get(target.id) ?? []
+      if (twins.length > 0) {
+        blockingIssues.push({
+          code: 'has_twin_cards',
+          message: `主知识卡「${target.id}」下仍存在同源孪生续卡：${twins.map((t) => t.id).join('、')}`,
+          cardId: target.id,
+        })
+      }
+    }
 
-  async getOverview(kbHome: string, rootDir: string): Promise<KbOverviewResponse> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const [headSnap, pendingChanges] = await Promise.all([
-      this.loadHeadSnapshot(realRoot),
-      this.listPendingChanges(realRoot),
+    // 模拟从快照移除（对于主知识卡，若未被其他卡片引用，可一并从宿主结构卡分叉端口清理后再校验结构卡端口规则）
+    const simulated = new Map<string, KbParsedCardFile>(index.byId)
+    simulated.delete(target.id)
+
+    const touchedStructureFiles: Array<{ filename: string; raw: string }> = []
+    if (target.kind === 'knowledge' && target.twinSuffix === null) {
+      for (const sc of simulated.values()) {
+        if (sc.kind !== 'structure') continue
+        const mentions = sc.ports.some((p) => p.entries.some((e) => e.targetId === target.id))
+        if (!mentions) continue
+        const nextPorts: KbDraftStructurePortInput[] = sc.ports.map((p) => ({
+          name: p.name,
+          entries: p.entries
+            .filter((e) => e.targetId !== target.id)
+            .map((e) => ({ targetId: e.targetId, reason: e.reason })),
+        }))
+        const raw = serializeStructureCard({
+          id: sc.id,
+          title: sc.title,
+          cues: sc.cues,
+          created: sc.created,
+          content: sc.content,
+          ports: nextPorts,
+        })
+        const reparsed = parseCardMarkdown(sc.filename, raw)
+        simulated.set(sc.id, reparsed)
+        touchedStructureFiles.push({ filename: sc.filename, raw })
+      }
+    } else if (target.kind === 'structure') {
+      const parentPlacements = index.placementsByTarget.get(target.id) ?? []
+      if (parentPlacements.length > 0) {
+        blockingIssues.push({
+          code: 'mounted_by_parent_structure',
+          message: `结构卡「${target.id}」仍挂载在父结构卡端口中：${parentPlacements.map((p) => `${p.structureId}#${p.portName}`).join('、')}`,
+          cardId: target.id,
+        })
+      }
+    }
+
+    const postDeleteIssues = [...blockingIssues, ...lintCardSnapshot([...simulated.values()])]
+    if (postDeleteIssues.length > 0) {
+      throw new KbRepoError(
+        422,
+        'lint_failed',
+        `无法删除卡片「${target.id}」：${postDeleteIssues[0]!.message}`,
+        postDeleteIssues,
+      )
+    }
+
+    const absTarget = path.join(realRoot, target.filename)
+    if (existsSync(absTarget)) {
+      unlinkSync(absTarget)
+    }
+    const stageFiles = [target.filename]
+    for (const sf of touchedStructureFiles) {
+      writeFileSync(path.join(realRoot, sf.filename), sf.raw, 'utf8')
+      stageFiles.push(sf.filename)
+    }
+
+    await runGit(realRoot, ['add', '-A', '--', ...stageFiles])
+    await runGit(realRoot, [
+      'commit',
+      '--only',
+      '-m',
+      `kb: 删除卡片 [${target.id}] ${target.title}`,
+      '--',
+      ...stageFiles,
     ])
 
-    const headEntries: KbCatalogItem[] = headSnap.docs.map((d) => ({
-      path: d.path,
-      kind: d.kind,
-      isIndex: d.isIndex,
-      title: d.title,
-      when: d.when,
-      tags: d.tags,
-      lineCount: d.lineCount,
-      sections: d.sections,
-    }))
-
-    return {
-      kbHome,
-      rootDir: realRoot,
-      headSha: headSnap.headSha,
-      headEntries,
-      pendingChanges,
-      allTags: headSnap.allTags,
-    }
-  }
-
-  async getEntryDetail(rootDir: string, rawRelPath: string): Promise<KbEntryDetail> {
-    const realRoot = await this.ensureRepo(rootDir)
-    const checked = normalizeEntryPath(rawRelPath)
-    if (!checked.ok) {
-      throw new KbRepoError(400, 'bad_request', checked.message)
-    }
-    const relPath = checked.path
-    const headSnap = await this.loadHeadSnapshot(realRoot)
-    const headDoc = headSnap.byPath.get(relPath) ?? null
-
-    const absCandidate = path.resolve(realRoot, relPath)
-    const existsOnDisk = existsSync(absCandidate)
-
-    if (!headDoc && !existsOnDisk) {
-      throw new KbRepoError(404, 'not_found', `文档不存在: "${relPath}"`)
-    }
-
-    let working: KbEntryDetail['working'] = null
-
-    if (!existsOnDisk && headDoc) {
-      const syn = buildSyntheticDiff(relPath, headDoc.raw, null)
-      working = {
-        status: 'D',
-        kind: headDoc.kind,
-        isIndex: isIndexPath(relPath),
-        raw: '',
-        title: headDoc.title,
-        when: headDoc.when,
-        tags: headDoc.tags,
-        body: '',
-        lineCount: 0,
-        sections: [],
-        addedLines: 0,
-        removedLines: syn.removedLines,
-        diff: syn.diff,
-        lintIssues: [],
-      }
-    } else if (existsOnDisk) {
-      const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
-      const diskRaw = readFileSync(absPath, 'utf8')
-      const { parsed, issues } = lintEntry(relPath, diskRaw)
-      const sectionSummaries = summarizeSections(parsed.sections)
-
-      if (!headDoc) {
-        const syn = buildSyntheticDiff(relPath, null, parsed.raw)
-        working = {
-          status: 'A',
-          kind: parsed.kind,
-          isIndex: isIndexPath(relPath),
-          raw: parsed.raw,
-          title: parsed.title || relPath,
-          when: parsed.when,
-          tags: parsed.tags,
-          body: parsed.body,
-          lineCount: parsed.lineCount,
-          sections: sectionSummaries,
-          addedLines: syn.addedLines,
-          removedLines: 0,
-          diff: syn.diff,
-          lintIssues: issues,
-        }
-      } else if (parsed.raw !== headDoc.raw) {
-        const diffRes = await runGit(realRoot, ['diff', 'HEAD', '--', relPath])
-        const stats = countDiffStats(diffRes.stdout)
-        working = {
-          status: 'M',
-          kind: parsed.kind,
-          isIndex: isIndexPath(relPath),
-          raw: parsed.raw,
-          title: parsed.title || relPath,
-          when: parsed.when,
-          tags: parsed.tags,
-          body: parsed.body,
-          lineCount: parsed.lineCount,
-          sections: sectionSummaries,
-          addedLines: stats.addedLines,
-          removedLines: stats.removedLines,
-          diff: diffRes.stdout,
-          lintIssues: issues,
-        }
-      }
-    }
-
-    const commits: KbCommitRecord[] = []
-    if (headSnap.headSha) {
-      const logRes = await runGit(realRoot, [
-        'log',
-        '-n',
-        '10',
-        '--format=%H%x1f%h%x1f%s%x1f%cI',
-        '--',
-        relPath,
-      ])
-      for (const line of logRes.stdout.split('\n')) {
-        if (!line.trim()) continue
-        const [sha, shortSha, subject, committedAt] = line.split('\x1f')
-        if (sha && shortSha) {
-          commits.push({
-            sha,
-            shortSha,
-            subject: subject ?? '',
-            committedAt: committedAt ?? '',
-          })
-        }
-      }
-    }
-
-    return {
-      path: relPath,
-      inHead: Boolean(headDoc),
-      head: headDoc,
-      working,
-      commits,
-    }
-  }
-
-  async writeEntry(
-    rootDir: string,
-    rawRelPath: string,
-    content: string,
-    opts?: { commit?: boolean; message?: string },
-  ): Promise<KbEntryDetail> {
-    return this.serializeWrite(async () => {
-      const realRoot = await this.ensureRepo(rootDir)
-      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
-
-      const normalizedContent = content.replace(/\r\n/g, '\n')
-      if (opts?.commit) {
-        const { issues } = lintEntry(relPath, normalizedContent)
-        if (issues.length > 0) {
-          throw new KbRepoError(
-            422,
-            'lint_failed',
-            `文档未通过结构门禁校验（共 ${issues.length} 项）`,
-            issues,
-          )
-        }
-      }
-
-      mkdirSync(path.dirname(absPath), { recursive: true })
-      const tmp = `${absPath}.tmp.${process.pid}.${Date.now()}`
-      writeFileSync(tmp, normalizedContent, 'utf8')
-      renameSync(tmp, absPath)
-
-      if (opts?.commit) {
-        await this.commitPathsInternal(realRoot, [relPath], opts.message)
-      }
-
-      return this.getEntryDetail(realRoot, relPath)
-    })
-  }
-
-  async deleteEntry(
-    rootDir: string,
-    rawRelPath: string,
-    opts?: { commit?: boolean; message?: string },
-  ): Promise<{ ok: true; path: string; committed: boolean; headSha: string | null }> {
-    return this.serializeWrite(async () => {
-      const realRoot = await this.ensureRepo(rootDir)
-      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
-      const headSnap = await this.loadHeadSnapshot(realRoot)
-      const inHead = headSnap.byPath.has(relPath)
-      const onDisk = existsSync(absPath)
-
-      if (!inHead && !onDisk) {
-        throw new KbRepoError(404, 'not_found', `文档不存在: "${relPath}"`)
-      }
-
-      if (onDisk) {
-        unlinkSync(absPath)
-        pruneEmptyParents(realRoot, path.dirname(absPath))
-      }
-
-      let committed = false
-      if (opts?.commit && inHead) {
-        await this.commitPathsInternal(
-          realRoot,
-          [relPath],
-          opts.message || `kb: 删除 ${relPath}`,
-        )
-        committed = true
-      }
-
-      const headSha = await this.getHeadSha(realRoot)
-      return { ok: true, path: relPath, committed, headSha }
-    })
-  }
-
-  async approveChanges(
-    rootDir: string,
-    rawPaths: string[],
-    customMessage?: string,
-  ): Promise<{ ok: true; headSha: string; committedPaths: string[] }> {
-    return this.serializeWrite(async () => {
-      const realRoot = await this.ensureRepo(rootDir)
-      if (rawPaths.length === 0) {
-        throw new KbRepoError(400, 'bad_request', '请指定要 Approve 入库的文档路径')
-      }
-
-      const normalizedPaths: string[] = []
-      const seen = new Set<string>()
-      for (const raw of rawPaths) {
-        const checked = normalizeEntryPath(raw)
-        if (!checked.ok) {
-          throw new KbRepoError(400, 'bad_request', checked.message)
-        }
-        if (!seen.has(checked.path)) {
-          seen.add(checked.path)
-          normalizedPaths.push(checked.path)
-        }
-      }
-
-      const pending = await this.listPendingChanges(realRoot)
-      const pendingByPath = new Map(pending.map((p) => [p.path, p]))
-
-      for (const relPath of normalizedPaths) {
-        const item = pendingByPath.get(relPath)
-        if (!item) {
-          throw new KbRepoError(409, 'conflict', `文档没有待审变更: "${relPath}"`)
-        }
-        if (item.status !== 'D') {
-          const { absPath } = resolveSafeWorkingFile(realRoot, relPath)
-          const raw = readFileSync(absPath, 'utf8')
-          const { issues } = lintEntry(relPath, raw)
-          if (issues.length > 0) {
-            throw new KbRepoError(
-              422,
-              'lint_failed',
-              `文档 "${relPath}" 未通过门禁校验：${issues.map((i) => i.message).join('；')}`,
-              issues,
-            )
-          }
-        }
-      }
-
-      const headSha = await this.commitPathsInternal(realRoot, normalizedPaths, customMessage)
-      return { ok: true, headSha, committedPaths: normalizedPaths }
-    })
-  }
-
-  async discardChanges(
-    rootDir: string,
-    rawRelPath: string,
-  ): Promise<{ ok: true; path: string }> {
-    return this.serializeWrite(async () => {
-      const realRoot = await this.ensureRepo(rootDir)
-      const { relPath, absPath } = resolveSafeWorkingFile(realRoot, rawRelPath)
-      const headSnap = await this.loadHeadSnapshot(realRoot)
-      const inHead = headSnap.byPath.has(relPath)
-
-      if (inHead) {
-        await runGit(realRoot, ['reset', '-q', 'HEAD', '--', relPath], {
-          allowExitCodes: [1],
-        })
-        await runGit(realRoot, ['checkout', '-q', 'HEAD', '--', relPath])
-      } else {
-        if (headSnap.headSha) {
-          await runGit(realRoot, ['rm', '-f', '--cached', '-q', '--', relPath], {
-            allowExitCodes: [1, 128],
-          })
-        } else {
-          await runGit(realRoot, ['rm', '--cached', '-q', '--', relPath], {
-            allowExitCodes: [1, 128],
-          })
-        }
-        if (existsSync(absPath)) {
-          unlinkSync(absPath)
-          pruneEmptyParents(realRoot, path.dirname(absPath))
-        }
-      }
-
-      return { ok: true, path: relPath }
-    })
-  }
-
-  private async commitPathsInternal(
-    realRoot: string,
-    relPaths: string[],
-    customMessage?: string,
-  ): Promise<string> {
-    const headShaBefore = await this.getHeadSha(realRoot)
-
-    if (!headShaBefore) {
-      await runGit(realRoot, ['rm', '-r', '--cached', '-q', '--ignore-unmatch', '.'])
-      await runGit(realRoot, ['add', '-A', '--', ...relPaths])
-      const msg =
-        customMessage?.trim() ||
-        (relPaths.length === 1 ? `kb: 入库 ${relPaths[0]}` : `kb: 入库 ${relPaths.length} 篇文档`)
-      await runGit(realRoot, ['commit', '-q', '-m', msg])
-    } else {
-      await runGit(realRoot, ['add', '-A', '--', ...relPaths])
-      const diffCheck = await runGit(
-        realRoot,
-        ['diff', '--cached', '--quiet', 'HEAD', '--', ...relPaths],
-        { allowExitCodes: [1] },
-      )
-      if (diffCheck.code === 0) {
-        return headShaBefore
-      }
-      const msg =
-        customMessage?.trim() ||
-        (relPaths.length === 1 ? `kb: 更新 ${relPaths[0]}` : `kb: 更新 ${relPaths.length} 篇文档`)
-      await runGit(realRoot, ['commit', '-q', '--only', '-m', msg, '--', ...relPaths])
-    }
-
-    this.headCache = null
-    const nextSha = await this.getHeadSha(realRoot)
-    if (!nextSha) {
-      throw new KbRepoError(500, 'internal', 'Git 提交完成后未能读取 HEAD SHA')
-    }
-    return nextSha
+    this.cacheByRoot.delete(realRoot)
+    const newHeadSha = (await this.getHeadSha(realRoot))!
+    return { ok: true, headSha: newHeadSha, deletedId: target.id }
   }
 }

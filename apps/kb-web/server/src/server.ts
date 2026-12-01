@@ -1,26 +1,25 @@
 import http from 'node:http'
 import {
   createKbConfigStore,
+  DEFAULT_STATE_DIR,
   HOST,
   PORT,
   STATIC_DIR,
   type KbConfigStore,
 } from './config.ts'
 import { KbRepository } from './git-repo.ts'
-import { createKbPrService, type GhRunner, type KbPrService } from './pr-service.ts'
 import { createApiHandler, createStaticHandler, sendError } from './routes.ts'
 
 export function createKbServer(opts?: {
   configStore?: KbConfigStore
   repo?: KbRepository
-  prService?: KbPrService
-  ghRunner?: GhRunner
   staticDir?: string
+  stateDir?: string
 }) {
-  const configStore = opts?.configStore ?? createKbConfigStore()
-  const repo = opts?.repo ?? new KbRepository()
-  const prService = opts?.prService ?? createKbPrService({ repo, gh: opts?.ghRunner })
-  const handleApi = createApiHandler({ configStore, repo, prService })
+  const stateDir = opts?.stateDir ?? DEFAULT_STATE_DIR
+  const configStore = opts?.configStore ?? createKbConfigStore({ stateDir })
+  const repo = opts?.repo ?? new KbRepository({ stateDir })
+  const handleApi = createApiHandler({ configStore, repo, stateDir })
   const serveStatic = createStaticHandler(opts?.staticDir ?? STATIC_DIR)
 
   const server = http.createServer((req, res) => {
@@ -32,12 +31,7 @@ export function createKbServer(opts?: {
       }
     })().catch((err) => {
       if (!res.headersSent) {
-        sendError(
-          res,
-          500,
-          'internal',
-          err instanceof Error ? err.message : String(err),
-        )
+        sendError(res, 500, 'internal', err instanceof Error ? err.message : String(err))
       }
     })
   })
@@ -49,7 +43,7 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const { server, configStore, repo } = createKbServer()
   const { kbHome, rootDir } = configStore.get()
 
-  void repo.ensureRepo(rootDir).then(() => {
+  void repo.ensureRepo(rootDir, { bootstrapBaseline: true }).then(() => {
     server.listen(PORT, HOST, () => {
       console.log(`kb-web 监听 ${HOST}:${PORT}`)
       console.log(`KB_HOME: ${kbHome} (${rootDir})`)
