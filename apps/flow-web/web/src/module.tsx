@@ -1,4 +1,4 @@
-import { useEffect, useMemo, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, type ReactNode } from 'react'
 import type { Selection, WorkspaceModule } from '@ursi/workspace-shell'
 import { useWorkspace } from '@ursi/workspace-shell'
 import { createFlowClient, type FlowClient } from './api'
@@ -59,14 +59,17 @@ function SelectionBridge() {
   const flowId = useFlowStore((state) => state.flowId)
 
   const next = useMemo(() => selectionFor(run, flows, flowId), [run, flows, flowId])
+  // 用 ref 读当前外壳选中，避免外部切到 Profiles/Registry 等宿主视图或别的模块时把选中抢回来。
+  const current = useRef(selection)
+  current.current = selection
 
   useEffect(() => {
     if (next !== null) {
-      if (!sameSelection(selection, next)) select(next)
-    } else if (selection !== null && FLOW_SELECTION_KINDS.includes(selection.kind)) {
+      if (!sameSelection(current.current, next)) select(next)
+    } else if (current.current !== null && FLOW_SELECTION_KINDS.includes(current.current.kind)) {
       select(null)
     }
-  }, [next, selection, select])
+  }, [next, select])
 
   return null
 }

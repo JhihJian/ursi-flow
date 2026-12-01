@@ -117,6 +117,10 @@ export function TriggerSidebar({
     [items, selectedId],
   )
 
+  // 只在本地选中变化时同步到外壳；用 ref 读当前外壳选中，避免切到 Profiles/Registry 等视图或别的模块时把选中抢回来。
+  const selectionRef = useRef(selection)
+  selectionRef.current = selection
+
   useEffect(() => {
     if (selectedItem) {
       select({
@@ -124,10 +128,10 @@ export function TriggerSidebar({
         id: selectedItem.id,
         label: `[${selectedItem.externalId}] ${selectedItem.title}`,
       })
-    } else if (selection?.kind === TRIGGER_ITEM_KIND) {
+    } else if (selectionRef.current?.kind === TRIGGER_ITEM_KIND) {
       select(null)
     }
-  }, [selectedItem, selection?.kind, select])
+  }, [selectedItem, select])
 
   const handleSelectItem = useCallback(
     (item: TriggerWorkItem) => {

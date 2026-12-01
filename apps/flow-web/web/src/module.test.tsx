@@ -79,10 +79,14 @@ function Mirror() {
   return <output data-selection={JSON.stringify(selection)} />
 }
 
-/** 把 store 的写操作递到组件外，测试借此打开一次运行。 */
-const handles: { selectRun?: (id: string | null) => Promise<void> } = {}
+/** 把 store 的写操作和外壳 select 递到组件外，测试借此打开一次运行或模拟切换宿主视图。 */
+const handles: {
+  selectRun?: (id: string | null) => Promise<void>
+  selectWorkspace?: (next: Selection | null) => void
+} = {}
 function Driver() {
   handles.selectRun = useFlowStore((state) => state.selectRun)
+  handles.selectWorkspace = useWorkspace().select
   return null
 }
 
@@ -139,5 +143,14 @@ describe('选中发布', () => {
       await handles.selectRun!('run-1')
     })
     expect(selectionOf()).toEqual({ kind: FLOW_KIND, id: 'run-1', label: '代码修改 · 已完成' })
+  })
+
+  it('外部切到宿主视图（如 Profiles/Registry）时不会把选中抢回 flow', async () => {
+    await mount([detail])
+    expect(selectionOf()).toEqual({ kind: PACKAGE_KIND, id: 'code-change', label: '代码修改' })
+    await act(async () => {
+      handles.selectWorkspace!({ kind: 'app.profiles', id: 'profiles' })
+    })
+    expect(selectionOf()).toEqual({ kind: 'app.profiles', id: 'profiles' })
   })
 })
