@@ -109,7 +109,7 @@ test('浏览器界面端到端用户闭环：起草拦截→修好入盒→SVG�
     await page.getByTestId('kb-save-draft-btn').click()
     await page
       .getByTestId('kb-lint-status-box')
-      .filter({ hasText: '五项门禁校验全部通过' })
+      .filter({ hasText: '门禁校验全部通过' })
       .waitFor()
     assert.equal(await page.getByTestId('kb-approve-draft-btn').isDisabled(), false)
 
@@ -153,7 +153,7 @@ test('浏览器界面端到端用户闭环：起草拦截→修好入盒→SVG�
     await page.getByTestId('kb-save-draft-btn').click()
     await page
       .getByTestId('kb-lint-status-box')
-      .filter({ hasText: '五项门禁校验全部通过' })
+      .filter({ hasText: '门禁校验全部通过' })
       .waitFor()
     await page.getByTestId('kb-approve-draft-btn').click()
     await page.getByTestId('kb-card-view-S1').waitFor()

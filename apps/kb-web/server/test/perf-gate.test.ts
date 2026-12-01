@@ -14,7 +14,7 @@ import {
   serializeStructureCard,
 } from '../src/card-parser.ts'
 import { createKbConfigStore } from '../src/config.ts'
-import { KB_AGENTS_MD, KbRepository } from '../src/git-repo.ts'
+import { buildKbAgentsMd, KbRepository } from '../src/git-repo.ts'
 import { createKbServer } from '../src/server.ts'
 
 function percentile(sortedValues: number[], p: number): number {
@@ -50,7 +50,7 @@ function seedThousandCardRepo(kbDir: string): void {
   execFileSync('git', ['-C', kbDir, 'config', 'user.name', 'perf-gate'], { stdio: 'ignore' })
   execFileSync('git', ['-C', kbDir, 'config', 'user.email', 'perf@ursi.local'], { stdio: 'ignore' })
 
-  writeFileSync(path.join(kbDir, 'AGENTS.md'), KB_AGENTS_MD, 'utf8')
+  writeFileSync(path.join(kbDir, 'AGENTS.md'), buildKbAgentsMd('kb'), 'utf8')
   writeFileSync(path.join(kbDir, NURSERY_FILENAME), buildInitialNurseryCard('2026-12-01'), 'utf8')
 
   const svgBlock = `<svg viewBox="0 0 320 64" xmlns="http://www.w3.org/2000/svg"><rect x="4" y="8" width="90" height="40" stroke="#171717" fill="none"/><text x="20" y="32">拓扑链路验证</text></svg>`

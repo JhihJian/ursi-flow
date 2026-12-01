@@ -95,7 +95,7 @@ function KbForestTreeItem({
           <span>{node.title}</span>
         </span>
       }
-      title={`${node.id}-${node.title}.md · 独立逻辑单元 ${node.totalUnitCount} 组`}
+      title={`${node.id} · ${node.title} · ${node.totalUnitCount} 组`}
       trailing={<span className="kb-group-count kb-mono">{node.totalUnitCount}组</span>}
     >
       {node.ports.map((port) => {
@@ -107,7 +107,7 @@ function KbForestTreeItem({
             open={portOpen}
             onToggle={() => onToggleNode(portKey)}
             label={<span className="kb-port-tree-label">{port.name}</span>}
-            title={`差异分叉：${port.name}（${port.unitCount} 组）`}
+            title={`分叉：${port.name} · ${port.unitCount} 组`}
             trailing={<span className="kb-group-count kb-mono">{port.unitCount}</span>}
           >
             {port.entries.length === 0 ? (
@@ -144,7 +144,7 @@ function KbForestTreeItem({
                       </span>
                     }
                     meta={entry.reason}
-                    title={`${entry.id}-${entry.title}.md\n思考原因：${entry.reason}`}
+                    title={`${entry.id} · ${entry.title}\n${entry.reason}`}
                     trailing={
                       entry.twinIds.length > 0 ? (
                         <span className="kb-twin-badge kb-mono">+{entry.twinIds.length}续</span>
@@ -270,8 +270,8 @@ function KbSidebar({
             type="search"
             className="kb-sidebar-search"
             data-testid="kb-search-input"
-            aria-label="BM25 检索卡片"
-            placeholder="BM25 检索标题 / 钩子词 / 正文…"
+            aria-label="检索卡片"
+            placeholder="检索标题 / 钩子词 / 正文…"
             value={searchQuery}
             onChange={(e) => void controller.runSearch(e.target.value)}
           />
@@ -332,11 +332,7 @@ function KbSidebar({
                   data-testid={`kb-draft-row-${draft.draftId}`}
                   active={selectedId === selKey}
                   label={draft.summaryTitle}
-                  meta={
-                    ok
-                      ? '门禁通过 · 点击审阅入盒'
-                      : `${draft.lintIssues.length} 项未过：${draft.lintIssues[0]?.message ?? ''}`
-                  }
+                  meta={ok ? '点击审阅入盒' : `${draft.lintIssues[0]?.message ?? ''}`}
                   trailing={
                     <span className={`kb-lint-pill kb-mono ${ok ? 'is-ok' : 'is-err'}`}>
                       {ok ? '✓可入盒' : `!${draft.lintIssues.length}项`}
@@ -349,17 +345,17 @@ function KbSidebar({
           </div>
         ) : null}
 
-        {/* BM25 实时检索结果层 */}
+        {/* 实时检索结果层 */}
         {searchQuery.trim() ? (
           <div className="kb-sidebar-scroll" data-testid="kb-search-results">
             <div className="kb-section-cap">
-              <span>BM25 检索结果（只读 HEAD）</span>
+              <span>检索结果</span>
               <span className="kb-mono">
-                {searching ? '检索中…' : `${searchResults?.length ?? 0} 组`}
+                {searching ? '检索中…' : `${searchResults?.length ?? 0} 条`}
               </span>
             </div>
             {(searchResults ?? []).length === 0 && !searching ? (
-              <div className="kb-empty-hint">未命中相关已入盒卡片</div>
+              <div className="kb-empty-hint">未命中已入盒卡片</div>
             ) : (
               (searchResults ?? []).map((hit) => {
                 const pl = hit.placements[0]
@@ -382,10 +378,10 @@ function KbSidebar({
                     }
                     meta={
                       pl
-                        ? `${pl.structureId}#${pl.portName}：${pl.reason}`
+                        ? `${pl.portName}：${pl.reason}`
                         : hit.cues.join(' · ') || hit.filename
                     }
-                    trailing={<span className="kb-score-pill kb-mono">{hit.score.toFixed(1)}</span>}
+
                     onClick={() => controller.selectTarget(hit.id, `${hit.id} · ${hit.title}`)}
                   />
                 )
@@ -656,6 +652,32 @@ function KbDraftWorkbench({
     }))
   }, [overview])
 
+  // refs 快捷胶囊候选：用草稿自身文本做轻量词元重叠打分，只推最相关的 8 张，免扫全库
+  const refCandidates = useMemo(() => {
+    const all = (overview?.cards ?? []).filter((c) => !c.isNursery && c.id !== targetId)
+    const ownText = `${title}\n${cuesInput}\n${content}`.toLowerCase()
+    const ownTokens = new Set(
+      (ownText.match(/[a-z0-9]+|[^\s\x00-\x1f]/g) ?? []).filter(
+        (t) => /[a-z0-9]/.test(t) || /[\u3400-\u9fff\uf900-\ufaff]/.test(t),
+      ),
+    )
+    const scoreOf = (c: { title: string; cues: string[] }) => {
+      if (ownTokens.size === 0) return 0
+      const hay = `${c.title} ${c.cues.join(' ')}`.toLowerCase()
+      let score = 0
+      for (const t of ownTokens) {
+        if (hay.includes(t)) score += 1
+      }
+      return score
+    }
+    const scored = all.map((c) => ({ c, score: scoreOf(c) }))
+    const hit = scored.filter((s) => s.score > 0).sort((a, b) => b.score - a.score)
+    if (hit.length > 0) return hit.slice(0, 8).map((s) => s.c)
+    return [...all]
+      .sort((a, b) => (a.created < b.created ? 1 : -1))
+      .slice(0, 8)
+  }, [overview, title, cuesInput, content, targetId])
+
   const titleWords = countInlineWords(title)
   const contentStats = countCardWords(content)
   const isUpdatingStructure =
@@ -816,11 +838,11 @@ function KbDraftWorkbench({
         >
           {dirty ? (
             <div className="kb-lint-summary">
-              表单有未保存改动，请点击右上角「保存并重跑门禁」执行五项全库校验。
+              表单有未保存改动，请先保存以重跑门禁校验。
             </div>
           ) : existingDraft.lintIssues.length === 0 ? (
             <div className="kb-lint-summary">
-              ✓ 五项门禁校验全部通过（标题 ≤ 9 字、正文 150–350 字、SVG 豁免、结构覆盖无环、引文有效），可一键确认入盒。
+              ✓ 门禁校验全部通过，可一键确认入盒。
             </div>
           ) : (
             <div>
@@ -885,12 +907,11 @@ function KbDraftWorkbench({
 
                 <div className="kb-form-grid">
                   <label className="kb-field">
-                    <span className="kb-field-title">
-                      目标结构卡编号（填 NEW 自动分配 S&lt;n&gt;，或填既有 S0/S1…）
-                    </span>
+                    <span className="kb-field-title">目标结构卡编号</span>
                     <input
                       type="text"
                       className="kb-input kb-mono"
+                      placeholder="NEW 或既有 S1、S2…"
                       value={st.id ?? 'NEW'}
                       onChange={(e) => {
                         const val = e.target.value
@@ -944,7 +965,7 @@ function KbDraftWorkbench({
                             : 'is-good'
                         }`}
                       >
-                        {stContentStats.total} 字 [150–350] · SVG {stContentStats.svgCount}/1
+                        {stContentStats.total} / 350 字 · SVG {stContentStats.svgCount}/1
                       </span>
                     ) : (
                       <span className="kb-counter kb-mono">S0 苗圃豁免字数下限</span>
@@ -954,7 +975,7 @@ function KbDraftWorkbench({
                     rows={5}
                     className="kb-textarea"
                     data-testid={`kb-struct-content-${sIdx}`}
-                    placeholder="提炼所统摄卡片集合背后的共同本质、核心假设与统一视角（150–350 字，可内嵌 1 张 SVG 图）…"
+                    placeholder="提炼所统摄卡片集合的共同本质与差异视角（150–350 字，可内嵌 1 张 SVG）…"
                     value={st.content}
                     onChange={(e) => {
                       const val = e.target.value
@@ -998,7 +1019,7 @@ function KbDraftWorkbench({
                           type="text"
                           className="kb-input"
                           data-testid={`kb-struct-${sIdx}-port-${pIdx}-name`}
-                          placeholder={`分叉 ${pIdx + 1} 差异切面名称（共性中的差异思考）`}
+                          placeholder={`分叉 ${pIdx + 1} 名称`}
                           value={port.name}
                           onChange={(e) => {
                             const val = e.target.value
@@ -1103,7 +1124,7 @@ function KbDraftWorkbench({
                             type="text"
                             className="kb-input"
                             data-testid={`kb-struct-${sIdx}-port-${pIdx}-entry-${eIdx}-reason`}
-                            placeholder="必填：加入本分叉端口的一行精简思考原因"
+                            placeholder="落位原因（必填）"
                             value={entry.reason}
                             onChange={(e) => {
                               const val = e.target.value
@@ -1186,7 +1207,7 @@ function KbDraftWorkbench({
               setDirty(true)
             }}
           >
-            + 联动修改/新增另一张结构卡（支持原子分裂、收编或换根旋转）
+            + 联动另一张结构卡（支持分裂、收编、换根）
           </button>
         </div>
       ) : (
@@ -1195,15 +1216,14 @@ function KbDraftWorkbench({
           <div className="kb-editor-form">
             {action === 'create_twin' ? (
               <div className="kb-info-banner">
-                同源孪生续卡绑定主知识卡 <strong className="kb-mono">#{mainId}</strong>：
-                共享主卡的结构分叉槽位，合并计为 <strong>1 个逻辑知识单元</strong>，绝不触发结构分裂、换根或旋转。
+                孪生续卡绑定主卡 <strong className="kb-mono">#{mainId}</strong>，共用其结构槽位，合并计为 1 个逻辑单元。
               </div>
             ) : null}
 
             <div className="kb-form-grid">
               <label className="kb-field">
                 <span className="kb-field-title">
-                  卡片标题（上限 9 字）
+                  标题（上限 9 字）
                   <span
                     className={`kb-counter kb-mono ${
                       titleWords > 9 || titleWords === 0 ? 'is-bad' : 'is-good'
@@ -1218,7 +1238,7 @@ function KbDraftWorkbench({
                   className="kb-input"
                   data-testid="kb-draft-title-input"
                   disabled={isNurseryTarget}
-                  placeholder="高密度概念句柄（如：虚拟地址映射反查）"
+                  placeholder="如：虚拟地址映射反查"
                   value={title}
                   onChange={(e) => {
                     setTitle(e.target.value)
@@ -1228,7 +1248,7 @@ function KbDraftWorkbench({
               </label>
 
               <label className="kb-field">
-                <span className="kb-field-title">BM25 检索钩子词 cues（逗号分隔，可选）</span>
+                <span className="kb-field-title">钩子词 cues（逗号分隔，可选）</span>
                 <input
                   type="text"
                   className="kb-input kb-mono"
@@ -1246,9 +1266,7 @@ function KbDraftWorkbench({
             {/* 有效参考引文链 refs（知识卡专属） */}
             {!isUpdatingStructure ? (
               <div className="kb-field">
-                <span className="kb-field-title">
-                  有效参考引文链 refs（声明写作本卡时读取并有效参考的既有卡片编号）
-                </span>
+                <span className="kb-field-title">有效参考 refs（写作本卡时实际参考的卡片，可选）</span>
                 <input
                   type="text"
                   className="kb-input kb-mono"
@@ -1262,9 +1280,7 @@ function KbDraftWorkbench({
                 />
                 {(overview?.cards.length ?? 0) > 0 ? (
                   <div className="kb-quick-chips">
-                    {(overview?.cards ?? [])
-                      .filter((c) => !c.isNursery && c.id !== targetId)
-                      .slice(0, 12)
+                    {refCandidates
                       .map((c) => {
                         const selected = parseCommaList(refsInput).includes(c.id)
                         return (
@@ -1290,7 +1306,7 @@ function KbDraftWorkbench({
               <div className="kb-placements-editor">
                 <div className="kb-ports-editor-head">
                   <span className="kb-field-title">
-                    结构卡分叉端口挂载（至少 1 处，必填一行思考原因）
+                    结构卡挂载（至少 1 处）
                   </span>
                   <button
                     type="button"
@@ -1341,7 +1357,7 @@ function KbDraftWorkbench({
                       >
                         {allStructureCards.map((sc) => (
                           <option key={sc.id} value={sc.id}>
-                            {sc.id} · {sc.title}
+                            {sc.id} {sc.title.length > 6 ? `${sc.title.slice(0, 6)}…` : sc.title}
                           </option>
                         ))}
                       </select>
@@ -1390,7 +1406,7 @@ function KbDraftWorkbench({
                         type="text"
                         className="kb-input"
                         data-testid={`kb-placement-${idx}-reason`}
-                        placeholder="必填：加入该分叉端口的一行精简思考原因"
+                        placeholder="落位原因（必填）"
                         value={pl.reason}
                         onChange={(e) => {
                           const val = e.target.value
@@ -1436,7 +1452,7 @@ function KbDraftWorkbench({
                       }`}
                       data-testid="kb-content-word-counter"
                     >
-                      {contentStats.total} 字 [150–350] · SVG {contentStats.svgCount}/1（不计字数）
+                      {contentStats.total} / 350 字 · SVG {contentStats.svgCount}/1
                     </span>
                   ) : null}
                 </span>
@@ -1447,7 +1463,7 @@ function KbDraftWorkbench({
                     className="kb-mini-btn"
                     data-testid="kb-insert-svg-btn"
                     disabled={contentStats.svgCount >= 1}
-                    title="插入 1 张可编辑 SVG 矢量示意图（不计入 150–350 字数统计）"
+                    title="插入 1 张 SVG 示意图（不计入字数）"
                     onClick={() => {
                       setContent((prev) =>
                         prev.trim() ? `${prev.trim()}\n\n${SAMPLE_SVG_TEMPLATE}` : SAMPLE_SVG_TEMPLATE,
@@ -1497,7 +1513,7 @@ function KbDraftWorkbench({
                 rows={10}
                 className="kb-textarea"
                 data-testid="kb-draft-content-textarea"
-                placeholder="撰写 150–350 字的自包含因果论述（无状态 Agent 单卡可读，禁止 `## ` 章节切分；可内嵌最多 1 张 <svg>...</svg>）…"
+                placeholder="150–350 字自包含论述，可内嵌最多 1 张 <svg>…"
                 value={content}
                 onChange={(e) => {
                   setContent(e.target.value)
@@ -1586,7 +1602,7 @@ function KbDraftWorkbench({
                         <input
                           type="text"
                           className="kb-input"
-                          placeholder="一行精简思考原因"
+                          placeholder="落位原因"
                           value={en.reason}
                           onChange={(e) => {
                             const val = e.target.value
@@ -1632,7 +1648,7 @@ function KbDraftWorkbench({
           {/* 右侧实时渲染预览 */}
           <div className="kb-editor-preview">
             <div className="kb-section-cap">
-              <span>实时卡片与 SVG 预览</span>
+              <span>实时预览</span>
               <span className="kb-mono">{title || '未命名标题'}</span>
             </div>
             <div className="kb-preview-card">
@@ -1646,7 +1662,7 @@ function KbDraftWorkbench({
             {existingDraft && existingDraft.previewFiles.length > 0 ? (
               <details className="kb-raw-preview">
                 <summary className="kb-mono">
-                  即将写入的 Markdown 文件预览（{existingDraft.previewFiles.length} 个文件）
+                  写入文件预览（{existingDraft.previewFiles.length} 个）
                 </summary>
                 {existingDraft.previewFiles.map((f) => (
                   <div key={f.id} className="kb-raw-file-block">
@@ -1821,10 +1837,8 @@ function KbCardDetailView({
             <span className={`kb-id-pill ${card.kind === 'structure' ? 'is-structure' : ''}`}>
               {card.kind === 'structure' ? card.id : `#${card.id}`}
             </span>
-            <span>{card.filename}</span>
-            <span>·</span>
             <span>
-              {card.wordCount} 字{card.svgCount > 0 ? ` + ${card.svgCount} SVG` : ''}
+              {card.wordCount} 字{card.svgCount > 0 ? ` · ${card.svgCount} 图` : ''}
             </span>
             {card.kind === 'structure' ? (
               <>
@@ -1833,7 +1847,7 @@ function KbCardDetailView({
               </>
             ) : null}
             <span>·</span>
-            <span>{card.created}</span>
+            <span title={card.created}>{card.created.slice(5)}</span>
           </div>
           <h1 className="kb-serif-title kb-card-main-title">{card.title}</h1>
           {card.cues.length > 0 ? (
@@ -1909,7 +1923,7 @@ function KbCardDetailView({
       {card.kind === 'knowledge' && card.twins.length > 1 ? (
         <div className="kb-twins-bar" data-testid="kb-twins-bar">
           <div className="kb-twins-tabs">
-            <span className="kb-eyebrow kb-mono">同源连载（计 1 逻辑单元）：</span>
+            <span className="kb-eyebrow kb-mono">连载：</span>
             {card.twins.map((tw) => (
               <button
                 key={tw.id}
@@ -1969,8 +1983,7 @@ function KbCardDetailView({
       {card.kind === 'structure' ? (
         <section className="kb-ports-section" data-testid="kb-structure-ports">
           <div className="kb-section-cap">
-            <span>共性中的差异 · 分叉端口（{card.ports.length} 路）</span>
-            <span className="kb-mono">孪生续卡随主卡合一计数</span>
+            <span>差异分叉（{card.ports.length} 路）</span>
           </div>
 
           <div className="kb-ports-grid">
@@ -1979,7 +1992,7 @@ function KbCardDetailView({
                 <div className="kb-port-panel-head">
                   <div>
                     <h3 className="kb-port-title">{port.name}</h3>
-                    <span className="kb-port-count kb-mono">{port.unitCount} 组逻辑单元</span>
+                    <span className="kb-port-count kb-mono">{port.unitCount} 组</span>
                   </div>
                   <div className="kb-inline-tools">
                     <button
@@ -2114,7 +2127,7 @@ function KbCardDetailView({
 
         <div className="kb-links-col">
           <div className="kb-section-cap">
-            <span>链路三 · 认知血缘引文网（refs / citedBy）</span>
+            <span>参考与被引</span>
             <span className="kb-mono">
               参考 {card.refs.length} · 被引 {card.citedBy.length}
             </span>
@@ -2122,9 +2135,9 @@ function KbCardDetailView({
 
           <div className="kb-citations-split">
             <div>
-              <div className="kb-subcap">有效参考（refs · 站在谁的肩膀上）</div>
+              <div className="kb-subcap">有效参考 refs</div>
               {card.refs.length === 0 ? (
-                <div className="kb-empty-hint">原生一手卡片（无前置参考）</div>
+                <div className="kb-empty-hint">无，原生一手卡片</div>
               ) : (
                 <div className="kb-ref-list">
                   {card.refs.map((r) => (
@@ -2150,9 +2163,9 @@ function KbCardDetailView({
             </div>
 
             <div>
-              <div className="kb-subcap">后继衍生（citedBy · 谁有效参考了本卡）</div>
+              <div className="kb-subcap">被引 citedBy</div>
               {card.citedBy.length === 0 ? (
-                <div className="kb-empty-hint">暂无下游卡片引用</div>
+                <div className="kb-empty-hint">暂无下游引用</div>
               ) : (
                 <div className="kb-ref-list">
                   {card.citedBy.map((c) => (
@@ -2259,10 +2272,6 @@ function KbWorkspace({
           <KbCardDetailView card={activeCardDetail} onLaunchComposer={onLaunchComposer} />
         ) : (
           <div className="kb-empty-state">
-            <h2 className="kb-serif-title">卡片盒知识库</h2>
-            <p>
-              在左侧选择结构森林中的分叉路标或知识卡片，或点击「+卡」起草自包含的 150–350 字原子卡片。
-            </p>
             <div className="kb-head-actions">
               <button
                 type="button"
