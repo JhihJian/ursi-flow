@@ -96,7 +96,8 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
   const displayNameOf = (row: TreeRowData): string =>
     row.depth === 0 ? (activeWorkspaceLabel ?? keyName(row.key)) : keyName(row.key)
 
-  const rows = useMemo(() => flattenOpen(openDirs, dirs), [openDirs, dirs])
+  const rootKey = workspaceId ? makeKey(workspaceId, []) : null
+  const rows = useMemo(() => flattenOpen(openDirs, dirs, rootKey), [openDirs, dirs, rootKey])
   const snapshot = useGitStore((state) => state.snapshot)
   const badges = useMemo(
     () => (snapshot && workspaceId ? badgeMapOf(snapshot.changes) : null),

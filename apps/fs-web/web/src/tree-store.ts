@@ -143,9 +143,13 @@ export interface TreeRowData {
 
 /**
  * 先序遍历：已展开目录产出自身行 + 子项行（子目录行仅当子目录已加载时才递归）。
- * 子项来自父目录的 entries 缓存；子目录展开状态查 openDirs。
+ * 传入 rootKey 时即使根节点处于折叠态也会保留根行，避免点击根节点折叠后整棵树变空白。
  */
-export function flattenOpen(openDirs: OpenDir[], dirs: Record<string, DirState>): TreeRowData[] {
+export function flattenOpen(
+  openDirs: OpenDir[],
+  dirs: Record<string, DirState>,
+  rootKey?: string | null,
+): TreeRowData[] {
   const rows: TreeRowData[] = []
   const openSet = new Set(openDirs.map((dir) => dir.key))
 
@@ -163,8 +167,11 @@ export function flattenOpen(openDirs: OpenDir[], dirs: Record<string, DirState>)
     }
   }
 
-  for (const dir of openDirs) {
-    if (!keyToParent(dir.key)) visit(dir.key, 0)
+  const roots = rootKey
+    ? [rootKey]
+    : openDirs.filter((dir) => !keyToParent(dir.key)).map((dir) => dir.key)
+  for (const key of roots) {
+    visit(key, 0)
   }
   return rows
 }
