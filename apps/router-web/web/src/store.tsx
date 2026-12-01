@@ -107,7 +107,7 @@ export function createRouterController(
   host: RouterModuleHost = {},
   executors: RouterExecutorDescriptor[] = DEFAULT_EXECUTORS,
 ) {
-  const cleanApiBase = apiBaseUrl.replace(/\/+$/, '')
+  const cleanApiBase = (apiBaseUrl || '/api').replace(/\/+$/, '')
   const availableExecutors = executors.length > 0 ? executors : DEFAULT_EXECUTORS
   const listeners = new Set<() => void>()
   const initial = loadLocalSnapshot(storageKey)
@@ -139,7 +139,7 @@ export function createRouterController(
   async function syncTicketToServer(ticket: RouterTicket): Promise<void> {
     if (typeof fetch === 'undefined') return
     try {
-      await fetch(`${cleanApiBase}/api/tickets`, {
+      await fetch(`${cleanApiBase}/tickets`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ticket }),
@@ -168,7 +168,7 @@ export function createRouterController(
     if (typeof fetch === 'undefined') return
     patch({ loading: true, error: null })
     try {
-      const res = await fetch(`${cleanApiBase}/api/overview`)
+      const res = await fetch(`${cleanApiBase}/overview`)
       if (!res.ok) {
         patch({ loading: false })
         return
@@ -792,7 +792,7 @@ export function createRouterController(
     })
     if (typeof fetch !== 'undefined') {
       try {
-        await fetch(`${cleanApiBase}/api/tickets/${encodeURIComponent(ticketId)}`, {
+        await fetch(`${cleanApiBase}/tickets/${encodeURIComponent(ticketId)}`, {
           method: 'DELETE',
         })
       } catch {
@@ -807,7 +807,7 @@ export function createRouterController(
     patch({ rules: nextRules, notice: '已保存路由预设规则' })
     if (typeof fetch !== 'undefined') {
       try {
-        await fetch(`${cleanApiBase}/api/rules`, {
+        await fetch(`${cleanApiBase}/rules`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ rules: nextRules }),

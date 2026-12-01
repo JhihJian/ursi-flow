@@ -7,7 +7,7 @@ import './standalone.css'
 import { version } from '../package.json'
 import { createKbModule } from './module'
 
-const kbModule = createKbModule({ apiBaseUrl: '' })
+const kbModule = createKbModule({ apiBaseUrl: '/api' })
 
 function StandaloneApp() {
   const [collapsed, setCollapsed] = useState(false)

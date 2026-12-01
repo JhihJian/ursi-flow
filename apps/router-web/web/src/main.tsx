@@ -7,7 +7,7 @@ import './standalone.css'
 import { version } from '../package.json'
 import { createRouterModule } from './module'
 
-const routerModule = createRouterModule({ apiBaseUrl: '' })
+const routerModule = createRouterModule({ apiBaseUrl: '/api' })
 
 function StandaloneApp() {
   const [collapsed, setCollapsed] = useState(false)

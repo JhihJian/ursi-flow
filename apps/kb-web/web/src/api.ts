@@ -28,8 +28,8 @@ export class KbApiError extends Error {
   }
 }
 
-export function createKbApiClient(apiBaseUrl = '') {
-  const base = apiBaseUrl.replace(/\/+$/, '')
+export function createKbApiClient(apiBaseUrl = '/api') {
+  const base = (apiBaseUrl || '/api').replace(/\/+$/, '')
 
   async function request<T>(pathWithQuery: string, init?: RequestInit): Promise<T> {
     const res = await fetch(`${base}${pathWithQuery}`, {
@@ -54,32 +54,32 @@ export function createKbApiClient(apiBaseUrl = '') {
 
   return {
     getOverview(): Promise<KbOverviewResponse> {
-      return request<KbOverviewResponse>('/api/overview')
+      return request<KbOverviewResponse>('/overview')
     },
 
     updateConfig(
       kbHome: string,
       cloneUrl?: string,
     ): Promise<{ kbHome: string; rootDir: string; headSha: string | null }> {
-      return request('/api/config', {
+      return request('/config', {
         method: 'PUT',
         body: JSON.stringify(cloneUrl ? { kbHome, cloneUrl } : { kbHome }),
       })
     },
 
     getRemoteStatus(): Promise<KbGitRemoteStatus> {
-      return request<KbGitRemoteStatus>('/api/git/remote')
+      return request<KbGitRemoteStatus>('/git/remote')
     },
 
     bindRemote(remoteUrl: string): Promise<{ ok: true; remoteUrl: string }> {
-      return request('/api/git/remote', {
+      return request('/git/remote', {
         method: 'POST',
         body: JSON.stringify({ remoteUrl }),
       })
     },
 
     pullMain(): Promise<{ ok: true; headSha: string | null; output: string }> {
-      return request('/api/git/pull', { method: 'POST' })
+      return request('/git/pull', { method: 'POST' })
     },
 
     listPrs(): Promise<{
@@ -88,32 +88,32 @@ export function createKbApiClient(apiBaseUrl = '') {
       prs: KbPullRequestSummary[]
       message?: string
     }> {
-      return request('/api/prs')
+      return request('/prs')
     },
 
     getPrDetail(prNumber: number): Promise<KbPullRequestDetail> {
-      return request<KbPullRequestDetail>(`/api/prs/${prNumber}`)
+      return request<KbPullRequestDetail>(`/prs/${prNumber}`)
     },
 
     mergePr(prNumber: number): Promise<{ ok: true; prNumber: number; headSha: string | null }> {
-      return request(`/api/prs/${prNumber}/merge`, { method: 'POST' })
+      return request(`/prs/${prNumber}/merge`, { method: 'POST' })
     },
 
     closePr(prNumber: number): Promise<{ ok: true; prNumber: number }> {
-      return request(`/api/prs/${prNumber}/close`, { method: 'POST' })
+      return request(`/prs/${prNumber}/close`, { method: 'POST' })
     },
 
     preparePrWorktree(prNumber: number): Promise<{ worktreePath: string; branch: string }> {
-      return request(`/api/prs/${prNumber}/worktree`, { method: 'POST' })
+      return request(`/prs/${prNumber}/worktree`, { method: 'POST' })
     },
 
     cleanupPrWorktree(prNumber: number): Promise<{ ok: true; prNumber: number }> {
-      return request(`/api/prs/${prNumber}/worktree`, { method: 'DELETE' })
+      return request(`/prs/${prNumber}/worktree`, { method: 'DELETE' })
     },
 
     getEntry(path: string): Promise<KbEntryDetail> {
       const qs = new URLSearchParams({ path })
-      return request<KbEntryDetail>(`/api/entry?${qs.toString()}`)
+      return request<KbEntryDetail>(`/entry?${qs.toString()}`)
     },
 
     saveEntry(input: {
@@ -122,7 +122,7 @@ export function createKbApiClient(apiBaseUrl = '') {
       commit?: boolean
       message?: string
     }): Promise<KbEntryDetail> {
-      return request<KbEntryDetail>('/api/entry', {
+      return request<KbEntryDetail>('/entry', {
         method: 'PUT',
         body: JSON.stringify(input),
       })
@@ -133,7 +133,7 @@ export function createKbApiClient(apiBaseUrl = '') {
       commit = false,
     ): Promise<{ ok: true; path: string; committed: boolean; headSha: string | null }> {
       const qs = new URLSearchParams({ path, commit: commit ? 'true' : 'false' })
-      return request(`/api/entry?${qs.toString()}`, { method: 'DELETE' })
+      return request(`/entry?${qs.toString()}`, { method: 'DELETE' })
     },
 
     approveChanges(
@@ -143,14 +143,14 @@ export function createKbApiClient(apiBaseUrl = '') {
       const body = Array.isArray(pathOrPaths)
         ? { paths: pathOrPaths, message }
         : { path: pathOrPaths, message }
-      return request('/api/changes/approve', {
+      return request('/changes/approve', {
         method: 'POST',
         body: JSON.stringify(body),
       })
     },
 
     discardChanges(path: string): Promise<{ ok: true; path: string }> {
-      return request('/api/changes/discard', {
+      return request('/changes/discard', {
         method: 'POST',
         body: JSON.stringify({ path }),
       })
@@ -170,7 +170,7 @@ export function createKbApiClient(apiBaseUrl = '') {
       if (params?.prefix) qs.set('prefix', params.prefix)
       if (params?.q) qs.set('q', params.q)
       const queryStr = qs.toString()
-      return request(`/api/catalog${queryStr ? `?${queryStr}` : ''}`)
+      return request(`/catalog${queryStr ? `?${queryStr}` : ''}`)
     },
 
     readDocs(paths: string[]): Promise<{
@@ -182,7 +182,7 @@ export function createKbApiClient(apiBaseUrl = '') {
       for (const p of paths) {
         qs.append('path', p)
       }
-      return request(`/api/docs?${qs.toString()}`)
+      return request(`/docs?${qs.toString()}`)
     },
 
     search(params: { query: string; limit?: number }): Promise<{
@@ -193,7 +193,7 @@ export function createKbApiClient(apiBaseUrl = '') {
     }> {
       const qs = new URLSearchParams({ q: params.query })
       if (params.limit !== undefined) qs.set('limit', String(params.limit))
-      return request(`/api/search?${qs.toString()}`)
+      return request(`/search?${qs.toString()}`)
     },
   }
 }
