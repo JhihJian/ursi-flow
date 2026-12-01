@@ -21,7 +21,7 @@ function StandaloneApp() {
         <div className="router-standalone-shell">
           <div className="router-standalone-topbar">
             <span className="router-standalone-brand">
-              router-web · AI 任务路由、知识丰富与 Plannotator 把关台
+              router-web · 人机协同任务把关与派发台
             </span>
             <span className="router-standalone-ver">v{version}</span>
           </div>

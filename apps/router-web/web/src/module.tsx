@@ -5,19 +5,14 @@ import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi
 import { SidebarFrame, useOptionalShell, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
 import {
-  buildAuditRevisePrompt,
   buildDispatchInstruction,
-  buildMandateEnrichPrompt,
-  buildNaturalSearchQuery,
+  buildResultRevisePrompt,
+  DEFAULT_EXECUTORS,
   filterAnnotationsByTarget,
   isActiveStage,
+  isClosedStage,
   isNeedsAttentionStage,
-  isResolvedStage,
-  parseMarkdownBlocks,
-  parseUnifiedDiff,
-  resolveExecutorFromContext,
   stageLabel,
-  synthesizeDeterministicMandate,
 } from './enricher'
 import {
   RouterAnnotationTray,
@@ -31,53 +26,34 @@ import {
   type RouterController,
 } from './store'
 import type {
-  RouterAgentTarget,
   RouterAnnotation,
   RouterAnnotationTarget,
   RouterAnnotationType,
   RouterCommands,
-  RouterEffortLevel,
-  RouterExecutorSpec,
-  RouterIngestTaskInput,
-  RouterIngestTriggerInput,
-  RouterKbSnippet,
+  RouterContextReference,
+  RouterExecutorDescriptor,
   RouterModuleHost,
   RouterPresetRule,
-  RouterPriority,
+  RouterSubmitInput,
   RouterTicket,
   RouterTicketStage,
 } from './types'
 
 export type {
-  RouterAgentTarget,
   RouterAnnotation,
   RouterAnnotationTarget,
   RouterAnnotationType,
   RouterCommands,
-  RouterEffortLevel,
-  RouterExecutorSpec,
-  RouterIngestTaskInput,
-  RouterIngestTriggerInput,
-  RouterKbSnippet,
+  RouterContextReference,
+  RouterExecutorDescriptor,
   RouterModuleHost,
   RouterPresetRule,
-  RouterPriority,
+  RouterSubmitInput,
   RouterTicket,
   RouterTicketStage,
 }
 
-export {
-  buildAuditRevisePrompt,
-  buildDispatchInstruction,
-  buildMandateEnrichPrompt,
-  buildNaturalSearchQuery,
-  filterAnnotationsByTarget,
-  parseMarkdownBlocks,
-  parseUnifiedDiff,
-  resolveExecutorFromContext,
-  stageLabel,
-  synthesizeDeterministicMandate,
-}
+export { buildDispatchInstruction, buildResultRevisePrompt, stageLabel }
 
 /** 本模块对外发布到工作区外壳的全局唯一选中类型。 */
 export const ROUTER_TICKET_KIND = 'router.ticket'
@@ -86,12 +62,13 @@ export interface RouterModuleOptions {
   apiBaseUrl?: string
   storageKey?: string
   host?: RouterModuleHost
+  executors?: RouterExecutorDescriptor[]
 }
 
-type AttentionFilter = 'all' | 'attention' | 'active' | 'resolved'
+type AttentionFilter = 'all' | 'attention' | 'active' | 'closed'
 
 // ---------------------------------------------------------------------------
-// 侧边栏：按注意力预算分组 (Needs Attention / Active / Resolved)
+// 侧边栏：按注意力预算分组 (Needs Attention / Running / Closed)
 // ---------------------------------------------------------------------------
 
 export function RouterSidebar({
@@ -127,7 +104,7 @@ export function RouterSidebar({
       select({
         kind: ROUTER_TICKET_KIND,
         id: ticket.id,
-        label: `[${stageLabel(ticket.stage)}] ${ticket.rawTitle}`,
+        label: `[${stageLabel(ticket.stage)}] ${ticket.title}`,
       })
     },
     [controller, select],
@@ -144,281 +121,258 @@ export function RouterSidebar({
     return tickets.filter((t) => {
       if (filter === 'attention' && !isNeedsAttentionStage(t.stage)) return false
       if (filter === 'active' && !isActiveStage(t.stage)) return false
-      if (filter === 'resolved' && !isResolvedStage(t.stage)) return false
+      if (filter === 'closed' && !isClosedStage(t.stage)) return false
       if (!q) return true
-      const hay = [
-        t.id,
-        t.rawTitle,
-        t.rawLog,
-        t.projectName ?? '',
-        t.locationUri ?? '',
-        t.tags.join(' '),
-        t.executor.target,
-      ]
+      const hay = [t.id, t.title, t.brief, t.source, t.executorId, ...t.tags]
         .join(' ')
         .toLowerCase()
       return hay.includes(q)
     })
   }, [tickets, filter, query])
 
-  const needsAttentionList = useMemo(
+  const attentionTickets = useMemo(
     () => filteredTickets.filter((t) => isNeedsAttentionStage(t.stage)),
     [filteredTickets],
   )
-  const activeList = useMemo(
+  const activeTickets = useMemo(
     () => filteredTickets.filter((t) => isActiveStage(t.stage)),
     [filteredTickets],
   )
-  const resolvedList = useMemo(
-    () => filteredTickets.filter((t) => isResolvedStage(t.stage)),
+  const closedTickets = useMemo(
+    () => filteredTickets.filter((t) => isClosedStage(t.stage)),
     [filteredTickets],
   )
 
-  const toggleGroup = useCallback((groupKey: string) => {
-    setClosedGroups((prev) => ({ ...prev, [groupKey]: !prev[groupKey] }))
-  }, [])
+  const toggleGroup = (key: string) => {
+    setClosedGroups((prev) => ({ ...prev, [key]: !prev[key] }))
+  }
 
-  const openMenuAt = useCallback(
-    (e: React.MouseEvent, next: Omit<MenuState, 'x' | 'y'>) => {
-      e.preventDefault()
-      const container = containerRef.current
-      if (!container) return
-      const rect = container.getBoundingClientRect()
-      setMenu({
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top,
-        ...next,
-      })
-    },
-    [],
-  )
-
-  const handleTicketContextMenu = useCallback(
-    (e: React.MouseEvent, ticket: RouterTicket) => {
-      openMenuAt(e, {
-        items: [
-          {
-            label: '打开工单详情',
-            onSelect: () => handleSelectTicket(ticket),
+  const openMenuForTicket = (e: React.MouseEvent, ticket: RouterTicket) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setMenu({
+      x: e.clientX,
+      y: e.clientY,
+      items: [
+        {
+          label: '打开工单',
+          onSelect: () => handleSelectTicket(ticket),
+        },
+        {
+          label: '删除工单',
+          danger: true,
+          onSelect: () => {
+            void controller.deleteTicket(ticket.id)
           },
-          {
-            label: '批准 Mandate 并派发 Agent (Approve & Dispatch)',
-            disabled: ticket.stage !== 'awaiting_mandate',
-            onSelect: () => {
-              void controller.approveAndDispatch(ticket.id)
-            },
-          },
-          {
-            label: 'Audit 验收通过并回写闭环 (Approve & Deliver)',
-            disabled: ticket.stage !== 'awaiting_audit',
-            onSelect: () => {
-              void controller.approveAndDeliver(ticket.id)
-            },
-          },
-          {
-            label: '复制 Mandate Markdown',
-            onSelect: () => {
-              void copyText(ticket.mandateMarkdown)
-            },
-          },
-          { type: 'separator' },
-          {
-            label: '删除此路由工单…',
-            danger: true,
-            onSelect: () => {
-              void controller.deleteTicket(ticket.id)
-            },
-          },
-        ],
-      })
-    },
-    [controller, handleSelectTicket, openMenuAt],
-  )
-
-  const renderTicketRow = (ticket: RouterTicket) => {
-    const annCount = ticket.annotations.length
-    const badgeText =
-      ticket.stage === 'awaiting_mandate'
-        ? 'PLAN'
-        : ticket.stage === 'awaiting_audit'
-          ? 'AUDIT'
-          : ticket.stage === 'executing'
-            ? 'EXEC'
-            : ticket.stage === 'evaluating'
-              ? 'EVAL'
-              : ticket.stage === 'completed'
-                ? 'DONE'
-                : 'BLOCK'
-    const metaPieces = [
-      stageLabel(ticket.stage),
-      `${ticket.executor.target.toUpperCase()}`,
-      `KB:${ticket.kbSnippets.filter((s) => s.selected !== false).length}`,
-    ]
-    if (annCount > 0) metaPieces.push(`批注:${annCount}`)
-    if (ticket.revisionCount > 0) metaPieces.push(`返工:${ticket.revisionCount}`)
-
-    return (
-      <SidebarRow
-        key={ticket.id}
-        active={selectedTicketId === ticket.id}
-        className={`router-ticket-row is-${ticket.stage}`}
-        label={ticket.rawTitle}
-        meta={metaPieces.join(' · ')}
-        title={`${ticket.rawTitle}\nID: ${ticket.id}\n状态: ${stageLabel(ticket.stage)}\n位置: ${
-          ticket.locationUri || ticket.executor.cwd
-        }`}
-        trailing={
-          <span
-            className={`router-stage-pill is-${ticket.stage}${
-              isNeedsAttentionStage(ticket.stage) ? ' is-attention' : ''
-            }`}
-          >
-            {badgeText}
-          </span>
-        }
-        onClick={() => handleSelectTicket(ticket)}
-        onContextMenu={(e) => handleTicketContextMenu(e, ticket)}
-      />
-    )
+        },
+      ],
+    })
   }
 
   return (
-    <div className="router-module router-sidebar" ref={containerRef}>
+    <div ref={containerRef} className="router-module router-sidebar" style={{ height: '100%' }}>
       <SidebarFrame
         title="Router"
         collapsed={collapsed}
         collapse={collapse}
         expand={expand}
+        hideHeader
         items={[
           { label: '待把关', value: String(attentionCount) },
           { label: '执行中', value: String(activeCount) },
         ]}
       >
-        <div className="router-sidebar-inner">
-          <div className="router-sidebar-toolbar">
-            <input
-              type="search"
-              className="router-sidebar-search"
-              placeholder="搜任务、标签、设备或 ID…"
-              aria-label="搜索路由工单"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button
-              type="button"
-              className="router-icon-btn"
-              title="新建路由任务单"
-              onClick={onOpenCreateDialog}
-            >
-              +
-            </button>
-            <button
-              type="button"
-              className="router-icon-btn"
-              title="路由规则与 Agent 角色预设"
-              onClick={onOpenRulesDialog}
-            >
-              ⚙
-            </button>
-          </div>
-
-          <div className="router-filter-bar">
-            <div className="router-filter-switch" role="group" aria-label="注意力预算状态过滤">
-              {(
-                [
-                  ['all', '全部'],
-                  ['attention', `待把关(${attentionCount})`],
-                  ['active', '执行中'],
-                  ['resolved', '已闭环'],
-                ] as const
-              ).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`router-filter-btn${filter === k ? ' is-active' : ''}`}
-                  onClick={() => setFilter(k)}
-                >
-                  {label}
-                </button>
-              ))}
+        <div className="router-sidebar-head">
+          <div className="router-sidebar-title-row">
+            <span className="router-sidebar-brand">Router</span>
+            <span className="router-attention-badge" title="待把关工单数">
+              把关 {attentionCount}
+            </span>
+            <div className="router-sidebar-actions">
+              <button
+                type="button"
+                className="router-icon-btn"
+                title="路由规则配置"
+                onClick={onOpenRulesDialog}
+              >
+                ⚙
+              </button>
+              <button
+                type="button"
+                className="router-icon-btn is-primary"
+                title="新建工单"
+                onClick={onOpenCreateDialog}
+              >
+                +
+              </button>
+              <button
+                type="button"
+                className="router-icon-btn"
+                title="收起侧边栏"
+                onClick={collapse}
+              >
+                «
+              </button>
             </div>
           </div>
 
-          <div className="router-sidebar-list">
-            {filteredTickets.length === 0 ? (
-              <div className="router-sidebar-empty">
-                {tickets.length === 0
-                  ? '暂无路由工单。可从 Todo 转交任务，或点击右上角「+」新建任务交由 Router 检索知识库并生成 Mandate。'
-                  : '没有匹配当前筛选条件的工单'}
-              </div>
-            ) : (
-              <>
-                <SidebarGroup
-                  label="待我把关 (Needs Attention)"
-                  title="事前 Mandate 把关 (awaiting_mandate) 与事后产出 Audit (awaiting_audit)"
-                  open={!closedGroups['attention']}
-                  onToggle={() => toggleGroup('attention')}
-                  trailing={
-                    <span
-                      className={`router-count-pill${
-                        needsAttentionList.length > 0 ? ' is-highlight' : ''
-                      }`}
-                    >
-                      {needsAttentionList.length}
-                    </span>
-                  }
-                >
-                  {needsAttentionList.length === 0 ? (
-                    <div className="router-group-empty">当前无待人工把关的工单</div>
-                  ) : (
-                    needsAttentionList.map(renderTicketRow)
-                  )}
-                </SidebarGroup>
+          <input
+            type="search"
+            className="router-search-input"
+            placeholder="搜索标题、标签、执行器…"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
 
-                <SidebarGroup
-                  label="执行与路由中 (Active)"
-                  title="知识检索丰富中 (evaluating) 与 Agent 执行中 (executing)"
-                  open={!closedGroups['active']}
-                  onToggle={() => toggleGroup('active')}
-                  trailing={
-                    <span className="router-group-count">{activeList.length}</span>
-                  }
-                >
-                  {activeList.length === 0 ? (
-                    <div className="router-group-empty">无正在执行的工单</div>
-                  ) : (
-                    activeList.map(renderTicketRow)
-                  )}
-                </SidebarGroup>
-
-                <SidebarGroup
-                  label="已闭环 / 已阻塞 (Resolved)"
-                  title="已验收交付 (completed) 与已驳回阻塞 (blocked)"
-                  open={!closedGroups['resolved']}
-                  onToggle={() => toggleGroup('resolved')}
-                  trailing={
-                    <span className="router-group-count">{resolvedList.length}</span>
-                  }
-                >
-                  {resolvedList.length === 0 ? (
-                    <div className="router-group-empty">尚无已闭环工单</div>
-                  ) : (
-                    resolvedList.map(renderTicketRow)
-                  )}
-                </SidebarGroup>
-              </>
-            )}
+          <div className="router-filter-pills">
+            <button
+              type="button"
+              className={`router-pill ${filter === 'all' ? 'is-active' : ''}`}
+              onClick={() => setFilter('all')}
+            >
+              全部 {tickets.length}
+            </button>
+            <button
+              type="button"
+              className={`router-pill ${filter === 'attention' ? 'is-active' : ''}`}
+              onClick={() => setFilter('attention')}
+            >
+              待把关 {attentionCount}
+            </button>
+            <button
+              type="button"
+              className={`router-pill ${filter === 'active' ? 'is-active' : ''}`}
+              onClick={() => setFilter('active')}
+            >
+              执行中 {activeCount}
+            </button>
+            <button
+              type="button"
+              className={`router-pill ${filter === 'closed' ? 'is-active' : ''}`}
+              onClick={() => setFilter('closed')}
+            >
+              已闭环
+            </button>
           </div>
         </div>
-      </SidebarFrame>
+      {filteredTickets.length === 0 ? (
+        <div className="router-empty-sidebar">
+          <p>暂无匹配的工单</p>
+          <button
+            type="button"
+            className="router-btn is-primary"
+            onClick={onOpenCreateDialog}
+          >
+            + 新建工单
+          </button>
+        </div>
+      ) : (
+        <>
+          {attentionTickets.length > 0 ? (
+            <SidebarGroup
+              label={`待我把关 (${attentionTickets.length})`}
+              open={!closedGroups['attention']}
+              onToggle={() => toggleGroup('attention')}
+            >
+              {attentionTickets.map((ticket) => (
+                <SidebarRow
+                  key={ticket.id}
+                  active={selectedTicketId === ticket.id}
+                  onClick={() => handleSelectTicket(ticket)}
+                  onContextMenu={(e) => openMenuForTicket(e, ticket)}
+                  label={
+                    <div className="router-row-label">
+                      <span className="router-row-title">{ticket.title}</span>
+                      <span className="router-row-meta">
+                        <span className={`router-stage-pill is-${ticket.stage}`}>
+                          {stageLabel(ticket.stage)}
+                        </span>
+                        <span>{ticket.executorId}</span>
+                        {ticket.annotations.length > 0 ? (
+                          <span className="router-ann-count">
+                            批注 {ticket.annotations.length}
+                          </span>
+                        ) : null}
+                      </span>
+                    </div>
+                  }
+                />
+              ))}
+            </SidebarGroup>
+          ) : null}
 
-      <ContextMenu state={menu} onClose={() => setMenu(null)} container={containerRef.current} />
+          {activeTickets.length > 0 ? (
+            <SidebarGroup
+              label={`执行中 (${activeTickets.length})`}
+              open={!closedGroups['active']}
+              onToggle={() => toggleGroup('active')}
+            >
+              {activeTickets.map((ticket) => (
+                <SidebarRow
+                  key={ticket.id}
+                  active={selectedTicketId === ticket.id}
+                  onClick={() => handleSelectTicket(ticket)}
+                  onContextMenu={(e) => openMenuForTicket(e, ticket)}
+                  label={
+                    <div className="router-row-label">
+                      <span className="router-row-title">{ticket.title}</span>
+                      <span className="router-row-meta">
+                        <span className={`router-stage-pill is-${ticket.stage}`}>
+                          {stageLabel(ticket.stage)}
+                        </span>
+                        <span>{ticket.executorId}</span>
+                      </span>
+                    </div>
+                  }
+                />
+              ))}
+            </SidebarGroup>
+          ) : null}
+
+          {closedTickets.length > 0 ? (
+            <SidebarGroup
+              label={`已闭环 (${closedTickets.length})`}
+              open={!closedGroups['closed']}
+              onToggle={() => toggleGroup('closed')}
+            >
+              {closedTickets.map((ticket) => (
+                <SidebarRow
+                  key={ticket.id}
+                  active={selectedTicketId === ticket.id}
+                  onClick={() => handleSelectTicket(ticket)}
+                  onContextMenu={(e) => openMenuForTicket(e, ticket)}
+                  label={
+                    <div className="router-row-label">
+                      <span className="router-row-title">{ticket.title}</span>
+                      <span className="router-row-meta">
+                        <span className={`router-stage-pill is-${ticket.stage}`}>
+                          {ticket.resolution === 'rejected' ? '已驳回' : '已交付'}
+                        </span>
+                        <span>{ticket.source}</span>
+                      </span>
+                    </div>
+                  }
+                />
+              ))}
+            </SidebarGroup>
+          ) : null}
+        </>
+      )}
+
+      {menu ? (
+        <ContextMenu
+          state={menu}
+          container={containerRef.current}
+          onClose={() => setMenu(null)}
+        />
+      ) : null}
+    </SidebarFrame>
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// 主工作区：顶部 4 段式生命周期步进条 + 自适应 Plannotator DecisionBar + 双视图
+// 主工作区：Plan Review & Result Review
 // ---------------------------------------------------------------------------
 
 export function RouterWorkspace({
@@ -431,887 +385,620 @@ export function RouterWorkspace({
   onOpenRulesDialog: () => void
 }) {
   const {
-    tickets,
-    rules,
     selectedTicket,
     activeTab,
+    executors,
     busyAction,
     error,
     notice,
     controller,
   } = useRouterStore()
   const shell = useOptionalShell()
+  const { select } = useWorkspace()
 
-  const [kbQueryInput, setKbQueryInput] = useState('')
-  const [mandateEditMode, setMandateEditMode] = useState<'annotate' | 'source'>('annotate')
-  const [auditSubView, setAuditSubView] = useState<'split' | 'report' | 'diff' | 'edit'>('split')
-  const [mandateNote, setMandateNote] = useState('')
-  const [auditNote, setAuditNote] = useState('')
-  const [blockDialogOpen, setBlockDialogOpen] = useState(false)
-  const [blockReasonInput, setBlockReasonInput] = useState('')
+  const [refQuery, setRefQuery] = useState('')
+  const [showRefPanel, setShowRefPanel] = useState(false)
+  const [manualRefTitle, setManualRefTitle] = useState('')
+  const [manualRefContent, setManualRefContent] = useState('')
+  const [planEditMode, setPlanEditMode] = useState(false)
+  const [planExtraNote, setPlanExtraNote] = useState('')
+  const [resultEditMode, setResultEditMode] = useState(false)
+  const [resultGlobalNote, setResultGlobalNote] = useState('')
+  const [rejectReason, setRejectReason] = useState('')
+  const [showRejectInput, setShowRejectInput] = useState(false)
+  const [copiedMsg, setCopiedMsg] = useState<string | null>(null)
+  const [manualOutputDraft, setManualOutputDraft] = useState('')
+  const [manualDiffDraft, setManualDiffDraft] = useState('')
 
   useEffect(() => {
-    if (selectedTicket) {
-      setKbQueryInput(selectedTicket.searchQuery || selectedTicket.rawTitle)
-      setMandateNote('')
-      setAuditNote('')
-    }
+    if (!selectedTicket) return
+    setRefQuery('')
+    setPlanEditMode(false)
+    setResultEditMode(false)
+    setShowRejectInput(false)
+    setRejectReason('')
+    setManualOutputDraft(selectedTicket.output)
+    setManualDiffDraft(selectedTicket.diff)
   }, [selectedTicket?.id])
 
-  const mandateAnnotations = useMemo(
-    () =>
-      selectedTicket
-        ? filterAnnotationsByTarget(selectedTicket.annotations, 'mandate')
-        : [],
-    [selectedTicket],
-  )
+  const handleCopy = (label: string, text: string) => {
+    void copyText(text)
+      .then(() => {
+        setCopiedMsg(label)
+        setTimeout(() => setCopiedMsg(null), 1600)
+      })
+      .catch(() => {
+        controller.setNotice('浏览器剪贴板权限受限，请手动复制')
+      })
+  }
 
-  const auditAnnotations = useMemo(
-    () =>
-      selectedTicket
-        ? filterAnnotationsByTarget(selectedTicket.annotations, 'audit')
-        : [],
-    [selectedTicket],
-  )
+  if (!selectedTicket) {
+    return (
+      <div className="router-module router-workspace is-empty">
+        <div className="router-empty-hero">
+          <h2>Router 人机协同把关与派发台</h2>
+          <p>
+            仅需提交 <strong>title</strong> 与 <strong>brief</strong> 创建工单，完成 Plan
+            事前把关后派发执行，并对产出报告与 Diff 进行行内批注与返工闭环。
+          </p>
+          <div className="router-empty-actions">
+            <button
+              type="button"
+              className="router-btn is-primary"
+              onClick={onOpenCreateDialog}
+            >
+              + 新建工单
+            </button>
+            <button type="button" className="router-btn" onClick={onOpenRulesDialog}>
+              ⚙ 路由规则
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
 
-  const attentionCount = useMemo(
-    () => tickets.filter((t) => isNeedsAttentionStage(t.stage)).length,
-    [tickets],
-  )
+  const planAnnotations = filterAnnotationsByTarget(selectedTicket.annotations, 'plan')
+  const resultAnnotations = filterAnnotationsByTarget(selectedTicket.annotations, 'result')
+  const dispatchInstruction = buildDispatchInstruction(selectedTicket)
 
-  const handleOpenKbRef = useCallback(
-    (pathOrRef: string) => {
-      const cleanPath = pathOrRef.split('#')[0] || pathOrRef
-      if (host.openKnowledgeEntry) {
-        host.openKnowledgeEntry({ path: cleanPath })
-        if (shell?.enabled('kb')) shell.reveal('kb')
-      }
+  const handleAddAnnotation = (
+    target: RouterAnnotationTarget,
+    payload: {
+      type: RouterAnnotationType
+      quote: string
+      comment?: string
+      lineStart: number
+      lineEnd: number
     },
-    [host, shell],
-  )
-
-  const handleOpenAgentSession = useCallback(() => {
-    if (!selectedTicket?.executor.sessionId || !host.openAgentSession) return
-    host.openAgentSession({
-      agentType: selectedTicket.executor.target,
-      sessionId: selectedTicket.executor.sessionId,
-      cwd: selectedTicket.executor.cwd,
+  ) => {
+    controller.addAnnotation({
+      ticketId: selectedTicket.id,
+      target,
+      ...payload,
     })
-    const targetMod = selectedTicket.executor.target === 'pi' ? 'pi' : 'agy'
-    if (shell?.enabled(targetMod)) {
-      shell.reveal(targetMod)
-    } else if (shell?.enabled('agent-web')) {
-      shell.reveal('agent-web')
-    }
-  }, [host, selectedTicket, shell])
-
-  const handleOpenTodoTask = useCallback(() => {
-    if (!selectedTicket?.todoTaskId || !host.openTodoTask) return
-    void host.openTodoTask({ taskId: selectedTicket.todoTaskId })
-    if (shell?.enabled('todo')) shell.reveal('todo')
-  }, [host, selectedTicket, shell])
-
-  const stepIndex = useMemo(() => {
-    if (!selectedTicket) return 0
-    switch (selectedTicket.stage) {
-      case 'evaluating':
-        return 1
-      case 'awaiting_mandate':
-        return 2
-      case 'executing':
-        return 3
-      case 'awaiting_audit':
-      case 'completed':
-      case 'blocked':
-        return 4
-    }
-  }, [selectedTicket])
+  }
 
   return (
     <div className="router-module router-workspace">
-      {error ? (
-        <div className="router-banner is-error" role="alert">
-          <span>{error}</span>
+      {/* 顶部工单信息栏 */}
+      <header className="router-detail-header">
+        <div className="router-detail-title-wrap">
+          <div className="router-detail-badges">
+            <span className={`router-stage-pill is-${selectedTicket.stage}`}>
+              {stageLabel(selectedTicket.stage)}
+            </span>
+            {selectedTicket.resolution ? (
+              <span className="router-tag-chip">
+                {selectedTicket.resolution === 'delivered' ? '已交付' : '已驳回'}
+              </span>
+            ) : null}
+            <span className="router-source-chip">{selectedTicket.source}</span>
+            {selectedTicket.tags.map((tag) => (
+              <span key={tag} className="router-tag-chip">
+                {tag}
+              </span>
+            ))}
+          </div>
+          <h1 className="router-detail-title">{selectedTicket.title}</h1>
+          {selectedTicket.brief ? (
+            <p className="router-detail-brief">{selectedTicket.brief}</p>
+          ) : null}
+        </div>
+
+        <div className="router-detail-header-actions">
+          <div className="router-tabs">
+            <button
+              type="button"
+              className={`router-tab-btn ${activeTab === 'plan' ? 'is-active' : ''}`}
+              onClick={() => controller.setActiveTab('plan')}
+            >
+              Plan Review
+              {planAnnotations.length > 0 ? ` (${planAnnotations.length})` : ''}
+            </button>
+            <button
+              type="button"
+              className={`router-tab-btn ${activeTab === 'result' ? 'is-active' : ''}`}
+              onClick={() => controller.setActiveTab('result')}
+            >
+              Result Review
+              {resultAnnotations.length > 0 ? ` (${resultAnnotations.length})` : ''}
+            </button>
+          </div>
+
           <button
             type="button"
-            className="router-mini-btn"
-            onClick={() => controller.clearError()}
+            className="router-btn is-danger"
+            onClick={() => {
+              void controller.deleteTicket(selectedTicket.id).then((ok) => {
+                if (ok && shell) select(null)
+              })
+            }}
           >
-            关闭
+            删除
+          </button>
+        </div>
+      </header>
+
+      {error ? (
+        <div className="router-banner is-error">
+          <span>{error}</span>
+          <button type="button" onClick={() => controller.clearError()}>
+            ✕
           </button>
         </div>
       ) : null}
-
       {notice ? (
         <div className="router-banner is-notice">
           <span>{notice}</span>
-          <button
-            type="button"
-            className="router-mini-btn"
-            onClick={() => controller.setNotice(null)}
-          >
-            知道了
+          <button type="button" onClick={() => controller.setNotice(null)}>
+            ✕
           </button>
         </div>
       ) : null}
 
-      {!selectedTicket ? (
-        <div className="router-home-empty">
-          <div className="router-home-card">
-            <h2 className="router-serif-title">
-              AI 任务路由、知识丰富与 Plannotator 批注把关台
-            </h2>
-            <p className="router-home-lead">
-              保护人类注意力预算：将简短任务单通过 <code>kb-web</code> 单一检索接口丰富为结构化{' '}
-              <strong>Mandate 任务单（事前 Plan Review）</strong>，派发给 <code>agy</code> /{' '}
-              <code>pi</code> 执行后，对执行报告与 Diff 进行{' '}
-              <strong>框选划线 Redline 与行内批注返工（事后 Audit）</strong>，验收通过后闭环回写{' '}
-              <code>todo-web</code>。
-            </p>
-            <dl className="router-home-facts">
-              <div>
-                <dt>待我把关 (Needs Attention)</dt>
-                <dd>{attentionCount} 张工单</dd>
-              </div>
-              <div>
-                <dt>总路由工单</dt>
-                <dd>{tickets.length} 张</dd>
-              </div>
-              <div>
-                <dt>路由预设规则</dt>
-                <dd>{rules.length} 条角色配置</dd>
-              </div>
-              <div>
-                <dt>知识检索模式</dt>
-                <dd>
-                  {host.searchKnowledge
-                    ? '组合根直连 kb-web.search'
-                    : 'HTTP /api/kb-web/search + 确定性合成'}
-                </dd>
-              </div>
-            </dl>
-            <div className="router-home-actions">
-              <button
-                type="button"
-                className="router-primary-btn"
-                onClick={onOpenCreateDialog}
-              >
-                + 新建路由任务并检索知识库
-              </button>
-              <button
-                type="button"
-                className="router-ghost-btn"
-                onClick={onOpenRulesDialog}
-              >
-                ⚙ 配置路由规则与 Agent 预设
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : (
-        <div className="router-ticket-shell">
-          {/* 顶部：工单身份、四阶段步进条与自适应 Plannotator DecisionBar */}
-          <header className="router-ticket-header">
-            <div className="router-stepper" aria-label="路由工单生命周期阶段">
-              {(
-                [
-                  [1, '1. Trigger & KB 检索'],
-                  [2, '2. Mandate 任务单丰富与把关'],
-                  [3, '3. Agent 派发执行'],
-                  [4, '4. Plannotator 产出 Audit & 闭环'],
-                ] as const
-              ).map(([idx, label]) => {
-                const isDone = stepIndex > idx || selectedTicket.stage === 'completed'
-                const isCurrent = stepIndex === idx && selectedTicket.stage !== 'completed'
-                return (
-                  <div
-                    key={idx}
-                    className={[
-                      'router-step-node',
-                      isDone ? 'is-done' : '',
-                      isCurrent ? 'is-current' : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' ')}
-                  >
-                    <span className="router-step-label">{label}</span>
-                  </div>
-                )
-              })}
-            </div>
-
-            <div className="router-ticket-title-row">
-              <div className="router-ticket-identity">
-                <span className={`router-stage-badge is-${selectedTicket.stage}`}>
-                  {stageLabel(selectedTicket.stage)}
-                </span>
-                <span className="router-mono-meta">{selectedTicket.id}</span>
-                <span className="router-mono-meta">
-                  来源: {selectedTicket.source}
-                </span>
-                {selectedTicket.todoTaskId ? (
-                  <button
-                    type="button"
-                    className="router-link-chip"
-                    disabled={!host.openTodoTask}
-                    title="在 Todo 模块中定位原任务"
-                    onClick={handleOpenTodoTask}
-                  >
-                    Todo #{selectedTicket.todoTaskId} ↗
-                  </button>
-                ) : null}
-                {selectedTicket.locationUri ? (
-                  <span className="router-uri-chip" title="位置契约 URI">
-                    {selectedTicket.locationUri}
-                  </span>
-                ) : null}
-              </div>
-
-              {/* 自适应 Plannotator DecisionBar */}
-              <div className="router-decision-bar">
-                {activeTab === 'mandate' ? (
-                  <>
-                    {mandateAnnotations.length > 0 || mandateNote.trim() ? (
-                      <button
-                        type="button"
-                        className="router-primary-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() =>
-                          void controller.reviseMandateWithFeedback(selectedTicket.id, {
-                            globalNote: mandateNote,
-                            useAiAgent: Boolean(host.dispatchAgent),
-                          })
-                        }
-                      >
-                        Revise Mandate ({mandateAnnotations.length} 条批注)
-                      </button>
-                    ) : null}
-                    <button
-                      type="button"
-                      className="router-primary-btn"
-                      disabled={Boolean(busyAction) || !selectedTicket.mandateMarkdown.trim()}
-                      onClick={() => void controller.approveAndDispatch(selectedTicket.id)}
-                    >
-                      {busyAction === 'dispatch'
-                        ? '正在派发 Agent…'
-                        : `Approve & Dispatch (${selectedTicket.executor.target.toUpperCase()})`}
-                    </button>
-                  </>
-                ) : (
-                  <>
-                    {auditAnnotations.length > 0 || auditNote.trim() ? (
-                      <button
-                        type="button"
-                        className="router-primary-btn"
-                        disabled={Boolean(busyAction)}
-                        onClick={() =>
-                          void controller.sendAuditFeedbackAndRevise(
-                            selectedTicket.id,
-                            auditNote,
-                          )
-                        }
-                      >
-                        {busyAction === 'revise-audit'
-                          ? '正在驱动 Agent 返工…'
-                          : `Send Feedback & Revise (${auditAnnotations.length} 条批注)`}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="router-primary-btn"
-                        disabled={
-                          Boolean(busyAction) || selectedTicket.stage === 'completed'
-                        }
-                        onClick={() => void controller.approveAndDeliver(selectedTicket.id)}
-                      >
-                        {selectedTicket.stage === 'completed'
-                          ? '已验收闭环 ✓'
-                          : 'Approve & Deliver (验收通过并回写闭环)'}
-                      </button>
-                    )}
-                  </>
-                )}
-                {selectedTicket.stage !== 'completed' &&
-                selectedTicket.stage !== 'blocked' ? (
-                  <button
-                    type="button"
-                    className="router-ghost-btn is-danger"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => {
-                      setBlockReasonInput(selectedTicket.blockedReason || '')
-                      setBlockDialogOpen(true)
-                    }}
-                  >
-                    驳回 / 阻塞…
-                  </button>
-                ) : null}
-              </div>
-            </div>
-
-            <div className="router-ticket-subbar">
-              <div className="router-ticket-heading">
-                <h2 className="router-ticket-title">{selectedTicket.rawTitle}</h2>
-                {selectedTicket.tags.length > 0 ? (
-                  <div className="router-tag-list">
-                    {selectedTicket.tags.map((t) => (
-                      <span key={t} className="router-tag-pill">
-                        {t}
-                      </span>
-                    ))}
-                  </div>
-                ) : null}
-              </div>
-
-              <div className="router-view-tabs" role="tablist">
+      {/* 主体内容区 */}
+      <div className="router-detail-body">
+        {activeTab === 'plan' ? (
+          <div className="router-pane">
+            {/* 可选参考资料栏（默认折叠，按需展开） */}
+            <section className="router-card">
+              <div className="router-card-head">
+                <h3>参考资料（可选，{selectedTicket.references.length}）</h3>
                 <button
                   type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'mandate'}
-                  className={`router-tab-btn${activeTab === 'mandate' ? ' is-active' : ''}`}
-                  onClick={() => controller.setActiveTab('mandate')}
+                  className="router-mini-btn"
+                  onClick={() => setShowRefPanel((v) => !v)}
                 >
-                  1. Mandate 丰富与知识引用 (Eval & Mandate)
-                  {mandateAnnotations.length > 0 ? ` [${mandateAnnotations.length}]` : ''}
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={activeTab === 'audit'}
-                  className={`router-tab-btn${activeTab === 'audit' ? ' is-active' : ''}`}
-                  onClick={() => controller.setActiveTab('audit')}
-                >
-                  2. 产出把关与批注返工 (Plannotator Audit)
-                  {auditAnnotations.length > 0
-                    ? ` [${auditAnnotations.length}]`
-                    : selectedTicket.revisionCount > 0
-                      ? ` (返工 ${selectedTicket.revisionCount})`
-                      : ''}
+                  {showRefPanel ? '收起' : '补充参考资料'}
                 </button>
               </div>
-            </div>
-          </header>
 
-          {/* 主体：Tab 1 (Mandate 丰富与知识引用) vs Tab 2 (产出把关与批注返工) */}
-          {activeTab === 'mandate' ? (
-            <div className="router-mandate-split">
-              {/* 左栏：原始任务单 + kb-web 单一检索抽象召回面板 + 执行器配置 */}
-              <aside className="router-kb-column">
-                <section className="router-panel-box">
-                  <div className="router-panel-head">
-                    <span className="router-panel-title">原始任务单 (Raw Task)</span>
-                    <span className="router-mono-meta">
-                      优先级: {selectedTicket.priority.toUpperCase()}
-                    </span>
-                  </div>
-                  <div className="router-raw-summary">
-                    <div className="router-raw-title">{selectedTicket.rawTitle}</div>
-                    {selectedTicket.rawLog ? (
-                      <pre className="router-raw-log">{selectedTicket.rawLog}</pre>
-                    ) : (
-                      <div className="router-muted-text">（无附加原始说明）</div>
-                    )}
-                  </div>
-                </section>
+              {showRefPanel ? (
+                <div className="router-ref-panel">
+                  {host.contextProvider ? (
+                    <div className="router-search-row">
+                      <input
+                        type="text"
+                        className="router-input"
+                        placeholder="输入关键词按需检索参考上下文…"
+                        value={refQuery}
+                        onChange={(e) => setRefQuery(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="router-btn"
+                        disabled={busyAction === 'search'}
+                        onClick={() =>
+                          void controller.searchReferences(selectedTicket.id, refQuery)
+                        }
+                      >
+                        {busyAction === 'search' ? '检索中…' : '检索补充'}
+                      </button>
+                    </div>
+                  ) : null}
 
-                <section className="router-panel-box router-kb-box">
-                  <div className="router-panel-head">
-                    <span className="router-panel-title">
-                      知识库单一检索接口 (kb-web.search)
-                    </span>
-                    <span className="router-mono-meta">
-                      命中 {selectedTicket.kbSnippets.length} 条
-                    </span>
-                  </div>
-                  <div className="router-kb-search-row">
+                  <div className="router-manual-ref-form">
                     <input
                       type="text"
                       className="router-input"
-                      placeholder="输入自由检索词查询 kb-web (Git HEAD)…"
-                      value={kbQueryInput}
-                      onChange={(e) => setKbQueryInput(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
-                          e.preventDefault()
-                          void controller.searchAndRefreshKnowledge(
-                            selectedTicket.id,
-                            kbQueryInput,
-                          )
-                        }
-                      }}
+                      placeholder="参考标题（手动添加）"
+                      value={manualRefTitle}
+                      onChange={(e) => setManualRefTitle(e.target.value)}
+                    />
+                    <textarea
+                      className="router-textarea"
+                      rows={2}
+                      placeholder="粘贴参考规范、日志或背景说明…"
+                      value={manualRefContent}
+                      onChange={(e) => setManualRefContent(e.target.value)}
                     />
                     <button
                       type="button"
-                      className="router-ghost-btn"
-                      disabled={busyAction === 'search-kb'}
-                      onClick={() =>
-                        void controller.searchAndRefreshKnowledge(
-                          selectedTicket.id,
-                          kbQueryInput,
-                        )
-                      }
+                      className="router-btn"
+                      onClick={() => {
+                        controller.addManualReference(selectedTicket.id, {
+                          title: manualRefTitle,
+                          content: manualRefContent,
+                        })
+                        setManualRefTitle('')
+                        setManualRefContent('')
+                      }}
                     >
-                      {busyAction === 'search-kb' ? '检索中…' : '检索并合成'}
+                      + 添加到 Plan
                     </button>
                   </div>
 
-                  <div className="router-kb-snippet-list">
-                    {selectedTicket.kbSnippets.length === 0 ? (
-                      <div className="router-empty-note">
-                        当前检索词未命中知识切片。可输入相关项目、规程或设备名重新检索，或直接按通用规范生成 Mandate。
-                      </div>
-                    ) : (
-                      selectedTicket.kbSnippets.map((snip) => {
-                        const checked = snip.selected !== false
-                        return (
-                          <div
-                            key={snip.ref}
-                            className={`router-snippet-card${checked ? ' is-selected' : ''}`}
-                          >
-                            <div className="router-snippet-top">
-                              <label className="router-snippet-check">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={() =>
-                                    controller.toggleSnippetSelection(
-                                      selectedTicket.id,
-                                      snip.ref,
-                                    )
-                                  }
-                                />
-                                <strong>{snip.title}</strong>
-                              </label>
-                              <span className="router-kind-tag">
-                                {snip.kind === 'article' ? '长文切片' : '词条'}
-                              </span>
-                            </div>
-                            <div className="router-snippet-ref-row">
-                              <code className="router-snippet-ref">{snip.ref}</code>
-                              <button
-                                type="button"
-                                className="router-mini-btn"
-                                title="在 kb-web 知识库把关台中打开原文"
-                                onClick={() => handleOpenKbRef(snip.path || snip.ref)}
-                              >
-                                打开知识库 ↗
-                              </button>
-                            </div>
-                            {snip.when ? (
-                              <div className="router-snippet-when">
-                                触发条件: {snip.when}
-                              </div>
+                  {selectedTicket.references.length > 0 ? (
+                    <div className="router-ref-list">
+                      {selectedTicket.references.map((ref) => (
+                        <label key={ref.id} className="router-ref-item">
+                          <input
+                            type="checkbox"
+                            checked={ref.selected !== false}
+                            onChange={() =>
+                              controller.toggleReferenceSelection(selectedTicket.id, ref.id)
+                            }
+                          />
+                          <div>
+                            <strong>{ref.title}</strong>
+                            {ref.source ? (
+                              <span className="router-muted"> ({ref.source})</span>
                             ) : null}
-                            <pre className="router-snippet-preview">
-                              {snip.content.slice(0, 280)}
-                              {snip.content.length > 280 ? '…' : ''}
-                            </pre>
+                            <p className="router-ref-excerpt">{ref.content.slice(0, 140)}</p>
                           </div>
-                        )
+                        </label>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </section>
+
+            {/* Plan Plannotator 审阅区 */}
+            <section className="router-card">
+              <div className="router-card-head">
+                <h3>执行方案 Plan（鼠标框选可划线 Redline 或批注）</h3>
+                <div className="router-card-tools">
+                  <button
+                    type="button"
+                    className="router-mini-btn"
+                    onClick={() => setPlanEditMode((v) => !v)}
+                  >
+                    {planEditMode ? '返回审阅视图' : '源码编辑'}
+                  </button>
+                  <button
+                    type="button"
+                    className="router-mini-btn"
+                    onClick={() => handleCopy('plan', dispatchInstruction)}
+                  >
+                    {copiedMsg === 'plan' ? '已复制指令 ✓' : '复制执行指令'}
+                  </button>
+                </div>
+              </div>
+
+              {planEditMode ? (
+                <textarea
+                  className="router-textarea is-code"
+                  rows={14}
+                  value={selectedTicket.planMarkdown}
+                  onChange={(e) =>
+                    controller.updatePlanMarkdown(selectedTicket.id, e.target.value)
+                  }
+                />
+              ) : (
+                <RouterMarkdownCanvas
+                  target="plan"
+                  markdown={selectedTicket.planMarkdown}
+                  annotations={planAnnotations}
+                  onAddAnnotation={(payload) => handleAddAnnotation('plan', payload)}
+                />
+              )}
+
+              {planAnnotations.length > 0 ? (
+                <RouterAnnotationTray
+                  title="Plan 待修订批注"
+                  annotations={planAnnotations}
+                  globalNote={planExtraNote}
+                  onGlobalNoteChange={setPlanExtraNote}
+                  onRemove={(id) => controller.removeAnnotation(selectedTicket.id, id)}
+                  onClearAll={() => controller.clearAnnotationsForTarget(selectedTicket.id, 'plan')}
+                  actionLabel="按批注修订 Plan"
+                  onSubmitRevise={() => {
+                    if (controller.revisePlanWithAnnotations(selectedTicket.id, planExtraNote)) {
+                      setPlanExtraNote('')
+                    }
+                  }}
+                />
+              ) : null}
+            </section>
+
+            {/* 路由选择与派发栏 */}
+            <section className="router-card router-dispatch-bar">
+              <div className="router-executor-select">
+                <label>
+                  <span>路由执行器</span>
+                  <select
+                    className="router-select"
+                    value={selectedTicket.executorId}
+                    onChange={(e) =>
+                      controller.updateExecutor(selectedTicket.id, e.target.value)
+                    }
+                  >
+                    {executors.map((ex) => (
+                      <option key={ex.id} value={ex.id}>
+                        {ex.label} ({ex.id})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+
+              <div className="router-dispatch-actions">
+                <button
+                  type="button"
+                  className="router-btn is-primary"
+                  disabled={busyAction === 'dispatch' || selectedTicket.stage === 'closed'}
+                  onClick={() => void controller.approveAndDispatch(selectedTicket.id)}
+                >
+                  {busyAction === 'dispatch'
+                    ? '执行中…'
+                    : host.executor
+                      ? 'Approve & Dispatch（批准并派发）'
+                      : 'Approve & Start（标记进入执行）'}
+                </button>
+              </div>
+            </section>
+          </div>
+        ) : (
+          <div className="router-pane">
+            {/* 独立模式或暂无产出时的录入面板 */}
+            {!selectedTicket.output && !selectedTicket.diff ? (
+              <section className="router-card">
+                <div className="router-card-head">
+                  <h3>录入执行产出</h3>
+                  <button
+                    type="button"
+                    className="router-mini-btn"
+                    onClick={() => handleCopy('inst', dispatchInstruction)}
+                  >
+                    {copiedMsg === 'inst' ? '已复制 ✓' : '复制执行指令'}
+                  </button>
+                </div>
+                <div className="router-manual-ref-form">
+                  <textarea
+                    className="router-textarea"
+                    rows={6}
+                    placeholder="粘贴执行结果报告（Markdown）…"
+                    value={manualOutputDraft}
+                    onChange={(e) => setManualOutputDraft(e.target.value)}
+                  />
+                  <textarea
+                    className="router-textarea is-code"
+                    rows={5}
+                    placeholder="（可选）粘贴 Unified Diff…"
+                    value={manualDiffDraft}
+                    onChange={(e) => setManualDiffDraft(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="router-btn is-primary"
+                    disabled={!manualOutputDraft.trim() && !manualDiffDraft.trim()}
+                    onClick={() =>
+                      controller.submitManualResult(selectedTicket.id, {
+                        output: manualOutputDraft,
+                        diff: manualDiffDraft,
                       })
-                    )}
-                  </div>
-                </section>
-
-                {/* 底部：派发目标选择器 (Executor Target / Profile / Effort / CWD) */}
-                <section className="router-panel-box">
-                  <div className="router-panel-head">
-                    <span className="router-panel-title">
-                      派发目标与执行器配置 (Executor)
-                    </span>
-                  </div>
-                  <div className="router-executor-grid">
-                    <label className="router-field-label">
-                      目标 Agent
-                      <select
-                        className="router-select"
-                        aria-label="目标 Agent"
-                        value={selectedTicket.executor.target}
-                        onChange={(e) =>
-                          controller.updateExecutorSpec(selectedTicket.id, {
-                            target: e.target.value as RouterAgentTarget,
-                          })
-                        }
-                      >
-                        <option value="agy">AGY (Antigravity 无头执行器)</option>
-                        <option value="pi">PI (Pi Subagent 执行器)</option>
-                      </select>
-                    </label>
-                    <label className="router-field-label">
-                      推理强度 (Effort)
-                      <select
-                        className="router-select"
-                        aria-label="推理强度"
-                        value={selectedTicket.executor.effort ?? 'medium'}
-                        onChange={(e) =>
-                          controller.updateExecutorSpec(selectedTicket.id, {
-                            effort: e.target.value as RouterEffortLevel,
-                          })
-                        }
-                      >
-                        <option value="low">low (快速)</option>
-                        <option value="medium">medium (均衡)</option>
-                        <option value="high">high (深度审慎)</option>
-                      </select>
-                    </label>
-                    <label className="router-field-label">
-                      Agent 角色 / Profile
-                      <input
-                        type="text"
-                        className="router-input"
-                        placeholder="如 code-executor / netops-operator"
-                        value={selectedTicket.executor.agentName ?? ''}
-                        onChange={(e) =>
-                          controller.updateExecutorSpec(selectedTicket.id, {
-                            agentName: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                    <label className="router-field-label">
-                      执行工作目录 (cwd)
-                      <input
-                        type="text"
-                        className="router-input"
-                        value={selectedTicket.executor.cwd}
-                        onChange={(e) =>
-                          controller.updateExecutorSpec(selectedTicket.id, {
-                            cwd: e.target.value,
-                          })
-                        }
-                      />
-                    </label>
-                  </div>
-                </section>
-              </aside>
-
-              {/* 右栏/主体：丰富后的 Mandate 任务单（支持框选批注 Redline/Comment 与 Markdown 源码直编） */}
-              <div className="router-mandate-main">
-                <div className="router-canvas-toolbar">
-                  <span className="router-canvas-title">
-                    丰富后的任务单 (Enriched Mandate · 事前门禁 Plan Review)
-                  </span>
-                  <div className="router-canvas-tools">
-                    <button
-                      type="button"
-                      className={`router-mode-btn${
-                        mandateEditMode === 'annotate' ? ' is-active' : ''
-                      }`}
-                      onClick={() => setMandateEditMode('annotate')}
-                    >
-                      阅读与框选批注模式
-                    </button>
-                    <button
-                      type="button"
-                      className={`router-mode-btn${
-                        mandateEditMode === 'source' ? ' is-active' : ''
-                      }`}
-                      onClick={() => setMandateEditMode('source')}
-                    >
-                      Markdown 源码直编
-                    </button>
+                    }
+                  >
+                    提交产出进入 Result Review
+                  </button>
+                </div>
+              </section>
+            ) : (
+              <>
+                <section className="router-card">
+                  <div className="router-card-head">
+                    <h3>
+                      产出报告 Output
+                      {selectedTicket.revisionCount > 0
+                        ? ` · 第 ${selectedTicket.revisionCount} 轮修订`
+                        : ''}
+                    </h3>
                     <button
                       type="button"
                       className="router-mini-btn"
-                      onClick={() => void copyText(selectedTicket.mandateMarkdown)}
+                      onClick={() => setResultEditMode((v) => !v)}
                     >
-                      复制 Mandate
+                      {resultEditMode ? '返回审阅视图' : '编辑产出/Diff'}
                     </button>
                   </div>
-                </div>
 
-                <div className="router-canvas-scroll">
-                  {mandateEditMode === 'source' ? (
-                    <div className="router-source-editor-wrap">
+                  {resultEditMode ? (
+                    <div className="router-manual-ref-form">
                       <textarea
                         className="router-textarea"
-                        aria-label="Mandate Markdown 源码编辑器"
-                        value={selectedTicket.mandateMarkdown}
+                        rows={8}
+                        value={selectedTicket.output}
                         onChange={(e) =>
-                          controller.updateMandateMarkdown(
-                            selectedTicket.id,
-                            e.target.value,
-                          )
+                          controller.updateResultDraft(selectedTicket.id, {
+                            output: e.target.value,
+                          })
+                        }
+                      />
+                      <textarea
+                        className="router-textarea is-code"
+                        rows={6}
+                        placeholder="Unified Diff…"
+                        value={selectedTicket.diff}
+                        onChange={(e) =>
+                          controller.updateResultDraft(selectedTicket.id, {
+                            diff: e.target.value,
+                          })
                         }
                       />
                     </div>
                   ) : (
-                    <RouterMarkdownCanvas
-                      target="mandate"
-                      markdown={selectedTicket.mandateMarkdown}
-                      annotations={selectedTicket.annotations}
-                      hintText="事前把关 (Plannotator Plan Review)：用鼠标直接框选 Mandate 任意句子即可标记「划掉 Redline」或添加「行内批注」，点击 Revise Mandate 重新合成；确认无误后点击右上角 Approve & Dispatch 派发给 Agent 执行。"
-                      onAddAnnotation={(input) =>
-                        controller.addAnnotation({
-                          ticketId: selectedTicket.id,
-                          ...input,
-                        })
-                      }
-                    />
+                    <>
+                      {selectedTicket.output ? (
+                        <RouterMarkdownCanvas
+                          target="output"
+                          markdown={selectedTicket.output}
+                          annotations={filterAnnotationsByTarget(
+                            selectedTicket.annotations,
+                            'output',
+                          )}
+                          onAddAnnotation={(payload) => handleAddAnnotation('output', payload)}
+                        />
+                      ) : null}
+
+                      {selectedTicket.diff ? (
+                        <div className="router-diff-section">
+                          <h4>变更 Diff</h4>
+                          <RouterDiffCanvas
+                            diff={selectedTicket.diff}
+                            annotations={filterAnnotationsByTarget(
+                              selectedTicket.annotations,
+                              'diff',
+                            )}
+                            onAddAnnotation={(payload) => handleAddAnnotation('diff', payload)}
+                          />
+                        </div>
+                      ) : null}
+                    </>
                   )}
-                </div>
+                </section>
 
                 <RouterAnnotationTray
-                  title="Mandate 事前把关批注"
-                  annotations={mandateAnnotations}
-                  globalNote={mandateNote}
-                  actionLabel={
-                    busyAction === 'revise-mandate'
-                      ? '正在重写 Mandate…'
-                      : `按批注重新丰富 Mandate (${mandateAnnotations.length})`
-                  }
-                  busy={Boolean(busyAction)}
-                  onGlobalNoteChange={setMandateNote}
+                  title="Result / Diff 返工批注"
+                  annotations={resultAnnotations}
+                  globalNote={resultGlobalNote}
+                  onGlobalNoteChange={setResultGlobalNote}
                   onRemove={(id) => controller.removeAnnotation(selectedTicket.id, id)}
                   onClearAll={() =>
-                    controller.clearAnnotationsForTarget(selectedTicket.id, 'mandate')
+                    controller.clearAnnotationsForTarget(selectedTicket.id, 'result')
                   }
-                  onSubmitRevise={() =>
-                    void controller.reviseMandateWithFeedback(selectedTicket.id, {
-                      globalNote: mandateNote,
-                      useAiAgent: Boolean(host.dispatchAgent),
-                    })
+                  actionLabel={
+                    busyAction === 'revise'
+                      ? '返工执行中…'
+                      : host.executor
+                        ? `Send Feedback & Revise (${resultAnnotations.length})`
+                        : `生成并复制返工指令 (${resultAnnotations.length})`
                   }
+                  busy={busyAction === 'revise'}
+                  onSubmitRevise={() => {
+                    if (resultAnnotations.length === 0 && !resultGlobalNote.trim()) return
+                    void controller
+                      .sendResultFeedbackAndRevise(selectedTicket.id, resultGlobalNote)
+                      .then(({ ok, prompt }) => {
+                        if (ok) {
+                          setResultGlobalNote('')
+                          if (!host.executor && prompt) {
+                            handleCopy('revise', prompt)
+                          }
+                        }
+                      })
+                  }}
                 />
-              </div>
-            </div>
-          ) : (
-            /* Tab 2: 产出把关与批注返工 (Plannotator Audit) */
-            <div className="router-audit-shell">
-              <div className="router-canvas-toolbar">
-                <div className="router-audit-session-bar">
-                  <span className="router-canvas-title">
-                    执行会话：
-                    <code>
-                      {selectedTicket.executor.target}:
-                      {selectedTicket.executor.sessionId || '未派发'}
-                    </code>
-                  </span>
-                  <span className="router-mono-meta">
-                    cwd: {selectedTicket.executor.cwd}
-                  </span>
-                  <span className="router-mono-meta">
-                    返工轮次: {selectedTicket.revisionCount}
-                  </span>
-                  {selectedTicket.executor.sessionId ? (
-                    <button
-                      type="button"
-                      className="router-link-chip"
-                      disabled={!host.openAgentSession}
-                      onClick={handleOpenAgentSession}
-                    >
-                      在 Agent 工作台打开会话 ↗
-                    </button>
-                  ) : null}
-                </div>
 
-                <div className="router-canvas-tools">
-                  {(
-                    [
-                      ['split', '双栏对照 (报告 + Diff)'],
-                      ['report', '仅看执行报告'],
-                      ['diff', '仅看变更 Diff'],
-                      ['edit', '录入/编辑产出'],
-                    ] as const
-                  ).map(([k, label]) => (
-                    <button
-                      key={k}
-                      type="button"
-                      className={`router-mode-btn${auditSubView === k ? ' is-active' : ''}`}
-                      onClick={() => setAuditSubView(k)}
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {selectedTicket.blockedReason ? (
-                <div className="router-blocked-callout">
-                  <strong>当前工单已阻塞：</strong> {selectedTicket.blockedReason}
-                </div>
-              ) : null}
-
-              <div className="router-audit-body">
-                {auditSubView === 'edit' ? (
-                  <div className="router-audit-editor-grid">
-                    <div className="router-audit-editor-col">
-                      <div className="router-panel-head">
-                        <span className="router-panel-title">
-                          执行报告 Markdown (outputReport)
-                        </span>
+                {/* 最终验收决策栏 */}
+                {selectedTicket.stage !== 'closed' ? (
+                  <section className="router-card router-decision-bar">
+                    {showRejectInput ? (
+                      <div className="router-reject-box">
+                        <input
+                          type="text"
+                          className="router-input"
+                          placeholder="填写驳回或关闭原因…"
+                          value={rejectReason}
+                          onChange={(e) => setRejectReason(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="router-btn is-danger"
+                          onClick={() =>
+                            void controller.closeTicket(
+                              selectedTicket.id,
+                              'rejected',
+                              rejectReason,
+                            )
+                          }
+                        >
+                          确认驳回关闭
+                        </button>
+                        <button
+                          type="button"
+                          className="router-btn"
+                          onClick={() => setShowRejectInput(false)}
+                        >
+                          取消
+                        </button>
                       </div>
-                      <textarea
-                        className="router-textarea"
-                        value={selectedTicket.outputReport}
-                        placeholder="粘贴或编辑 Agent 执行报告 Markdown…"
-                        onChange={(e) =>
-                          controller.updateOutputDraft(selectedTicket.id, {
-                            outputReport: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
-                    <div className="router-audit-editor-col">
-                      <div className="router-panel-head">
-                        <span className="router-panel-title">
-                          代码/配置变更 Unified Diff (outputDiff)
-                        </span>
+                    ) : (
+                      <div className="router-decision-actions">
+                        <button
+                          type="button"
+                          className="router-btn is-danger"
+                          onClick={() => setShowRejectInput(true)}
+                        >
+                          Reject & Close
+                        </button>
+                        <button
+                          type="button"
+                          className="router-btn is-primary"
+                          disabled={busyAction === 'close'}
+                          onClick={() =>
+                            void controller.closeTicket(selectedTicket.id, 'delivered')
+                          }
+                        >
+                          Approve & Deliver（验收交付）
+                        </button>
                       </div>
-                      <textarea
-                        className="router-textarea"
-                        value={selectedTicket.outputDiff}
-                        placeholder="粘贴或编辑 Unified Diff…"
-                        onChange={(e) =>
-                          controller.updateOutputDraft(selectedTicket.id, {
-                            outputDiff: e.target.value,
-                          })
-                        }
-                      />
-                    </div>
-                  </div>
+                    )}
+                  </section>
                 ) : (
-                  <div
-                    className={`router-audit-columns is-${auditSubView}`}
-                  >
-                    {(auditSubView === 'split' || auditSubView === 'report') ? (
-                      <div className="router-audit-pane">
-                        <div className="router-pane-subhead">
-                          <span>执行结果报告 (Markdown Report · 框选文字可划掉或批注)</span>
-                        </div>
-                        <div className="router-pane-scroll">
-                          <RouterMarkdownCanvas
-                            target="report"
-                            markdown={
-                              selectedTicket.outputReport ||
-                              '> 尚未产生执行报告。请先在「1. Mandate 丰富与知识引用」点击 **Approve & Dispatch** 派发给 Agent 执行。'
-                            }
-                            annotations={selectedTicket.annotations}
-                            hintText="事后把关 (Plannotator Result Review)：对照 Mandate 验收标准，框选报告中任何不准确或未完成的内容标记「划掉 Redline」或「行内批注」。"
-                            onAddAnnotation={(input) =>
-                              controller.addAnnotation({
-                                ticketId: selectedTicket.id,
-                                ...input,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-
-                    {(auditSubView === 'split' || auditSubView === 'diff') ? (
-                      <div className="router-audit-pane">
-                        <div className="router-pane-subhead">
-                          <span>代码/配置变更 (Unified Diff · 框选代码行可划掉或批注)</span>
-                        </div>
-                        <div className="router-pane-scroll">
-                          <RouterDiffCanvas
-                            diff={selectedTicket.outputDiff}
-                            annotations={selectedTicket.annotations}
-                            onAddAnnotation={(input) =>
-                              controller.addAnnotation({
-                                ticketId: selectedTicket.id,
-                                ...input,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-                    ) : null}
-                  </div>
+                  <section className="router-card">
+                    <p className="router-closed-summary">
+                      工单已闭环：
+                      <strong>
+                        {selectedTicket.resolution === 'delivered' ? '已验收交付' : '已驳回关闭'}
+                      </strong>
+                      {selectedTicket.resolutionReason
+                        ? ` — ${selectedTicket.resolutionReason}`
+                        : ''}
+                    </p>
+                  </section>
                 )}
-              </div>
-
-              <RouterAnnotationTray
-                title="Plannotator 事后 Audit 返工批注托盘"
-                annotations={auditAnnotations}
-                globalNote={auditNote}
-                actionLabel={
-                  busyAction === 'revise-audit'
-                    ? '正在发送批注返工…'
-                    : `Send Feedback & Revise (${auditAnnotations.length} 条批注)`
-                }
-                busy={Boolean(busyAction)}
-                onGlobalNoteChange={setAuditNote}
-                onRemove={(id) => controller.removeAnnotation(selectedTicket.id, id)}
-                onClearAll={() =>
-                  controller.clearAnnotationsForTarget(selectedTicket.id, 'audit')
-                }
-                onSubmitRevise={() =>
-                  void controller.sendAuditFeedbackAndRevise(
-                    selectedTicket.id,
-                    auditNote,
-                  )
-                }
-              />
-
-              {/* 底部时间线摘要 */}
-              {selectedTicket.timeline.length > 0 ? (
-                <footer className="router-timeline-strip">
-                  <span className="router-timeline-label">流转轨迹：</span>
-                  <div className="router-timeline-items">
-                    {selectedTicket.timeline.slice(-3).map((evt) => (
-                      <span key={evt.id} className="router-timeline-item">
-                        [{evt.actor}] {evt.summary}
-                      </span>
-                    ))}
-                  </div>
-                </footer>
-              ) : null}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* 驳回 / 阻塞对话框 */}
-      <Dialog
-        open={blockDialogOpen}
-        title="驳回并标记工单阻塞 (Reject & Block)"
-        onClose={() => setBlockDialogOpen(false)}
-        width={460}
-      >
-        <div className="router-dialog-body">
-          <p className="router-dialog-desc">
-            当知识库缺少必要现场参数、操作越权或 Agent 产出无法满足要求时，可将工单标记为{' '}
-            <code>blocked</code>，并自动把阻塞原因同步回写至 <code>todo-web</code>。
-          </p>
-          <label className="router-field-label">
-            阻塞原因
-            <input
-              type="text"
-              className="router-input"
-              placeholder="例如：缺少 nm105 网关防火墙端口白名单知识词条，需先补充入库…"
-              value={blockReasonInput}
-              onChange={(e) => setBlockReasonInput(e.target.value)}
-            />
-          </label>
-          <div className="router-dialog-foot">
-            <button
-              type="button"
-              className="router-ghost-btn"
-              onClick={() => setBlockDialogOpen(false)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="router-primary-btn"
-              onClick={() => {
-                if (!selectedTicket) return
-                setBlockDialogOpen(false)
-                void controller.blockTicket(selectedTicket.id, blockReasonInput)
-              }}
-            >
-              确认标记阻塞并回写 Todo
-            </button>
+              </>
+            )}
           </div>
-        </div>
-      </Dialog>
+        )}
+
+        {/* 生命周期时间线（默认折叠以简化主视图） */}
+        {selectedTicket.timeline.length > 0 ? (
+          <details className="router-timeline-details">
+            <summary>
+              流转记录 ({selectedTicket.timeline.length}) · 最近：
+              {selectedTicket.timeline[selectedTicket.timeline.length - 1]?.summary}
+            </summary>
+            <ul className="router-timeline-list">
+              {selectedTicket.timeline.map((evt) => (
+                <li key={evt.id}>
+                  <span className="router-muted">{evt.at.slice(11, 19)}</span>
+                  <span className="router-tag-chip">{stageLabel(evt.stage)}</span>
+                  <span>{evt.summary}</span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        ) : null}
+      </div>
     </div>
   )
 }
 
 // ---------------------------------------------------------------------------
-// 弹窗：新建路由任务单 + 路由预设规则配置
+// 对话框：极简建单（仅 title + brief 必填）与路由规则配置
 // ---------------------------------------------------------------------------
 
 function RouterDialogs({
@@ -1325,178 +1012,177 @@ function RouterDialogs({
   onCloseCreate: () => void
   onCloseRules: () => void
 }) {
-  const { rules, busyAction, controller } = useRouterStore()
-  const { select } = useWorkspace()
-
+  const { rules, executors, controller } = useRouterStore()
   const [title, setTitle] = useState('')
-  const [log, setLog] = useState('')
+  const [brief, setBrief] = useState('')
   const [tagsText, setTagsText] = useState('')
-  const [priority, setPriority] = useState<RouterPriority>('medium')
-  const [projectName, setProjectName] = useState('ursi-flow')
-  const [locationUri, setLocationUri] = useState('file:///data/dev/ursi-flow')
-  const [autoDispatch, setAutoDispatch] = useState(false)
+  const [draftRules, setDraftRules] = useState<RouterPresetRule[]>(rules)
 
-  const handleCreateSubmit = async () => {
+  useEffect(() => {
+    if (rulesOpen) setDraftRules(rules)
+  }, [rulesOpen, rules])
+
+  const handleCreate = async () => {
     if (!title.trim()) return
     const tags = tagsText
       .split(/[,，\s]+/)
-      .map((t) => t.trim())
+      .map((s) => s.trim())
       .filter(Boolean)
-    onCloseCreate()
-    const { ticketId } = await controller.ingestTask({
-      source: 'manual',
+    await controller.submit({
       title: title.trim(),
-      log: log.trim() || undefined,
+      brief: brief.trim(),
       tags,
-      priority,
-      projectName: projectName.trim() || null,
-      locationUri: locationUri.trim() || null,
-      autoDispatch,
-    })
-    select({
-      kind: ROUTER_TICKET_KIND,
-      id: ticketId,
-      label: title.trim(),
+      source: 'manual',
     })
     setTitle('')
-    setLog('')
+    setBrief('')
     setTagsText('')
+    onCloseCreate()
   }
 
   return (
     <div className="router-module">
-      <Dialog
-        open={createOpen}
-        title="新建路由任务单 (Eval & Mandate)"
-        onClose={onCloseCreate}
-        width={540}
-      >
-        <div className="router-dialog-body">
-          <p className="router-dialog-desc">
-            输入一句简短任务描述与位置 URI，Router 将自动调用 <code>kb-web</code> 单一检索接口提取知识切片，并合成为上下文清晰的 Mandate 任务单。
-          </p>
-          <label className="router-field-label">
-            任务标题 (必填)
+      <Dialog open={createOpen} title="新建工单" onClose={onCloseCreate}>
+        <div className="router-dialog-form">
+          <label className="router-field">
+            <span>任务标题 (title) *</span>
             <input
               type="text"
               className="router-input"
-              placeholder="例如：更新 nm105 网关 dae DNS 分流策略并热重载"
+              placeholder="例如：修复网关超时重连逻辑"
               value={title}
               onChange={(e) => setTitle(e.target.value)}
             />
           </label>
-          <div className="router-dialog-row">
-            <label className="router-field-label">
-              项目名称
-              <input
-                type="text"
-                className="router-input"
-                placeholder="如 ursi-flow"
-                value={projectName}
-                onChange={(e) => setProjectName(e.target.value)}
-              />
-            </label>
-            <label className="router-field-label">
-              优先级
-              <select
-                className="router-select"
-                value={priority}
-                onChange={(e) => setPriority(e.target.value as RouterPriority)}
-              >
-                <option value="high">High (高优)</option>
-                <option value="medium">Medium (标准)</option>
-                <option value="low">Low (低优)</option>
-              </select>
-            </label>
-          </div>
-          <label className="router-field-label">
-            位置契约 URI (file:///abs 或 ssh://device/abs)
-            <input
-              type="text"
-              className="router-input"
-              placeholder="如 file:///data/dev/ursi-flow 或 ssh://nm105/etc/dae"
-              value={locationUri}
-              onChange={(e) => setLocationUri(e.target.value)}
+          <label className="router-field">
+            <span>任务说明 / 现场信息 (brief) *</span>
+            <textarea
+              className="router-textarea"
+              rows={5}
+              placeholder="描述目标、背景、报错日志或约束要求…"
+              value={brief}
+              onChange={(e) => setBrief(e.target.value)}
             />
           </label>
-          <label className="router-field-label">
-            自由标签 (逗号或空格分隔，无需固定三维前缀)
+          <label className="router-field">
+            <span>标签（可选，逗号分隔）</span>
             <input
               type="text"
               className="router-input"
-              placeholder="如 nm105, dae, dns"
+              placeholder="例如：gateway, bugfix"
               value={tagsText}
               onChange={(e) => setTagsText(e.target.value)}
             />
           </label>
-          <label className="router-field-label">
-            补充说明 / 原始日志
-            <textarea
-              className="router-textarea is-compact"
-              placeholder="可选：粘贴报错信息或具体要求…"
-              value={log}
-              onChange={(e) => setLog(e.target.value)}
-            />
-          </label>
-          <label className="router-checkbox-line">
-            <input
-              type="checkbox"
-              checked={autoDispatch}
-              onChange={(e) => setAutoDispatch(e.target.checked)}
-            />
-            <span>
-              全自动派发 (autoDispatch)：非远程/高风险任务在合成 Mandate 后直接派发给 Agent
-            </span>
-          </label>
-          <div className="router-dialog-foot">
-            <button type="button" className="router-ghost-btn" onClick={onCloseCreate}>
+          <div className="router-dialog-actions">
+            <button type="button" className="router-btn" onClick={onCloseCreate}>
               取消
             </button>
             <button
               type="button"
-              className="router-primary-btn"
-              disabled={!title.trim() || Boolean(busyAction)}
-              onClick={() => void handleCreateSubmit()}
+              className="router-btn is-primary"
+              disabled={!title.trim()}
+              onClick={() => void handleCreate()}
             >
-              创建并检索知识丰富 Mandate
+              创建工单
             </button>
           </div>
         </div>
       </Dialog>
 
-      <Dialog
-        open={rulesOpen}
-        title="路由角色与执行器预设规则 (Router Preset Rules)"
-        onClose={onCloseRules}
-        width={620}
-      >
-        <div className="router-dialog-body">
-          <p className="router-dialog-desc">
-            Router 按任务自由语义与位置 URI 自动匹配最佳执行器配置；涉及远程 <code>ssh://</code> 或高风险规则时强制停在{' '}
-            <code>awaiting_mandate</code> 保护人类事前把关权。
-          </p>
-          <div className="router-rules-list">
-            {rules.map((r) => (
-              <div key={r.id} className="router-rule-card">
-                <div className="router-rule-head">
-                  <strong>{r.name}</strong>
-                  <span className="router-kind-tag">
-                    {r.target.toUpperCase()} · {r.agentName} · effort:{r.effort}
-                  </span>
-                </div>
-                <div className="router-rule-desc">{r.description}</div>
-                <div className="router-rule-meta">
-                  <span>触发词: {r.matchKeywords.join(', ')}</span>
-                  <span>
-                    全自动准入: {r.autoDispatchAllowed ? '允许' : '禁止（强制事前把关）'}
-                  </span>
-                </div>
+      <Dialog open={rulesOpen} title="路由匹配规则" onClose={onCloseRules}>
+        <div className="router-dialog-form">
+          {draftRules.map((rule, idx) => (
+            <div key={rule.id} className="router-rule-card">
+              <div className="router-rule-row">
+                <input
+                  type="text"
+                  className="router-input"
+                  value={rule.name}
+                  onChange={(e) =>
+                    setDraftRules((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, name: e.target.value } : r)),
+                    )
+                  }
+                />
+                <select
+                  className="router-select"
+                  value={rule.executorId}
+                  onChange={(e) =>
+                    setDraftRules((prev) =>
+                      prev.map((r, i) => (i === idx ? { ...r, executorId: e.target.value } : r)),
+                    )
+                  }
+                >
+                  {executors.map((ex) => (
+                    <option key={ex.id} value={ex.id}>
+                      {ex.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="router-btn is-danger"
+                  onClick={() =>
+                    setDraftRules((prev) => prev.filter((_, i) => i !== idx))
+                  }
+                >
+                  删除
+                </button>
               </div>
-            ))}
-          </div>
-          <div className="router-dialog-foot">
-            <button type="button" className="router-primary-btn" onClick={onCloseRules}>
-              完成
+              <input
+                type="text"
+                className="router-input"
+                placeholder="匹配关键词（逗号分隔）"
+                value={rule.matchKeywords.join(', ')}
+                onChange={(e) =>
+                  setDraftRules((prev) =>
+                    prev.map((r, i) =>
+                      i === idx
+                        ? {
+                            ...r,
+                            matchKeywords: e.target.value
+                              .split(/[,，]+/)
+                              .map((s) => s.trim())
+                              .filter(Boolean),
+                          }
+                        : r,
+                    ),
+                  )
+                }
+              />
+            </div>
+          ))}
+
+          <div className="router-dialog-actions">
+            <button
+              type="button"
+              className="router-btn"
+              onClick={() =>
+                setDraftRules((prev) => [
+                  ...prev,
+                  {
+                    id: `rule_${Date.now()}`,
+                    name: '新路由规则',
+                    description: '',
+                    matchKeywords: [],
+                    executorId: executors[0]?.id ?? 'default',
+                    defaultOptions: {},
+                  },
+                ])
+              }
+            >
+              + 新增规则
+            </button>
+            <button
+              type="button"
+              className="router-btn is-primary"
+              onClick={() => {
+                void controller.savePresetRules(draftRules)
+                onCloseRules()
+              }}
+            >
+              保存规则
             </button>
           </div>
         </div>
@@ -1512,7 +1198,7 @@ function RouterStatus() {
   return (
     <span>
       待把关 {attention} · 执行中 {active} · 总工单 {tickets.length}
-      {selectedTicket ? ` · [${stageLabel(selectedTicket.stage)}] ${selectedTicket.rawTitle}` : ''}
+      {selectedTicket ? ` · [${stageLabel(selectedTicket.stage)}] ${selectedTicket.title}` : ''}
     </span>
   )
 }
@@ -1527,7 +1213,8 @@ export function createRouterModule(
   const apiBaseUrl = options.apiBaseUrl ?? '/api/router-web'
   const storageKey = options.storageKey ?? 'ursi.router-web'
   const host: RouterModuleHost = options.host ?? {}
-  const controller = createRouterController(apiBaseUrl, storageKey, host)
+  const executors = options.executors ?? DEFAULT_EXECUTORS
+  const controller = createRouterController(apiBaseUrl, storageKey, host, executors)
 
   let openCreateDialogFn: (() => void) | null = null
   let openRulesDialogFn: (() => void) | null = null
@@ -1566,8 +1253,7 @@ export function createRouterModule(
   }
 
   const commands: RouterCommands = {
-    ingestTask: (input) => controller.ingestTask(input),
-    ingestTrigger: (input) => controller.ingestTrigger(input),
+    submit: (input) => controller.submit(input),
     openTicket: ({ ticketId }) => {
       controller.selectTicket(ticketId)
     },
@@ -1576,14 +1262,13 @@ export function createRouterModule(
   const actions: WorkspaceAction[] = [
     {
       id: 'router.approve-dispatch',
-      label: 'Approve & Dispatch (批准 Mandate 并派发 Agent)',
+      label: 'Approve & Dispatch (批准 Plan 并派发执行)',
       appliesTo: (sel) => sel?.kind === ROUTER_TICKET_KIND,
       disabledReason: (sel) => {
-        const snap = controller.getState()
-        const ticket = snap.tickets.find((t) => t.id === sel?.id)
-        if (!ticket) return '未找到当前路由工单'
-        if (!ticket.mandateMarkdown.trim()) return 'Mandate 内容为空'
-        if (ticket.stage === 'completed') return '工单已验收闭环'
+        const ticket = controller.getState().tickets.find((t) => t.id === sel?.id)
+        if (!ticket) return '未找到当前工单'
+        if (!ticket.planMarkdown.trim()) return 'Plan 内容为空'
+        if (ticket.stage === 'closed') return '工单已闭环'
         return null
       },
       run: async (sel) => {
@@ -1593,71 +1278,19 @@ export function createRouterModule(
     },
     {
       id: 'router.approve-deliver',
-      label: 'Approve & Deliver (Audit 验收通过并回写 Todo)',
+      label: 'Approve & Deliver (验收交付并闭环)',
       appliesTo: (sel) => sel?.kind === ROUTER_TICKET_KIND,
       disabledReason: (sel) => {
-        const snap = controller.getState()
-        const ticket = snap.tickets.find((t) => t.id === sel?.id)
-        if (!ticket) return '未找到当前路由工单'
-        if (ticket.stage !== 'awaiting_audit') {
-          return '仅处于待审产出 (awaiting_audit) 阶段的工单可验收交付'
+        const ticket = controller.getState().tickets.find((t) => t.id === sel?.id)
+        if (!ticket) return '未找到当前工单'
+        if (ticket.stage !== 'result_review') {
+          return '仅处于待审产出 (result_review) 阶段的工单可验收交付'
         }
         return null
       },
       run: async (sel) => {
         if (!sel) return
-        await controller.approveAndDeliver(sel.id)
-      },
-    },
-    {
-      id: 'router.open-agent-session',
-      label: '打开执行 Agent 会话',
-      appliesTo: (sel) => sel?.kind === ROUTER_TICKET_KIND,
-      disabledReason: (sel, shell) => {
-        if (!host.openAgentSession) return '组合根未接入 Agent 会话打开能力'
-        const snap = controller.getState()
-        const ticket = snap.tickets.find((t) => t.id === sel?.id)
-        if (!ticket?.executor.sessionId) return '该工单尚未产生 Agent 执行会话'
-        const targetMod = ticket.executor.target === 'pi' ? 'pi' : 'agy'
-        if (!shell.enabled(targetMod) && !shell.enabled('agent-web')) {
-          return `${targetMod} 模块未在当前 profile 中启用`
-        }
-        return null
-      },
-      run: async (sel, shell) => {
-        if (!sel || !host.openAgentSession) return
-        const ticket = controller.getState().tickets.find((t) => t.id === sel.id)
-        if (!ticket?.executor.sessionId) return
-        host.openAgentSession({
-          agentType: ticket.executor.target,
-          sessionId: ticket.executor.sessionId,
-          cwd: ticket.executor.cwd,
-        })
-        const targetMod = ticket.executor.target === 'pi' ? 'pi' : 'agy'
-        if (shell.enabled(targetMod)) {
-          shell.reveal(targetMod)
-        } else if (shell.enabled('agent-web')) {
-          shell.reveal('agent-web')
-        }
-      },
-    },
-    {
-      id: 'router.open-todo-task',
-      label: '在 Todo 模块定位原任务',
-      appliesTo: (sel) => sel?.kind === ROUTER_TICKET_KIND,
-      disabledReason: (sel, shell) => {
-        if (!host.openTodoTask) return '组合根未接入 Todo 模块定位能力'
-        if (!shell.enabled('todo')) return 'Todo 模块未在当前 profile 中启用'
-        const ticket = controller.getState().tickets.find((t) => t.id === sel?.id)
-        if (!ticket?.todoTaskId) return '该工单未关联 Todo 任务 ID'
-        return null
-      },
-      run: async (sel, shell) => {
-        if (!sel || !host.openTodoTask) return
-        const ticket = controller.getState().tickets.find((t) => t.id === sel.id)
-        if (!ticket?.todoTaskId) return
-        await host.openTodoTask({ taskId: ticket.todoTaskId })
-        shell.reveal('todo')
+        await controller.closeTicket(sel.id, 'delivered')
       },
     },
   ]

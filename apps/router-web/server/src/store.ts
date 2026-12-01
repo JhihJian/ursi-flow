@@ -19,40 +19,20 @@ export const STATIC_DIR =
 
 export const DEFAULT_PRESET_RULES: RouterPresetRule[] = [
   {
-    id: 'rule-code-architect',
-    name: '代码架构与特性实现 (Agy Executor)',
-    description: '适用于前端/后端模块开发、重构与单测闭环，默认走 Antigravity 无头执行器',
-    matchKeywords: ['dev', 'code', 'web', 'typescript', 'react', '重构', '实现', '修复'],
-    target: 'agy',
-    agentName: 'code-executor',
-    model: '',
-    effort: 'medium',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: true,
+    id: 'rule-default',
+    name: '通用执行路由',
+    description: '默认路由规则，使用标准执行器处理常规研发与排查任务',
+    matchKeywords: ['dev', 'fix', '实现', '修复', '重构'],
+    executorId: 'default',
+    defaultOptions: {},
   },
   {
-    id: 'rule-netops-guardian',
-    name: '网关与远程设备运维 (Pi / Agy 严审模式)',
-    description: '涉及远程 ssh:// 设备、dae 网关或数据库变更，强制停在 awaiting_mandate 事前把关',
-    matchKeywords: ['nm105', 'dae', 'ssh://', 'netops', '网关', '运维', 'db', 'sqlite'],
-    target: 'agy',
-    agentName: 'netops-operator',
-    model: '',
-    effort: 'high',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: false,
-  },
-  {
-    id: 'rule-pi-fast',
-    name: 'Pi 快速脚本与巡检执行器',
-    description: '轻量巡检、日志排查或确定性命令脚本，转交 Pi subagent 执行',
-    matchKeywords: ['pi', '巡检', 'check', 'log', '排查'],
-    target: 'pi',
-    agentName: 'inspector',
-    model: '',
-    effort: 'low',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: true,
+    id: 'rule-strict',
+    name: '高慎审阅路由',
+    description: '涉及配置变更、数据库或线上操作的任务，建议在 Plan 阶段重点把关',
+    matchKeywords: ['prod', 'db', 'config', '网关', '配置', '迁移'],
+    executorId: 'default',
+    defaultOptions: { mode: 'strict' },
   },
 ]
 
@@ -153,7 +133,7 @@ export function createRouterStateStore(opts?: {
       const snap = load()
       const existing = snap.tickets.find((t) => t.id === id)
       if (!existing) {
-        throw new RouterStoreError(404, 'not_found', `未找到路由工单: ${id}`)
+        throw new RouterStoreError(404, 'not_found', `未找到工单: ${id}`)
       }
       const updated: RouterTicket = {
         ...existing,

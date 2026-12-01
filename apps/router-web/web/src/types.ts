@@ -1,28 +1,18 @@
-import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
-
 export type RouterTicketStage =
-  | 'evaluating'
-  | 'awaiting_mandate'
-  | 'executing'
-  | 'awaiting_audit'
-  | 'blocked'
-  | 'completed'
+  | 'plan_review'
+  | 'running'
+  | 'result_review'
+  | 'closed'
 
-export type RouterPriority = 'high' | 'medium' | 'low'
-export type RouterAgentTarget = 'agy' | 'pi'
-export type RouterEffortLevel = 'low' | 'medium' | 'high'
+export type RouterTicketResolution = 'delivered' | 'rejected' | null
 export type RouterAnnotationType = 'DELETION' | 'COMMENT'
-export type RouterAnnotationTarget = 'mandate' | 'report' | 'diff'
+export type RouterAnnotationTarget = 'plan' | 'output' | 'diff'
 
-export interface RouterKbSnippet {
-  ref: string
-  path: string
+export interface RouterContextReference {
+  id: string
   title: string
-  when: string
-  kind: 'card' | 'article'
-  slicedSection: string | null
   content: string
-  tags?: string[]
+  source?: string
   selected?: boolean
 }
 
@@ -37,46 +27,31 @@ export interface RouterAnnotation {
   createdAt: number
 }
 
-export interface RouterExecutorSpec {
-  target: RouterAgentTarget
-  agentName?: string
-  model?: string
-  effort?: RouterEffortLevel
-  cwd: string
-  sessionId?: string
-}
-
 export interface RouterTimelineEvent {
   id: string
   at: string
   stage: RouterTicketStage
-  actor: 'router' | 'human' | 'agent'
+  actor: 'router' | 'human' | 'executor'
   summary: string
 }
 
 export interface RouterTicket {
   id: string
-  source: string
-  todoTaskId: string | null
-  triggerSourceId: string | null
-  rawTitle: string
-  rawLog: string
+  title: string
+  brief: string
   tags: string[]
-  priority: RouterPriority
-  projectId: string | null
-  projectName: string | null
-  locationUri: string | null
+  source: string
   stage: RouterTicketStage
-  autoDispatch: boolean
-  searchQuery: string
-  kbHeadSha: string | null
-  kbSnippets: RouterKbSnippet[]
-  mandateMarkdown: string
-  executor: RouterExecutorSpec
-  outputReport: string
-  outputDiff: string
+  resolution: RouterTicketResolution
+  resolutionReason: string | null
+  references: RouterContextReference[]
+  planMarkdown: string
+  executorId: string
+  executorOptions: Record<string, string>
+  runId: string | null
+  output: string
+  diff: string
   annotations: RouterAnnotation[]
-  blockedReason: string | null
   revisionCount: number
   timeline: RouterTimelineEvent[]
   createdAt: string
@@ -88,92 +63,44 @@ export interface RouterPresetRule {
   name: string
   description: string
   matchKeywords: string[]
-  target: RouterAgentTarget
-  agentName: string
-  model: string
-  effort: RouterEffortLevel
-  defaultCwd: string
-  autoDispatchAllowed: boolean
+  executorId: string
+  defaultOptions: Record<string, string>
+}
+
+export interface RouterExecutorDescriptor {
+  id: string
+  label: string
+  description?: string
+  defaultOptions?: Record<string, string>
 }
 
 export interface RouterModuleHost {
-  /** 极简知识检索唯一抽象（接 kb-web 的 commands.search） */
-  searchKnowledge?: (params: {
-    query: string
-    limit?: number
+  /** 可选：按需检索参考上下文 */
+  contextProvider?: (query: string) => Promise<RouterContextReference[]>
+  /** 可选：派发执行定稿方案或返工指令 */
+  executor?: (req: {
+    executorId: string
+    instruction: string
+    options?: Record<string, string>
   }) => Promise<{
-    headSha?: string | null
-    query?: string
-    total?: number
-    snippets: RouterKbSnippet[]
+    runId?: string
+    output: string
+    diff?: string
   }>
-  /** 打开知识库对应词条或长文（接 kb-web 的 commands.openEntry） */
-  openKnowledgeEntry?: (target: { path: string }) => void
-  /** 向指定 Agent 派发执行或返工任务（接 agent-web 的 commands.dispatch） */
-  dispatchAgent?: (req: {
-    target?: 'agy' | 'pi'
-    instruct: string
-    cwd?: string
-    model?: string
-    effort?: 'low' | 'medium' | 'high'
-    agent?: string
-    wait?: boolean
-  }) => Promise<{
-    target: 'agy' | 'pi'
-    sessionId: string
-    answer: string | null
-  }>
-  /** 打开 Agent 交互会话（接 agent-web 的 commands.openSession） */
-  openAgentSession?: (target: {
-    agentType: 'agy' | 'pi'
-    sessionId: string
-    cwd?: string
-  }) => void
-  /** 将路由进度、Audit 验收结果或阻塞原因闭环回写给 todo-web（接 todo-web 的 commands.updateTaskOutcome） */
-  syncTodoOutcome?: (input: {
-    taskId: string
-    status: 'in_progress' | 'blocked' | 'done'
-    logAppend?: string
-    resultAppend?: string
-    blockedReason?: string
-  }) => Promise<void>
-  /** 在 todo-web 中定位原任务单（接 todo-web 的 commands.openTaskById） */
-  openTodoTask?: (target: { taskId: string }) => Promise<void>
-  /** 目录选择器数据源（接 fs-web 的 commands.browse） */
-  listDir?: ListDirFn
-  /** 新建目录（接 fs-web 的 commands.createDir） */
-  createDir?: CreateDirFn
+  /** 可选：工单进入终态时向外通知，由调用方自行消费 */
+  onTicketClosed?: (ticket: RouterTicket) => void | Promise<void>
 }
 
-export interface RouterIngestTaskInput {
-  taskId?: string
+export interface RouterSubmitInput {
+  title: string
+  brief: string
+  tags?: string[]
   source?: string
-  title: string
-  log?: string
-  tags?: string[]
-  priority?: 'high' | 'medium' | 'low'
-  projectId?: string | null
-  projectName?: string | null
-  locationUri?: string | null
-  autoDispatch?: boolean
-}
-
-export interface RouterIngestTriggerInput {
-  sourceId: string
-  title: string
-  rawBody: string
-  priority?: 'high' | 'medium' | 'low'
-  tags?: string[]
-  projectName?: string | null
-  locationUri?: string | null
-  todoTaskId?: string | null
 }
 
 export interface RouterCommands {
-  /** 供 todo-web 的 host.routeTask 调用：将待办任务单转入 Router 检索知识、生成 Mandate 并派发把关 */
-  ingestTask: (input: RouterIngestTaskInput) => Promise<{ ticketId: string }>
-  /** 供 trigger-web 的 host.routeTrigger 调用：将外部事件或触发器工单转入 Router */
-  ingestTrigger: (input: RouterIngestTriggerInput) => Promise<{ ticketId: string }>
-  /** 在 Router 工作区中打开并选中指定工单 */
+  /** 唯一建单入口：仅需 title 与 brief 两个必填参数 */
+  submit: (input: RouterSubmitInput) => Promise<{ ticketId: string }>
+  /** 在工作区中打开并选中指定工单 */
   openTicket: (target: { ticketId: string }) => void
 }

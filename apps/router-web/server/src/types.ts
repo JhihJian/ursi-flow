@@ -1,26 +1,18 @@
 export type RouterTicketStage =
-  | 'evaluating'
-  | 'awaiting_mandate'
-  | 'executing'
-  | 'awaiting_audit'
-  | 'blocked'
-  | 'completed'
+  | 'plan_review'
+  | 'running'
+  | 'result_review'
+  | 'closed'
 
-export type RouterPriority = 'high' | 'medium' | 'low'
-export type RouterAgentTarget = 'agy' | 'pi'
-export type RouterEffortLevel = 'low' | 'medium' | 'high'
+export type RouterTicketResolution = 'delivered' | 'rejected' | null
 export type RouterAnnotationType = 'DELETION' | 'COMMENT'
-export type RouterAnnotationTarget = 'mandate' | 'report' | 'diff'
+export type RouterAnnotationTarget = 'plan' | 'output' | 'diff'
 
-export interface RouterKbSnippet {
-  ref: string
-  path: string
+export interface RouterContextReference {
+  id: string
   title: string
-  when: string
-  kind: 'card' | 'article'
-  slicedSection: string | null
   content: string
-  tags?: string[]
+  source?: string
   selected?: boolean
 }
 
@@ -35,46 +27,31 @@ export interface RouterAnnotation {
   createdAt: number
 }
 
-export interface RouterExecutorSpec {
-  target: RouterAgentTarget
-  agentName?: string
-  model?: string
-  effort?: RouterEffortLevel
-  cwd: string
-  sessionId?: string
-}
-
 export interface RouterTimelineEvent {
   id: string
   at: string
   stage: RouterTicketStage
-  actor: 'router' | 'human' | 'agent'
+  actor: 'router' | 'human' | 'executor'
   summary: string
 }
 
 export interface RouterTicket {
   id: string
-  source: string
-  todoTaskId: string | null
-  triggerSourceId: string | null
-  rawTitle: string
-  rawLog: string
+  title: string
+  brief: string
   tags: string[]
-  priority: RouterPriority
-  projectId: string | null
-  projectName: string | null
-  locationUri: string | null
+  source: string
   stage: RouterTicketStage
-  autoDispatch: boolean
-  searchQuery: string
-  kbHeadSha: string | null
-  kbSnippets: RouterKbSnippet[]
-  mandateMarkdown: string
-  executor: RouterExecutorSpec
-  outputReport: string
-  outputDiff: string
+  resolution: RouterTicketResolution
+  resolutionReason: string | null
+  references: RouterContextReference[]
+  planMarkdown: string
+  executorId: string
+  executorOptions: Record<string, string>
+  runId: string | null
+  output: string
+  diff: string
   annotations: RouterAnnotation[]
-  blockedReason: string | null
   revisionCount: number
   timeline: RouterTimelineEvent[]
   createdAt: string
@@ -86,12 +63,8 @@ export interface RouterPresetRule {
   name: string
   description: string
   matchKeywords: string[]
-  target: RouterAgentTarget
-  agentName: string
-  model: string
-  effort: RouterEffortLevel
-  defaultCwd: string
-  autoDispatchAllowed: boolean
+  executorId: string
+  defaultOptions: Record<string, string>
 }
 
 export interface RouterStateSnapshot {

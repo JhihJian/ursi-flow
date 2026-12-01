@@ -1,11 +1,9 @@
-import { parse } from '@ursi/location'
 import type {
   RouterAnnotation,
   RouterAnnotationTarget,
-  RouterExecutorSpec,
-  RouterKbSnippet,
+  RouterContextReference,
+  RouterExecutorDescriptor,
   RouterPresetRule,
-  RouterPriority,
   RouterTicket,
   RouterTicketStage,
 } from './types'
@@ -38,40 +36,28 @@ export interface RouterDiffLine {
 
 export const DEFAULT_ROUTER_RULES: RouterPresetRule[] = [
   {
-    id: 'rule-code-architect',
-    name: '代码架构与特性实现 (Agy Executor)',
-    description: '适用于前端/后端模块开发、重构与单测闭环，默认走 Antigravity 无头执行器',
-    matchKeywords: ['dev', 'code', 'web', 'typescript', 'react', '重构', '实现', '修复'],
-    target: 'agy',
-    agentName: 'code-executor',
-    model: '',
-    effort: 'medium',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: true,
+    id: 'rule-default',
+    name: '通用执行路由',
+    description: '默认路由规则，使用标准执行器处理常规研发与排查任务',
+    matchKeywords: ['dev', 'fix', '实现', '修复', '重构'],
+    executorId: 'default',
+    defaultOptions: {},
   },
   {
-    id: 'rule-netops-guardian',
-    name: '网关与远程设备运维 (严审模式)',
-    description: '涉及远程 ssh:// 设备、dae 网关或数据库变更，强制停在 awaiting_mandate 事前把关',
-    matchKeywords: ['nm105', 'dae', 'ssh://', 'netops', '网关', '运维', 'db', 'sqlite'],
-    target: 'agy',
-    agentName: 'netops-operator',
-    model: '',
-    effort: 'high',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: false,
+    id: 'rule-strict',
+    name: '高慎审阅路由',
+    description: '涉及配置变更、数据库或线上操作的任务，建议在 Plan 阶段重点把关',
+    matchKeywords: ['prod', 'db', 'config', '网关', '配置', '迁移'],
+    executorId: 'default',
+    defaultOptions: { mode: 'strict' },
   },
+]
+
+export const DEFAULT_EXECUTORS: RouterExecutorDescriptor[] = [
   {
-    id: 'rule-pi-fast',
-    name: 'Pi 快速脚本与巡检执行器',
-    description: '轻量巡检、日志排查或确定性命令脚本，转交 Pi subagent 执行',
-    matchKeywords: ['pi', '巡检', 'check', 'log', '排查'],
-    target: 'pi',
-    agentName: 'inspector',
-    model: '',
-    effort: 'low',
-    defaultCwd: '/data/dev/ursi-flow',
-    autoDispatchAllowed: true,
+    id: 'default',
+    label: '默认执行器',
+    description: '标准任务执行通道',
   },
 ]
 
@@ -83,452 +69,193 @@ const STOP_WORDS = new Set([
   'from',
   'that',
   'this',
-  'http',
-  'https',
-  'file',
   '任务',
   '需要',
   '进行',
   '一个',
   '我们',
   '处理',
-  '查看',
   '问题',
 ])
 
-/**
- * 从原始简短任务单（标题、日志、自由标签、项目名与位置 URI）自动提炼自由检索词，
- * 不依赖任何固定三维分类器（project/role/device）。
- */
-export function buildNaturalSearchQuery(input: {
+export function buildSearchQuery(input: {
   title: string
-  log?: string | null
+  brief?: string
   tags?: string[]
-  projectName?: string | null
-  locationUri?: string | null
 }): string {
-  const pieces: string[] = []
-
-  if (input.projectName?.trim()) {
-    pieces.push(input.projectName.trim())
-  }
-
-  if (input.locationUri?.trim()) {
-    try {
-      const loc = parse(input.locationUri.trim())
-      if (loc.scheme === 'ssh' && loc.device) {
-        pieces.push(loc.device)
-      }
-      const segments = loc.path
-        .split('/')
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && s !== 'data' && s !== 'dev' && s !== 'home' && s !== 'srv')
-      if (segments.length > 0) {
-        pieces.push(segments[segments.length - 1]!)
-      }
-    } catch {
-      const rawSegs = input.locationUri
-        .split(/[/:]+/)
-        .map((s) => s.trim())
-        .filter((s) => s.length >= 2 && s !== 'file' && s !== 'ssh')
-      if (rawSegs.length > 0) {
-        pieces.push(rawSegs[rawSegs.length - 1]!)
-      }
-    }
-  }
-
-  for (const rawTag of input.tags ?? []) {
-    const clean = rawTag.includes(':') ? rawTag.split(':').slice(1).join(':') : rawTag
-    if (clean.trim()) pieces.push(clean.trim())
-  }
-
-  pieces.push(input.title.trim())
-
-  if (input.log?.trim()) {
-    const firstLines = input.log
-      .trim()
-      .split('\n')
-      .slice(0, 2)
-      .join(' ')
-      .slice(0, 120)
-    pieces.push(firstLines)
-  }
-
-  const rawTokens = pieces
-    .join(' ')
-    .replace(/[`"'()[\]{}<>,;!?|]+/g, ' ')
-    .split(/\s+/)
-    .map((t) => t.trim())
-    .filter((t) => t.length >= 2 && !STOP_WORDS.has(t.toLowerCase()))
-
+  const pieces = [
+    ...(input.tags ?? []),
+    input.title.trim(),
+    (input.brief ?? '').trim().split('\n')[0] ?? '',
+  ]
   const seen = new Set<string>()
-  const deduped: string[] = []
-  for (const tok of rawTokens) {
-    const key = tok.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    deduped.push(tok)
-    if (deduped.length >= 10) break
+  const tokens: string[] = []
+  for (const piece of pieces) {
+    for (const token of piece.split(/[\s,，。；;]+/)) {
+      const clean = token.trim()
+      const lower = clean.toLowerCase()
+      if (!clean || clean.length < 2 || STOP_WORDS.has(lower) || seen.has(lower)) continue
+      seen.add(lower)
+      tokens.push(clean)
+      if (tokens.length >= 6) break
+    }
+    if (tokens.length >= 6) break
   }
-
-  return deduped.join(' ') || input.title.trim()
+  return tokens.join(' ') || input.title.trim()
 }
 
-/**
- * 将位置 URI 解析为本机或远程执行器工作目录，并提供风险判定。
- */
-export function resolveExecutorFromContext(input: {
+export function resolveExecutor(input: {
   title: string
-  log?: string
-  tags?: string[]
-  locationUri?: string | null
-  rules?: RouterPresetRule[]
+  brief: string
+  tags: string[]
+  rules: RouterPresetRule[]
+  executors: RouterExecutorDescriptor[]
 }): {
-  executor: RouterExecutorSpec
+  executorId: string
+  executorOptions: Record<string, string>
   matchedRule: RouterPresetRule | null
-  isRemoteOrHighRisk: boolean
 } {
-  const rules = input.rules && input.rules.length > 0 ? input.rules : DEFAULT_ROUTER_RULES
-  const haystack = [
-    input.title,
-    input.log ?? '',
-    ...(input.tags ?? []),
-    input.locationUri ?? '',
-  ]
-    .join(' ')
-    .toLowerCase()
+  const hay = `${input.title} ${input.brief} ${input.tags.join(' ')}`.toLowerCase()
+  const matched =
+    input.rules.find((rule) =>
+      rule.matchKeywords.some((kw) => kw.trim() && hay.includes(kw.trim().toLowerCase())),
+    ) ?? null
 
-  let matchedRule: RouterPresetRule | null = null
-  let bestHits = 0
-  for (const rule of rules) {
-    const hits = rule.matchKeywords.filter((kw) => haystack.includes(kw.toLowerCase())).length
-    if (hits > bestHits) {
-      bestHits = hits
-      matchedRule = rule
-    }
-  }
-  if (!matchedRule) {
-    matchedRule = rules[0] ?? null
-  }
-
-  let cwd = matchedRule?.defaultCwd || '/data/dev/ursi-flow'
-  let isRemote = false
-
-  if (input.locationUri?.trim()) {
-    const rawUri = input.locationUri.trim()
-    if (rawUri.startsWith('ssh://')) {
-      isRemote = true
-    }
-    try {
-      const loc = parse(rawUri)
-      if (loc.scheme === 'file' && loc.path) {
-        cwd = loc.path
-      } else if (loc.scheme === 'ssh') {
-        isRemote = true
-        cwd = loc.path || cwd
-      }
-    } catch {
-      if (rawUri.startsWith('/')) {
-        cwd = rawUri
-      }
-    }
-  }
-
-  const highRiskWords = ['rm -rf', 'drop ', 'delete ', 'kill -9', 'production', '生产', '迁移']
-  const hasHighRiskWord = highRiskWords.some((w) => haystack.includes(w))
-  const isRemoteOrHighRisk =
-    isRemote || hasHighRiskWord || (matchedRule ? !matchedRule.autoDispatchAllowed : false)
+  const fallbackId = input.executors[0]?.id ?? 'default'
+  const candidateId = matched?.executorId ?? fallbackId
+  const executor =
+    input.executors.find((e) => e.id === candidateId) ?? input.executors[0] ?? null
 
   return {
-    executor: {
-      target: matchedRule?.target ?? 'agy',
-      agentName: matchedRule?.agentName || 'executor',
-      model: matchedRule?.model || '',
-      effort: matchedRule?.effort ?? 'medium',
-      cwd,
+    executorId: executor?.id ?? candidateId,
+    executorOptions: {
+      ...(executor?.defaultOptions ?? {}),
+      ...(matched?.defaultOptions ?? {}),
     },
-    matchedRule,
-    isRemoteOrHighRisk,
+    matchedRule: matched,
   }
 }
 
-/**
- * 零延迟确定性知识合成引擎（Deterministic Knowledge Enricher）：
- * 将「原始简短任务单 + 项目/设备位置 URI + 命中的知识库规程/参数切片 + 操作边界与验收口径」
- * 合成为结构严谨、上下文极其清晰的 Markdown Mandate 任务单。
- * 若提供 mandateAnnotations 或 globalNote，则将人工批注与修正要求一并编入 Mandate。
- */
-export function synthesizeDeterministicMandate(input: {
-  rawTitle: string
-  rawLog?: string
+export function synthesizePlan(input: {
+  title: string
+  brief: string
   tags?: string[]
-  priority?: RouterPriority
-  projectName?: string | null
-  locationUri?: string | null
-  searchQuery: string
-  snippets: RouterKbSnippet[]
-  executor: RouterExecutorSpec
-  mandateAnnotations?: RouterAnnotation[]
-  revisionNote?: string
+  references?: RouterContextReference[]
 }): string {
-  const activeSnippets = input.snippets.filter((s) => s.selected !== false)
-  const priorityLabel =
-    input.priority === 'high' ? 'HIGH (高优)' : input.priority === 'low' ? 'LOW (低优)' : 'MEDIUM (标准)'
-
+  const activeRefs = (input.references ?? []).filter((r) => r.selected !== false)
   const lines: string[] = [
-    `# Mandate: ${input.rawTitle.trim()}`,
+    `# 执行方案：${input.title}`,
     '',
-    '## 1. 任务意图与上下文背景',
-    `- **原始任务**：${input.rawTitle.trim()}`,
-    `- **优先级**：\`${priorityLabel}\``,
-    `- **关联项目**：${input.projectName ? `\`${input.projectName}\`` : '未指定（通用工作区）'}`,
-    `- **位置契约 URI**：\`${input.locationUri || `file://${input.executor.cwd}`}\``,
-    `- **执行工作目录 (cwd)**：\`${input.executor.cwd}\``,
-    `- **推荐执行器**：\`${input.executor.target.toUpperCase()}\`${
-      input.executor.agentName ? ` · Profile \`${input.executor.agentName}\`` : ''
-    }${input.executor.effort ? ` · Effort \`${input.executor.effort}\`` : ''}`,
+    '## 1. 任务目标与背景',
+    input.brief.trim() || '（无额外说明，按标题目标推进）',
   ]
 
   if (input.tags && input.tags.length > 0) {
-    lines.push(`- **任务标签**：${input.tags.map((t) => `\`${t}\``).join(', ')}`)
+    lines.push('', `- **标签**：${input.tags.map((t) => `\`${t}\``).join(' ')}`)
   }
 
-  if (input.rawLog?.trim()) {
-    lines.push('', '### 原始补充说明 / 现场日志', '```text', input.rawLog.trim(), '```')
-  }
-
-  lines.push('', '## 2. 命中的知识库规程与参数引用 (Git HEAD)')
-  if (activeSnippets.length === 0) {
-    lines.push(
-      `> 检索词 \`${input.searchQuery || input.rawTitle}\` 暂未在正式知识库（Git HEAD）命中特定词条，请遵循仓库通用工程规范并谨慎核实现场路径。`,
-    )
-  } else {
-    lines.push(
-      `已从 \`kb-web\` (Git HEAD) 检索并注入 **${activeSnippets.length}** 条必读规程切片（查询词：\`${input.searchQuery}\`）：`,
-    )
-    activeSnippets.forEach((snip, idx) => {
-      const kindLabel = snip.kind === 'article' ? '体系长文切片' : '原子词条'
-      const sectionSuffix = snip.slicedSection ? ` (章节: #${snip.slicedSection})` : ''
-      lines.push(
-        '',
-        `### [KB-${idx + 1}] ${snip.title}${sectionSuffix}`,
-        `- **引用路径**：\`${snip.ref}\` · **体裁**：${kindLabel}`,
-        `- **触发条件 (when)**：${snip.when || '命中当前任务上下文'}`,
-        '',
-        snip.content.trim(),
-      )
-    })
-  }
-
-  // 从知识切片中自动提炼含“禁”、“严禁”、“不要”、“约束”的硬性边界行
-  const extractedGuardrails: string[] = []
-  for (const snip of activeSnippets) {
-    for (const rawLine of snip.content.split('\n')) {
-      const clean = rawLine.trim().replace(/^[-*+]\s+/, '')
-      if (
-        clean.length >= 6 &&
-        clean.length <= 160 &&
-        /(严禁|禁止|切勿|不得|不要|禁区|必须|只允许)/.test(clean)
-      ) {
-        if (!extractedGuardrails.includes(clean)) {
-          extractedGuardrails.push(clean)
-        }
-      }
+  if (activeRefs.length > 0) {
+    lines.push('', '## 2. 参考上下文')
+    for (const ref of activeRefs) {
+      lines.push(`### ${ref.title}${ref.source ? ` (${ref.source})` : ''}`)
+      lines.push(ref.content.trim())
     }
   }
 
-  lines.push('', '## 3. 执行边界与硬性禁止项 (Guardrails)')
-  lines.push(
-    `- **作用域限制**：仅在目标目录 \`${input.executor.cwd}\`（位置 \`${
-      input.locationUri || `file://${input.executor.cwd}`
-    }\`）规定的范围内操作，禁止越界修改无关模块。`,
-  )
-  if (input.locationUri?.startsWith('ssh://')) {
-    lines.push(
-      `- **远程设备安全门禁**：目标位于远程设备 \`${input.locationUri}\`，执行变更前必须先备份原配置并校验语法，严禁直接中断主进程或断开管理连接。`,
-    )
-  }
-  for (const g of extractedGuardrails.slice(0, 6)) {
-    lines.push(`- **知识库规程约束**：${g}`)
-  }
-
-  if (input.mandateAnnotations && input.mandateAnnotations.length > 0) {
-    lines.push('', '## 4. 人工 Plannotator 事前批注修正要求')
-    for (const ann of input.mandateAnnotations) {
-      if (ann.type === 'DELETION') {
-        lines.push(`- **[已划掉 Redline 禁用表述]**：~~${ann.quote}~~（严禁按此已被划掉的表述执行）`)
-      } else {
-        lines.push(
-          `- **[人工行内批注 Comment]**：针对“${ann.quote}” → **${ann.comment || '请按此批注修正执行方案'}**`,
-        )
-      }
-    }
-  }
-
-  if (input.revisionNote?.trim()) {
-    lines.push('', '### 人工补充指示', `- ${input.revisionNote.trim()}`)
-  }
-
-  const acceptSecNum =
-    input.mandateAnnotations && input.mandateAnnotations.length > 0 ? '5' : '4'
   lines.push(
     '',
-    `## ${acceptSecNum}. 验收标准与交付要求 (Acceptance Criteria)`,
-    '1. 严格遵循上述命中的知识库规程参数与标准命令完成任务。',
-    '2. 执行自动化验证或状态检查，确保零回归、零语法/类型错误。',
-    '3. 输出结构化 **执行报告 (Markdown)**（含根因/改动摘要、执行的验证命令与结果）及必要的 **变更 Diff**，提交至 Router Plannotator Audit 供人工最终把关。',
-  )
-
-  return lines.join('\n').trim()
-}
-
-/**
- * 组装调用 Router Agent 深度重写 Mandate 的 Prompt（当开启 AI 模型丰富或带批注返工 Mandate 时使用）。
- */
-export function buildMandateEnrichPrompt(input: {
-  ticket: RouterTicket
-  mandateAnnotations: RouterAnnotation[]
-  globalNote?: string
-}): string {
-  const { ticket, mandateAnnotations, globalNote } = input
-  const activeSnippets = ticket.kbSnippets.filter((s) => s.selected !== false)
-
-  const lines: string[] = [
-    '你是 ursi-flow 的 Router Agent。请根据原始任务单、命中的知识库切片以及人工批注，编写或修订一份结构清晰、可直接派发给执行 Agent 的 Markdown Mandate（丰富后的任务单）。',
-    '',
-    '## 原始任务信息',
-    `- 标题：${ticket.rawTitle}`,
-    `- 补充日志：${ticket.rawLog || '无'}`,
-    `- 位置 URI：${ticket.locationUri || `file://${ticket.executor.cwd}`}`,
-    `- 标签：${ticket.tags.join(', ') || '无'}`,
-    '',
-    '## 命中的知识库切片 (kb-web Git HEAD)',
-  ]
-
-  if (activeSnippets.length === 0) {
-    lines.push('（未命中特定知识切片）')
-  } else {
-    activeSnippets.forEach((s, i) => {
-      lines.push(`### [${i + 1}] ${s.title} (${s.ref})`, `when: ${s.when}`, s.content, '')
-    })
-  }
-
-  if (ticket.mandateMarkdown.trim()) {
-    lines.push('', '## 当前 Mandate 草稿', ticket.mandateMarkdown)
-  }
-
-  if (mandateAnnotations.length > 0) {
-    lines.push('', '## 人工在 Mandate 上的 Plannotator 框选批注（必须逐条落实）')
-    mandateAnnotations.forEach((ann, idx) => {
-      if (ann.type === 'DELETION') {
-        lines.push(
-          `${idx + 1}. [划掉 Redline · L${ann.lineStart}-${ann.lineEnd}] 删除原文：${JSON.stringify(ann.quote)}`,
-        )
-      } else {
-        lines.push(
-          `${idx + 1}. [行内批注 Comment · L${ann.lineStart}-${ann.lineEnd}] 原文：${JSON.stringify(
-            ann.quote,
-          )} → 修改要求：${ann.comment || '请修正'}`,
-        )
-      }
-    })
-  }
-
-  if (globalNote?.trim()) {
-    lines.push('', `## 补充整体说明\n${globalNote.trim()}`)
-  }
-
-  lines.push(
-    '',
-    '请直接输出修订后的完整 Markdown Mandate 正文（包含：1. 任务意图与上下文背景；2. 命中的知识库规程与参数引用；3. 执行边界与硬性禁止项；4. 验收标准与交付要求）。',
+    `## ${activeRefs.length > 0 ? '3' : '2'}. 执行约束与验收标准`,
+    '- 严格围绕上述目标实施最小必要变更，避免无关改动。',
+    '- 执行完成后输出清晰的结果摘要，涉及代码或配置修改时附上 Diff 与验证结论。',
   )
 
   return lines.join('\n')
 }
 
-/**
- * 组装首次派发给执行 Agent (`agy` / `pi`) 的执行指令。
- */
-export function buildDispatchInstruction(ticket: RouterTicket): string {
-  return [
-    `请严格按照以下经 Router 丰富并批准的 Mandate 任务单执行任务（Ticket ID: \`${ticket.id}\`）：`,
-    '',
-    ticket.mandateMarkdown.trim(),
-    '',
-    '---',
-    '执行完成后，请输出清晰的 Markdown 执行报告（包含：修改摘要、遵循的知识库规程条款、验证步骤与输出）。',
-  ].join('\n')
+export function applyPlanRevision(input: {
+  planMarkdown: string
+  annotations: RouterAnnotation[]
+  extraNote?: string
+}): string {
+  let next = input.planMarkdown
+  for (const ann of input.annotations) {
+    if (ann.type === 'DELETION' && ann.quote.trim() && next.includes(ann.quote)) {
+      next = next.replace(ann.quote, `~~${ann.quote}~~`)
+    }
+  }
+  const comments = input.annotations.filter((a) => a.type === 'COMMENT')
+  if (comments.length > 0 || input.extraNote?.trim()) {
+    const notes: string[] = ['', '## 审阅修订批注']
+    for (const ann of comments) {
+      notes.push(`- 针对「${ann.quote.slice(0, 80)}」(L${ann.lineStart})：${ann.comment ?? ''}`)
+    }
+    if (input.extraNote?.trim()) {
+      notes.push(`- 补充要求：${input.extraNote.trim()}`)
+    }
+    next = `${next.trimEnd()}\n${notes.join('\n')}`
+  }
+  return next
 }
 
-/**
- * 事后把关（Plannotator Result & Diff Review）：
- * 将人在「执行报告 Markdown」或「变更 Diff」上框选的 Redline (`DELETION`) 与 Comment (`COMMENT`)
- * 编译为结构化返工指令，再次通过 `host.dispatchAgent` 发给执行 Agent 返工！
- */
-export function buildAuditRevisePrompt(input: {
+export function buildDispatchInstruction(ticket: RouterTicket): string {
+  const optionEntries = Object.entries(ticket.executorOptions).filter(([, v]) => v.trim())
+  const lines = [
+    `请严格遵循以下已审阅的 Plan 执行任务，完成后返回结构化结果报告（如涉及代码或配置改动请附 Unified Diff）：`,
+    '',
+    ticket.planMarkdown,
+  ]
+  if (optionEntries.length > 0) {
+    lines.push('', '## 执行参数', ...optionEntries.map(([k, v]) => `- ${k}: ${v}`))
+  }
+  return lines.join('\n')
+}
+
+export function buildResultRevisePrompt(input: {
   ticket: RouterTicket
-  auditAnnotations: RouterAnnotation[]
+  annotations: RouterAnnotation[]
   globalNote?: string
 }): string {
-  const { ticket, auditAnnotations, globalNote } = input
+  const deletions = input.annotations.filter((a) => a.type === 'DELETION')
+  const comments = input.annotations.filter((a) => a.type === 'COMMENT')
+
   const lines: string[] = [
-    `请根据人工在 Router Plannotator Audit 阶段的审阅批注，对任务 \`${ticket.rawTitle}\` (Ticket: \`${ticket.id}\`) 执行返工修正（第 ${ticket.revisionCount + 1} 轮返工）。`,
+    `# 产出审阅返工指令 (第 ${input.ticket.revisionCount + 1} 轮)`,
     '',
-    '## 原始批准的 Mandate 约束',
-    ticket.mandateMarkdown.trim(),
+    `原任务：**${input.ticket.title}**`,
     '',
-    '## 上一轮执行报告摘要',
-    ticket.outputReport.trim() || '（无报告）',
+    '请严格对照以下审阅批注对产出进行修订：',
   ]
 
-  if (auditAnnotations.length > 0) {
-    lines.push('', '## 人工审阅行内批注与划线驳回（必须逐项修复）')
-    const sorted = [...auditAnnotations].sort((a, b) => a.lineStart - b.lineStart)
-    sorted.forEach((ann, idx) => {
-      const surfaceLabel =
-        ann.target === 'diff'
-          ? '变更 Diff'
-          : ann.target === 'report'
-            ? '执行报告'
-            : 'Mandate 任务单'
-      const lineSpan =
-        ann.lineStart === ann.lineEnd
-          ? `第 ${ann.lineStart} 行`
-          : `第 ${ann.lineStart}-${ann.lineEnd} 行`
-
-      if (ann.type === 'DELETION') {
-        lines.push(
-          `### ${idx + 1}. [划线删除 Redline · ${surfaceLabel} ${lineSpan}]`,
-          `被驳回原文/代码：${JSON.stringify(ann.quote)}`,
-          '返工要求：删除或回滚该处不当改动/错误表述，并确保上下文与测试通过。',
-          '',
-        )
-      } else {
-        lines.push(
-          `### ${idx + 1}. [行内批注 Comment · ${surfaceLabel} ${lineSpan}]`,
-          `定位原文/代码：${JSON.stringify(ann.quote)}`,
-          `人工批注要求：${ann.comment || '请核实并修正此处实现'}`,
-          '',
-        )
-      }
+  if (deletions.length > 0) {
+    lines.push('', '## 1. 需移除/纠正的内容 (Redline)')
+    deletions.forEach((ann, i) => {
+      lines.push(
+        `${i + 1}. [${ann.target.toUpperCase()} L${ann.lineStart}${
+          ann.lineEnd > ann.lineStart ? `-${ann.lineEnd}` : ''
+        }] 移除或替换：\`${ann.quote.slice(0, 140)}\``,
+      )
     })
   }
 
-  if (globalNote?.trim()) {
-    lines.push('', '## 整体返工补充要求', globalNote.trim())
+  if (comments.length > 0) {
+    lines.push('', `## ${deletions.length > 0 ? '2' : '1'}. 行内修改意见 (Comment)`)
+    comments.forEach((ann, i) => {
+      lines.push(
+        `${i + 1}. [${ann.target.toUpperCase()} L${ann.lineStart}${
+          ann.lineEnd > ann.lineStart ? `-${ann.lineEnd}` : ''
+        }] 针对 \`${ann.quote.slice(0, 120)}\`：${ann.comment ?? ''}`,
+      )
+    })
   }
 
-  lines.push(
-    '',
-    '请完成返工修改与验证后，返回最新的完整 Markdown 执行报告。',
-  )
+  if (input.globalNote?.trim()) {
+    lines.push('', '## 整体补充要求', input.globalNote.trim())
+  }
 
-  return lines.join('\n').trim()
+  lines.push('', '## 原始 Plan 参考', input.ticket.planMarkdown)
+  return lines.join('\n')
 }
 
-/**
- * 将 Markdown 正文解析为带精确行号跨度的语义块，供鼠标框选 Redline / Comment 定位。
- */
 export function parseMarkdownBlocks(body: string, startLineOffset = 1): RouterMarkdownBlock[] {
   const normalized = body.replace(/\r\n/g, '\n')
   if (!normalized.trim()) return []
@@ -740,39 +467,35 @@ export function parseUnifiedDiff(diffText: string): RouterDiffLine[] {
 
 export function stageLabel(stage: RouterTicketStage): string {
   switch (stage) {
-    case 'evaluating':
-      return '检索丰富中'
-    case 'awaiting_mandate':
-      return '待批 Mandate'
-    case 'executing':
-      return 'Agent 执行中'
-    case 'awaiting_audit':
-      return '待审产出 Audit'
-    case 'blocked':
-      return '已阻塞'
-    case 'completed':
-      return '已验收闭环'
+    case 'plan_review':
+      return '待批 Plan'
+    case 'running':
+      return '执行中'
+    case 'result_review':
+      return '待审产出'
+    case 'closed':
+      return '已闭环'
   }
 }
 
 export function isNeedsAttentionStage(stage: RouterTicketStage): boolean {
-  return stage === 'awaiting_mandate' || stage === 'awaiting_audit'
+  return stage === 'plan_review' || stage === 'result_review'
 }
 
 export function isActiveStage(stage: RouterTicketStage): boolean {
-  return stage === 'evaluating' || stage === 'executing'
+  return stage === 'running'
 }
 
-export function isResolvedStage(stage: RouterTicketStage): boolean {
-  return stage === 'completed' || stage === 'blocked'
+export function isClosedStage(stage: RouterTicketStage): boolean {
+  return stage === 'closed'
 }
 
 export function filterAnnotationsByTarget(
   annotations: RouterAnnotation[],
-  target: RouterAnnotationTarget | 'audit',
+  target: RouterAnnotationTarget | 'result',
 ): RouterAnnotation[] {
-  if (target === 'audit') {
-    return annotations.filter((a) => a.target === 'report' || a.target === 'diff')
+  if (target === 'result') {
+    return annotations.filter((a) => a.target === 'output' || a.target === 'diff')
   }
   return annotations.filter((a) => a.target === target)
 }

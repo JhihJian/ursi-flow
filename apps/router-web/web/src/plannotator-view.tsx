@@ -622,9 +622,9 @@ export function RouterAnnotationTray({
             const targetTag =
               ann.target === 'diff'
                 ? 'Diff'
-                : ann.target === 'report'
-                  ? '执行报告'
-                  : 'Mandate'
+                : ann.target === 'output'
+                  ? '产出结果'
+                  : 'Plan'
             return (
               <div
                 key={ann.id}

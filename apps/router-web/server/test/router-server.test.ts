@@ -60,48 +60,56 @@ test('health 与 overview 返回初始空工单列表及默认路由规则', asy
   assert.ok(Array.isArray(ov.body.rules))
 })
 
-test('tickets CRUD：支持创建、按 ID 读取、更新阶段与批注、删除工单并持久化', async () => {
+test('tickets 创建校验必填字段 title 与 brief', async () => {
+  const missingTitle = await requestJson('/api/tickets', {
+    method: 'POST',
+    body: JSON.stringify({ brief: '仅有 brief' }),
+  })
+  assert.equal(missingTitle.status, 400)
+
+  const missingBrief = await requestJson('/api/tickets', {
+    method: 'POST',
+    body: JSON.stringify({ title: '仅有 title' }),
+  })
+  assert.equal(missingBrief.status, 400)
+})
+
+test('tickets CRUD：支持创建、按 ID 读取、更新阶段与产出、删除工单并持久化', async () => {
   const created = await requestJson('/api/tickets', {
     method: 'POST',
     body: JSON.stringify({
       id: 'rtk_test_01',
-      source: 'todo-web',
-      todoTaskId: 'task_99',
-      rawTitle: '检查 nm105 网关 dae DNS 分流配置',
-      rawLog: '用户反馈海外域名解析偶发超时',
-      tags: ['nm105', 'dae'],
-      priority: 'high',
-      projectName: 'ursi-flow',
-      locationUri: 'ssh://nm105/etc/dae',
-      stage: 'awaiting_mandate',
-      mandateMarkdown: '## 任务背景\n检查 `/etc/dae/config.dae`',
+      title: '检查网关 DNS 分流配置',
+      brief: '用户反馈海外域名解析偶发超时',
+      tags: ['dns', 'gateway'],
+      source: 'manual',
+      planMarkdown: '## 执行目标\n检查并修复 DNS 分流配置',
     }),
   })
   assert.equal(created.status, 200)
   assert.equal(created.body.ticket.id, 'rtk_test_01')
-  assert.equal(created.body.ticket.stage, 'awaiting_mandate')
+  assert.equal(created.body.ticket.stage, 'plan_review')
 
   const getOne = await requestJson('/api/tickets/rtk_test_01')
   assert.equal(getOne.status, 200)
-  assert.equal(getOne.body.ticket.todoTaskId, 'task_99')
+  assert.equal(getOne.body.ticket.title, '检查网关 DNS 分流配置')
 
   const updated = await requestJson('/api/tickets/rtk_test_01', {
     method: 'PUT',
     body: JSON.stringify({
-      stage: 'awaiting_audit',
-      outputReport: '## 执行结果\n已更新 DNS upstream 并热重载',
+      stage: 'result_review',
+      output: '## 执行结果\n已更新 DNS upstream 并验证连通性',
       revisionCount: 1,
     }),
   })
   assert.equal(updated.status, 200)
-  assert.equal(updated.body.ticket.stage, 'awaiting_audit')
+  assert.equal(updated.body.ticket.stage, 'result_review')
   assert.equal(updated.body.ticket.revisionCount, 1)
 
-  // 重新实例化 store 验证磁盘持久化
   const reloadedStore = createRouterStateStore({ stateDir })
   const persisted = reloadedStore.getTicket('rtk_test_01')
   assert.ok(persisted)
-  assert.equal(persisted.stage, 'awaiting_audit')
+  assert.equal(persisted.stage, 'result_review')
 
   const del = await requestJson('/api/tickets/rtk_test_01', {
     method: 'DELETE',
@@ -113,22 +121,18 @@ test('tickets CRUD：支持创建、按 ID 读取、更新阶段与批注、删�
   assert.equal(afterDel.status, 404)
 })
 
-test('rules 接口支持更新并持久化路由角色预设规则', async () => {
+test('rules 接口支持更新并持久化路由规则', async () => {
   const putRules = await requestJson('/api/rules', {
     method: 'PUT',
     body: JSON.stringify({
       rules: [
         {
           id: 'rule-custom',
-          name: '自定义 Pi 规则',
+          name: '自定义执行器规则',
           description: '测试规则',
           matchKeywords: ['custom'],
-          target: 'pi',
-          agentName: 'pi-worker',
-          model: 'gemini-2.5-pro',
-          effort: 'high',
-          defaultCwd: '/tmp',
-          autoDispatchAllowed: false,
+          executorId: 'custom-runner',
+          defaultOptions: { mode: 'fast' },
         },
       ],
     }),

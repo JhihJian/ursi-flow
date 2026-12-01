@@ -325,29 +325,85 @@ const todoModule = createTodoModule({
   },
 })
 
+const ticketToTodoTaskId = new Map<string, string>()
+
 const routerModule = createRouterModule({
   apiBaseUrl: '/api/router-web',
   storageKey: 'ursi.router',
+  executors: [
+    { id: 'agy', label: 'Agy Agent' },
+    { id: 'pi', label: 'Pi Agent' },
+  ],
   host: {
-    searchKnowledge: kbModule.commands.search,
-    openKnowledgeEntry: kbModule.commands.openEntry,
-    dispatchAgent: agentModule.commands.dispatch,
-    openAgentSession: agentModule.commands.openSession,
-    syncTodoOutcome: todoModule.commands.updateTaskOutcome,
-    openTodoTask: todoModule.commands.openTaskById,
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
+    contextProvider: async (query) => {
+      const res = await kbModule.commands.search({ query, limit: 6 })
+      return res.snippets.map((s) => ({
+        id: s.ref,
+        title: s.title,
+        content: s.content,
+        source: s.path,
+      }))
+    },
+    executor: async (req) => {
+      const target = req.executorId === 'pi' ? 'pi' : 'agy'
+      const res = await agentModule.commands.dispatch({
+        target,
+        instruct: req.instruction,
+        wait: true,
+      })
+      return {
+        runId: `${res.target}:${res.sessionId}`,
+        output: res.answer ?? '',
+      }
+    },
+    onTicketClosed: async (ticket) => {
+      const taskId = ticketToTodoTaskId.get(ticket.id)
+      if (!taskId) return
+      ticketToTodoTaskId.delete(ticket.id)
+      await todoModule.commands.updateTaskOutcome({
+        taskId,
+        status: ticket.resolution === 'delivered' ? 'done' : 'blocked',
+        logAppend: `[Router ${ticket.id}] ${ticket.resolutionReason ?? ''}`,
+        resultAppend: ticket.resolution === 'delivered' ? ticket.output : undefined,
+        blockedReason: ticket.resolution === 'rejected' ? (ticket.resolutionReason ?? undefined) : undefined,
+      })
+    },
   },
 })
 
-routeTaskFromTodo = routerModule.commands.ingestTask
+routeTaskFromTodo = async (target) => {
+  const briefParts = [
+    target.log?.trim(),
+    target.projectName ? `项目: ${target.projectName}` : '',
+    target.locationUri ? `位置: ${target.locationUri}` : '',
+  ].filter(Boolean)
+  const res = await routerModule.commands.submit({
+    title: target.title,
+    brief: briefParts.join('\n') || target.title,
+    tags: target.tags,
+    source: 'todo',
+  })
+  ticketToTodoTaskId.set(res.ticketId, target.taskId)
+  return res
+}
 
 const triggerModule = createTriggerModule({
   storageKey: 'ursi.trigger',
   host: {
     enqueueTodoTask: todoModule.commands.enqueueTask,
     openTodoTask: todoModule.commands.openTaskById,
-    routeTrigger: routerModule.commands.ingestTrigger,
+    routeTrigger: async (input) => {
+      const res = await routerModule.commands.submit({
+        title: input.title,
+        brief: input.rawBody || input.title,
+        tags: input.tags,
+        source: 'trigger',
+      })
+      if (input.todoTaskId) {
+        ticketToTodoTaskId.set(res.ticketId, input.todoTaskId)
+      }
+      return res
+    },
     listDir: files.commands.browse,
     createDir: files.commands.createDir,
     devices: files.commands.listDevices,
@@ -448,27 +504,27 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   {
     from: 'trigger',
     to: 'router',
-    capability: 'host.routeTrigger → router.commands.ingestTrigger',
+    capability: 'host.routeTrigger → router.commands.submit',
   },
   {
     from: 'todo',
     to: 'router',
-    capability: 'host.routeTask → router.commands.ingestTask（将待办任务单送入 Router 丰富与把关）',
+    capability: 'host.routeTask → router.commands.submit（将待办任务提交到 Router 把关）',
   },
   {
     from: 'router',
     to: 'kb',
-    capability: 'host.searchKnowledge → kb.commands.search（单一检索抽象）；host.openKnowledgeEntry → kb.commands.openEntry',
+    capability: 'host.contextProvider → kb.commands.search（可选参考上下文检索）',
   },
   {
     from: 'router',
     to: 'agent-web',
-    capability: 'host.dispatchAgent → agentWeb.commands.dispatch；host.openAgentSession → agentWeb.commands.openSession',
+    capability: 'host.executor → agentWeb.commands.dispatch（抽象执行器派发）',
   },
   {
     from: 'router',
     to: 'todo',
-    capability: 'host.syncTodoOutcome → todo.commands.updateTaskOutcome（Audit 验收闭环回写）',
+    capability: 'host.onTicketClosed → todo.commands.updateTaskOutcome（组合根订阅终态回写）',
   },
   {
     from: 'agent-web',

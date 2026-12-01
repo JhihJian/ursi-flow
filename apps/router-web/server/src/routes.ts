@@ -3,7 +3,7 @@ import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import { RouterStoreError, type RouterStateStore } from './store.ts'
-import type { RouterPresetRule, RouterTicket } from './types.ts'
+import type { RouterPresetRule, RouterTicket, RouterTicketStage } from './types.ts'
 
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -16,6 +16,13 @@ const MIME_BY_EXT: Record<string, string> = {
   '.ico': 'image/x-icon',
   '.woff2': 'font/woff2',
 }
+
+const VALID_STAGES = new Set<RouterTicketStage>([
+  'plan_review',
+  'running',
+  'result_review',
+  'closed',
+])
 
 export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
   const body = JSON.stringify(payload)
@@ -103,8 +110,12 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
       if (pathname === '/api/tickets' && method === 'POST') {
         const body = await readJsonBody(req)
         const payload = (body.ticket ?? body) as Partial<RouterTicket>
-        if (!payload || typeof payload.rawTitle !== 'string' || !payload.rawTitle.trim()) {
-          sendError(res, 400, 'bad_request', '工单必须包含非空字符串 rawTitle')
+        if (!payload || typeof payload.title !== 'string' || !payload.title.trim()) {
+          sendError(res, 400, 'bad_request', '工单必须包含非空字符串 title')
+          return true
+        }
+        if (typeof payload.brief !== 'string') {
+          sendError(res, 400, 'bad_request', '工单必须包含字符串字段 brief')
           return true
         }
         const now = new Date().toISOString()
@@ -112,41 +123,43 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
           typeof payload.id === 'string' && payload.id.trim()
             ? payload.id.trim()
             : `rtk_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`
+        const stage =
+          typeof payload.stage === 'string' && VALID_STAGES.has(payload.stage as RouterTicketStage)
+            ? (payload.stage as RouterTicketStage)
+            : 'plan_review'
+
         const ticket: RouterTicket = {
           id,
-          source: typeof payload.source === 'string' ? payload.source : 'manual',
-          todoTaskId: typeof payload.todoTaskId === 'string' ? payload.todoTaskId : null,
-          triggerSourceId:
-            typeof payload.triggerSourceId === 'string' ? payload.triggerSourceId : null,
-          rawTitle: payload.rawTitle.trim(),
-          rawLog: typeof payload.rawLog === 'string' ? payload.rawLog : '',
+          title: payload.title.trim(),
+          brief: payload.brief,
           tags: Array.isArray(payload.tags)
             ? payload.tags.filter((t): t is string => typeof t === 'string')
             : [],
-          priority:
-            payload.priority === 'high' ||
-            payload.priority === 'medium' ||
-            payload.priority === 'low'
-              ? payload.priority
-              : 'medium',
-          projectId: typeof payload.projectId === 'string' ? payload.projectId : null,
-          projectName: typeof payload.projectName === 'string' ? payload.projectName : null,
-          locationUri: typeof payload.locationUri === 'string' ? payload.locationUri : null,
-          stage: payload.stage ?? 'awaiting_mandate',
-          autoDispatch: Boolean(payload.autoDispatch),
-          searchQuery: typeof payload.searchQuery === 'string' ? payload.searchQuery : '',
-          kbHeadSha: typeof payload.kbHeadSha === 'string' ? payload.kbHeadSha : null,
-          kbSnippets: Array.isArray(payload.kbSnippets) ? payload.kbSnippets : [],
-          mandateMarkdown:
-            typeof payload.mandateMarkdown === 'string' ? payload.mandateMarkdown : '',
-          executor: payload.executor ?? {
-            target: 'agy',
-            cwd: '/data/dev/ursi-flow',
-          },
-          outputReport: typeof payload.outputReport === 'string' ? payload.outputReport : '',
-          outputDiff: typeof payload.outputDiff === 'string' ? payload.outputDiff : '',
+          source: typeof payload.source === 'string' && payload.source.trim() ? payload.source.trim() : 'manual',
+          stage,
+          resolution:
+            payload.resolution === 'delivered' || payload.resolution === 'rejected'
+              ? payload.resolution
+              : null,
+          resolutionReason:
+            typeof payload.resolutionReason === 'string' ? payload.resolutionReason : null,
+          references: Array.isArray(payload.references) ? payload.references : [],
+          planMarkdown:
+            typeof payload.planMarkdown === 'string' ? payload.planMarkdown : '',
+          executorId:
+            typeof payload.executorId === 'string' && payload.executorId.trim()
+              ? payload.executorId.trim()
+              : 'default',
+          executorOptions:
+            payload.executorOptions &&
+            typeof payload.executorOptions === 'object' &&
+            !Array.isArray(payload.executorOptions)
+              ? payload.executorOptions
+              : {},
+          runId: typeof payload.runId === 'string' ? payload.runId : null,
+          output: typeof payload.output === 'string' ? payload.output : '',
+          diff: typeof payload.diff === 'string' ? payload.diff : '',
           annotations: Array.isArray(payload.annotations) ? payload.annotations : [],
-          blockedReason: typeof payload.blockedReason === 'string' ? payload.blockedReason : null,
           revisionCount: typeof payload.revisionCount === 'number' ? payload.revisionCount : 0,
           timeline: Array.isArray(payload.timeline) ? payload.timeline : [],
           createdAt: typeof payload.createdAt === 'string' ? payload.createdAt : now,
@@ -163,13 +176,13 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
         if (method === 'GET') {
           const ticket = store.getTicket(ticketId)
           if (!ticket) {
-            sendError(res, 404, 'not_found', `未找到路由工单: ${ticketId}`)
+            sendError(res, 404, 'not_found', `未找到工单: ${ticketId}`)
             return true
           }
           sendJson(res, 200, { ticket })
           return true
         }
-        if (method === 'PUT') {
+        if (method === 'PUT' || method === 'PATCH') {
           const body = await readJsonBody(req)
           const partial = (body.ticket ?? body) as Partial<RouterTicket>
           const updated = store.patchTicket(ticketId, partial)
@@ -179,7 +192,7 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
         if (method === 'DELETE') {
           const ok = store.deleteTicket(ticketId)
           if (!ok) {
-            sendError(res, 404, 'not_found', `未找到路由工单: ${ticketId}`)
+            sendError(res, 404, 'not_found', `未找到工单: ${ticketId}`)
             return true
           }
           sendJson(res, 200, { ok: true, deletedId: ticketId })
@@ -248,26 +261,40 @@ export function createStaticHandler(staticDir: string) {
         targetFile = path.join(targetFile, 'index.html')
       }
       const fileStat = await stat(targetFile)
-      if (!fileStat.isFile()) throw new Error('not file')
-    } catch {
-      targetFile = path.join(resolvedRoot, 'index.html')
-      if (!existsSync(targetFile)) {
-        sendError(res, 404, 'not_found', 'index.html 不存在')
+      if (!fileStat.isFile()) {
+        sendError(res, 404, 'not_found', '静态资源不存在')
         return
       }
-    }
-
-    const ext = path.extname(targetFile).toLowerCase()
-    const contentType = MIME_BY_EXT[ext] ?? 'application/octet-stream'
-    const buf = await readFile(targetFile)
-    res.writeHead(200, {
-      'Content-Type': contentType,
-      'Content-Length': buf.length,
-    })
-    if (req.method === 'HEAD') {
-      res.end()
-    } else {
-      res.end(buf)
+      const ext = path.extname(targetFile).toLowerCase()
+      const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream'
+      const content = await readFile(targetFile)
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': content.length,
+        'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      res.end(content)
+    } catch {
+      const fallback = path.join(resolvedRoot, 'index.html')
+      if (existsSync(fallback)) {
+        const html = await readFile(fallback)
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Content-Length': html.length,
+          'Cache-Control': 'no-store',
+        })
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        res.end(html)
+        return
+      }
+      sendError(res, 404, 'not_found', '未找到请求的资源')
     }
   }
 }

@@ -1,73 +1,73 @@
 ---
 parent: ../../SPEC.md
 depends-on:
-  - ../../packages/location/SPEC.md
   - ../../packages/workspace-shell/MODULE-CONTRACT.md
 references:
   - server/HTTP.md
 ---
 
-# router-web AI 任务路由、知识丰富与 Plannotator 批注把关台
+# router-web 人机协同任务把关与派发台
 
 ## 功能意图
 
-将简短原始任务单（来自 `todo-web`、`trigger-web` 或人工新建）铸造为可全程审阅、可批注返工的 **`RouterTicket`（路由工单）**，只解决一件事：**在保护人类注意力预算的前提下，用 `kb-web` 的单一检索抽象将一句话任务单丰富为上下文清晰的 Mandate（事前 Plannotator Plan Review），经 `agent-web` 派发给指定 Agent 执行后，对执行报告与代码变更 Diff 执行事后 Plannotator Audit（框选划线 Redline / 行内批注 Comment 驱动 Agent 返工），最终验收闭环并回写 `todo-web`。**
+`router-web` 是一个独立的**人机协同任务把关与派发台（Human-in-the-Loop Dispatch & Review）**。它只解决一件事：**在保护人类注意力预算的前提下，将简短的任务意图（`title` + `brief`）转化为清晰可审阅的执行方案（Plan），派发给抽象执行器运行后，对产出结果（Output / Diff）进行行内批注把关与返工闭环，最终给出明确的交付结论。**
 
-遵循「基座是契约不是服务、跨模块能力由组合根注入」原则：
+## 设计原则
 
-- **注意力预算驱动的 Ticket & Mandate 生命周期**：
-  - `'evaluating'`：正在调用 `kb-web` 唯一检索抽象并由 Router 识别意图、合成结构化 Mandate；
-  - `'awaiting_mandate'`（**事前门禁 / Plannotator Plan Review**）：已召回知识切片（`kbSnippets`）并生成结构化 **Mandate（意图背景、命中知识与规程引用、执行边界与禁止项、验收标准、推荐 Executor 与 cwd）**。默认半自动模式或涉及远程设备/高风险操作时停在此阶段等待人工把关：人可在 Mandate 正文上**直接鼠标框选文字标记「划掉 Redline（DELETION）」或「行内批注（COMMENT）」**驱动 Router 重新丰富，也可切换源码直编或点击 **`Approve & Dispatch（批准并派发 Agent）`**；配置 `autoDispatch` 且满足准入时自动跳入派发；
-  - `'executing'`：已通过 `host.dispatchAgent`（接 `agent-web` 的 `commands.dispatch`）派发给 `agy` 或 `pi` 执行，记录 `executor: { target, agentName?, model?, effort?, cwd, sessionId }`；
-  - `'awaiting_audit'`（**事后把关 / Plannotator Result & Diff Review**）：Agent 执行返回结果（或人工/Agent 提交执行报告 `outputReport` 与代码/配置变更 `outputDiff`）。人在同一张 Ticket 上对照 Mandate，在「执行报告 Markdown」或「变更 Unified Diff」上**直接框选文字/代码行添加「划掉 Redline（DELETION）」或「行内批注（COMMENT）」**：
-    - 有待处理批注时，主决策按钮自适应切换为 **`Send Feedback & Revise (N 条批注)`**，将批注编译为结构化返工指令再次调用 `host.dispatchAgent` 驱动 Agent 返工并刷新结果；
-    - 审阅满意无误时，点击 **`Approve & Deliver（验收通过并回写闭环）`**，触发 `host.syncTodoOutcome` 将最终结果与过程回写给 `todo-web`（状态置为 `done`），Ticket 进入 `'completed'`；
-  - `'blocked'`：知识不足、越权或被人工驳回阻塞（同步回写 `todo-web` 的 `blocked` 与原因）；
-  - `'completed'`：已验收闭环。
-- **去除固定三维分类器，与 `kb-web` 极简单一检索接口对接**：
-  - 不硬编码 `project / role / device` 固定三维标签；工单仅携带自由语义（`rawTitle`、`rawLog`、自由 `tags: string[]`、`projectName?`、`locationUri?`）。
-  - 与 `kb-web` 的对接**只通过唯一的一个检索函数抽象** `host.searchKnowledge({ query, limit })`（未注入时回退请求 `/api/kb-web/search?q=...`）。
-  - Router 从标题、日志、标签和位置 URI 自动提炼自然检索词（支持人工在界面输入自定义 query 追加补检），一次调用拿回词条全文或体系长文 `#章节` 切片（`RouterKbSnippet`）。
-- **智能双擎丰富（AI 模型 + 零延迟确定性知识合成引擎兜底）**：
-  - 内置**零延迟确定性知识合成引擎（Deterministic Knowledge Enricher）**：无论本机是否登录 `agy`/`pi` 或处于离线/快速模式，均能将「原始简短任务单 + 项目/设备位置 URI + 命中的知识库规程/参数切片 + 操作边界与验收口径」即时合成为结构严谨的 Markdown Mandate；
-  - 当 `host.dispatchAgent` 可用且开启 AI 深度丰富或针对 Mandate 提交行内批注返工时，可叠加调用 Router Agent 生成或重修 Mandate。
+- **领域纯粹，零外部系统耦合**：工单模型、状态机与界面不携带任何外部系统的专有字段（如外部任务 ID、特定产品名称、特定目录协议等），也不反向控制任何外部系统。
+- **极简输入契约**：发起一张工单只需要 `title` 与 `brief` 两个必填字段；`tags`、`source` 均为可选。参考资料（References）**不是**工单的输入前提，仅在审阅阶段按需补充。
+- **仅依赖两个可选抽象端口**：
+  1. **`ContextProvider`（可选）**：`(query: string) => ContextReference[]`，用于在审阅阶段按需检索参考上下文；
+  2. **`Executor`（可选）**：`(instruction: string, options?) => Promise<{ output: string; diff?: string; runId?: string }>`，用于自动执行定稿后的方案或返工指令。
+  - **独立可用（Standalone-First）**：未注入任何外部端口时，不依赖伪造的模拟数据，而是通过人工编写/导入导出完整走通闭环（支持一键复制编译后的执行指令与返工 Prompt，以及手动贴入产出结果与 Diff）。
+- **单向提交，事件对外**：外部通过唯一入口 `commands.submit`（或 HTTP `POST /api/tickets`）提交工单；工单到达终态后通过事件（`onTicketClosed`）或 HTTP 查询对外暴露结果，由调用方自行消费。
+
+## 生命周期（4 态模型）
+
+- `plan_review`（**事前把关**）：工单创建后的默认初始状态。人可以审阅或编辑 Plan 正文、按需补充参考资料、在 Plan 上**框选划线（`DELETION`）或添加行内批注（`COMMENT`）**驱动修订，并选定路由执行器后派发或导出执行指令。
+- `running`（**执行中**）：已派发给选定执行器，记录 `executorId`、`runId` 与开始时间，等待产出返回。
+- `result_review`（**事后把关**）：执行器返回（或人工贴入）产出报告 `output` 与变更 `diff`。人在同一张工单上对照 Plan，在报告或 Diff 上直接框选添加 `DELETION` / `COMMENT` 批注：
+  - 存在未处理批注时，主按钮切换为 **`Send Feedback & Revise`**，将批注编译为结构化返工指令重跑（或复制指令手动重跑），并递增修订轮次 `revisionCount`；
+  - 验收无误时，点击 **`Approve & Deliver`**，工单进入 `closed`（结论 `delivered`）；
+  - 无法推进或不符合要求时，点击 **`Reject & Close`**，工单进入 `closed`（结论 `rejected` 并记录原因）。
+- `closed`（**已闭环**）：工单终态，包含 `resolution: 'delivered' | 'rejected'` 与最终产出归档。
 
 ## 关键功能与验收
 
-### 1. 注意力预算分组侧边栏与 Ticket 生命周期流转
+### 1. 注意力预算分组侧边栏与极简建单
 
 #### 验收
 
 - 侧边栏按人类注意力预算划分为三个分组：
-  1. `待我把关 (Needs Attention)`：聚合 `awaiting_mandate`（待批 Mandate）与 `awaiting_audit`（待审产出/Diff）工单，展示高亮角标；
-  2. `执行与路由中 (Active)`：聚合 `evaluating` 与 `executing` 工单；
-  3. `已闭环 / 已阻塞 (Resolved)`：聚合 `completed` 与 `blocked` 工单。
-- 侧边栏顶部提供关键词搜索、分组状态过滤、`+ 新建路由任务` 与 `⚙ 路由规则/角色预设` 入口。
+  1. `待我把关 (Needs Attention)`：聚合 `plan_review` 与 `result_review` 工单，展示高亮角标；
+  2. `执行中 (Running)`：聚合 `running` 工单；
+  3. `已闭环 (Closed)`：聚合 `closed` 工单。
+- 侧边栏顶部提供关键词搜索、分组过滤、`+ 新建工单`（仅需填写 `title` 与 `brief` 即可创建）与 `⚙ 路由规则` 入口。
 
-### 2. 单一知识检索抽象与 Mandate 事前把关（Eval & Mandate）
-
-#### 验收
-
-- 调用 `commands.ingestTask` 或 `commands.ingestTrigger` 转入简短任务单后，自动提炼查询词调用 `searchKnowledge`，将召回的 `RouterKbSnippet[]` 存入工单并合成为包含「任务背景与意图、命中的知识库规程与参数引用、执行边界与硬性禁区、验收标准、执行器与工作目录」的 Markdown Mandate。
-- 用户可在 `Eval & Mandate` 视图：
-  - 输入新关键词实时调用 `searchKnowledge` 追加检索，勾选/取消单条知识切片动态同步至 Mandate，或点击切片引用一键触发 `host.openKnowledgeEntry({ path })` 跳往 `kb-web` 阅读原文；
-  - 在 Mandate 渲染视图中直接用鼠标框选任意段落标记 **划掉 Redline (`DELETION`)** 或 **行内批注 (`COMMENT`)**，通过 `Revise Mandate` 让确定性合成器或 Agent 按批注原地修订 Mandate；
-  - 选择派发目标（`agy` / `pi`、Agent 角色/Profile、模型、推理强度 `effort` 与工作目录 `cwd`），点击 `Approve & Dispatch` 派发执行。
-
-### 3. Plannotator 事后产出 Audit、行内批注返工与 Todo 闭环回写
+### 2. Plan 事前把关与可选上下文补充
 
 #### 验收
 
-- 在 `Plannotator Audit` 视图中：
-  - 展示执行器会话标识（`agy:<sessionId>` / `pi:<sessionId>`），支持一键触发 `host.openAgentSession` 跳往 `agent-web` / `agy` / `pi` 查看执行终端会话；
-  - 支持对「执行结果 Markdown 报告（`outputReport`）」与「变更 Unified Diff（`outputDiff`）」直接鼠标框选文字或代码行添加 `DELETION`（划掉 Redline）与 `COMMENT`（行内批注）；
-  - 底部批注托盘（Annotation Tray）汇总所有待返工批注与整体返工说明，点击 **`Send Feedback & Revise`** 将批注编译为结构化返工 Prompt 再次调用 `host.dispatchAgent` 驱动 Agent 返工并更新 `outputReport` 及修订轮次 `revisionCount`；
-  - 点击 **`Approve & Deliver`** 将工单置为 `'completed'`，若有 `todoTaskId` 则调用 `host.syncTodoOutcome({ taskId, status: 'done', logAppend, resultAppend })` 完成闭环回写；点击 **`Reject & Block`** 则置为 `'blocked'` 并同步回写 `blockedReason`。
+- 工单创建时仅接收 `{ title, brief, tags?, source? }`，自动生成初始结构化 Plan 并进入 `plan_review`。
+- 在 `Plan Review` 视图中：
+  - 若注入了 `ContextProvider`，支持输入关键词检索并勾选参考片段融入 Plan；未注入时支持手动添加参考备注或直接编辑 Plan；
+  - 支持在 Plan 渲染视图上直接鼠标框选标记 `DELETION`（划掉）与 `COMMENT`（批注），生成修订指令或原地更新 Plan；
+  - 支持根据 `rules` 预设规则自动推荐执行器与参数（路由规则由宿主配置或本地规则定义，不硬编码特定外部执行器名称）；
+  - 点击 **`Approve & Dispatch`** 调用 `Executor` 派发执行并进入 `running`；未配置 `Executor` 时提供 **`Copy Instruction`** 一键复制完整指令并允许手动标记进入 `running` 或直接录入产出。
 
-### 4. 接入工作区外壳与双模持久化服务
+### 3. Result & Diff 事后批注与返工闭环
 
 #### 验收
 
-- 模块 `id` 为 `'router'`，标题为 `'Router'`，`context.kind` 为 `'router.ticket'`；所有样式严格包裹在 `.router-module` 容器作用域内，无全局 `html/body/:root/*` 污染。
-- 模块工厂 `createRouterModule` 导出 `commands`：`ingestTask`、`ingestTrigger`、`openTicket`。
-- `apps/router-web/server`（`@ursi/router-web-server`）默认监听 `0.0.0.0:8099`，将工单与路由规则持久化到 `$URSI_HOME/router-web/tickets.json`；前端 store 同时支持「服务端优先 + 离线 `localStorage` 自动回退」，无论后端是否启动均可完整运行。
+- 在 `Result Review` 视图中：
+  - 支持对执行结果 Markdown（`output`）与变更 Unified Diff（`diff`）直接鼠标框选文字或代码行添加 `DELETION` 与 `COMMENT` 批注；
+  - 底部批注托盘（Annotation Tray）汇总所有待处理批注，点击 **`Send Feedback & Revise`** 将批注编译为结构化返工指令并重新派发（或一键复制返工指令），刷新 `output` / `diff` 与 `revisionCount`；
+  - 点击 **`Approve & Deliver`** 或 **`Reject & Close`** 将工单置为 `closed`，记录 `resolution` 并触发 `onTicketClosed` 通知。
+
+### 4. 工作区外壳集成与双模持久化
+
+#### 验收
+
+- 模块 `id` 为 `'router'`，标题为 `'Router'`，`context.kind` 为 `'router.ticket'`；所有样式严格包裹在 `.router-module` 容器作用域内。
+- 模块工厂 `createRouterModule` 导出极简 `commands`：`submit`、`openTicket`。
+- `apps/router-web/server`（`@ursi/router-web-server`）默认监听 `0.0.0.0:8099`，将工单与路由规则持久化到 `$URSI_HOME/router-web/tickets.json`；前端支持「服务端优先 + 本地 `localStorage` 自动回退」，无后端时亦可独立完整运行。

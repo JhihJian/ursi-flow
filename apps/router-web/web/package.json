@@ -19,8 +19,6 @@
   },
   "dependencies": {
     "@ursi/clipboard": "*",
-    "@ursi/directory-picker": "*",
-    "@ursi/location": "*",
     "@ursi/sidebar": "*",
     "@ursi/workspace-shell": "*",
     "react": "^19.3.1",
