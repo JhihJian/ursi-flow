@@ -1162,17 +1162,21 @@ export function applySummaryRows(
   upsertScope(device, basePath)
 }
 
+const SUMMARY_REFRESH_SCANS = Math.max(1, Math.round(30_000 / PRESENCE_SCAN_MS))
+let summaryScanCount = 0
+
 /**
  * 本机全量同步：锁探测 + 心跳 + SQLite 摘要，三者合流后重算本机作用域。
- * 启动时与每 PRESENCE_SCAN_MS 调一次。
+ * 启动时与每 PRESENCE_SCAN_MS 调一次；摘要每 30 秒重读一次，其余轮只做锁与心跳。
  */
-export function syncAgySessions(agyHome = AGY_HOME): void {
+export function syncAgySessions(agyHome = AGY_HOME, options: { refreshSummaries?: boolean } = {}): void {
   const locks = scanPresenceLocksLocal(agyHome)
-  const heartbeats = readHeartbeatFiles(agyHome)
-  const summaries = readSqliteSummaries(agyHome, 50)
-  scopeHeartbeats.set("__local__", heartbeats)
+  scopeHeartbeats.set("__local__", readHeartbeatFiles(agyHome))
   applyPresenceLocks(null, agyHome, locks)
-  applySummaryRows(null, agyHome, summaries)
+  summaryScanCount += 1
+  if (options.refreshSummaries || summaryScanCount % SUMMARY_REFRESH_SCANS === 1) {
+    applySummaryRows(null, agyHome, readSqliteSummaries(agyHome, 50))
+  }
 }
 
 async function fetchRemoteSummaries(device: string, remoteHomeUri: string): Promise<Map<string, SqliteConversationSummary>> {

@@ -276,7 +276,7 @@ export async function handleApiRequest(
     const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/)
     if (method === 'GET' && sessionMatch) {
       const id = decodeURIComponent(sessionMatch[1])
-      syncAgySessions()
+      syncAgySessions(AGY_HOME, { refreshSummaries: true })
       const session = getAgySession(id)
       if (!session) {
         throw new AgyError(`找不到会话：${id}`, 404, 'session_not_found')
