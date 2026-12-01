@@ -282,6 +282,20 @@ migrate_state() {
   fi
 }
 
+# Agent 调用知识库的入口：~/.local/bin/kb 是一个两行包装，用发布时的 node 跑发布树里的 cli.ts。
+# 不直接链 .ts 文件是因为 shell 里的 node 可能不是 24，而 .ts 需要原生类型剥离。指向发布树所以每次发布重渲染，回滚后也跟当前树一致。
+install_cli() {
+  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
+  mkdir -p "$bin_dir"
+  cat >"$link" <<EOF
+#!/usr/bin/env bash
+exec '$NODE' '$ROOT/apps/kb-web/server/src/cli.ts' "\$@"
+EOF
+  chmod +x "$link"
+  log "CLI"
+  echo "$link -> $ROOT/apps/kb-web/server/src/cli.ts ($NODE)"
+}
+
 render_config() {
   mkdir -p "$SERVICE_DIR" "$(dirname "$ENTRY_CONFIG")"
   mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,kb,kb-web,router-web,pi-web/sessions}
@@ -290,6 +304,7 @@ render_config() {
   migrate_state
   render "$ROOT/deploy/Caddyfile.tmpl" "$ENTRY_CONFIG"
   "$CADDY" validate --config "$ENTRY_CONFIG" --adapter caddyfile >/dev/null
+  install_cli
   local name
   for name in "${SERVICES[@]}"; do
     render "$(service_template "$name")" "$(service_path "$name")"
@@ -344,6 +359,18 @@ smoke() {
     done < <(listening_addrs "$port")
   done
   echo "后端端口均只绑 $BACKEND_HOST"
+
+  # CLI 与服务读同一份 config.json 与 Git HEAD，冒烟时验一次确认两边看到同一个库。
+  local via_http via_cli
+  via_http=$(curl -fsS "http://127.0.0.1:${KB_PORT}/api/health" | sed -n 's/.*"headSha":\("[0-9a-f]*"\|null\).*/\1/p')
+  via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^基线：//p')
+  [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
+  echo "ok kb CLI 基线一致"
+}
+
+normalize_sha() {
+  local v="${1//\"/}"
+  echo "${v:-null}"
 }
 
 record_release() {

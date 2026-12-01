@@ -26,7 +26,7 @@ import {
   serializeKnowledgeCard,
   serializeStructureCard,
 } from './card-parser.ts'
-import { DEFAULT_STATE_DIR } from './config.ts'
+import { CLI_INVOCATION, DEFAULT_STATE_DIR } from './config.ts'
 import type {
   KbCardDetail,
   KbCardRefSummary,
@@ -45,27 +45,38 @@ import type {
 
 const execFileAsync = promisify(execFile)
 
-export const KB_AGENTS_MD = `# 卡片盒知识库维护规范（AGENTS.md）
+/**
+ * 根目录 AGENTS.md 的内容。它是 Agent 进入知识库后读到的第一份契约，只说明三件事：
+ * 用哪几条命令、什么值得写、门禁是什么。内容随代码版本变化，由 syncAgentsMd 保持与库内文件一致。
+ */
+export function buildKbAgentsMd(cli: string): string {
+  return `# 卡片盒知识库维护规范（AGENTS.md）
 
-本目录是由 \`kb-web\` 托管的纯文本扁平 Markdown 卡片盒知识库。所有在本目录检索、起草或演化卡片的 Agent 必须遵守以下契约：
+本目录是 kb-web 托管的扁平 Markdown 卡片盒。Agent 不直接读写本目录的文件，一律经 CLI 操作：检索与读取只看已确认基线（Git HEAD），写入只提交草稿，由人工在把关台确认后入盒。
 
-## 1. 核心原则
+## 1. 三条命令
 
-- **无预设目录分类、无长文**：所有卡片（含知识卡与结构卡）均以独立 \`.md\` 文件平铺存放在根目录，文件名格式为 \`{编号}-{标题}.md\`，禁止创建分类子目录，禁止编写多章节长文。
-- **读写隔离**：对外检索与结构导航严格只读 \`Git HEAD\` 已确认基线；新卡片与结构调整通过待入盒草稿队列提交，经门禁校验并由人工确认后原子赋号入盒。
+- \`${cli} search <查询词> [--limit n]\`：按标题、检索钩子与正文做 BM25 检索。每条命中返回卡片全文、同源续卡、结构定位与一行入港原因、前序参考与后继被引。一两个聚焦查询足够，先搜再写。
+- \`${cli} show <编号>\`：读取单张卡片（如 42、42a、S3）及其前后文。沿前序参考与后继被引顺藤摸瓜用这条。
+- \`${cli} propose\`：提交知识卡草稿。缺省落到苗圃 S0，归位由人在把关台完成。
 
-## 2. 卡片规格与篇幅门禁
+## 2. 什么值得写成一张卡
 
-- **标题（\`title\`）**：\`<= 9 字\`（高密度概念句柄，禁止包含路径分隔符）。
-- **正文（\`content\`）**：\`150–350 字\`（中日韩字符按 1 字计，连续英文/数字词元按 1 字计）；允许内嵌**最多 1 张 \`<svg>...<\/svg>\` 图**，SVG 完全不计入字数。
-- **知识卡（\`1\`, \`2\`, \`42\`, \`42a\`）**：
-  - 主卡使用全局递增正整数编号；同一论点超出 350 字需连贯续写时使用单层小写字母尾缀（如 \`42a\`），孪生续卡与主卡视为同一逻辑单元，不触发结构卡分裂、换根或旋转。
-  - 元信息 \`refs: [...]\` 声明写作本卡时**实际读取并有效参考**的既有卡片编号。
-- **结构卡（\`S1\`, \`S2\`... 及苗圃 \`S0\`）**：
-  - 全库结构卡不做子类型区分：首个 \`## \` 之前写 150–350 字「共性思考」，其后开设 **2~4 个** \`## <差异分叉名>\` 端口写「共性中的差异思考」。
-  - 每个接入分叉端口的主知识卡或子结构卡必须写明单行思考原因：\`- [[编号]]：一行思考原因\`。
-  - **全库覆盖不变量**：每张主知识卡至少挂载在 1 张结构卡（含 \`S0\`）中。
+- 已被测试、评审、复现或部署验证过的修复不变式与排障结论。
+- 失败的尝试，且失败原因本身可复用。
+- 确认过的约定、模块边界与实现陷阱。
+- 能指导后续决策的设计取舍。
+
+不写密钥、补丁原文、提交号、日志与他人源码，也不写能从当前文件和 Git 历史直接查到的事实。
+
+## 3. 篇幅与门禁
+
+- 标题不超过 9 字。正文 150 到 350 字，自包含，不分章节。最多内嵌 1 个 svg 图，图不计入字数。
+- \`--refs\` 列出写作本卡时实际读过的卡片编号，必须真实存在。
+- 同一论点超出 350 字时提交续卡：\`${cli} propose --twin-of <主卡编号>\`。
+- 提交后 CLI 立即返回门禁结果。有问题时草稿保留在队列里，人在确认入盒前必须修好。
 `
+}
 
 export class KbRepoError extends Error {
   readonly status: number
@@ -258,6 +269,20 @@ export class KbRepository {
   }
 
   /**
+   * 同步根目录 `AGENTS.md`：内容与当前代码版本不一致时覆盖，返回是否发生了写入。
+   * 调用方据此决定是否把它纳入下一次提交，让契约跟代码一起版本化。
+   */
+  private syncAgentsMd(rootDir: string): boolean {
+    const agentsPath = path.join(rootDir, 'AGENTS.md')
+    const next = buildKbAgentsMd(CLI_INVOCATION)
+    if (existsSync(agentsPath) && readFileSync(agentsPath, 'utf8') === next) {
+      return false
+    }
+    writeFileSync(agentsPath, next, 'utf8')
+    return true
+  }
+
+  /**
    * 初始化知识库根目录：
    * - 确保为合法本机 Git 仓库
    * - 同步根目录 `AGENTS.md`
@@ -271,11 +296,7 @@ export class KbRepository {
       })
     }
     await this.ensureGitIdentity(rootDir)
-
-    const agentsPath = path.join(rootDir, 'AGENTS.md')
-    if (!existsSync(agentsPath)) {
-      writeFileSync(agentsPath, KB_AGENTS_MD, 'utf8')
-    }
+    this.syncAgentsMd(rootDir)
 
     if (opts?.bootstrapBaseline) {
       const headSha = await this.getHeadSha(rootDir)
@@ -1359,11 +1380,7 @@ export class KbRepository {
     }
 
     const pathsToStage = new Set<string>()
-    if (!index) {
-      const agentsPath = path.join(realRoot, 'AGENTS.md')
-      if (!existsSync(agentsPath)) {
-        writeFileSync(agentsPath, KB_AGENTS_MD, 'utf8')
-      }
+    if (this.syncAgentsMd(realRoot) || !index) {
       pathsToStage.add('AGENTS.md')
     }
 

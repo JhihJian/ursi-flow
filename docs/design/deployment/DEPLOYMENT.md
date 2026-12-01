@@ -63,7 +63,7 @@
 
 ### 运行期写入只有一个根目录
 
-除服务单元文件（systemd 单元或 launchd 代理）与服务日志这两个系统位置外，所有数据、状态、缓存与渲染配置都落在 `URSI_HOME`。构建产物留在发布树内，不进入 `URSI_HOME`：它们可重建，身份是发布树的某个 git commit，不属于运行数据。
+除服务单元文件（systemd 单元或 launchd 代理）、`~/.local/bin/kb` 与服务日志这几个系统位置外，所有数据、状态、缓存与渲染配置都落在 `URSI_HOME`。构建产物留在发布树内，不进入 `URSI_HOME`：它们可重建，身份是发布树的某个 git commit，不属于运行数据。
 
 | 路径 | 内容 | 增长特点 |
 | --- | --- | --- |
@@ -72,8 +72,8 @@
 | `$URSI_HOME/flow-web/` | 设置与运行日志 | 每次运行一个目录，需要按天清理 |
 | `$URSI_HOME/fs-web/workspaces.json` | 文件模块目录清单 | 很小 |
 | `$URSI_HOME/fs-web/devices.db` | 设备注册表（连接表） | 条目数决定，很小 |
-| `$URSI_HOME/kb/` | 结构化 Markdown 知识库 Git 仓库（用户与 Agent 维护） | 纯文本，很小，卸载时保留 |
-| `$URSI_HOME/kb-web/` | 知识库根目录配置（`config.json`） | 固定一个文件 |
+| `$URSI_HOME/kb/` | 结构化 Markdown 知识库 Git 仓库（用户与 Agent 维护）。根目录 `AGENTS.md` 由代码生成，随每次确认入盒一起提交 | 纯文本，很小，卸载时保留 |
+| `$URSI_HOME/kb-web/` | 知识库根目录配置（`config.json`）与待入盒草稿队列（`drafts/`） | 草稿确认后删除，很小 |
 | `$URSI_HOME/router-web/` | 路由工单、批注与执行器预设规则 | 随工单增长，MB 级 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
 | `$URSI_HOME/deploy/` | 渲染出的入口配置、本机覆盖 `deploy.env`、发布锁目录 `.lock`（含持有者 pid，退出自动清）与版本记录 `releases.log` | 固定四个文件 |
@@ -116,6 +116,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | review-web-server | `BACKEND_HOST:REVIEW_PORT` | `target/release/review-web-server` | 无（只读 `~/.pi/agent/sessions`） |
 | kb-web | `BACKEND_HOST:KB_PORT` | `node src/server.ts` | `$URSI_HOME/kb`（Git 知识库）、`$URSI_HOME/kb-web` |
+| `kb` 命令行 | 无 | `~/.local/bin/kb`，由 `deploy.sh` 渲染的两行包装，用发布时的 node 跑发布树里的 `apps/kb-web/server/src/cli.ts` | 同 kb-web，不经 HTTP |
 | router-web | `BACKEND_HOST:ROUTER_PORT` | `node src/server.ts` | `$URSI_HOME/router-web`（路由工单与预设规则） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 

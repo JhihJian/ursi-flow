@@ -3,6 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "bin": {
+    "kb": "./src/cli.ts"
+  },
   "engines": {
     "node": ">=24 <25"
   },
@@ -11,7 +14,7 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
-  "description": "kb-web 服务端：基于本机 Git HEAD/工作区读写隔离的结构化 Markdown 知识库引擎与接口",
+  "description": "kb-web 服务端：基于本机 Git HEAD/工作区读写隔离的结构化 Markdown 知识库引擎与接口；kb 命令行供 Agent 检索与提议草稿",
   "dependencies": {
     "@ursi/entity": "*",
     "@ursi/location": "*"

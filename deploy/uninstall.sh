@@ -104,6 +104,7 @@ if [ "$SUPERVISOR" = systemd ]; then systemctl --user daemon-reload; fi
 
 log "删除渲染出来的配置"
 rm -rf "$URSI_HOME/deploy"
+rm -f "$HOME/.local/bin/kb"
 
 if [ "$PURGE_BUILD" -eq 1 ]; then
   log "删除构建产物"

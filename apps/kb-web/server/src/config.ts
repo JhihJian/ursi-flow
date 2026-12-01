@@ -17,6 +17,12 @@ export const STATIC_DIR =
   process.env.KB_WEB_STATIC_DIR ?? path.resolve(MODULE_DIR, '../../web/dist')
 
 /**
+ * Agent 在 shell 里调用 CLI 的命令名。发布脚本在 `~/.local/bin/kb` 放一个包装脚本，
+ * 用发布时的 node 跑 `apps/kb-web/server/src/cli.ts`。AGENTS.md 里写的就是这个名字。
+ */
+export const CLI_INVOCATION = process.env.KB_CLI_INVOCATION ?? 'kb'
+
+/**
  * 将用户或环境变量输入的本机位置解析为规范的 `{ uri, rootDir }`：
  * - 接受 `file:///abs`、`/abs`、`~`、`~/xxx`
  * - 明确拒绝 `ssh://` 与相对路径
