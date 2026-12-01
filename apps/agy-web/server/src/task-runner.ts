@@ -7,7 +7,7 @@ import {
   resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
-import { getResourceEngine } from './remote.ts'
+import { getResourceEngine, shellQuote } from './remote.ts'
 
 /**
  * 一次性无头 Agent 任务：通过 `agy --print` 执行单次任务并支持结构化 JSON 输出。
@@ -193,10 +193,10 @@ export async function startAgySessionTask(
     cwd: targetCwd,
     onChunk,
   }) => {
+    // 远程：经 resource-engine 在对端执行，同样包在登录 shell 里解析 agy
     if (targetCwd.startsWith('ssh://')) {
-      let cancelled = false
       const promise = getResourceEngine()
-        .exec(targetCwd, [], cmd, cArgs, timeoutMs)
+        .exec(targetCwd, [], 'sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], timeoutMs)
         .then((res) => {
           if (res.stdout) onChunk(res.stdout)
           return {
@@ -209,15 +209,15 @@ export async function startAgySessionTask(
         promise,
         pid: process.pid,
         kill: () => {
-          cancelled = true
-          void cancelled
+          // 引擎 exec 不支持单条取消，超时由 timeoutMs 兜底
         },
       }
     }
+    // 本机：登录 shell 解析 agy（~/.local/bin、/opt/homebrew/bin）；目录不存在或 agy 缺失走 reject，不冒泡成进程级 error
     let child: ChildProcess | null = null
     const promise = new Promise<{ stdout: string; stderr: string; exitCode: number }>(
       (resolvePromise, rejectPromise) => {
-        child = spawn(cmd, cArgs, {
+        child = spawn('sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], {
           cwd: targetCwd,
           env: { ...process.env },
           stdio: ['ignore', 'pipe', 'pipe'],

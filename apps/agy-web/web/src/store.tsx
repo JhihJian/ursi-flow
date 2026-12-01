@@ -175,11 +175,15 @@ export function createAgyController(apiBaseUrl: string, storageKey = 'ursi.agy')
   }
 }
 
-/** 从位置 URI 解析本机目录；agy 仅支持本机目录，ssh:// 或空值返回空字符串。 */
-export function resolveAgyLocalCwdFromUri(uri: string | null | undefined): string {
+/**
+ * 文件栏选中位置 → agy 工作目录。返回服务端 `resolveCwdUri` 认得的形态：
+ * 本机目录返回绝对路径，远程目录原样返回 `ssh://<设备>/abs/path`，文件 URI 取所在目录。
+ */
+export function resolveAgyCwdFromUri(uri: string | null | undefined): string {
   if (!uri) return ''
   try {
     const loc = parse(uri)
+    if (loc.scheme === 'ssh') return loc.uri
     return loc.scheme === 'file' ? loc.path : ''
   } catch {
     return ''
@@ -209,7 +213,7 @@ export function AgyProvider({
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
 
   const [fsCwd, setFsCwd] = useState<string>(() =>
-    resolveAgyLocalCwdFromUri(fsSelection?.getSelectedLocation?.()),
+    resolveAgyCwdFromUri(fsSelection?.getSelectedLocation?.()),
   )
   const getSelectedLocation = fsSelection?.getSelectedLocation
   const subscribeSelectedLocation = fsSelection?.subscribeSelectedLocation
@@ -217,11 +221,11 @@ export function AgyProvider({
   useEffect(() => {
     if (!subscribeSelectedLocation && !getSelectedLocation) return
     if (getSelectedLocation) {
-      setFsCwd(resolveAgyLocalCwdFromUri(getSelectedLocation()))
+      setFsCwd(resolveAgyCwdFromUri(getSelectedLocation()))
     }
     if (!subscribeSelectedLocation) return
     return subscribeSelectedLocation((uri) => {
-      setFsCwd(resolveAgyLocalCwdFromUri(uri))
+      setFsCwd(resolveAgyCwdFromUri(uri))
     })
   }, [getSelectedLocation, subscribeSelectedLocation])
 
@@ -484,7 +488,7 @@ export function AgyProvider({
     async (options?: { cwd?: string; initialPrompt?: string }) => {
       const cwd = options?.cwd || selectedCwd
       if (!cwd) {
-        setError(hasFsSelection ? '请先在右侧文件栏选择本机工作目录' : '请先选择工作目录')
+        setError(hasFsSelection ? '请先在右侧文件栏选择工作目录' : '请先选择工作目录')
         return
       }
       try {
@@ -564,7 +568,7 @@ export function AgyProvider({
     async (options: AgyPromptOptions) => {
       const cwd = options.cwd || selectedCwd
       if (!cwd) {
-        throw new Error(hasFsSelection ? '请先在右侧文件栏选择本机工作目录' : '请先选择工作目录')
+        throw new Error(hasFsSelection ? '请先在右侧文件栏选择工作目录' : '请先选择工作目录')
       }
       const result = await controller.prompt({
         ...options,

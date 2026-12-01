@@ -4,11 +4,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   renameSync,
   rmSync,
   statSync,
 } from 'node:fs'
-import { homedir, hostname, tmpdir } from 'node:os'
+import { execFileSync } from 'node:child_process'
+import { homedir, hostname, platform, tmpdir } from 'node:os'
 import { basename as pathBasename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
@@ -19,6 +21,7 @@ import {
   isRemoteEnabled,
   listRegisteredDevices,
   resolveRemoteAgyHome,
+  shellQuote,
 } from './remote.ts'
 import type {
   AgySessionEntity,
@@ -29,8 +32,9 @@ import type {
 } from './types.ts'
 
 const HOST = hostname()
-const MAX_TRANSCRIPT_BYTES = 512 * 1024
 export const HEARTBEAT_STALE_MS = 60_000
+/** 锁探测周期：锁出现后最多这么久进入活跃列表。 */
+export const PRESENCE_SCAN_MS = 2_000
 const REPO_APP_ROOT = fileURLToPath(new URL('../..', import.meta.url))
 export const HEARTBEAT_PLUGIN_ID = 'agy-session-heartbeat'
 
@@ -280,9 +284,148 @@ export function readHeartbeatFiles(agyHome = AGY_HOME): Map<string, HeartbeatFil
 export interface PresenceLockInfo {
   conversationId: string
   pid: number
+  cwd: string
   tmuxPane: string | null
-  cwd: string | null
-  lockMtimeMs: number
+}
+
+/**
+ * 本机扫 `presence/*.lock` 的持有进程。Linux 直接走 /proc（约 30ms，不派生进程），
+ * macOS 没有 /proc，用 `lsof +D` 列目录下被打开的锁文件（约 100ms）。
+ * 锁文件在目录里但没有进程持有它不算活跃。
+ */
+export function scanPresenceLocksLocal(
+  agyHome = AGY_HOME,
+  os: NodeJS.Platform = platform(),
+): Map<string, PresenceLockInfo> {
+  const presenceDir = join(agyHome, 'presence')
+  const found = new Map<string, PresenceLockInfo>()
+  if (!existsSync(presenceDir)) return found
+
+  if (os === 'linux') {
+    let pids: string[]
+    try {
+      pids = readdirSync('/proc').filter((n) => /^\d+$/.test(n))
+    } catch {
+      return found
+    }
+    for (const pid of pids) {
+      let fds: string[]
+      try {
+        fds = readdirSync(`/proc/${pid}/fd`)
+      } catch {
+        continue
+      }
+      for (const fd of fds) {
+        let target: string
+        try {
+          target = readlinkSync(`/proc/${pid}/fd/${fd}`)
+        } catch {
+          continue
+        }
+        if (!target.startsWith(`${presenceDir}/`) || !target.endsWith('.lock')) continue
+        const id = target.slice(presenceDir.length + 1, -5)
+        if (!id || found.has(id)) continue
+        let cwd = ''
+        let tmuxPane: string | null = null
+        try {
+          cwd = readlinkSync(`/proc/${pid}/cwd`)
+        } catch {
+          // 进程已退出或无权读
+        }
+        try {
+          const m = readFileSync(`/proc/${pid}/environ`, 'utf8').match(/\0TMUX_PANE=([^\0]*)/)
+          if (m && m[1]) tmuxPane = m[1]
+        } catch {
+          // ignore
+        }
+        found.set(id, { conversationId: id, pid: Number(pid), cwd, tmuxPane })
+      }
+    }
+    return found
+  }
+
+  let out: string
+  try {
+    out = execFileSyncToString('lsof', ['+D', presenceDir])
+  } catch {
+    return found
+  }
+  for (const line of out.split('\n').slice(1)) {
+    const cols = line.trim().split(/\s+/)
+    if (cols.length < 9) continue
+    const fd = cols[3]
+    const path = cols[cols.length - 1]
+    if (!/^\d+[uw]$/.test(fd) || !path.endsWith('.lock')) continue
+    const id = path.slice(path.lastIndexOf('/') + 1, -5)
+    if (!id || found.has(id)) continue
+    const pid = Number(cols[1])
+    let cwd = ''
+    try {
+      const cwdOut = execFileSyncToString('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-F', 'n'])
+      cwd = cwdOut.split('\n').find((l) => l.startsWith('n/'))?.slice(1) ?? ''
+    } catch {
+      // ignore
+    }
+    found.set(id, { conversationId: id, pid, cwd, tmuxPane: null })
+  }
+  return found
+}
+
+function execFileSyncToString(cmd: string, args: string[]): string {
+  return execFileSync(cmd, args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+    timeout: 5_000,
+    maxBuffer: 4 * 1024 * 1024,
+  })
+}
+
+/**
+ * 远程设备上的同构探测脚本。Linux 走 /proc，否则用 lsof。输出每行 `id\tpid\tcwd\ttmuxPane`。
+ * 用 `sh -c` 而不是登录 shell：这里只需要系统自带的 readlink / lsof / awk。
+ */
+const PRESENCE_SCAN_SCRIPT = `PRESENCE="$1"
+if [ -d /proc/self/fd ]; then
+  for fdlink in /proc/[0-9]*/fd/*; do
+    target=$(readlink "$fdlink" 2>/dev/null) || continue
+    case "$target" in "$PRESENCE"/*.lock) ;; *) continue ;; esac
+    pid=\${fdlink#/proc/}; pid=\${pid%%/*}
+    id=\${target##*/}; id=\${id%.lock}
+    cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || cwd=
+    pane=$(tr '\\0' '\\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^TMUX_PANE=//p' | head -1) || pane=
+    printf '%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$cwd" "$pane"
+  done
+else
+  lsof +D "$PRESENCE" 2>/dev/null | awk 'NR>1 && $NF ~ /\\.lock$/ && $4 ~ /[0-9]+[uw]$/ && !seen[$NF]++ { n=split($NF,p,"/"); id=p[n]; sub(/\\.lock$/,"",id); print id "\\t" $2 }' | while IFS="$(printf '\\t')" read -r id pid; do
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1) || cwd=
+    printf '%s\\t%s\\t%s\\t\\n' "$id" "$pid" "$cwd"
+  done
+fi`
+
+export function parsePresenceScanOutput(stdout: string): Map<string, PresenceLockInfo> {
+  const found = new Map<string, PresenceLockInfo>()
+  for (const line of stdout.split('\n')) {
+    const [id, pidRaw, cwd = '', pane = ''] = line.split('\t')
+    const pid = Number(pidRaw)
+    if (!id || !Number.isInteger(pid) || pid <= 0) continue
+    found.set(id, { conversationId: id, pid, cwd, tmuxPane: pane || null })
+  }
+  return found
+}
+
+export async function scanPresenceLocksRemote(
+  device: string,
+  remoteAgyHome: string,
+): Promise<Map<string, PresenceLockInfo>> {
+  const engine = getResourceEngine()
+  const res = await engine.exec(
+    build('ssh', device, '/').uri,
+    [],
+    'sh',
+    ['-c', PRESENCE_SCAN_SCRIPT, 'presence-scan', join(remoteAgyHome, 'presence')],
+    15_000,
+  )
+  return parsePresenceScanOutput(res.stdout)
 }
 
 export interface SqliteConversationSummary {
@@ -546,14 +689,27 @@ type ChangeListener = (change: {
 
 const listeners = new Set<ChangeListener>()
 
+/** 本服务登记的会话（TUI 或任务）所在的设备作用域：远程 cwd 为 ssh:// 时按设备名归组。 */
+function scopeDeviceOfLocal(local: Pick<LocalRegisteredSession, 'cwd'> | undefined): string | null {
+  const cwd = local?.cwd ?? ''
+  if (!cwd.startsWith('ssh://')) return null
+  return cwd.slice('ssh://'.length).split('/')[0] || null
+}
+
 export function registerLocalSession(entry: LocalRegisteredSession): void {
   localSessions.set(entry.id, entry)
-  syncAgySessions()
+  const device = scopeDeviceOfLocal(entry)
+  const scopeKey = device ?? '__local__'
+  const basePath = scopeBasePaths.get(scopeKey) ?? AGY_HOME
+  upsertSingleSessionEntity(entry.id, device, basePath)
 }
 
 export function removeLocalSession(id: string): void {
+  const device = scopeDeviceOfLocal(localSessions.get(id))
   localSessions.delete(id)
-  syncAgySessions()
+  const scopeKey = device ?? '__local__'
+  const basePath = scopeBasePaths.get(scopeKey) ?? AGY_HOME
+  upsertSingleSessionEntity(id, device, basePath)
 }
 
 /** 清理指定会话的心跳文件（若存在）。 */
@@ -596,32 +752,7 @@ export function getAgySession(id: string): AgySessionEntity | null {
   return allEntities.get(id) ?? activeEntities.get(id) ?? null
 }
 
-function serializeEntitySignature(entity: AgySessionEntity): string {
-  return JSON.stringify({
-    id: entity.id,
-    kind: entity.kind,
-    cwd: entity.cwd,
-    title: entity.title,
-    firstMessage: entity.firstMessage,
-    latestMessage: entity.latestMessage,
-    state: entity.state,
-    model: entity.model,
-    completedTurns: entity.telemetry.completedTurns,
-    tokens: entity.telemetry.tokens,
-    phaseCategory: entity.telemetry.phase.category,
-    phaseSubstate: entity.telemetry.phase.substate,
-    phaseTool: entity.telemetry.phase.toolName,
-    tmuxPane: entity.telemetry.tmuxPane,
-    runtimes: entity.runtimes.map((r) => `${r.origin}:${r.pid}:${r.status}`),
-    execution: entity.execution,
-  })
-}
 
-const lastSignatures = new Map<string, string>()
-const localActiveEntities = new Map<string, AgySessionEntity>()
-const localAllEntities = new Map<string, AgySessionEntity>()
-const remoteActiveByDevice = new Map<string, Map<string, AgySessionEntity>>()
-const remoteAllByDevice = new Map<string, Map<string, AgySessionEntity>>()
 const streamHandles = new Map<string, { close: () => void }>()
 const streamConnecting = new Set<string>()
 const remoteRetryTimers = new Map<string, NodeJS.Timeout>()
@@ -673,18 +804,22 @@ function buildSingleSessionEntity(
   basePath: string,
   summary: SqliteConversationSummary | undefined,
   beat: HeartbeatFileRecord | undefined,
+  lock: PresenceLockInfo | undefined,
   local: LocalRegisteredSession | undefined,
   now = Date.now(),
 ): { entity: AgySessionEntity; isAlive: boolean } {
-  const isLocal = device === null
+  // 作用域是本机，但登记的 cwd 可能是 ssh://（本服务从这台机器发起的远程会话）
+  const rawUriOrPath = lock?.cwd || local?.cwd || beat?.cwd || summary?.workspaceUris?.[0] || ""
+  const resolved =
+    device === null
+      ? resolveCwdUri(rawUriOrPath || process.cwd())
+      : normalizeRemoteWorkspaceUri(device, rawUriOrPath)
+  const isLocal = resolved.kind !== "ssh"
   const isAlive =
-    Boolean(beat) ||
+    Boolean(lock) ||
     (local !== undefined && (local.status === "running" || local.status === "idle"))
-
-  const rawUriOrPath = summary?.workspaceUris?.[0] ?? beat?.cwd ?? local?.cwd ?? ""
-  const resolved = isLocal
-    ? resolveCwdUri(rawUriOrPath || process.cwd())
-    : normalizeRemoteWorkspaceUri(device, rawUriOrPath)
+  // 远程会话的 cwd 固定是 ssh:// URI，前端把它原样传回来就能定位到同一设备
+  const cwd = isLocal ? resolved.cwd : resolved.locationUri
 
   const startedAt =
     beat?.startedAt ??
@@ -716,8 +851,15 @@ function buildSingleSessionEntity(
   const kind: AgySessionEntity["kind"] =
     local?.kind === "task" ? "task" : parentId ? "subagent" : local?.kind === "chat" ? "chat" : "cli"
 
+  // 没有心跳时只有两处能说明「在跑」：SQLite 的 status 与本服务的任务状态
+  const summaryRunning = /RUNNING|IN_PROGRESS|ACTIVE/i.test(summary?.status ?? "")
+  const busy =
+    beat?.status === "running" ||
+    isPhaseBusy(beat?.phase) ||
+    local?.status === "running" ||
+    summaryRunning
   const defaultPhase: SessionPhase =
-    local?.status === "running"
+    local?.status === "running" || summaryRunning
       ? { category: "wait", substate: "wait_llm", since: startedAt }
       : { category: "wait", substate: "wait_user", since: updatedAt, interactionKind: "idle" }
   const phase = beat?.phase ?? defaultPhase
@@ -735,36 +877,36 @@ function buildSingleSessionEntity(
       updatedAt,
     })
   }
-  if (beat?.pid) {
+  const processPid = lock?.pid ?? beat?.pid
+  if (processPid) {
     runtimes.push({
-      instanceId: `process:${beat.host || device || HOST}:${beat.pid}:${id}`,
+      instanceId: `process:${device ?? resolved.device ?? HOST}:${processPid}:${id}`,
       origin: "process",
-      host: beat.host || device || HOST,
-      pid: beat.pid,
-      status:
-        beat.status === "running" ||
-        phase.category === "output" ||
-        phase.substate === "wait_tool" ||
-        phase.substate === "wait_llm"
-          ? "running"
-          : "idle",
+      host: device ?? resolved.device ?? HOST,
+      pid: processPid,
+      status: busy ? "running" : "idle",
       updatedAt,
     })
   }
 
+  const remoteDevice = device ?? resolved.device
   const brainDir = isLocal
     ? existsSync(join(basePath, "brain", id))
       ? join(basePath, "brain", id)
       : null
-    : build("ssh", device, `${basePath}/brain/${id}`).uri
-  const occupiedByExternal = Boolean(beat && local?.kind !== "chat")
+    : remoteDevice
+      ? build("ssh", remoteDevice, `${basePath}/brain/${id}`).uri
+      : null
+  // 外部会话：有进程持有锁，且不是本服务打开的 TUI
+  const occupiedByExternal = Boolean(lock && local?.kind !== "chat")
+  const tmuxPane = lock?.tmuxPane ?? beat?.tmuxPane ?? local?.tmuxPane ?? null
 
   const entity: AgySessionEntity = {
     id,
     agentType: "agy",
     kind,
     originated: local ? "web" : null,
-    cwd: resolved.cwd,
+    cwd,
     locationUri: resolved.locationUri,
     projectName: resolved.projectName,
     title,
@@ -774,11 +916,7 @@ function buildSingleSessionEntity(
     state:
       local?.status === "error"
         ? "failed"
-        : beat?.status === "running" ||
-            phase.category === "output" ||
-            phase.substate === "wait_tool" ||
-            phase.substate === "wait_llm" ||
-            local?.status === "running"
+        : busy
           ? "running"
           : isAlive
             ? "ready"
@@ -787,7 +925,7 @@ function buildSingleSessionEntity(
     telemetry: {
       startedAt,
       completedTurns: beat?.completedTurns ?? Math.max(0, Math.floor((summary?.stepCount ?? 0) / 3)),
-      tmuxPane: beat?.tmuxPane ?? null,
+      tmuxPane,
       tokens,
       phase,
     },
@@ -826,8 +964,19 @@ function buildSingleSessionEntity(
   return { entity, isAlive }
 }
 
+/** 心跳阶段是否表示「正在工作」（输出中或等工具 / 等模型）。 */
+function isPhaseBusy(phase: SessionPhase | undefined): boolean {
+  if (!phase) return false
+  return (
+    phase.category === "output" || phase.substate === "wait_tool" || phase.substate === "wait_llm"
+  )
+}
+
 const scopeSummaries = new Map<string, Map<string, SqliteConversationSummary>>()
 const scopeHeartbeats = new Map<string, Map<string, HeartbeatFileRecord>>()
+/** 每个作用域（本机 `__local__` 或设备名）当前持有 presence 锁的进程。活跃性只看这里。 */
+const scopeLocks = new Map<string, Map<string, PresenceLockInfo>>()
+const scopeBasePaths = new Map<string, string>()
 
 function notifyListeners(upserted: AgySessionEntity[], removed: string[]): void {
   if (upserted.length === 0 && removed.length === 0) return
@@ -841,7 +990,6 @@ function handleActiveRemoval(id: string, agyHome: string): void {
   const prevEntity = activeEntities.get(id)
   if (!prevEntity) return
   activeEntities.delete(id)
-  lastSignatures.delete(id)
   const prevPane = prevEntity.telemetry.tmuxPane ?? lastKnownTmuxPanes.get(id) ?? null
   const wasManagedWeb = prevEntity.originated === "web"
   const isRemote = prevEntity.locationUri.startsWith("ssh://")
@@ -863,9 +1011,14 @@ function upsertSingleSessionEntity(id: string, device: string | null, basePath: 
   const scopeKey = device ?? "__local__"
   const summary = scopeSummaries.get(scopeKey)?.get(id)
   const beat = scopeHeartbeats.get(scopeKey)?.get(id)
-  const local = device === null ? localSessions.get(id) : undefined
+  const lock = scopeLocks.get(scopeKey)?.get(id)
+  const local = localSessions.get(id)
+  if (local && scopeDeviceOfLocal(local) !== device) {
+    // 同一 id 只属于一个作用域，避免本机与远程各算一份
+    return
+  }
 
-  if (!summary && !beat && !local) {
+  if (!summary && !beat && !lock && !local) {
     allEntities.delete(id)
     if (activeEntities.has(id)) {
       handleActiveRemoval(id, device === null ? basePath : AGY_HOME)
@@ -874,7 +1027,15 @@ function upsertSingleSessionEntity(id: string, device: string | null, basePath: 
     return
   }
 
-  const { entity, isAlive } = buildSingleSessionEntity(id, device, basePath, summary, beat, local)
+  const { entity, isAlive } = buildSingleSessionEntity(
+    id,
+    device,
+    basePath,
+    summary,
+    beat,
+    lock,
+    local,
+  )
   allEntities.set(id, entity)
   if (isAlive) {
     activeEntities.set(id, entity)
@@ -882,6 +1043,74 @@ function upsertSingleSessionEntity(id: string, device: string | null, basePath: 
   } else if (activeEntities.has(id)) {
     handleActiveRemoval(id, device === null ? basePath : AGY_HOME)
     notifyListeners([], [id])
+  }
+}
+
+/** 某个作用域里所有需要重算实体的会话 id。 */
+function scopeSessionIds(device: string | null): Set<string> {
+  const scopeKey = device ?? "__local__"
+  return new Set<string>([
+    ...(scopeSummaries.get(scopeKey)?.keys() ?? []),
+    ...(scopeHeartbeats.get(scopeKey)?.keys() ?? []),
+    ...(scopeLocks.get(scopeKey)?.keys() ?? []),
+    ...[...localSessions.entries()]
+      .filter(([, local]) => scopeDeviceOfLocal(local) === device)
+      .map(([id]) => id),
+    ...Array.from(activeEntities.entries())
+      .filter(([, ent]) =>
+        device === null
+          ? !ent.locationUri.startsWith("ssh://")
+          : ent.locationUri.startsWith(`ssh://${device}/`),
+      )
+      .map(([id]) => id),
+  ])
+}
+
+function upsertScope(device: string | null, basePath: string): void {
+  scopeBasePaths.set(device ?? "__local__", basePath)
+  for (const id of scopeSessionIds(device)) {
+    upsertSingleSessionEntity(id, device, basePath)
+  }
+}
+
+/** 锁探测结果整体替换后重算该作用域。这是活跃性的唯一来源。 */
+export function applyPresenceLocks(
+  device: string | null,
+  basePath: string,
+  locks: Map<string, PresenceLockInfo>,
+): void {
+  scopeLocks.set(device ?? "__local__", locks)
+  if (device === null) {
+    reconcileLocalSessions(locks)
+  }
+  upsertScope(device, basePath)
+}
+
+/**
+ * 本服务打开的 TUI 登记（`localSessions` 里 kind=chat）与锁的对账：
+ * - 锁里出现同一会话：记下它对应的 pane，登记保留。
+ * - 锁曾经出现、现在没了：agy 进程已退出，登记移除。
+ * - 锁从未出现：登记在 3 秒内保留（agy 启动需要时间），超时才移除。
+ */
+function reconcileLocalSessions(locks: Map<string, PresenceLockInfo>): void {
+  const now = Date.now()
+  for (const [id, local] of [...localSessions.entries()]) {
+    if (local.kind !== "chat") continue
+    const lock = locks.get(id)
+    if (lock) {
+      local.hasObservedPresence = true
+      if (lock.tmuxPane) {
+        local.tmuxPane = lock.tmuxPane
+        lastKnownTmuxPanes.set(id, lock.tmuxPane)
+      }
+      continue
+    }
+    const ptyGone =
+      !Number.isFinite(local.pid) || local.pid <= 0 || (!isProcessAlive(local.pid) && local.pid !== process.pid)
+    const neverStarted = !local.hasObservedPresence && now - local.updatedAt > 3_000
+    if (local.hasObservedPresence ? ptyGone : neverStarted) {
+      localSessions.delete(id)
+    }
   }
 }
 
@@ -914,11 +1143,11 @@ export function applyHeartbeatFileDelta(
     }
     const beat = parseHeartbeatRecord(raw, now)
     if (!beat) continue
-    if (beat.tmuxPane) lastKnownTmuxPanes.set(beat.sessionId, beat.tmuxPane)
-    const alive = beat.host === HOST ? isProcessAlive(beat.pid) : now - beat.updatedAt <= HEARTBEAT_STALE_MS
-    if (!alive) {
+    const fresh = now - beat.updatedAt <= HEARTBEAT_STALE_MS
+    if (!fresh) {
       heartbeats.delete(beat.sessionId)
     } else {
+      if (beat.tmuxPane) lastKnownTmuxPanes.set(beat.sessionId, beat.tmuxPane)
       heartbeats.set(beat.sessionId, beat)
     }
     upsertSingleSessionEntity(beat.sessionId, device, basePath)
@@ -930,46 +1159,20 @@ export function applySummaryRows(
   basePath: string,
   summaries: Map<string, SqliteConversationSummary>,
 ): void {
-  const scopeKey = device ?? "__local__"
-  scopeSummaries.set(scopeKey, summaries)
-  const heartbeats = scopeHeartbeats.get(scopeKey) ?? new Map<string, HeartbeatFileRecord>()
-  const ids = new Set<string>([
-    ...summaries.keys(),
-    ...heartbeats.keys(),
-    ...(device === null ? localSessions.keys() : []),
-    ...Array.from(activeEntities.entries())
-      .filter(([, ent]) =>
-        device === null
-          ? !ent.locationUri.startsWith('ssh://')
-          : ent.locationUri.startsWith(`ssh://${device}/`),
-      )
-      .map(([id]) => id),
-  ])
-  for (const id of ids) {
-    upsertSingleSessionEntity(id, device, basePath)
-  }
+  scopeSummaries.set(device ?? "__local__", summaries)
+  upsertScope(device, basePath)
 }
 
+/**
+ * 本机全量同步：锁探测 + 心跳 + SQLite 摘要，三者合流后重算本机作用域。
+ * 启动时与每 PRESENCE_SCAN_MS 调一次。
+ */
 export function syncAgySessions(agyHome = AGY_HOME): void {
+  const locks = scanPresenceLocksLocal(agyHome)
   const heartbeats = readHeartbeatFiles(agyHome)
   const summaries = readSqliteSummaries(agyHome, 50)
-  const now = Date.now()
-  for (const [id, beat] of heartbeats.entries()) {
-    if (beat.tmuxPane) lastKnownTmuxPanes.set(id, beat.tmuxPane)
-  }
-  for (const [id, local] of [...localSessions.entries()]) {
-    if (local.kind !== "chat") continue
-    const beat = heartbeats.get(id)
-    if (beat) {
-      local.hasObservedPresence = true
-      if (beat.tmuxPane) local.tmuxPane = beat.tmuxPane
-      continue
-    }
-    if (local.hasObservedPresence || (!isProcessAlive(local.pid) && now - local.updatedAt > 3_000)) {
-      localSessions.delete(id)
-    }
-  }
   scopeHeartbeats.set("__local__", heartbeats)
+  applyPresenceLocks(null, agyHome, locks)
   applySummaryRows(null, agyHome, summaries)
 }
 
@@ -1036,9 +1239,73 @@ function ensureRemoteStat(device: string): RemoteStreamStats {
   return stat
 }
 
+/** 每台设备一个不重叠的锁扫描循环；设备从 fs-web 消失时由 stopRemoteDevice 收掉。 */
+const remoteScanTimers = new Map<string, NodeJS.Timeout>()
+const remoteScanning = new Set<string>()
+
+async function scanRemoteLocksOnce(device: string, remoteHomePath: string): Promise<void> {
+  if (remoteScanning.has(device)) return
+  remoteScanning.add(device)
+  const stat = ensureRemoteStat(device)
+  try {
+    const locks = await scanPresenceLocksRemote(device, remoteHomePath)
+    stat.connected = true
+    stat.snapshotCount += 1
+    stat.consecutiveFailures = 0
+    stat.backoffMs = 0
+    stat.lastSnapshotAt = Date.now()
+    stat.lastError = null
+    applyPresenceLocks(device, remoteHomePath, locks)
+  } catch (err) {
+    stat.errorCount += 1
+    stat.consecutiveFailures += 1
+    stat.lastError = err instanceof Error ? err.message : String(err)
+    console.warn(`[agy-web] 远端设备 ${device} 锁探测失败：${stat.lastError}`)
+  } finally {
+    remoteScanning.delete(device)
+  }
+}
+
+function startRemoteLockScan(device: string, remoteHomePath: string): void {
+  const prev = remoteScanTimers.get(device)
+  if (prev) clearInterval(prev)
+  void scanRemoteLocksOnce(device, remoteHomePath)
+  const timer = setInterval(() => {
+    void scanRemoteLocksOnce(device, remoteHomePath)
+  }, PRESENCE_SCAN_MS)
+  timer.unref?.()
+  remoteScanTimers.set(device, timer)
+}
+
+/** 设备被注销或重连前，收掉它的扫描循环、心跳流与全部实体。 */
+export function stopRemoteDevice(device: string): void {
+  const timer = remoteScanTimers.get(device)
+  if (timer) clearInterval(timer)
+  remoteScanTimers.delete(device)
+  const retry = remoteRetryTimers.get(device)
+  if (retry) clearTimeout(retry)
+  remoteRetryTimers.delete(device)
+  streamHandles.get(device)?.close()
+  streamHandles.delete(device)
+  scopeLocks.delete(device)
+  scopeHeartbeats.delete(device)
+  scopeSummaries.delete(device)
+  remoteStats.delete(device)
+  const removed: string[] = []
+  for (const [id, ent] of [...activeEntities.entries()]) {
+    if (ent.locationUri.startsWith(`ssh://${device}/`)) {
+      activeEntities.delete(id)
+      allEntities.delete(id)
+      removed.push(id)
+    }
+  }
+  notifyListeners([], removed)
+}
+
+/** 连接一台远端设备：摘要、心跳流、锁扫描三件事，失败按指数退避重连。 */
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
-  if (streamHandles.has(device) || streamConnecting.has(device)) return
+  if (streamHandles.has(device) || remoteScanTimers.has(device) || streamConnecting.has(device)) return
   streamConnecting.add(device)
   const stat = ensureRemoteStat(device)
   try {
@@ -1049,12 +1316,6 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
       fetchRemoteSummaries(device, remoteHomeUri),
       engine
         .watchDirFiles(remoteHomeUri, ["state", "running-sessions"], ".json", (delta) => {
-          stat.connected = true
-          stat.snapshotCount += 1
-          stat.consecutiveFailures = 0
-          stat.backoffMs = 0
-          stat.lastSnapshotAt = Date.now()
-          stat.lastError = null
           applyHeartbeatFileDelta(device, remoteHomePath, delta)
         })
         .catch(() => null),
@@ -1063,6 +1324,7 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
     if (hbHandle) {
       streamHandles.set(device, hbHandle)
     }
+    startRemoteLockScan(device, remoteHomePath)
     stat.connected = true
     stat.consecutiveFailures = 0
     stat.backoffMs = 0
@@ -1074,7 +1336,7 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
     stat.backoffMs = Math.min(60_000, 4_000 * 2 ** (stat.consecutiveFailures - 1))
     stat.lastError = err instanceof Error ? err.message : String(err)
     console.warn(
-      `[agy-web] 远端设备 ${device} 会话流连接失败（第 ${stat.consecutiveFailures} 次），退避 ${stat.backoffMs}ms：${stat.lastError}`,
+      `[agy-web] 远端设备 ${device} 连接失败（第 ${stat.consecutiveFailures} 次），退避 ${stat.backoffMs}ms：${stat.lastError}`,
     )
     const prev = remoteRetryTimers.get(device)
     if (prev) clearTimeout(prev)
@@ -1089,9 +1351,14 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
   }
 }
 
+/** 按 fs-web 当前登记的设备清单增删远端连接。 */
 export async function syncAllRemoteAgyDevices(): Promise<void> {
   if (!isRemoteEnabled()) return
   const devices = await listRegisteredDevices()
+  const live = new Set(devices)
+  for (const device of [...remoteScanTimers.keys(), ...remoteRetryTimers.keys(), ...streamHandles.keys()]) {
+    if (device !== "__local__" && !live.has(device)) stopRemoteDevice(device)
+  }
   await Promise.all(devices.map((dev) => syncRemoteAgyDevice(dev)))
 }
 
@@ -1108,6 +1375,15 @@ export function startLiveSessionSync(intervalMs = 60_000): () => void {
       .catch(() => null)
   }
 
+  const localScan = setInterval(() => {
+    try {
+      syncAgySessions()
+    } catch (err) {
+      console.warn(`[agy-web] 本机锁探测失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, PRESENCE_SCAN_MS)
+  localScan.unref?.()
+
   let discoveryTimer: NodeJS.Timeout | null = null
   if (isRemoteEnabled()) {
     void syncAllRemoteAgyDevices()
@@ -1118,9 +1394,12 @@ export function startLiveSessionSync(intervalMs = 60_000): () => void {
   }
 
   return () => {
+    clearInterval(localScan)
     if (discoveryTimer) clearInterval(discoveryTimer)
     for (const t of remoteRetryTimers.values()) clearTimeout(t)
     remoteRetryTimers.clear()
+    for (const t of remoteScanTimers.values()) clearInterval(t)
+    remoteScanTimers.clear()
     for (const h of streamHandles.values()) h.close()
     streamHandles.clear()
   }

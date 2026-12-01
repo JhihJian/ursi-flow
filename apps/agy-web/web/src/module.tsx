@@ -9,7 +9,7 @@ import { version } from '../package.json'
 import {
   AgyProvider,
   createAgyController,
-  resolveAgyLocalCwdFromUri,
+  resolveAgyCwdFromUri,
   useAgyStore,
 } from './store'
 import {
@@ -1134,7 +1134,7 @@ export function createAgyModule(
       disabledReason: (sel) => {
         if (!host.openInFiles) return '未注入文件模块能力'
         const s = sel ? sessionsById.get(sel.id) : null
-        if (!s?.cwd) return '该会话没有关联本机目录'
+        if (!s?.cwd) return '该会话没有关联目录'
         return null
       },
       run: async (sel) => {
@@ -1187,14 +1187,14 @@ export function createAgyModule(
       prompt: (req) =>
         controller.prompt({
           ...req,
-          cwd: req.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+          cwd: req.cwd || resolveAgyCwdFromUri(host.getSelectedLocation?.()) || undefined,
         }),
       entityPrompt: (input) =>
         entityFetch('/api/entity/prompt', {
           method: 'POST',
           body: JSON.stringify({
             ...input,
-            cwd: input.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+            cwd: input.cwd || resolveAgyCwdFromUri(host.getSelectedLocation?.()) || undefined,
           }),
         }),
       spawn: (input) =>
@@ -1202,7 +1202,7 @@ export function createAgyModule(
           method: 'POST',
           body: JSON.stringify({
             ...input,
-            cwd: input.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+            cwd: input.cwd || resolveAgyCwdFromUri(host.getSelectedLocation?.()) || undefined,
           }),
         }),
     },

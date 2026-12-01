@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -9,14 +9,18 @@ import {
 } from '../../plugin/agy-session-heartbeat/heartbeat.mjs'
 import {
   applyHeartbeatFileDelta,
+  applyPresenceLocks,
   applySummaryRows,
   detectHeartbeatPlugin,
   extractCleanUserPrompt,
   getAgySession,
   installHeartbeatPlugin,
   listAgySessions,
+  parsePresenceScanOutput,
   readHeartbeatFiles,
   registerLocalSession,
+  scanPresenceLocksLocal,
+  stopRemoteDevice,
   removeHeartbeatFile,
   removeLocalSession,
   resolveLocalCwd,
@@ -125,10 +129,167 @@ test('registerLocalSession 支持注册 ssh:// 远程目录会话并被 getAgySe
   })
   const session = getAgySession(id)
   assert.ok(session)
-  assert.equal(session.cwd, '/srv/app')
+  // 远程会话的 cwd 是 ssh:// URI，前端原样传回即可定位到同一设备
+  assert.equal(session.cwd, 'ssh://nm105/srv/app')
   assert.equal(session.locationUri, 'ssh://nm105/srv/app')
   assert.equal(session.projectName, 'app')
   removeLocalSession(id)
+  assert.equal(getAgySession(id), null)
+})
+
+test('buildAgyTerminalCommand 本机与远程都包在登录 shell 里并绑定会话目录', () => {
+  const local = buildAgyTerminalCommand({
+    sessionId: 'new-local-conv',
+    isNew: true,
+    cwd: '/data/dev/ursi-flow',
+    cols: 120,
+    rows: 36,
+    model: 'pro',
+    mode: 'auto',
+    effort: 'medium',
+  })
+  assert.equal(local.kind, 'local')
+  assert.equal(local.locationUri, 'file:///data/dev/ursi-flow')
+  assert.equal(local.command[0], 'sh')
+  assert.equal(local.command[1], '-lc')
+  const script = local.command[2]
+  const tmuxSession = tmuxSessionNameOf('new-local-conv')
+  assert.ok(script.includes(`tmux new-session -A -s '${tmuxSession}'`), script)
+  assert.ok(script.includes("-c '/data/dev/ursi-flow'"))
+  assert.ok(script.includes("'agy' '--model' 'pro' '--mode' 'auto' '--effort' 'medium'"), script)
+  assert.equal(local.tmuxSession, tmuxSession)
+
+  const remote = buildAgyTerminalCommand({
+    sessionId: 'new-remote-conv',
+    isNew: true,
+    cwd: 'ssh://maco/data/dev/ursi-flow',
+    cols: 120,
+    rows: 36,
+  })
+  assert.equal(remote.kind, 'ssh')
+  assert.equal(remote.device, 'maco')
+  assert.equal(remote.locationUri, 'ssh://maco/data/dev/ursi-flow')
+  assert.equal(remote.cwd, '/data/dev/ursi-flow')
+  assert.equal(remote.command[0], 'sh')
+  assert.equal(remote.command[1], '-lc')
+  assert.ok(remote.command[2].includes("-c '/data/dev/ursi-flow'"))
+
+  // 磁盘上已有对话且不是新建：带 --conversation 续聊
+  const now = Date.now()
+  applySummaryRows(
+    'dev-cmd-test',
+    '/home/test/.gemini/antigravity-cli',
+    new Map([
+      [
+        'resume-conv',
+        {
+          conversationId: 'resume-conv',
+          title: '续聊',
+          preview: 'hi',
+          stepCount: 9,
+          lastModifiedTimeMs: now,
+          lastUserInputTimeMs: now,
+          workspaceUris: ['/data/dev/ursi-flow'],
+          status: 'CASCADE_RUN_STATUS_IDLE',
+          projectId: '',
+          agentName: '',
+          parentConversationId: '',
+          notFullyIdle: false,
+        },
+      ],
+    ]),
+  )
+  const resume = buildAgyTerminalCommand({
+    sessionId: 'resume-conv',
+    isNew: false,
+    cwd: '/data/dev/ursi-flow',
+    cols: 80,
+    rows: 24,
+  })
+  assert.ok(resume.command[2].includes("'--conversation' 'resume-conv'"), resume.command[2])
+})
+
+test('scanPresenceLocksLocal 只认有进程持有的锁，锁文件残留不算活跃', () => {
+  if (process.platform !== 'linux') return
+  const tmp = mkdtempSync(join(tmpdir(), 'agy-presence-'))
+  try {
+    const presence = join(tmp, 'presence')
+    mkdirSync(presence, { recursive: true })
+    // 残留锁：文件在，没人持有
+    writeFileSync(join(presence, 'stale-conv.lock'), '')
+    // 活跃锁：由本进程持有一个写 fd
+    const held = openSync(join(presence, 'held-conv.lock'), 'w')
+    try {
+      const found = scanPresenceLocksLocal(tmp)
+      assert.equal(found.has('stale-conv'), false)
+      const info = found.get('held-conv')
+      assert.ok(info)
+      assert.equal(info.pid, process.pid)
+      assert.equal(info.cwd, process.cwd())
+    } finally {
+      closeSync(held)
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('applyPresenceLocks 决定活跃性：锁出现即进列表，锁消失即移除，心跳不单独撑活跃', () => {
+  const id = 'lock-lifecycle-conv'
+  const now = Date.now()
+  const home = '/home/test/.gemini/antigravity-cli'
+  applySummaryRows('dev-lock-test', home, new Map())
+  applyPresenceLocks('dev-lock-test', home, new Map())
+  // 只有心跳、没有锁：不进活跃列表
+  applyHeartbeatFileDelta('dev-lock-test', home, {
+    upserts: [
+      {
+        name: `${id}.json`,
+        content: JSON.stringify({
+          sessionId: id,
+          host: 'other-host',
+          pid: 4242,
+          cwd: '/srv/app',
+          status: 'running',
+          startedAt: now,
+          updatedAt: now,
+          phase: { category: 'output', substate: 'talking', since: now },
+        }),
+      },
+    ],
+    removes: [],
+  })
+  assert.equal(listAgySessions().some((s) => s.id === id), false)
+
+  // 锁出现：进入列表，cwd 来自进程 cwd，心跳阶段合流
+  applyPresenceLocks(
+    'dev-lock-test',
+    home,
+    new Map([[id, { conversationId: id, pid: 4242, cwd: '/srv/app', tmuxPane: '%3' }]]),
+  )
+  const live = listAgySessions().find((s) => s.id === id)
+  assert.ok(live)
+  assert.equal(live.locationUri, 'ssh://dev-lock-test/srv/app')
+  assert.equal(live.cwd, 'ssh://dev-lock-test/srv/app')
+  assert.equal(live.telemetry.phase.substate, 'talking')
+  assert.equal(live.telemetry.tmuxPane, '%3')
+  assert.equal(live.state, 'running')
+  assert.equal(live.originated, null)
+  assert.equal(live.capabilities.occupied, true)
+
+  // 锁消失：移除
+  applyPresenceLocks('dev-lock-test', home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === id), false)
+  stopRemoteDevice('dev-lock-test')
+})
+
+test('parsePresenceScanOutput 解析 id pid cwd pane 四列并忽略坏行', () => {
+  const out = ['a\t11\t/home/x\t%0', 'b\t22\t/home/y\t', 'bad\tx\t\t', ''].join('\n')
+  const m = parsePresenceScanOutput(out)
+  assert.deepEqual([...m.keys()], ['a', 'b'])
+  assert.equal(m.get('a')?.tmuxPane, '%0')
+  assert.equal(m.get('b')?.tmuxPane, null)
+  assert.equal(m.get('b')?.cwd, '/home/y')
 })
 
 test('buildAgyPrintArgs 与 startAgySessionTask 支持无头 prompt() 结构化任务与取消', async () => {
@@ -201,20 +362,6 @@ test('buildAgyPrintArgs 与 startAgySessionTask 支持无头 prompt() 结构化�
 
 test('tmuxSessionNameOf 与 WebSocket 帧编解码正确工作', () => {
   assert.equal(tmuxSessionNameOf('08b7c068-68b6-4ba5-a317-5a180592c8e4'), 'agy-08b7c068-68b')
-
-  const cmd = buildAgyTerminalCommand({
-    sessionId: 'test-new-conv-1234',
-    isNew: true,
-    cwd: '/data/dev/ursi-flow',
-    cols: 120,
-    rows: 36,
-    model: 'pro',
-    mode: 'auto',
-    effort: 'medium',
-  })
-  assert.equal(cmd.cwd, '/data/dev/ursi-flow')
-  assert.ok(cmd.command.includes('--model'))
-  assert.ok(cmd.command.includes('pro'))
 
   const encoded = encodeWsText('{"type":"input","data":"ls\\r"}')
   const decoded = decodeWsFrames(encoded)
@@ -321,8 +468,8 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
       model: 'pro',
       mode: 'auto',
       effort: 'medium',
-      startedAt: 1000,
-      updatedAt: 3000,
+      startedAt: Date.now(),
+      updatedAt: Date.now(),
       pid: process.pid,
       status: 'idle',
     })
