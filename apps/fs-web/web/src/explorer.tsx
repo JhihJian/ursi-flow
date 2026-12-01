@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { RefreshCw } from 'lucide-react'
 import { keyToParent, makeKey } from './api.ts'
 import { MenuContainerProvider } from './menu-container.ts'
 import type { WorkspaceApi } from './api.ts'
@@ -28,6 +29,30 @@ registerEphemeralWorkspaceCloseListener((workspaceId) => {
   useEditorStore.getState().closeWorkspaceFiles(workspaceId)
 })
 
+function RefreshButton() {
+  const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
+  const refreshAll = useTreeStore((state) => state.refreshAll)
+  const [refreshing, setRefreshing] = useState(false)
+  if (!activeWorkspaceId) return null
+  const onClick = (): void => {
+    if (refreshing) return
+    setRefreshing(true)
+    void refreshAll().finally(() => setRefreshing(false))
+  }
+  return (
+    <button
+      type="button"
+      className="wsx-refresh-btn"
+      title="刷新目录与 Git 状态"
+      aria-label="刷新目录与 Git 状态"
+      disabled={refreshing}
+      onClick={onClick}
+    >
+      <RefreshCw size={12} className={refreshing ? 'wsx-spin' : undefined} aria-hidden="true" />
+    </button>
+  )
+}
+
 function FollowBar() {
   const dock = useTreeStore((state) => state.dock)
   const followEnabled = useTreeStore((state) => state.followEnabled)
@@ -42,7 +67,13 @@ function FollowBar() {
   const activeWorkspace = workspaces.find((item) => item.id === activeWorkspaceId)
   const isEphemeral = Boolean(activeWorkspace?.ephemeral)
   const showBar = dock === 'right' || followTarget !== null || isEphemeral || !followEnabled || followError !== null
-  if (!showBar) return null
+  if (!showBar) {
+    return activeWorkspaceId ? (
+      <div className="wsx-tree-toolbar">
+        <RefreshButton />
+      </div>
+    ) : null
+  }
 
   const sourceLabel = followTarget?.source
     ? `${followTarget.source}${followTarget.label ? ` · ${followTarget.label}` : ''}`
@@ -86,6 +117,7 @@ function FollowBar() {
           固定
         </button>
       ) : null}
+      <RefreshButton />
     </div>
   )
 }

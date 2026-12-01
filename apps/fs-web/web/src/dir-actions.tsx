@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { keyName } from './api.ts'
+import { keyName, keySegments, keyToParent } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
 
 export type CreatingMode = 'file' | 'dir' | null
@@ -24,6 +24,7 @@ export function DirActions({
 }: DirActionsProps) {
   const createDir = useTreeStore((state) => state.createDir)
   const createFile = useTreeStore((state) => state.createFile)
+  const workspaces = useTreeStore((state) => state.workspaces)
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const active = creating !== null && targetDirKey !== null
@@ -57,6 +58,10 @@ export function DirActions({
   }
 
   const label = creating === 'file' ? '新建文件' : '新建目录'
+  const targetName =
+    targetDirKey && !keyToParent(targetDirKey)
+      ? (workspaces.find((w) => w.id === keySegments(targetDirKey).workspaceId)?.label ?? keyName(targetDirKey))
+      : keyName(targetDirKey!)
 
   return (
     <div className="wsx-diractions">
@@ -64,7 +69,7 @@ export function DirActions({
         <input
           value={name}
           autoFocus
-          placeholder={`在「${keyName(targetDirKey)}」下${label}`}
+          placeholder={`在「${targetName}」下${label}`}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === 'Enter') void submit()

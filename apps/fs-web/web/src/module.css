@@ -155,7 +155,6 @@
   border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
   color: var(--wsx-dim, var(--ws-muted, #999999));
   font-size: 10px;
-  text-transform: uppercase;
   letter-spacing: 0.5px;
   white-space: nowrap;
   overflow: hidden;
@@ -533,6 +532,7 @@ button.wsx-git-sync-status {
   align-items: center;
   gap: 8px;
   flex: none;
+  min-width: 0;
   padding: 8px 16px;
   border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
 }
@@ -540,14 +540,29 @@ button.wsx-git-sync-status {
 .wsx-view-path {
   color: var(--wsx-dim, var(--ws-muted, #999999));
   font-size: 10px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+  letter-spacing: 0.3px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
+.wsx-view-save-error {
+  flex: none;
+  padding: 6px 16px;
+  border: 0;
+  border-bottom: 1px solid #f0c0c0;
+  background: #fff5f5;
+  color: #a00;
+  font-family: inherit;
+  font-size: 11px;
+  text-align: left;
+  cursor: pointer;
+}
+
 .wsx-view-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-family: var(--wsx-serif, var(--ws-serif, Georgia, serif));
   font-size: 14px;
   font-weight: 600;
@@ -555,6 +570,7 @@ button.wsx-git-sync-status {
 }
 
 .wsx-view-dirty {
+  flex: none;
   color: #a00;
   font-size: 11px;
   white-space: nowrap;
@@ -562,12 +578,15 @@ button.wsx-git-sync-status {
 
 .wsx-view-conflict {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  margin-left: auto;
+  gap: 8px;
+  flex: none;
+  padding: 6px 16px;
+  border-bottom: 1px solid #f0c0c0;
+  background: #fff5f5;
   color: #a00;
   font-size: 11px;
-  white-space: nowrap;
 }
 
 .wsx-view-actions {
@@ -1438,4 +1457,36 @@ button.wsx-git-sync-status {
   text-overflow: ellipsis;
   white-space: nowrap;
   color: #a00;
+}
+
+.wsx-tree-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  flex: none;
+  padding: 0 6px 6px 0;
+}
+
+.wsx-refresh-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: none;
+  color: var(--wsx-muted, var(--ws-muted, #999999));
+  cursor: pointer;
+}
+
+.wsx-refresh-btn:hover:not(:disabled) {
+  border-color: var(--wsx-line, var(--ws-line, #e5e5e5));
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-refresh-btn:disabled {
+  cursor: default;
+  opacity: 0.7;
 }

@@ -12,14 +12,12 @@ import {
   Loader2,
 } from 'lucide-react'
 import { copyText } from '@ursi/clipboard'
-import { ContextMenu, type MenuItem, type MenuState } from '@ursi/sidebar'
+import { ContextMenu, type MenuItem } from '@ursi/sidebar'
 import { keyName, keySegments, keyToParent, makeKey } from './api.ts'
 import type { CreatingMode } from './dir-actions.tsx'
 import { badgeMapOf, useGitStore } from './git-store.ts'
-import { useMenuContainer } from './menu-container.ts'
+import { useContextMenuState } from './menu-container.ts'
 import { flattenOpen, useTreeStore, type TreeRowData } from './tree-store.ts'
-
-type OpenMenu = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => void
 
 interface TreeProps {
   onOpenFile: (key: string) => void
@@ -83,18 +81,20 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
   const removeEntry = useTreeStore((state) => state.removeEntry)
   const downloadEntry = useTreeStore((state) => state.downloadEntry)
   const workspaceId = useTreeStore((state) => state.activeWorkspaceId)
+  const workspaces = useTreeStore((state) => state.workspaces)
   const openTerminal = useTreeStore((state) => state.host.openTerminal)
   const locationOf = useTreeStore((state) => state.locationOf)
   const reportError = useTreeStore((state) => state.reportError)
   const [editingKey, setEditingKey] = useState<string | null>(null)
-  const [menu, setMenu] = useState<MenuState | null>(null)
-  const menuContainer = useMenuContainer()
-  /** 把视口坐标换成菜单容器坐标；容器未挂载时不开菜单。 */
-  const openMenu: OpenMenu = (clientX, clientY, items, heading) => {
-    if (!menuContainer) return
-    const rect = menuContainer.getBoundingClientRect()
-    setMenu({ x: clientX - rect.left, y: clientY - rect.top, items, heading })
-  }
+  const { menu, menuContainer, openMenu, closeMenu } = useContextMenuState()
+
+  const activeWorkspaceLabel = useMemo(
+    () => workspaces.find((item) => item.id === workspaceId)?.label,
+    [workspaces, workspaceId],
+  )
+  /** 根目录显示 workspace label，子级显示文件名/目录名（避免根节点露出 sha256 id）。 */
+  const displayNameOf = (row: TreeRowData): string =>
+    row.depth === 0 ? (activeWorkspaceLabel ?? keyName(row.key)) : keyName(row.key)
 
   const rows = useMemo(() => flattenOpen(openDirs, dirs), [openDirs, dirs])
   const snapshot = useGitStore((state) => state.snapshot)
@@ -258,9 +258,11 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
                       if (row.kind === 'dir') void toggleDir(row.key)
                       else onOpenFile(row.key)
                     }}
-                    onDoubleClick={() => setEditingKey(row.key)}
+                    onDoubleClick={() => {
+                      if (row.depth > 0) setEditingKey(row.key)
+                    }}
                     aria-expanded={row.kind === 'dir' ? row.isOpen : undefined}
-                    title={badge ? `${keyName(row.key)} · git ${badge.code}` : keyName(row.key)}
+                    title={badge ? `${displayNameOf(row)} · git ${badge.code}` : displayNameOf(row)}
                   >
                     <span className="wsx-tree-caret">
                       {row.kind === 'dir' ? (
@@ -281,7 +283,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
                       <FileKindIcon name={keyName(row.key)} />
                     )}
                     <span className={'wsx-tree-name' + (row.kind === 'dir' ? '' : ' wsx-tree-name--file')}>
-                      {keyName(row.key)}
+                      {displayNameOf(row)}
                     </span>
                     {badges ? <GitBadge badge={badge} /> : null}
                     {row.kind === 'dir' && dirs[row.key]?.status === 'loading' ? (
@@ -296,7 +298,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
           })}
         </div>
       </div>
-      <ContextMenu state={menu} onClose={() => setMenu(null)} container={menuContainer} />
+      <ContextMenu state={menu} onClose={closeMenu} container={menuContainer} />
     </>
   )
 }

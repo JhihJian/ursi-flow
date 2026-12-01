@@ -1,15 +1,13 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { region } from '@demand/react'
 import { ChevronsLeft, ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
-import { ContextMenu, Dialog, SidebarRow, type MenuItem, type MenuState } from '@ursi/sidebar'
+import { ContextMenu, Dialog, SidebarRow, type MenuItem } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
 import { DevicesDialog, deviceOfRoot } from './devices-dialog.tsx'
 import { DirCompleter, type CompletionDevice } from '@ursi/directory-picker'
 import { copyText } from '@ursi/clipboard'
-import { useMenuContainer } from './menu-container.ts'
-
-type OpenMenu = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => void
+import { useContextMenuState, type OpenMenu } from './menu-container.ts'
 
 /** 行内输入：回车提交、Esc 取消、失焦提交（与树内重命名同语义）。 */
 function InlineInput({
@@ -68,12 +66,20 @@ function itemSummary(workspace: WorkspaceInfo): string {
   return [workspace.label, workspace.root, workspace.description].filter(Boolean).join(' · ')
 }
 
-/** 行内轻提示：复制成功/失败后短暂显示。 */
+/** 行内轻提示：复制成功/失败后短暂显示，卸载或重复触发时清理旧定时器。 */
 function useFlash(): [string, (message: string) => void] {
   const [flash, setFlash] = useState('')
+  const timerRef = useRef<number | null>(null)
+  useEffect(() => () => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+  }, [])
   const show = (message: string): void => {
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current)
     setFlash(message)
-    window.setTimeout(() => setFlash(''), 1200)
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null
+      setFlash('')
+    }, 1200)
   }
   return [flash, show]
 }
@@ -300,14 +306,7 @@ export function WorkspaceList({ onRemove, dock = 'left', collapsed, onExpand, on
   const pinnedWorkspaces = useMemo(() => workspaces.filter((workspace) => !workspace.ephemeral), [workspaces])
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)
   const [dialog, setDialog] = useState<'add' | 'devices' | null>(null)
-  const [menu, setMenu] = useState<MenuState | null>(null)
-  const menuContainer = useMenuContainer()
-  /** 把视口坐标换成菜单容器坐标；容器未挂载时不开菜单。 */
-  const openMenu: OpenMenu = (clientX, clientY, items, heading) => {
-    if (!menuContainer) return
-    const rect = menuContainer.getBoundingClientRect()
-    setMenu({ x: clientX - rect.left, y: clientY - rect.top, items, heading })
-  }
+  const { menu, menuContainer, openMenu, closeMenu } = useContextMenuState()
   const active = pinnedWorkspaces.find((workspace) => workspace.id === activeWorkspaceId)
   const groups = groupWorkspaces(pinnedWorkspaces)
 
@@ -393,7 +392,7 @@ export function WorkspaceList({ onRemove, dock = 'left', collapsed, onExpand, on
       </ul>
       {dialog === 'add' ? <AddDirectoryDialog onClose={() => setDialog(null)} /> : null}
       {dialog === 'devices' ? <DevicesDialog open onClose={() => setDialog(null)} /> : null}
-      <ContextMenu state={menu} onClose={() => setMenu(null)} container={menuContainer} />
+      <ContextMenu state={menu} onClose={closeMenu} container={menuContainer} />
     </aside>
   )
 }

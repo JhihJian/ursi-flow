@@ -27,6 +27,7 @@ interface EditorState {
   updateDraft: (key: string, value: string) => void
   save: (api: WorkspaceApi, key: string, overwrite?: boolean) => Promise<void>
   discard: (key: string) => Promise<void>
+  clearFileError: (key: string) => void
 }
 
 function messageOf(error: unknown): string {
@@ -104,7 +105,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((current) => {
       const entry = current.editors[key]
       if (!entry) return current
-      return { editors: { ...current.editors, [key]: { ...entry, draft: value, dirty: true } } }
+      return { editors: { ...current.editors, [key]: { ...entry, draft: value, dirty: true, error: undefined } } }
     })
   },
 
@@ -120,7 +121,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
       set((current) => ({
         editors: {
           ...current.editors,
-          [key]: { ...current.editors[key]!, draft: entry.draft, mtime: result.mtime, dirty: false, conflict: undefined },
+          [key]: {
+            ...current.editors[key]!,
+            draft: entry.draft,
+            mtime: result.mtime,
+            dirty: false,
+            conflict: undefined,
+            error: undefined,
+          },
         },
       }))
       saveListener?.(workspaceId)
@@ -158,6 +166,14 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         editors: { ...current.editors, [key]: { ...current.editors[key]!, status: 'error', error: messageOf(error) } },
       }))
     }
+  },
+
+  clearFileError: (key) => {
+    set((current) => {
+      const entry = current.editors[key]
+      if (!entry?.error) return current
+      return { editors: { ...current.editors, [key]: { ...entry, error: undefined } } }
+    })
   },
 }))
 

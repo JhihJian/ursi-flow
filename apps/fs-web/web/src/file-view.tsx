@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useOptionalWorkspace } from '@ursi/workspace-shell'
-import { keyName, keySegments, keyToParent } from './api.ts'
+import { keyName, keySegments } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
 import { useGitStore } from './git-store.ts'
 import { useTreeStore } from './tree-store.ts'
@@ -47,7 +47,9 @@ export function FileView({ fileKey }: FileViewProps) {
   const updateDraft = useEditorStore((state) => state.updateDraft)
   const save = useEditorStore((state) => state.save)
   const discard = useEditorStore((state) => state.discard)
+  const clearFileError = useEditorStore((state) => state.clearFileError)
   const api = useTreeStore((state) => state.api)
+  const workspaces = useTreeStore((state) => state.workspaces)
   const snapshot = useGitStore((state) => state.snapshot)
   const [sourceMode, setSourceMode] = useState(false)
   const [diffMode, setDiffMode] = useState(false)
@@ -65,7 +67,26 @@ export function FileView({ fileKey }: FileViewProps) {
 
   const { workspaceId, path } = keySegments(fileKey)
   const relPath = path.join('/')
+  const dirLabel = [
+    workspaces.find((w) => w.id === workspaceId)?.label,
+    ...path.slice(0, -1),
+  ]
+    .filter(Boolean)
+    .join(' / ')
   const change = snapshot?.changes.find((c) => c.path.join('/') === relPath)
+
+  // Ctrl/Cmd+S 统一在 FileView 拦截，Monaco 与 Markdown 所见即所得视图都能保存。
+  useEffect(() => {
+    if (entry?.status !== 'ready' || diffMode) return
+    const handler = (event: KeyboardEvent): void => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
+        event.preventDefault()
+        void save(api, fileKey)
+      }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [api, fileKey, save, entry?.status, diffMode])
 
   useEffect(() => {
     if (!diffMode) return
@@ -88,7 +109,7 @@ export function FileView({ fileKey }: FileViewProps) {
     return () => {
       cancelled = true
     }
-  }, [diffMode, diffStaged, api, workspaceId, relPath, snapshot])
+  }, [diffMode, diffStaged, api, workspaceId, relPath, change?.index, change?.worktree])
 
   if (!entry) {
     return <div className="wsx-view-empty">文件未加载</div>
@@ -163,30 +184,19 @@ export function FileView({ fileKey }: FileViewProps) {
         </div>
       ) : null}
       <div className="wsx-view-bar">
-        <span className="wsx-view-path">{keyToParent(fileKey) ? keyToParent(fileKey)!.parentKey : ''}</span>
-        <span className="wsx-view-name">{keyName(fileKey)}</span>
-        {entry.dirty ? <span className="wsx-view-dirty">未保存</span> : null}
+        <span className="wsx-view-path" title={dirLabel}>{dirLabel}</span>
+        {openOrder.length <= 1 ? (
+          <>
+            <span className="wsx-view-name" title={keyName(fileKey)}>{keyName(fileKey)}</span>
+            {entry.dirty ? <span className="wsx-view-dirty">未保存</span> : null}
+          </>
+        ) : null}
         <span className="wsx-view-actions">
-          {entry.conflict ? (
-            <span className="wsx-view-conflict">
-              文件已在磁盘上被修改。覆盖保存将丢弃磁盘上的版本。
-              <button
-                type="button"
-                onClick={() => {
-                  void save(api, fileKey, true)
-                }}
-              >
-                覆盖保存
-              </button>
-              <button type="button" onClick={() => void discard(fileKey)}>
-                放弃修改
-              </button>
-            </span>
-          ) : (
+          {!entry.conflict ? (
             <button type="button" className="wsx-view-save" onClick={saveCurrent}>
               保存
             </button>
-          )}
+          ) : null}
           {change ? (
             <>
               <button
@@ -240,6 +250,31 @@ export function FileView({ fileKey }: FileViewProps) {
           ) : null}
         </span>
       </div>
+      {entry.conflict ? (
+        <div className="wsx-view-conflict">
+          <span>文件已在磁盘上被修改，覆盖保存将丢弃磁盘版本。</span>
+          <button
+            type="button"
+            onClick={() => {
+              void save(api, fileKey, true)
+            }}
+          >
+            覆盖保存
+          </button>
+          <button type="button" onClick={() => void discard(fileKey)}>
+            放弃修改
+          </button>
+        </div>
+      ) : null}
+      {entry.error ? (
+        <button
+          type="button"
+          className="wsx-view-save-error"
+          onClick={() => clearFileError(fileKey)}
+        >
+          保存失败：{entry.error}（点击关闭）
+        </button>
+      ) : null}
       <div className="wsx-view-editor">
         {diffMode ? (
           <DiffPatchView patch={diffState.patch} loading={diffState.loading} error={diffState.error} />
@@ -248,7 +283,7 @@ export function FileView({ fileKey }: FileViewProps) {
             {isMarkdown && !sourceMode ? (
               <MarkdownEditor key={fileKey} value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} />
             ) : (
-              <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} onSave={saveCurrent} pathLabel={keyName(fileKey)} />
+              <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={keyName(fileKey)} />
             )}
           </Suspense>
         )}

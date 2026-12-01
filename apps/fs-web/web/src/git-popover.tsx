@@ -179,8 +179,10 @@ export function GitPopover({
     const left = Math.max(4, Math.min(box.left - host.left, host.width - POPOVER_WIDTH - 4))
     const below = host.height - (box.bottom - host.top) - 4
     const above = box.top - host.top - 4
-    const height = Math.max(POPOVER_MIN_HEIGHT, Math.min(POPOVER_MAX_HEIGHT, below, above))
-    const top = below >= height ? box.bottom - host.top + 4 : box.top - host.top - height - 4
+    const placeBelow = below >= POPOVER_MIN_HEIGHT || below >= above
+    const available = placeBelow ? below : above
+    const height = Math.max(POPOVER_MIN_HEIGHT, Math.min(POPOVER_MAX_HEIGHT, available))
+    const top = placeBelow ? box.bottom - host.top + 4 : box.top - host.top - height - 4
     setPosition({ left, top, height })
   }, [state, container])
 

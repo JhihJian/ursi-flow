@@ -35,6 +35,13 @@ function branchRowsOf(
   ]
 }
 
+function changeFlagsOf(change: GitChangeDto): { staged: boolean; unstaged: boolean } {
+  return {
+    staged: change.index !== ' ' && change.index !== '?',
+    unstaged: change.worktree !== ' ' || change.index === '?',
+  }
+}
+
 /** 变更条目 → 目录树行，文件行点击打开，并附带暂存/取消暂存动作。 */
 function changeRowsOf(
   workspaceId: string,
@@ -47,8 +54,7 @@ function changeRowsOf(
 ): PopoverTreeRow[] {
   const byPath = new Map(changes.map((c) => [c.path.join('/'), c]))
   const entries = changes.map((change) => {
-    const staged = change.index !== ' ' && change.index !== '?'
-    const unstaged = change.worktree !== ' ' || change.index === '?'
+    const { staged, unstaged } = changeFlagsOf(change)
     const label = staged && unstaged ? `S+${badgeCodeOf(change)}` : staged ? `S·${change.index}` : badgeCodeOf(change)
     return { path: change.path.join('/'), badge: label }
   })
@@ -57,8 +63,7 @@ function changeRowsOf(
     const change = byPath.get(row.key)
     const actions: PopoverRowAction[] = []
     if (change) {
-      const staged = change.index !== ' ' && change.index !== '?'
-      const unstaged = change.worktree !== ' ' || change.index === '?'
+      const { staged, unstaged } = changeFlagsOf(change)
       if (unstaged) actions.push({ label: '+', title: '暂存此更改', onClick: () => onStage(change.path) })
       if (staged) actions.push({ label: '−', title: '取消暂存', onClick: () => onUnstage(change.path) })
     }
@@ -135,7 +140,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     [snapshot],
   )
   const hasStaged = useMemo(
-    () => liveChanges.some((c) => c.index !== ' ' && c.index !== '?'),
+    () => liveChanges.some((c) => changeFlagsOf(c).staged),
     [liveChanges],
   )
 
@@ -160,7 +165,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
         (path) => void runGitAction(() => useGitStore.getState().unstage(api, workspaceId, path)),
       )
       const commitReady = commitMsg.trim().length > 0 && hasStaged && !gitBusy
-      const footer = (
+      const footer = liveChanges.length > 0 ? (
         <div className="wsx-git-commit-box">
           {gitActionError ? <div className="wsx-git-commit-error">{gitActionError}</div> : null}
           <div className="wsx-git-commit-row">
@@ -195,7 +200,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
             </button>
           </div>
         </div>
-      )
+      ) : undefined
       return {
         anchor: anchorEl,
         heading: `变更（${liveChanges.length} 文件 +${snapshot.additions}/-${snapshot.deletions}）`,
@@ -292,14 +297,9 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
       closePopover()
       return
     }
-    const entries = changes.map((change) => ({
-      path: change.path.join('/'),
-      badge: badgeCodeOf(change),
-    }))
     const initial = new Set<string>()
-    for (const entry of entries) {
-      const parts = entry.path.split('/')
-      for (let i = 1; i < parts.length; i++) initial.add(parts.slice(0, i).join('/'))
+    for (const change of changes) {
+      for (let i = 1; i < change.path.length; i++) initial.add(change.path.slice(0, i).join('/'))
     }
     setExpanded(initial)
     setAnchorEl(anchor)
