@@ -12,40 +12,26 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
 const HEADER_LEN: usize = 10;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
-pub enum FrameKind {
-    Hello = 1,
-    HelloAck = 2,
-    Request = 3,
-    ResponseOk = 4,
-    ResponseErr = 5,
-    Cancel = 6,
-    Ping = 7,
-    Pong = 8,
-    StreamEvent = 9,
-    StreamInput = 10,
+macro_rules! frame_kinds {
+    ($($name:ident = $v:literal),* $(,)?) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[repr(u8)]
+        pub enum FrameKind { $($name = $v),* }
+        impl FrameKind {
+            fn from_byte(b: u8) -> std::io::Result<Self> {
+                match b { $($v => Ok(Self::$name),)* other => Err(bad_data(format!("unknown frame kind: {other}"))) }
+            }
+        }
+    };
 }
 
-impl FrameKind {
-    pub fn from_byte(b: u8) -> std::io::Result<Self> {
-        match b {
-            1 => Ok(Self::Hello),
-            2 => Ok(Self::HelloAck),
-            3 => Ok(Self::Request),
-            4 => Ok(Self::ResponseOk),
-            5 => Ok(Self::ResponseErr),
-            6 => Ok(Self::Cancel),
-            7 => Ok(Self::Ping),
-            8 => Ok(Self::Pong),
-            9 => Ok(Self::StreamEvent),
-            10 => Ok(Self::StreamInput),
-            other => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("unknown frame kind: {other}"),
-            )),
-        }
-    }
+frame_kinds! {
+    Hello = 1, HelloAck = 2, Request = 3, ResponseOk = 4, ResponseErr = 5,
+    Cancel = 6, Ping = 7, Pong = 8, StreamEvent = 9, StreamInput = 10,
+}
+
+fn bad_data(msg: impl Into<String>) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidData, msg.into())
 }
 
 #[derive(Debug, Clone)]
@@ -57,24 +43,22 @@ pub struct Frame {
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> std::io::Result<()> {
-    if frame.payload.len() > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "frame exceeds MAX_FRAME_BYTES",
-        ));
-    }
     let mut header = [0u8; HEADER_LEN];
     header[0..4].copy_from_slice(&frame.stream_id.to_be_bytes());
     header[4] = frame.kind as u8;
     header[5] = frame.flags;
-    header[6..10].copy_from_slice(&(frame.payload.len() as u32).to_be_bytes());
+    let len: u32 = frame
+        .payload
+        .len()
+        .try_into()
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "frame exceeds MAX_FRAME_BYTES"))?;
+    header[6..10].copy_from_slice(&len.to_be_bytes());
     writer.write_all(&header).await?;
-    if !frame.payload.is_empty() {
-        writer.write_all(&frame.payload).await?;
-    }
+    writer.write_all(&frame.payload).await?;
     writer.flush().await
 }
 
+/// 读一帧。对端干净关闭时返回 `None`，帧头超限视为协议错误。
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result<Option<Frame>> {
     let mut header = [0u8; HEADER_LEN];
     match reader.read_exact(&mut header).await {
@@ -84,22 +68,16 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> std::io::Result
     }
     let stream_id = u32::from_be_bytes([header[0], header[1], header[2], header[3]]);
     let kind = FrameKind::from_byte(header[4])?;
-    let flags = header[5];
     let len = u32::from_be_bytes([header[6], header[7], header[8], header[9]]) as usize;
     if len > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("frame payload too large: {len}"),
-        ));
+        return Err(bad_data(format!("frame payload too large: {len}")));
     }
     let mut payload = vec![0u8; len];
-    if len > 0 {
-        reader.read_exact(&mut payload).await?;
-    }
+    reader.read_exact(&mut payload).await?;
     Ok(Some(Frame {
         stream_id,
         kind,
-        flags,
+        flags: header[5],
         payload,
     }))
 }
@@ -232,6 +210,41 @@ pub enum Response {
     SqliteQuery(SqliteQueryOutput),
     StreamOpened,
     Handshake(AgentHandshake),
+}
+
+impl Response {
+    /// 把响应解开成它载荷的 JSON，给 N-API 层直接返回。`Unit` 是 `null`。
+    ///
+    /// DTO 里为 `None` 的字段会被删掉而不是写成 `null`：JS 侧的形状是「字段缺席」（`undefined`），
+    /// 这与原来 napi 直接构造对象时 `Option::None` 的表现一致。bincode 协议不受影响，`None` 仍带 tag。
+    pub fn into_json(self) -> Result<serde_json::Value> {
+        use serde_json::json;
+        macro_rules! dto {
+            ($($variant:ident),*) => {
+                $(if let Self::$variant(v) = self { return Ok(strip_none(serde_json::to_value(v).map_err(json_err)?)); })*
+            };
+        }
+        dto!(Browse, List, Read, Write, Stat, Mkdir, Rename, GitStatus, GitBranches, GitDiff, Exec, SqliteQuery);
+        Ok(match self {
+            Self::Realize(v) | Self::CreateDir(v) => json!(v),
+            _ => serde_json::Value::Null,
+        })
+    }
+}
+
+/// 递归删掉对象里值为 `null` 的字段。
+fn strip_none(v: serde_json::Value) -> serde_json::Value {
+    match v {
+        serde_json::Value::Object(map) => {
+            serde_json::Value::Object(map.into_iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k, strip_none(v))).collect())
+        }
+        serde_json::Value::Array(a) => serde_json::Value::Array(a.into_iter().map(strip_none).collect()),
+        other => other,
+    }
+}
+
+fn json_err(e: serde_json::Error) -> ResourceError {
+    ResourceError::io(500, e.to_string())
 }
 
 pub fn encode<T: Serialize>(value: &T) -> Result<Vec<u8>> {

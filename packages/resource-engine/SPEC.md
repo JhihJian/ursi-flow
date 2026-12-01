@@ -10,6 +10,12 @@
 
 ## 核心能力
 
+### 0. 一个能力只写一次
+
+- 每个能力在 `protocol.rs`（`Request` 变体）、`local.rs`（分派到本机实现）、`napi/lib.rs`（JS 的 `{ op, ...args }` 装成变体）各出现一行，没有逐层转换的样板。DTO 同时是 bincode 帧与 JS JSON 的形状。
+- 本机文件操作走 N-API **同步入口**（`callSync`）：文件操作本身只有几微秒，异步调度的固定开销比操作还大。git、exec、目录打包与 `list` 走异步入口，既保留并发并行度也不占 JS 主线程。远程位置一律异步。
+- 根目录的 realpath 在进程内缓存，命中时只 `stat` 一次验证 inode 没变；目录被删了重建或换成符号链接，inode 不同，缓存自动失效。
+
 ### 1. 二进制帧多路复用（SSH `--stdio` 通道）
 
 - 传输层优先通过系统 OpenSSH（`ssh -T -o BatchMode=yes -o LogLevel=ERROR`）建立全双工二进制管道，复用 `~/.ssh/config`、跳板机、ssh-agent 与私钥配置，无需远端开放额外 TCP 端口。

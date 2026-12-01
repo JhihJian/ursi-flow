@@ -1,3 +1,6 @@
+//! SSH 设备会话：每台设备一条 `ssh -T` 长连接，上面跑一个 `MuxClient`。
+//! 首次连接时探测对端 `ursi-agent`，缺失或版本不匹配就沿同一条管道上传并原子替换。
+
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -10,25 +13,27 @@ use tokio::time::{timeout, Duration};
 
 use crate::error::{ResourceError, Result};
 use crate::mux::MuxClient;
+use crate::types::AgentHandshake;
 
 const AGENT_VERSION: &str = env!("CARGO_PKG_VERSION");
-const DEFAULT_RELEASE_DOWNLOAD_BASE: &str =
-    "https://github.com/JhihJian/ursi-flow/releases/download";
+const DEFAULT_RELEASE_BASE: &str = "https://github.com/JhihJian/ursi-flow/releases/download";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
-const READY_MARKER: &str = "__URSI_AGENT_READY__";
+const READY: &str = "__URSI_AGENT_READY__";
+const NEED_AGENT: &str = "__URSI_NEED_AGENT__:";
 
-struct DeviceSession {
+struct Session {
     ssh_args: Vec<String>,
     client: Arc<MuxClient>,
     _child: Child,
 }
 
-/// Manages persistent multiplexed SSH connections to remote devices.
+/// 每台设备一个会话，`client_for` 单飞建连，连接健康且 ssh 参数未变时复用。
 pub struct SshHub {
     agent_dir: Option<PathBuf>,
-    sessions: Mutex<HashMap<String, Arc<DeviceSession>>>,
-    connect_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    sessions: Mutex<HashMap<String, Arc<Session>>>,
+    /// 每台设备一把建连锁：并发首连只建一次。
+    locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
 }
 
 impl SshHub {
@@ -36,59 +41,47 @@ impl SshHub {
         Self {
             agent_dir,
             sessions: Mutex::new(HashMap::new()),
-            connect_locks: Mutex::new(HashMap::new()),
+            locks: Mutex::new(HashMap::new()),
         }
     }
 
-    async fn device_lock(&self, device: &str) -> Arc<Mutex<()>> {
-        let mut locks = self.connect_locks.lock().await;
-        Arc::clone(
-            locks
+    pub async fn shutdown(&self) {
+        self.sessions.lock().await.clear();
+    }
+
+    pub async fn ping(&self, device: &str, ssh_args: &[String]) -> Result<(u64, AgentHandshake)> {
+        let client = self.client_for(device, ssh_args).await?;
+        Ok((client.ping().await?, client.handshake.clone()))
+    }
+
+    pub async fn client_for(&self, device: &str, ssh_args: &[String]) -> Result<Arc<MuxClient>> {
+        let reusable = |s: &Session| !s.client.is_closed() && s.ssh_args == ssh_args;
+        if let Some(s) = self.sessions.lock().await.get(device) {
+            if reusable(s) {
+                return Ok(Arc::clone(&s.client));
+            }
+        }
+        // 每台设备一把锁：并发首连只建一次，拿到锁后再查一遍
+        let lock = Arc::clone(
+            self.locks
+                .lock()
+                .await
                 .entry(device.to_string())
                 .or_insert_with(|| Arc::new(Mutex::new(()))),
-        )
-    }
-
-    /// Get an existing healthy session or establish a single-flight SSH MuxClient for `device`.
-    pub async fn client_for(&self, device: &str, ssh_args: &[String]) -> Result<Arc<MuxClient>> {
-        if let Some(session) = self.sessions.lock().await.get(device).cloned() {
-            if !session.client.is_closed() && session.ssh_args == ssh_args {
-                return Ok(Arc::clone(&session.client));
-            }
-        }
-
-        let lock = self.device_lock(device).await;
+        );
         let _guard = lock.lock().await;
-
-        // Re-check after acquiring per-device single-flight lock.
-        if let Some(session) = self.sessions.lock().await.get(device).cloned() {
-            if !session.client.is_closed() && session.ssh_args == ssh_args {
-                return Ok(Arc::clone(&session.client));
+        if let Some(s) = self.sessions.lock().await.get(device) {
+            if reusable(s) {
+                return Ok(Arc::clone(&s.client));
             }
         }
-
-        let session = self.establish_session(ssh_args).await?;
+        let session = Arc::new(self.establish(ssh_args).await?);
         let client = Arc::clone(&session.client);
-        self.sessions
-            .lock()
-            .await
-            .insert(device.to_string(), Arc::new(session));
+        self.sessions.lock().await.insert(device.to_string(), session);
         Ok(client)
     }
 
-    /// Close and drop all active SSH child sessions.
-    pub async fn shutdown(&self) {
-        let mut sessions = self.sessions.lock().await;
-        sessions.clear();
-    }
-
-    pub async fn ping(&self, device: &str, ssh_args: &[String]) -> Result<(u64, crate::types::AgentHandshake)> {
-        let client = self.client_for(device, ssh_args).await?;
-        let rtt_ms = client.ping().await?;
-        Ok((rtt_ms, client.handshake.clone()))
-    }
-
-    async fn establish_session(&self, ssh_args: &[String]) -> Result<DeviceSession> {
+    async fn establish(&self, ssh_args: &[String]) -> Result<Session> {
         let ssh_bin = std::env::var_os("URSI_SSH_BIN").unwrap_or_else(|| "ssh".into());
         let mut cmd = Command::new(ssh_bin);
         cmd.args(ssh_args)
@@ -104,219 +97,161 @@ impl SshHub {
                 "LogLevel=ERROR",
                 "--",
             ])
-            .arg(bootstrap_probe_script(crate::AGENT_FINGERPRINT))
+            .arg(bootstrap_script(crate::AGENT_FINGERPRINT))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-
-        let mut child = cmd.spawn().map_err(|e| {
-            ResourceError::ssh_unavailable(format!("启动 ssh 失败：{e}"))
-        })?;
-
-        let mut stdin = child
-            .stdin
-            .take()
-            .ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdin"))?;
-        let stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdout"))?;
-        let stderr = child.stderr.take();
-
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| ResourceError::ssh_unavailable(format!("启动 ssh 失败：{e}")))?;
+        let mut stdin = child.stdin.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdin"))?;
+        let stdout = child.stdout.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdout"))?;
+        let mut stderr = child.stderr.take();
         let mut reader = BufReader::new(stdout);
-        let mut line = String::new();
-        let probe_line = loop {
-            line.clear();
-            let n = timeout(CONNECT_TIMEOUT, reader.read_line(&mut line))
-                .await
-                .map_err(|_| ResourceError::ssh_unavailable("ssh 连接与代理握手超时"))?
-                .map_err(|e| ResourceError::ssh_unavailable(format!("读取远端握手失败：{e}")))?;
-            if n == 0 {
-                let err_msg = read_stderr_first_line(stderr).await;
-                return Err(ResourceError::ssh_unavailable(format!(
-                    "ssh 连接失败：{}",
-                    err_msg.unwrap_or_else(|| "通道提前关闭".to_string())
-                )));
-            }
-            let trimmed = line.trim();
-            if trimmed.starts_with(READY_MARKER) || trimmed.starts_with("__URSI_NEED_AGENT__:") {
-                break trimmed.to_string();
-            }
-        };
 
-        if let Some(target_tag) = probe_line.strip_prefix("__URSI_NEED_AGENT__:") {
-            let binary_bytes = self.load_agent_binary(target_tag.trim()).await?;
-            let header = format!("{}\n", binary_bytes.len());
+        // 第一行要么是 READY（对端 agent 可用），要么是 __URSI_NEED_AGENT__:<平台>（需要上传）
+        let line = Self::read_line(&mut reader, &mut stderr, "ssh 连接与代理握手超时").await?;
+        if let Some(tag) = line.strip_prefix(NEED_AGENT) {
+            let binary = self.load_agent(tag.trim()).await?;
             stdin
-                .write_all(header.as_bytes())
+                .write_all(format!("{}\n", binary.len()).as_bytes())
                 .await
                 .map_err(|e| ResourceError::ssh_unavailable(format!("写入代理头失败：{e}")))?;
             stdin
-                .write_all(&binary_bytes)
+                .write_all(&binary)
                 .await
                 .map_err(|e| ResourceError::ssh_unavailable(format!("上传代理失败：{e}")))?;
             stdin
                 .flush()
                 .await
                 .map_err(|e| ResourceError::ssh_unavailable(format!("刷新上传失败：{e}")))?;
-
-            loop {
-                line.clear();
-                let n = timeout(CONNECT_TIMEOUT, reader.read_line(&mut line))
-                    .await
-                    .map_err(|_| ResourceError::ssh_unavailable("等待远端代理启动超时"))?
-                    .map_err(|e| ResourceError::ssh_unavailable(format!("等待代理启动失败：{e}")))?;
-                if n == 0 {
-                    let err_msg = read_stderr_first_line(stderr).await;
-                    return Err(ResourceError::ssh_unavailable(format!(
-                        "远端代理启动失败：{}",
-                        err_msg.unwrap_or_else(|| "未知错误".to_string())
-                    )));
-                }
-                if line.trim() == READY_MARKER {
-                    break;
-                }
+            let line = Self::read_line(&mut reader, &mut stderr, "等待远端代理启动超时").await?;
+            if line != READY {
+                return Err(ResourceError::ssh_unavailable(format!("远端代理启动异常：{line}")));
             }
         }
-
-        // Unwrap BufReader preserving any already-buffered bytes (none expected before HelloAck).
         let client = MuxClient::connect(reader, stdin).await?;
-        Ok(DeviceSession {
+        Ok(Session {
             ssh_args: ssh_args.to_vec(),
             client,
             _child: child,
         })
     }
 
-    async fn load_agent_binary(&self, target_tag: &str) -> Result<Vec<u8>> {
-        validate_target_tag(target_tag)?;
+    async fn read_line(
+        reader: &mut BufReader<tokio::process::ChildStdout>,
+        stderr: &mut Option<tokio::process::ChildStderr>,
+        timeout_msg: &str,
+    ) -> Result<String> {
+        let mut line = String::new();
+        let n = timeout(CONNECT_TIMEOUT, reader.read_line(&mut line))
+            .await
+            .map_err(|_| ResourceError::ssh_unavailable(timeout_msg))?
+            .map_err(|e| ResourceError::ssh_unavailable(format!("读取远端握手失败：{e}")))?;
+        let trimmed = line.trim().to_string();
+        if n == 0 || !(trimmed.starts_with(READY) || trimmed.starts_with(NEED_AGENT)) {
+            let detail = stderr_first_line(stderr).await;
+            return Err(ResourceError::ssh_unavailable(format!(
+                "ssh 连接失败：{}",
+                detail.unwrap_or_else(|| if trimmed.is_empty() { "通道提前关闭".into() } else { trimmed })
+            )));
+        }
+        Ok(trimmed)
+    }
+
+    /// 读取 `native/ursi-agent.<os>-<arch>`，本地没有或版本过期时从 Release 下载（可关闭）。
+    async fn load_agent(&self, tag: &str) -> Result<Vec<u8>> {
+        if tag.is_empty() || !tag.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+            return Err(ResourceError::ssh_unavailable(format!("非法的远端平台标识：{tag}")));
+        }
         let dir = self.agent_dir.as_ref().ok_or_else(|| {
-            ResourceError::ssh_unavailable(format!(
-                "远端缺少 ursi-agent（{target_tag}），且未配置本地代理产物目录"
-            ))
+            ResourceError::ssh_unavailable(format!("远端缺少 ursi-agent（{tag}），且未配置本地代理产物目录"))
         })?;
-        let candidate = dir.join(format!("ursi-agent.{target_tag}"));
+        let candidate = dir.join(format!("ursi-agent.{tag}"));
         let auto_download = std::env::var("URSI_AGENT_AUTO_DOWNLOAD")
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true);
-        if candidate.exists() {
-            let bytes = std::fs::read(&candidate).map_err(|e| {
-                ResourceError::ssh_unavailable(format!(
-                    "读取目标平台代理二进制失败（{}）：{e}",
-                    candidate.display()
-                ))
-            })?;
-            if bytes_contain(&bytes, AGENT_VERSION.as_bytes()) {
+        let stale = |path: &PathBuf| {
+            ResourceError::ssh_unavailable(format!(
+                "本地缓存的代理二进制已过期（{}，期望版本 {AGENT_VERSION}），请重新构建或发布对应平台代理",
+                path.display()
+            ))
+        };
+        if let Ok(bytes) = std::fs::read(&candidate) {
+            // 产物里嵌着版本串，没嵌就是旧版
+            if bytes.windows(AGENT_VERSION.len()).any(|w| w == AGENT_VERSION.as_bytes()) {
                 return Ok(bytes);
             }
             if !auto_download {
-                return Err(ResourceError::ssh_unavailable(format!(
-                    "本地缓存的代理二进制已过期（{}，期望版本 {}），请重新构建或发布对应平台代理",
-                    candidate.display(),
-                    AGENT_VERSION
-                )));
+                return Err(stale(&candidate));
             }
-        }
-
-        if !auto_download {
+        } else if !auto_download {
             return Err(ResourceError::ssh_unavailable(format!(
                 "未找到目标平台代理二进制：{}",
                 candidate.display()
             )));
         }
-
-        let url = agent_download_url(target_tag);
-        download_agent_binary(&url, &candidate).await?;
-        std::fs::read(&candidate).map_err(|e| {
-            ResourceError::ssh_unavailable(format!(
-                "读取已下载的代理二进制失败（{}）：{e}",
-                candidate.display()
-            ))
-        })
+        let base = std::env::var("URSI_AGENT_RELEASE_BASE_URL")
+            .ok()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| format!("{DEFAULT_RELEASE_BASE}/ursi-agent-v{AGENT_VERSION}"));
+        download(&format!("{}/ursi-agent.{tag}", base.trim_end_matches('/')), &candidate).await?;
+        std::fs::read(&candidate)
+            .map_err(|e| ResourceError::ssh_unavailable(format!("读取已下载的代理二进制失败：{e}")))
     }
 }
 
-fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+async fn stderr_first_line(stderr: &mut Option<tokio::process::ChildStderr>) -> Option<String> {
+    let mut reader = BufReader::new(stderr.take()?);
+    let mut line = String::new();
+    let _ = timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;
+    let trimmed = line.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
 }
 
-fn validate_target_tag(tag: &str) -> Result<()> {
-    if tag.is_empty()
-        || !tag
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_')
-    {
-        return Err(ResourceError::ssh_unavailable(format!(
-            "非法的远端平台标识：{tag}"
-        )));
-    }
-    Ok(())
-}
-
-fn agent_download_url(target_tag: &str) -> String {
-    let base = std::env::var("URSI_AGENT_RELEASE_BASE_URL")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| format!("{DEFAULT_RELEASE_DOWNLOAD_BASE}/ursi-agent-v{AGENT_VERSION}"));
-    format!("{}/ursi-agent.{target_tag}", base.trim_end_matches('/'))
-}
-
-async fn download_agent_binary(url: &str, dest: &std::path::Path) -> Result<()> {
-    let parent = dest.parent().ok_or_else(|| {
-        ResourceError::ssh_unavailable(format!("代理缓存路径无效：{}", dest.display()))
-    })?;
-    std::fs::create_dir_all(parent).map_err(|e| {
-        ResourceError::ssh_unavailable(format!("创建代理缓存目录失败（{}）：{e}", parent.display()))
-    })?;
-
+/// 下载到临时文件再原子改名，失败不留半成品。
+async fn download(url: &str, dest: &std::path::Path) -> Result<()> {
+    let parent = dest.parent().ok_or_else(|| ResourceError::ssh_unavailable(format!("代理缓存路径无效：{}", dest.display())))?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| ResourceError::ssh_unavailable(format!("创建代理缓存目录失败（{}）：{e}", parent.display())))?;
     let tmp = parent.join(format!(
         ".{}.tmp.{}",
         dest.file_name().and_then(|n| n.to_str()).unwrap_or("ursi-agent"),
         std::process::id()
     ));
-    let curl_bin = std::env::var_os("URSI_CURL_BIN").unwrap_or_else(|| "curl".into());
-    let mut cmd = Command::new(curl_bin);
-    cmd.args([
-        "-fsSL",
-        "--connect-timeout",
-        "10",
-        "--max-time",
-        "60",
-        "-o",
-    ])
-    .arg(&tmp)
-    .arg(url)
-    .stdin(Stdio::null())
-    .stdout(Stdio::null())
-    .stderr(Stdio::piped())
-    .kill_on_drop(true);
-
-    let output = timeout(DOWNLOAD_TIMEOUT, cmd.output())
-        .await
-        .map_err(|_| {
-            let _ = std::fs::remove_file(&tmp);
-            ResourceError::ssh_unavailable(format!("下载远端代理超时：{url}"))
-        })?
-        .map_err(|e| {
-            let _ = std::fs::remove_file(&tmp);
-            ResourceError::ssh_unavailable(format!("启动 curl 下载代理失败（{url}）：{e}"))
-        })?;
-
+    let cleanup = |tmp: &PathBuf| {
+        let _ = std::fs::remove_file(tmp);
+    };
+    let curl = std::env::var_os("URSI_CURL_BIN").unwrap_or_else(|| "curl".into());
+    let mut cmd = Command::new(curl);
+    cmd.args(["-fsSL", "--connect-timeout", "10", "--max-time", "60", "-o"])
+        .arg(&tmp)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let output = match timeout(DOWNLOAD_TIMEOUT, cmd.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => {
+            cleanup(&tmp);
+            return Err(ResourceError::ssh_unavailable(format!("启动 curl 下载代理失败（{url}）：{e}")));
+        }
+        Err(_) => {
+            cleanup(&tmp);
+            return Err(ResourceError::ssh_unavailable(format!("下载远端代理超时：{url}")));
+        }
+    };
     if !output.status.success() {
-        let _ = std::fs::remove_file(&tmp);
+        cleanup(&tmp);
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
         return Err(ResourceError::ssh_unavailable(format!(
             "未找到目标平台代理二进制（{}），且从 {url} 下载失败{}",
             dest.display(),
-            if stderr.is_empty() {
-                String::new()
-            } else {
-                format!("：{stderr}")
-            }
+            if stderr.is_empty() { String::new() } else { format!("：{stderr}") }
         )));
     }
-
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -326,35 +261,20 @@ async fn download_agent_binary(url: &str, dest: &std::path::Path) -> Result<()> 
             let _ = std::fs::set_permissions(&tmp, perms);
         }
     }
-
     std::fs::rename(&tmp, dest).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp);
+        cleanup(&tmp);
         ResourceError::ssh_unavailable(format!("保存代理二进制失败（{}）：{e}", dest.display()))
     })
 }
 
-async fn read_stderr_first_line(stderr: Option<tokio::process::ChildStderr>) -> Option<String> {
-    let stderr = stderr?;
-    let mut reader = BufReader::new(stderr);
-    let mut line = String::new();
-    let _ = timeout(Duration::from_millis(500), reader.read_line(&mut line)).await;
-    let trimmed = line.trim().to_string();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
-}
-
-/// POSIX shell script that either execs an existing matching `ursi-agent --stdio`
-/// or requests an atomic upload of the static binary over the same SSH stdin stream.
-fn bootstrap_probe_script(version: &str) -> String {
+/// 远端 shell：有匹配版本的 agent 就 exec 它，否则报平台并等一个二进制流，原子替换后 exec。
+fn bootstrap_script(version: &str) -> String {
     format!(
         r#"sh -c '
 export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
 BIN="$HOME/.local/share/ursi/bin/ursi-agent"
 if [ -x "$BIN" ] && [ "$("$BIN" --version 2>/dev/null)" = "ursi-agent {version}" ]; then
-  printf "{READY_MARKER}\n"
+  printf "{READY}\n"
   exec "$BIN" --stdio
 fi
 OS=$(uname -s | tr "[:upper:]" "[:lower:]")
@@ -363,7 +283,7 @@ case "$ARCH" in
   x86_64|amd64) ARCH="x64" ;;
   arm64|aarch64) ARCH="arm64" ;;
 esac
-printf "__URSI_NEED_AGENT__:%s-%s\n" "$OS" "$ARCH"
+printf "{NEED_AGENT}%s-%s\n" "$OS" "$ARCH"
 IFS= read -r SIZE || exit 1
 DIR=$(dirname "$BIN")
 mkdir -p "$DIR" || exit 1
@@ -371,7 +291,7 @@ TMP="$DIR/.ursi-agent.tmp.$$"
 head -c "$SIZE" > "$TMP" || {{ rm -f "$TMP"; exit 1; }}
 chmod +x "$TMP" || {{ rm -f "$TMP"; exit 1; }}
 mv -f "$TMP" "$BIN" || {{ rm -f "$TMP"; exit 1; }}
-printf "{READY_MARKER}\n"
+printf "{READY}\n"
 exec "$BIN" --stdio
 '"#
     )
@@ -383,73 +303,56 @@ mod tests {
     use crate::protocol::{Request, Response};
     use std::os::unix::fs::PermissionsExt;
 
+    fn write_exec(path: &std::path::Path, content: &str) {
+        std::fs::write(path, content).unwrap();
+        let mut perms = std::fs::metadata(path).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms).unwrap();
+    }
+
     #[tokio::test]
     async fn ssh_hub_bootstraps_uploads_and_reuses_agent() {
         let base = std::env::temp_dir().join(format!("ursi-ssh-hub-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let agent_dir = base.join("agents");
-        let fake_home = base.join("remote-home");
-        let work_dir = base.join("work");
-        std::fs::create_dir_all(&agent_dir).unwrap();
-        std::fs::create_dir_all(&fake_home).unwrap();
-        std::fs::create_dir_all(&work_dir).unwrap();
-
+        let (agent_dir, fake_home, work_dir) = (base.join("agents"), base.join("remote-home"), base.join("work"));
+        for d in [&agent_dir, &fake_home, &work_dir] {
+            std::fs::create_dir_all(d).unwrap();
+        }
         let os = std::env::consts::OS.to_lowercase();
         let arch = match std::env::consts::ARCH {
             "x86_64" => "x64",
             "aarch64" => "arm64",
             other => other,
         };
-        let built_agent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("target")
-            .join("debug")
-            .join("ursi-agent");
-        // Ensure agent binary is available for test (build if needed, or copy from release native dir).
-        let native_agent = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .join("native")
-            .join(format!("ursi-agent.{os}-{arch}"));
-        let src_agent = if built_agent.exists() {
-            built_agent
-        } else {
-            native_agent
-        };
-        if !src_agent.exists() {
-            // Skip gracefully if ursi-agent binary hasn't been compiled yet.
+        let pkg = PathBuf::from(env!("CARGO_MANIFEST_DIR")).parent().unwrap().to_path_buf();
+        let src = [pkg.join("target/debug/ursi-agent"), pkg.join("native").join(format!("ursi-agent.{os}-{arch}"))]
+            .into_iter()
+            .find(|p| p.exists());
+        let Some(src) = src else {
             let _ = std::fs::remove_dir_all(&base);
             return;
-        }
-        std::fs::copy(&src_agent, agent_dir.join(format!("ursi-agent.{os}-{arch}"))).unwrap();
+        };
+        std::fs::copy(&src, agent_dir.join(format!("ursi-agent.{os}-{arch}"))).unwrap();
 
-        // Mock ssh executable that ignores ssh options before "--" and runs the script with HOME=fake_home.
+        // 假 ssh：吃掉 `--` 之前的所有参数，在 fake HOME 里跑脚本
         let mock_ssh = base.join("mock-ssh.sh");
-        std::fs::write(
+        write_exec(
             &mock_ssh,
-            format!(
+            &format!(
                 "#!/usr/bin/env bash\nset -e\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"--\" ]; then shift; break; fi\n  shift\ndone\nexport HOME=\"{}\"\neval \"$1\"\n",
                 fake_home.display()
             ),
-        )
-        .unwrap();
-        let mut perms = std::fs::metadata(&mock_ssh).unwrap().permissions();
-        perms.set_mode(0o755);
-        std::fs::set_permissions(&mock_ssh, perms).unwrap();
+        );
         unsafe {
             std::env::set_var("URSI_SSH_BIN", &mock_ssh);
         }
 
         let hub = SshHub::new(Some(agent_dir));
         let client = hub.client_for("mock-dev", &["mock-dev".into()]).await.unwrap();
-        let work_real = std::fs::canonicalize(&work_dir)
-            .unwrap()
-            .to_string_lossy()
-            .into_owned();
+        let work_real = std::fs::canonicalize(&work_dir).unwrap().to_string_lossy().into_owned();
         let resp = client
             .call(Request::Exec {
-                cwd: work_real.clone(),
+                cwd: work_real,
                 command: "echo".into(),
                 args: vec!["bootstrap-ok".into()],
                 timeout_ms: Some(5000),
@@ -463,17 +366,12 @@ mod tests {
             }
             _ => panic!("expected exec response"),
         }
-
-        // Verify agent binary was uploaded atomically into remote HOME.
+        // agent 被原子上传到了远端 HOME，ping 走同一条会话
         assert!(fake_home.join(".local/share/ursi/bin/ursi-agent").exists());
-
-        // Verify ping over the live mux session.
         let (rtt_ms, hs) = hub.ping("mock-dev", &["mock-dev".into()]).await.unwrap();
         assert!(rtt_ms < 5000);
         assert_eq!(hs.version, env!("CARGO_PKG_VERSION"));
-
         hub.shutdown().await;
-
         unsafe {
             std::env::remove_var("URSI_SSH_BIN");
         }
@@ -486,47 +384,32 @@ mod tests {
     async fn ssh_hub_downloads_missing_agent_on_demand() {
         let base = std::env::temp_dir().join(format!("ursi-ssh-download-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let release_dir = base.join("release");
-        let agent_dir = base.join("agents");
+        let (release_dir, agent_dir) = (base.join("release"), base.join("agents"));
         std::fs::create_dir_all(&release_dir).unwrap();
         std::fs::create_dir_all(&agent_dir).unwrap();
-
-        let payload = b"fake-ursi-agent-binary";
-        std::fs::write(release_dir.join("ursi-agent.linux-arm64"), payload).unwrap();
-
-        let file_url = format!("file://{}", release_dir.display());
+        let release = release_dir.join("ursi-agent.linux-arm64");
+        std::fs::write(&release, b"fake-ursi-agent-binary").unwrap();
         unsafe {
-            std::env::set_var("URSI_AGENT_RELEASE_BASE_URL", &file_url);
+            std::env::set_var("URSI_AGENT_RELEASE_BASE_URL", format!("file://{}", release_dir.display()));
             std::env::remove_var("URSI_AGENT_AUTO_DOWNLOAD");
         }
-
         let hub = SshHub::new(Some(agent_dir.clone()));
-        let bytes = hub.load_agent_binary("linux-arm64").await.unwrap();
-        assert_eq!(bytes, payload);
+        assert_eq!(hub.load_agent("linux-arm64").await.unwrap(), b"fake-ursi-agent-binary");
         assert!(agent_dir.join("ursi-agent.linux-arm64").exists());
 
-        // Stale cached binary without AGENT_VERSION is rejected when auto-download is disabled,
-        // and refreshed from release when auto-download is enabled.
+        // 缓存里是没有版本串的旧产物：关掉自动下载时报「已过期」，打开时从 release 刷新
         unsafe {
             std::env::set_var("URSI_AGENT_AUTO_DOWNLOAD", "0");
         }
-        let stale_err = hub.load_agent_binary("linux-arm64").await.unwrap_err();
-        assert!(stale_err.message.contains("已过期"));
-
-        let fresh_payload = format!("fresh-ursi-agent-{}", AGENT_VERSION).into_bytes();
-        std::fs::write(release_dir.join("ursi-agent.linux-arm64"), &fresh_payload).unwrap();
+        assert!(hub.load_agent("linux-arm64").await.unwrap_err().message.contains("已过期"));
+        let fresh = format!("fresh-ursi-agent-{AGENT_VERSION}").into_bytes();
+        std::fs::write(&release, &fresh).unwrap();
         unsafe {
             std::env::remove_var("URSI_AGENT_AUTO_DOWNLOAD");
         }
-        let refreshed = hub.load_agent_binary("linux-arm64").await.unwrap();
-        assert_eq!(refreshed, fresh_payload);
-        let cached = hub.load_agent_binary("linux-arm64").await.unwrap();
-        assert_eq!(cached, fresh_payload);
-
-        // Reject invalid platform tags to prevent path traversal.
-        let err = hub.load_agent_binary("../evil").await.unwrap_err();
-        assert!(err.message.contains("非法的远端平台标识"));
-
+        assert_eq!(hub.load_agent("linux-arm64").await.unwrap(), fresh);
+        assert_eq!(hub.load_agent("linux-arm64").await.unwrap(), fresh);
+        assert!(hub.load_agent("../evil").await.unwrap_err().message.contains("非法的远端平台标识"));
         unsafe {
             std::env::remove_var("URSI_AGENT_RELEASE_BASE_URL");
         }

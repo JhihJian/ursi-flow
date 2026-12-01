@@ -1,28 +1,26 @@
-use serde::{Deserialize, Serialize};
+//! 引擎的领域模型。所有 DTO 同时是三件事：N-API 返回给 JS 的形状（`camelCase`）、
+//! SSH 帧里 bincode 的编码形状、Rust 侧的类型。三者共用一个定义，不再逐层转换。
 
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+
+/// 一次操作的目标。本机只有 root，远程多一个设备名与它的 ssh 参数。
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum ResourceTarget {
-    Local {
-        root: String,
-    },
-    Ssh {
-        device: String,
-        ssh_args: Vec<String>,
-        root: String,
-    },
+pub struct ResourceTarget {
+    pub root: String,
+    pub device: Option<String>,
+    #[serde(default)]
+    pub ssh_args: Vec<String>,
 }
 
 impl ResourceTarget {
-    pub fn root(&self) -> &str {
-        match self {
-            Self::Local { root } | Self::Ssh { root, .. } => root,
-        }
+    pub fn is_ssh(&self) -> bool {
+        self.device.is_some()
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum EntryType {
     Dir,
     File,
@@ -38,6 +36,7 @@ pub struct EntryDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BrowseOutput {
     pub real_path: String,
     pub parent_path: Option<String>,
@@ -59,6 +58,7 @@ pub struct DownloadOutput {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WriteOptions {
     pub expect_mtime: Option<f64>,
     pub overwrite: bool,
@@ -70,7 +70,7 @@ pub struct WriteOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum GitChangeKind {
     Dir,
     File,
@@ -84,7 +84,8 @@ pub struct GitChangeDto {
     pub kind: GitChangeKind,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitStatusDto {
     pub is_repo: bool,
     pub root: Option<String>,
@@ -99,7 +100,7 @@ pub struct GitStatusDto {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum GitBranchNodeKind {
     Dir,
     Branch,
@@ -115,7 +116,8 @@ pub struct GitBranchNodeDto {
     pub children: Option<Vec<GitBranchNodeDto>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GitBranchesDto {
     pub is_repo: bool,
     pub branch: Option<String>,
@@ -131,6 +133,7 @@ pub struct GitDiffDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExecOutput {
     pub exit_code: i32,
     pub stdout: String,
@@ -139,6 +142,7 @@ pub struct ExecOutput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AgentHandshake {
     pub version: String,
     pub os: String,
@@ -162,7 +166,7 @@ pub struct SqliteQueryOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[serde(rename_all = "lowercase")]
 pub enum WatchEventKind {
     Create,
     Modify,
@@ -195,4 +199,52 @@ pub enum StreamEvent {
 pub enum StreamInput {
     PtyWrite(Vec<u8>),
     PtyResize { cols: u16, rows: u16 },
+}
+
+/// 一条流的生命周期句柄：事件接收端、写回端与取消动作。
+pub struct StreamHandle {
+    pub events: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+    pub input: Option<StreamInputSender>,
+    cancel: Option<Box<dyn FnOnce() + Send>>,
+}
+
+/// 往流里写输入。本机是通道发送端，远程是 mux 帧发送，统一成一个函数签名。
+pub type StreamInputSender = Arc<dyn Fn(StreamInput) -> crate::error::Result<()> + Send + Sync>;
+
+impl StreamHandle {
+    pub fn new(
+        events: tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+        input: Option<StreamInputSender>,
+        cancel: Box<dyn FnOnce() + Send>,
+    ) -> Self {
+        Self {
+            events,
+            input,
+            cancel: Some(cancel),
+        }
+    }
+
+    pub fn write(&self, data: Vec<u8>) -> crate::error::Result<()> {
+        self.send(StreamInput::PtyWrite(data))
+    }
+
+    pub fn resize(&self, cols: u16, rows: u16) -> crate::error::Result<()> {
+        self.send(StreamInput::PtyResize { cols, rows })
+    }
+
+    fn send(&self, input: StreamInput) -> crate::error::Result<()> {
+        let tx = self
+            .input
+            .as_ref()
+            .ok_or_else(|| crate::error::ResourceError::io(500, "PTY 已关闭"))?;
+        tx(input)
+    }
+}
+
+impl Drop for StreamHandle {
+    fn drop(&mut self) {
+        if let Some(f) = self.cancel.take() {
+            f();
+        }
+    }
 }

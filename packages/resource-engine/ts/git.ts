@@ -66,54 +66,23 @@ export interface GitExtension {
   commit(repoUri: string, message: string): Promise<{ ok: true }>
 }
 
-/** 原生层上 Git 方法的形状，主出口的 `NativeBinding` 与它交叉。 */
-export interface NativeGitBinding {
-  gitStatus(target: ResourceTargetInput): Promise<GitStatusDto>
-  gitBranches(target: ResourceTargetInput): Promise<GitBranchesDto>
-  gitPush(target: ResourceTargetInput): Promise<void>
-  gitPull(target: ResourceTargetInput): Promise<void>
-  gitDiff(target: ResourceTargetInput, segments: string[], staged: boolean): Promise<GitDiffDto>
-  gitStage(target: ResourceTargetInput, segments: string[]): Promise<void>
-  gitUnstage(target: ResourceTargetInput, segments: string[]): Promise<void>
-  gitCommit(target: ResourceTargetInput, message: string): Promise<void>
-}
-
+/** 主出口的通用调用：按 `op` 名调原生能力，结果按 JSON 解析。 */
 export interface GitHost {
-  resolveTarget(rawOrUri: string): Promise<{ input: ResourceTargetInput }>
-  call<T>(fn: () => Promise<T>): Promise<T>
+  op<T>(uri: string, op: string, args?: Record<string, unknown>): Promise<T>
 }
 
-/** 主出口装配 `engine.git` 时调用：把原生方法与引擎的 URI 解析、错误映射接起来。 */
-export function createGitExtension(
-  host: GitHost,
-  native: NativeGitBinding,
-): GitExtension {
-  const run = <T>(repoUri: string, fn: (input: ResourceTargetInput) => Promise<T>) =>
-    host.call(async () => fn((await host.resolveTarget(repoUri)).input))
+/** 主出口装配 `engine.git` 时调用：每个方法一行，映射到 `protocol::Request` 的同名变体。 */
+export function createGitExtension(host: GitHost): GitExtension {
+  const run = (repoUri: string, op: string, args?: Record<string, unknown>) =>
+    host.op<null>(repoUri, op, args).then(() => ({ ok: true as const }))
   return {
-    status: (repoUri) => run(repoUri, (input) => native.gitStatus(input)),
-    branches: (repoUri) => run(repoUri, (input) => native.gitBranches(input)),
-    push: async (repoUri) => {
-      await run(repoUri, (input) => native.gitPush(input))
-      return { ok: true }
-    },
-    pull: async (repoUri) => {
-      await run(repoUri, (input) => native.gitPull(input))
-      return { ok: true }
-    },
-    diff: (repoUri, segments, staged = false) =>
-      run(repoUri, (input) => native.gitDiff(input, segments, staged)),
-    stage: async (repoUri, segments) => {
-      await run(repoUri, (input) => native.gitStage(input, segments))
-      return { ok: true }
-    },
-    unstage: async (repoUri, segments) => {
-      await run(repoUri, (input) => native.gitUnstage(input, segments))
-      return { ok: true }
-    },
-    commit: async (repoUri, message) => {
-      await run(repoUri, (input) => native.gitCommit(input, message))
-      return { ok: true }
-    },
+    status: (repoUri) => host.op(repoUri, 'gitStatus'),
+    branches: (repoUri) => host.op(repoUri, 'gitBranches'),
+    push: (repoUri) => run(repoUri, 'gitPush'),
+    pull: (repoUri) => run(repoUri, 'gitPull'),
+    diff: (repoUri, segments, staged = false) => host.op(repoUri, 'gitDiff', { segments, staged }),
+    stage: (repoUri, segments) => run(repoUri, 'gitStage', { segments }),
+    unstage: (repoUri, segments) => run(repoUri, 'gitUnstage', { segments }),
+    commit: (repoUri, message) => run(repoUri, 'gitCommit', { message }),
   }
 }

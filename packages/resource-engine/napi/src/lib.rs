@@ -1,3 +1,6 @@
+//! N-API 绑定。每个方法只做三件事：把 JS 对象转成 `ResourceTarget`、构造 `Request`、
+//! 把 `Response` 变成 JSON 字符串交回 JS。DTO 的形状由 `core::types` 一处定义。
+
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -5,11 +8,9 @@ use napi::bindgen_prelude::*;
 use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
 use ursi_resource_core::error::ResourceError;
-use ursi_resource_core::types::{
-    EntryType, GitBranchNodeDto, GitBranchNodeKind, GitChangeKind, ResourceTarget, SqlValue,
-    StreamEvent, WatchEventKind, WriteOptions,
-};
-use ursi_resource_core::{PtyHandle, ResourceEngine, WatchHandle};
+use ursi_resource_core::protocol::Request;
+use ursi_resource_core::types::{ResourceTarget, SqlValue, StreamEvent};
+use ursi_resource_core::ResourceEngine;
 
 fn to_napi_err(err: ResourceError) -> Error {
     Error::new(
@@ -18,9 +19,13 @@ fn to_napi_err(err: ResourceError) -> Error {
     )
 }
 
+fn js_err(e: impl std::fmt::Display) -> Error {
+    Error::new(Status::InvalidArg, e.to_string())
+}
+
+/// JS 传来的目标：`{ kind: "local" | "ssh", root, device?, sshArgs? }`。
 #[napi(object)]
 pub struct JsTarget {
-    /// "local" | "ssh"
     pub kind: String,
     pub root: String,
     pub device: Option<String>,
@@ -29,56 +34,21 @@ pub struct JsTarget {
 
 impl TryFrom<JsTarget> for ResourceTarget {
     type Error = Error;
-
-    fn try_from(value: JsTarget) -> Result<Self> {
-        match value.kind.as_str() {
-            "local" => Ok(ResourceTarget::Local { root: value.root }),
-            "ssh" => {
-                let device = value
-                    .device
-                    .filter(|d| !d.is_empty())
-                    .ok_or_else(|| Error::new(Status::InvalidArg, "ssh target requires device"))?;
-                Ok(ResourceTarget::Ssh {
-                    device,
-                    ssh_args: value.ssh_args.unwrap_or_default(),
-                    root: value.root,
-                })
-            }
-            other => Err(Error::new(
-                Status::InvalidArg,
-                format!("unknown target kind: {other}"),
-            )),
+    fn try_from(v: JsTarget) -> Result<Self> {
+        match v.kind.as_str() {
+            "local" => Ok(ResourceTarget {
+                root: v.root,
+                device: None,
+                ssh_args: Vec::new(),
+            }),
+            "ssh" => Ok(ResourceTarget {
+                root: v.root,
+                device: Some(v.device.filter(|d| !d.is_empty()).ok_or_else(|| js_err("ssh target requires device"))?),
+                ssh_args: v.ssh_args.unwrap_or_default(),
+            }),
+            other => Err(js_err(format!("unknown target kind: {other}"))),
         }
     }
-}
-
-#[napi(object)]
-pub struct JsEntry {
-    pub name: String,
-    pub r#type: String,
-    pub size: f64,
-    pub mtime: f64,
-}
-
-#[napi(object)]
-pub struct JsBrowseResult {
-    pub real_path: String,
-    pub parent_path: Option<String>,
-    pub entries: Vec<String>,
-}
-
-#[napi(object)]
-pub struct JsReadResult {
-    pub content: String,
-    pub mtime: f64,
-    pub size: f64,
-}
-
-#[napi(object)]
-pub struct JsDownloadResult {
-    pub filename: String,
-    pub mime: String,
-    pub data: Buffer,
 }
 
 #[napi(object)]
@@ -88,75 +58,155 @@ pub struct JsWriteOptions {
 }
 
 #[napi(object)]
-pub struct JsWriteResult {
-    pub mtime: f64,
+pub struct JsPtyOptions {
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    pub cols: u32,
+    pub rows: u32,
+    pub env: Option<Vec<JsPtyEnvVar>>,
 }
 
 #[napi(object)]
-pub struct JsGitChange {
-    pub path: Vec<String>,
-    pub index: String,
-    pub worktree: String,
+pub struct JsPtyEnvVar {
+    pub key: String,
+    pub value: String,
+}
+
+/// 流事件的统一 JS 形状。三种流共用一个结构，TS 层按 `kind` 还原成各自原来的形状。
+#[napi(object)]
+pub struct JsStreamEvent {
+    /// watch: create | modify | remove | other | error
+    /// watchDirFiles: fileChange
+    /// openPty: data | exit | error
     pub kind: String,
+    pub paths: Vec<String>,
+    pub error: Option<String>,
+    pub upserts: Vec<JsFileContent>,
+    pub removes: Vec<String>,
+    pub data: Option<Buffer>,
+    pub exit_code: Option<i32>,
 }
 
 #[napi(object)]
-pub struct JsGitStatus {
-    pub is_repo: bool,
-    pub root: Option<String>,
-    pub branch: Option<String>,
-    pub upstream: Option<String>,
-    pub ahead: u32,
-    pub behind: u32,
-    pub latest_commit_title: Option<String>,
-    pub changes: Vec<JsGitChange>,
-    pub additions: u32,
-    pub deletions: u32,
-}
-
-#[napi(object)]
-pub struct JsGitBranchNode {
-    pub name: String,
-    pub kind: String,
-    pub hash: Option<String>,
-    pub current: Option<bool>,
-    pub upstream: Option<String>,
-    pub children: Option<Vec<JsGitBranchNode>>,
-}
-
-#[napi(object)]
-pub struct JsGitBranches {
-    pub is_repo: bool,
-    pub branch: Option<String>,
-    pub locals: Vec<JsGitBranchNode>,
-    pub remotes: Vec<JsGitBranchNode>,
-}
-
-#[napi(object)]
-pub struct JsGitDiff {
-    pub supported: bool,
-    pub status: String,
-    pub patch: String,
-}
-
-#[napi(object)]
-pub struct JsExecResult {
-    pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
-    pub timed_out: bool,
-}
-
-#[napi(object)]
-pub struct JsFileContentEntry {
+pub struct JsFileContent {
     pub name: String,
     pub content: String,
 }
 
+fn to_js_event(ev: StreamEvent) -> JsStreamEvent {
+    let mut e = JsStreamEvent {
+        kind: String::new(),
+        paths: Vec::new(),
+        error: None,
+        upserts: Vec::new(),
+        removes: Vec::new(),
+        data: None,
+        exit_code: None,
+    };
+    match ev {
+        StreamEvent::Watch(w) => {
+            e.kind = serde_json::to_value(w.kind).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+            e.paths = w.paths;
+        }
+        StreamEvent::FileChange(d) => {
+            e.kind = "fileChange".into();
+            e.upserts = d.upserts.into_iter().map(|(name, content)| JsFileContent { name, content }).collect();
+            e.removes = d.removes;
+        }
+        StreamEvent::PtyData(data) => {
+            e.kind = "data".into();
+            e.data = Some(Buffer::from(data));
+        }
+        StreamEvent::PtyExit(code) => {
+            e.kind = "exit".into();
+            e.exit_code = code;
+        }
+        StreamEvent::Error(msg) => {
+            e.kind = "error".into();
+            e.error = Some(msg);
+        }
+    }
+    e
+}
+
+/// 事件泵：把流的事件持续推给 JS 回调，直到流结束或 `close()`。
+/// `handle` 由泵任务持有，`close()` 时 abort 泵，`handle` 随之 drop 并触发取消。
+struct JsStream {
+    pump: Mutex<Option<tokio::task::JoinHandle<()>>>,
+}
+
+impl JsStream {
+    fn close(&self) {
+        if let Some(pump) = self.pump.lock().unwrap().take() {
+            pump.abort();
+        }
+    }
+}
+
+#[napi]
+pub struct JsStreamHandle {
+    inner: JsStream,
+    /// PTY 流才有：往对端写输入。
+    pty: Option<Arc<dyn Fn(ursi_resource_core::types::StreamInput) -> ursi_resource_core::error::Result<()> + Send + Sync>>,
+}
+
+#[napi]
+impl JsStreamHandle {
+    #[napi]
+    pub fn close(&self) {
+        self.inner.close();
+    }
+
+    #[napi]
+    pub fn write(&self, data: Buffer) -> Result<()> {
+        self.send_input(ursi_resource_core::types::StreamInput::PtyWrite(data.to_vec()))
+    }
+
+    #[napi]
+    pub fn resize(&self, cols: u32, rows: u32) -> Result<()> {
+        self.send_input(ursi_resource_core::types::StreamInput::PtyResize {
+            cols: cols.clamp(2, u16::MAX as u32) as u16,
+            rows: rows.clamp(2, u16::MAX as u32) as u16,
+        })
+    }
+
+    fn send_input(&self, input: ursi_resource_core::types::StreamInput) -> Result<()> {
+        let f = self.pty.as_ref().ok_or_else(|| Error::new(Status::GenericFailure, "PTY handle closed"))?;
+        f(input).map_err(to_napi_err)
+    }
+}
+
+#[napi]
+pub struct NativeResourceEngine {
+    inner: Arc<ResourceEngine>,
+}
+
+/// `call` 的收尾：把 `Response` 变成 JSON 字符串。失败统一走 `URSI_RES_ERR:` 前缀让 JS 还原。
+fn json_result(res: ursi_resource_core::error::Result<ursi_resource_core::protocol::Response>) -> Result<String> {
+    let json = res.and_then(|r| r.into_json()).map_err(to_napi_err)?;
+    serde_json::to_string(&json).map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
+}
+
+fn download_result(res: ursi_resource_core::error::Result<ursi_resource_core::protocol::Response>) -> Result<JsDownload> {
+    use ursi_resource_core::protocol::Response;
+    match res.map_err(to_napi_err)? {
+        Response::Download(d) => Ok(JsDownload { filename: d.filename, mime: d.mime, data: Buffer::from(d.data) }),
+        _ => Err(Error::new(Status::GenericFailure, "unexpected response variant")),
+    }
+}
+
 #[napi(object)]
-pub struct JsFileContentDelta {
-    pub upserts: Vec<JsFileContentEntry>,
-    pub removes: Vec<String>,
+pub struct JsRead {
+    pub content: Buffer,
+    pub mtime: f64,
+    pub size: f64,
+}
+
+#[napi(object)]
+pub struct JsDownload {
+    pub filename: String,
+    pub mime: String,
+    pub data: Buffer,
 }
 
 #[napi(object)]
@@ -168,39 +218,6 @@ pub struct JsPingResult {
     pub git: bool,
 }
 
-fn map_entry(e: ursi_resource_core::types::EntryDto) -> JsEntry {
-    JsEntry {
-        name: e.name,
-        r#type: match e.entry_type {
-            EntryType::Dir => "dir".to_string(),
-            EntryType::File => "file".to_string(),
-        },
-        size: e.size as f64,
-        mtime: e.mtime,
-    }
-}
-
-fn map_branch_node(n: GitBranchNodeDto) -> JsGitBranchNode {
-    JsGitBranchNode {
-        name: n.name,
-        kind: match n.kind {
-            GitBranchNodeKind::Dir => "dir".to_string(),
-            GitBranchNodeKind::Branch => "branch".to_string(),
-        },
-        hash: n.hash,
-        current: n.current,
-        upstream: n.upstream,
-        children: n
-            .children
-            .map(|list| list.into_iter().map(map_branch_node).collect()),
-    }
-}
-
-#[napi]
-pub struct NativeResourceEngine {
-    inner: Arc<ResourceEngine>,
-}
-
 #[napi]
 impl NativeResourceEngine {
     #[napi(constructor)]
@@ -210,64 +227,46 @@ impl NativeResourceEngine {
         }
     }
 
+    /// 通用入口：JS 传 `{ op: "...", ...args }`，这里按 `op` 构造 `Request`。
+    /// 协议里的每个一次性请求都从这里走，新增能力只需在 `protocol.rs` 与此处各加一行。
     #[napi]
-    pub async fn realize(&self, target: JsTarget) -> Result<String> {
+    pub async fn call(&self, target: JsTarget, op: String, args_json: String) -> Result<String> {
         let t = ResourceTarget::try_from(target)?;
-        self.inner.realize(&t).await.map_err(to_napi_err)
+        let req = build_request(&t, &op, &args_json)?;
+        json_result(self.inner.dispatch(&t, req).await)
     }
 
+    /// 本机同步版本：不走 tokio、不建 Promise。文件操作只有几十微秒，同步跑在 JS 主线程上
+    /// 比异步调度的开销还小。远程位置不能用这个入口。
     #[napi]
-    pub async fn browse(&self, target: JsTarget) -> Result<JsBrowseResult> {
+    pub fn call_sync(&self, target: JsTarget, op: String, args_json: String) -> Result<String> {
         let t = ResourceTarget::try_from(target)?;
-        let res = self.inner.browse(&t).await.map_err(to_napi_err)?;
-        Ok(JsBrowseResult {
-            real_path: res.real_path,
-            parent_path: res.parent_path,
-            entries: res.entries,
+        if t.device.is_some() {
+            return Err(js_err("call_sync 只支持本机位置"));
+        }
+        let req = build_request(&t, &op, &args_json)?;
+        json_result(self.inner.dispatch_sync(&t, req))
+    }
+
+    /// 读文本文件。内容以 Buffer 直传：JSON 转义与 UTF-16 转换都比读文件本身贵，大文件尤其明显。
+    #[napi]
+    pub fn read_sync(&self, target: JsTarget, segments: Vec<String>) -> Result<JsRead> {
+        let t = ResourceTarget::try_from(target)?;
+        if t.device.is_some() {
+            return Err(js_err("read_sync 只支持本机位置"));
+        }
+        let (content, mtime, size) = ursi_resource_core::local::read_bytes(&t.root, &segments).map_err(to_napi_err)?;
+        Ok(JsRead {
+            content: Buffer::from(content),
+            mtime,
+            size: size as f64,
         })
     }
 
     #[napi]
-    pub async fn create_dir(&self, target: JsTarget, name: String) -> Result<String> {
+    pub async fn download(&self, target: JsTarget, segments: Vec<String>) -> Result<JsDownload> {
         let t = ResourceTarget::try_from(target)?;
-        self.inner.create_dir(&t, name).await.map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn list(&self, target: JsTarget, segments: Vec<String>) -> Result<Vec<JsEntry>> {
-        let t = ResourceTarget::try_from(target)?;
-        let entries = self.inner.list(&t, segments).await.map_err(to_napi_err)?;
-        Ok(entries.into_iter().map(map_entry).collect())
-    }
-
-    #[napi]
-    pub async fn read(&self, target: JsTarget, segments: Vec<String>) -> Result<JsReadResult> {
-        let t = ResourceTarget::try_from(target)?;
-        let res = self.inner.read(&t, segments).await.map_err(to_napi_err)?;
-        Ok(JsReadResult {
-            content: res.content,
-            mtime: res.mtime,
-            size: res.size as f64,
-        })
-    }
-
-    #[napi]
-    pub async fn download(
-        &self,
-        target: JsTarget,
-        segments: Vec<String>,
-    ) -> Result<JsDownloadResult> {
-        let t = ResourceTarget::try_from(target)?;
-        let res = self
-            .inner
-            .download(&t, segments)
-            .await
-            .map_err(to_napi_err)?;
-        Ok(JsDownloadResult {
-            filename: res.filename,
-            mime: res.mime,
-            data: Buffer::from(res.data),
-        })
+        download_result(self.inner.dispatch(&t, Request::Download { root: t.root.clone(), segments }).await)
     }
 
     #[napi]
@@ -277,199 +276,43 @@ impl NativeResourceEngine {
         segments: Vec<String>,
         content: Buffer,
         options: Option<JsWriteOptions>,
-    ) -> Result<JsWriteResult> {
+    ) -> Result<String> {
         let t = ResourceTarget::try_from(target)?;
-        let opts = WriteOptions {
+        let options = ursi_resource_core::types::WriteOptions {
             expect_mtime: options.as_ref().and_then(|o| o.expect_mtime),
             overwrite: options.as_ref().and_then(|o| o.overwrite).unwrap_or(false),
         };
-        let res = self
-            .inner
-            .write(&t, segments, content.to_vec(), opts)
-            .await
-            .map_err(to_napi_err)?;
-        Ok(JsWriteResult { mtime: res.mtime })
+        json_result(
+            self.inner
+                .dispatch(&t, Request::Write { root: t.root.clone(), segments, content: content.to_vec(), options })
+                .await,
+        )
     }
 
-    #[napi]
-    pub async fn stat(&self, target: JsTarget, segments: Vec<String>) -> Result<JsEntry> {
-        let t = ResourceTarget::try_from(target)?;
-        let res = self.inner.stat(&t, segments).await.map_err(to_napi_err)?;
-        Ok(map_entry(res))
-    }
-
-    #[napi]
-    pub async fn mkdir(&self, target: JsTarget, segments: Vec<String>) -> Result<JsEntry> {
-        let t = ResourceTarget::try_from(target)?;
-        let res = self.inner.mkdir(&t, segments).await.map_err(to_napi_err)?;
-        Ok(map_entry(res))
-    }
-
-    #[napi]
-    pub async fn rename(
+    async fn open_stream(
         &self,
         target: JsTarget,
-        segments: Vec<String>,
-        new_name: String,
-    ) -> Result<JsEntry> {
+        req: Request,
+        on_event: ThreadsafeFunction<JsStreamEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsStreamHandle> {
         let t = ResourceTarget::try_from(target)?;
-        let res = self
-            .inner
-            .rename(&t, segments, new_name)
-            .await
-            .map_err(to_napi_err)?;
-        Ok(map_entry(res))
-    }
-
-    #[napi]
-    pub async fn delete(&self, target: JsTarget, segments: Vec<String>) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner.delete(&t, segments).await.map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn git_status(&self, target: JsTarget) -> Result<JsGitStatus> {
-        let t = ResourceTarget::try_from(target)?;
-        let s = self.inner.git_status(&t).await.map_err(to_napi_err)?;
-        Ok(JsGitStatus {
-            is_repo: s.is_repo,
-            root: s.root,
-            branch: s.branch,
-            upstream: s.upstream,
-            ahead: s.ahead,
-            behind: s.behind,
-            latest_commit_title: s.latest_commit_title,
-            changes: s
-                .changes
-                .into_iter()
-                .map(|c| JsGitChange {
-                    path: c.path,
-                    index: c.index,
-                    worktree: c.worktree,
-                    kind: match c.kind {
-                        GitChangeKind::Dir => "dir".to_string(),
-                        GitChangeKind::File => "file".to_string(),
-                    },
-                })
-                .collect(),
-            additions: s.additions,
-            deletions: s.deletions,
+        let mut handle = self.inner.stream(&t, req).await.map_err(to_napi_err)?;
+        let writer = handle.input.clone();
+        let pump = tokio::spawn(async move {
+            while let Some(ev) = handle.events.recv().await {
+                let js = to_js_event(ev);
+                let is_exit = js.kind == "exit";
+                on_event.call(js, ThreadsafeFunctionCallMode::NonBlocking);
+                if is_exit {
+                    break;
+                }
+            }
+            drop(handle);
+        });
+        Ok(JsStreamHandle {
+            inner: JsStream { pump: Mutex::new(Some(pump)) },
+            pty: writer,
         })
-    }
-
-    #[napi]
-    pub async fn git_branches(&self, target: JsTarget) -> Result<JsGitBranches> {
-        let t = ResourceTarget::try_from(target)?;
-        let b = self.inner.git_branches(&t).await.map_err(to_napi_err)?;
-        Ok(JsGitBranches {
-            is_repo: b.is_repo,
-            branch: b.branch,
-            locals: b.locals.into_iter().map(map_branch_node).collect(),
-            remotes: b.remotes.into_iter().map(map_branch_node).collect(),
-        })
-    }
-
-    #[napi]
-    pub async fn git_push(&self, target: JsTarget) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner.git_push(&t).await.map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn git_pull(&self, target: JsTarget) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner.git_pull(&t).await.map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn git_diff(
-        &self,
-        target: JsTarget,
-        segments: Vec<String>,
-        staged: bool,
-    ) -> Result<JsGitDiff> {
-        let t = ResourceTarget::try_from(target)?;
-        let d = self
-            .inner
-            .git_diff(&t, segments, staged)
-            .await
-            .map_err(to_napi_err)?;
-        Ok(JsGitDiff {
-            supported: d.supported,
-            status: d.status,
-            patch: d.patch,
-        })
-    }
-
-    #[napi]
-    pub async fn git_stage(&self, target: JsTarget, segments: Vec<String>) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner
-            .git_stage(&t, segments)
-            .await
-            .map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn git_unstage(&self, target: JsTarget, segments: Vec<String>) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner
-            .git_unstage(&t, segments)
-            .await
-            .map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn git_commit(&self, target: JsTarget, message: String) -> Result<()> {
-        let t = ResourceTarget::try_from(target)?;
-        self.inner
-            .git_commit(&t, message)
-            .await
-            .map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub async fn exec(
-        &self,
-        target: JsTarget,
-        command: String,
-        args: Vec<String>,
-        timeout_ms: Option<u32>,
-    ) -> Result<JsExecResult> {
-        let t = ResourceTarget::try_from(target)?;
-        let res = self
-            .inner
-            .exec(&t, command, args, timeout_ms.map(|v| v as u64))
-            .await
-            .map_err(to_napi_err)?;
-        Ok(JsExecResult {
-            exit_code: res.exit_code,
-            stdout: res.stdout,
-            stderr: res.stderr,
-            timed_out: res.timed_out,
-        })
-    }
-
-    #[napi]
-    pub async fn sqlite_query(
-        &self,
-        target: JsTarget,
-        segments: Vec<String>,
-        sql: String,
-        params_json: Option<String>,
-    ) -> Result<String> {
-        let t = ResourceTarget::try_from(target)?;
-        let params: Vec<SqlValue> = match params_json {
-            Some(raw) if !raw.trim().is_empty() => serde_json::from_str(&raw)
-                .map_err(|e| Error::new(Status::InvalidArg, format!("invalid params json: {e}")))?,
-            _ => Vec::new(),
-        };
-        let out = self
-            .inner
-            .sqlite_query(&t, segments, sql, params)
-            .await
-            .map_err(to_napi_err)?;
-        serde_json::to_string(&out).map_err(|e| Error::new(Status::GenericFailure, e.to_string()))
     }
 
     #[napi]
@@ -478,44 +321,10 @@ impl NativeResourceEngine {
         target: JsTarget,
         segments: Vec<String>,
         recursive: bool,
-        on_event: ThreadsafeFunction<JsWatchEvent, ErrorStrategy::Fatal>,
-    ) -> Result<JsWatchHandle> {
-        let t = ResourceTarget::try_from(target)?;
-        let mut handle = self
-            .inner
-            .watch(&t, segments, recursive)
-            .await
-            .map_err(to_napi_err)?;
-        let mut rx = std::mem::replace(
-            &mut handle.events,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let pump = tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                let js_ev = match ev {
-                    StreamEvent::Watch(w) => JsWatchEvent {
-                        kind: match w.kind {
-                            WatchEventKind::Create => "create".to_string(),
-                            WatchEventKind::Modify => "modify".to_string(),
-                            WatchEventKind::Remove => "remove".to_string(),
-                            WatchEventKind::Other => "other".to_string(),
-                        },
-                        paths: w.paths,
-                        error: None,
-                    },
-                    StreamEvent::Error(msg) => JsWatchEvent {
-                        kind: "error".to_string(),
-                        paths: Vec::new(),
-                        error: Some(msg),
-                    },
-                    _ => continue,
-                };
-                on_event.call(js_ev, ThreadsafeFunctionCallMode::NonBlocking);
-            }
-        });
-        Ok(JsWatchHandle {
-            inner: Arc::new(Mutex::new(Some((handle, pump)))),
-        })
+        on_event: ThreadsafeFunction<JsStreamEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsStreamHandle> {
+        let root = target.root.clone();
+        self.open_stream(target, Request::WatchOpen { root, segments, recursive }, on_event).await
     }
 
     #[napi]
@@ -524,36 +333,10 @@ impl NativeResourceEngine {
         target: JsTarget,
         segments: Vec<String>,
         suffix: String,
-        on_delta: ThreadsafeFunction<JsFileContentDelta, ErrorStrategy::Fatal>,
-    ) -> Result<JsWatchHandle> {
-        let t = ResourceTarget::try_from(target)?;
-        let mut handle = self
-            .inner
-            .watch_dir_files(&t, segments, suffix)
-            .await
-            .map_err(to_napi_err)?;
-        let mut rx = std::mem::replace(
-            &mut handle.events,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let pump = tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                if let StreamEvent::FileChange(delta) = ev {
-                    let js_delta = JsFileContentDelta {
-                        upserts: delta
-                            .upserts
-                            .into_iter()
-                            .map(|(name, content)| JsFileContentEntry { name, content })
-                            .collect(),
-                        removes: delta.removes,
-                    };
-                    on_delta.call(js_delta, ThreadsafeFunctionCallMode::NonBlocking);
-                }
-            }
-        });
-        Ok(JsWatchHandle {
-            inner: Arc::new(Mutex::new(Some((handle, pump)))),
-        })
+        on_delta: ThreadsafeFunction<JsStreamEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsStreamHandle> {
+        let root = target.root.clone();
+        self.open_stream(target, Request::WatchDirFiles { root, segments, suffix }, on_delta).await
     }
 
     #[napi]
@@ -561,64 +344,17 @@ impl NativeResourceEngine {
         &self,
         target: JsTarget,
         options: JsPtyOptions,
-        on_event: ThreadsafeFunction<JsPtyEvent, ErrorStrategy::Fatal>,
-    ) -> Result<JsPtyHandle> {
-        let t = ResourceTarget::try_from(target)?;
-        let env = options
-            .env
-            .unwrap_or_default()
-            .into_iter()
-            .map(|e| (e.key, e.value))
-            .collect();
-        let mut handle = self
-            .inner
-            .open_pty(
-                &t,
-                options.command,
-                options.args.unwrap_or_default(),
-                options.cols.clamp(2, u16::MAX as u32) as u16,
-                options.rows.clamp(2, u16::MAX as u32) as u16,
-                env,
-            )
-            .await
-            .map_err(to_napi_err)?;
-        let mut rx = std::mem::replace(
-            &mut handle.events,
-            tokio::sync::mpsc::unbounded_channel().1,
-        );
-        let pump = tokio::spawn(async move {
-            while let Some(ev) = rx.recv().await {
-                let is_exit = matches!(ev, StreamEvent::PtyExit(_));
-                let js_ev = match ev {
-                    StreamEvent::PtyData(data) => JsPtyEvent {
-                        kind: "data".to_string(),
-                        data: Some(Buffer::from(data)),
-                        exit_code: None,
-                        error: None,
-                    },
-                    StreamEvent::PtyExit(code) => JsPtyEvent {
-                        kind: "exit".to_string(),
-                        data: None,
-                        exit_code: code,
-                        error: None,
-                    },
-                    StreamEvent::Error(msg) => JsPtyEvent {
-                        kind: "error".to_string(),
-                        data: None,
-                        exit_code: None,
-                        error: Some(msg),
-                    },
-                    _ => continue,
-                };
-                on_event.call(js_ev, ThreadsafeFunctionCallMode::NonBlocking);
-                if is_exit {
-                    break;
-                }
-            }
-        });
-        Ok(JsPtyHandle {
-            inner: Arc::new(Mutex::new(Some((handle, pump)))),
-        })
+        on_event: ThreadsafeFunction<JsStreamEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsStreamHandle> {
+        let req = Request::PtyOpen {
+            cwd: target.root.clone(),
+            command: options.command,
+            args: options.args.unwrap_or_default(),
+            cols: options.cols.clamp(2, u16::MAX as u32) as u16,
+            rows: options.rows.clamp(2, u16::MAX as u32) as u16,
+            env: options.env.unwrap_or_default().into_iter().map(|e| (e.key, e.value)).collect(),
+        };
+        self.open_stream(target, req, on_event).await
     }
 
     #[napi]
@@ -640,87 +376,45 @@ impl NativeResourceEngine {
     }
 }
 
-#[napi(object)]
-pub struct JsWatchEvent {
-    pub kind: String,
-    pub paths: Vec<String>,
-    pub error: Option<String>,
-}
-
-#[napi]
-pub struct JsWatchHandle {
-    inner: Arc<Mutex<Option<(WatchHandle, tokio::task::JoinHandle<()>)>>>,
-}
-
-#[napi]
-impl JsWatchHandle {
-    #[napi]
-    pub fn close(&self) {
-        if let Some((handle, pump)) = self.inner.lock().unwrap().take() {
-            pump.abort();
-            handle.close();
+/// `op` 是 `Request` 变体名的小写形式，`args_json` 是其余字段的 JSON 对象。
+fn build_request(t: &ResourceTarget, op: &str, args_json: &str) -> Result<Request> {
+    use serde_json::Value;
+    let args: Value = if args_json.trim().is_empty() {
+        serde_json::json!({})
+    } else {
+        serde_json::from_str(args_json).map_err(js_err)?
+    };
+    let root = t.root.clone();
+    let segs = || -> Result<Vec<String>> { serde_json::from_value(args["segments"].clone()).map_err(js_err) };
+    let field = |name: &str| -> Result<String> { serde_json::from_value(args[name].clone()).map_err(js_err) };
+    Ok(match op {
+        "realize" => Request::Realize { root },
+        "browse" => Request::Browse { root },
+        "createDir" => Request::CreateDir { root, name: field("name")? },
+        "list" => Request::List { root, segments: segs()? },
+        "read" => Request::Read { root, segments: segs()? },
+        "stat" => Request::Stat { root, segments: segs()? },
+        "mkdir" => Request::Mkdir { root, segments: segs()? },
+        "rename" => Request::Rename { root, segments: segs()?, new_name: field("newName")? },
+        "delete" => Request::Delete { root, segments: segs()? },
+        "gitStatus" => Request::GitStatus { root },
+        "gitBranches" => Request::GitBranches { root },
+        "gitPush" => Request::GitPush { root },
+        "gitPull" => Request::GitPull { root },
+        "gitDiff" => Request::GitDiff { root, segments: segs()?, staged: args["staged"].as_bool().unwrap_or(false) },
+        "gitStage" => Request::GitStage { root, segments: segs()? },
+        "gitUnstage" => Request::GitUnstage { root, segments: segs()? },
+        "gitCommit" => Request::GitCommit { root, message: field("message")? },
+        "exec" => Request::Exec {
+            cwd: root,
+            command: field("command")?,
+            args: serde_json::from_value(args["args"].clone()).unwrap_or_default(),
+            timeout_ms: args["timeoutMs"].as_u64(),
+        },
+        "sqliteQuery" => {
+            let params: Vec<SqlValue> = serde_json::from_value(args["params"].clone()).map_err(js_err)?;
+            Request::SqliteQuery { root, segments: segs()?, sql: field("sql")?, params }
         }
-    }
-}
-
-#[napi(object)]
-pub struct JsPtyEnvVar {
-    pub key: String,
-    pub value: String,
-}
-
-#[napi(object)]
-pub struct JsPtyOptions {
-    pub command: String,
-    pub args: Option<Vec<String>>,
-    pub cols: u32,
-    pub rows: u32,
-    pub env: Option<Vec<JsPtyEnvVar>>,
-}
-
-#[napi(object)]
-pub struct JsPtyEvent {
-    pub kind: String,
-    pub data: Option<Buffer>,
-    pub exit_code: Option<i32>,
-    pub error: Option<String>,
-}
-
-#[napi]
-pub struct JsPtyHandle {
-    inner: Arc<Mutex<Option<(PtyHandle, tokio::task::JoinHandle<()>)>>>,
-}
-
-#[napi]
-impl JsPtyHandle {
-    #[napi]
-    pub fn write(&self, data: Buffer) -> Result<()> {
-        let guard = self.inner.lock().unwrap();
-        let Some((handle, _)) = guard.as_ref() else {
-            return Err(Error::new(Status::GenericFailure, "PTY handle closed"));
-        };
-        handle.write(data.to_vec()).map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub fn resize(&self, cols: u32, rows: u32) -> Result<()> {
-        let guard = self.inner.lock().unwrap();
-        let Some((handle, _)) = guard.as_ref() else {
-            return Err(Error::new(Status::GenericFailure, "PTY handle closed"));
-        };
-        handle
-            .resize(
-                cols.clamp(2, u16::MAX as u32) as u16,
-                rows.clamp(2, u16::MAX as u32) as u16,
-            )
-            .map_err(to_napi_err)
-    }
-
-    #[napi]
-    pub fn close(&self) {
-        if let Some((handle, pump)) = self.inner.lock().unwrap().take() {
-            pump.abort();
-            handle.close();
-        }
-    }
+        other => return Err(js_err(format!("unknown op: {other}"))),
+    })
 }
