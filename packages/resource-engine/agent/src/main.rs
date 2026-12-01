@@ -7,7 +7,7 @@ use ursi_resource_core::mux::serve_stdio;
 async fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
-        println!("ursi-agent {}", env!("CARGO_PKG_VERSION"));
+        println!("ursi-agent {}", ursi_resource_core::AGENT_FINGERPRINT);
         return;
     }
     if !args.iter().any(|a| a == "--stdio") {

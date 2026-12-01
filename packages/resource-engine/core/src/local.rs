@@ -3,6 +3,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -38,6 +39,62 @@ const MAX_CONCURRENT_EXEC: usize = 16;
 fn exec_semaphore() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
     SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_EXEC))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExecMetricsSnapshot {
+    pub started: u64,
+    pub succeeded: u64,
+    pub timed_out: u64,
+    pub rejected_backpressure: u64,
+    pub active: usize,
+}
+
+struct ExecMetrics {
+    started: AtomicU64,
+    succeeded: AtomicU64,
+    timed_out: AtomicU64,
+    rejected_backpressure: AtomicU64,
+    active: AtomicUsize,
+}
+
+fn exec_metrics() -> &'static ExecMetrics {
+    static METRICS: OnceLock<ExecMetrics> = OnceLock::new();
+    METRICS.get_or_init(|| ExecMetrics {
+        started: AtomicU64::new(0),
+        succeeded: AtomicU64::new(0),
+        timed_out: AtomicU64::new(0),
+        rejected_backpressure: AtomicU64::new(0),
+        active: AtomicUsize::new(0),
+    })
+}
+
+pub fn exec_metrics_snapshot() -> ExecMetricsSnapshot {
+    let m = exec_metrics();
+    ExecMetricsSnapshot {
+        started: m.started.load(Ordering::Relaxed),
+        succeeded: m.succeeded.load(Ordering::Relaxed),
+        timed_out: m.timed_out.load(Ordering::Relaxed),
+        rejected_backpressure: m.rejected_backpressure.load(Ordering::Relaxed),
+        active: m.active.load(Ordering::Relaxed),
+    }
+}
+
+struct ActiveExecGuard;
+
+impl ActiveExecGuard {
+    fn enter() -> Self {
+        let m = exec_metrics();
+        m.started.fetch_add(1, Ordering::Relaxed);
+        m.active.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ActiveExecGuard {
+    fn drop(&mut self) {
+        exec_metrics().active.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 fn mtime_ms(meta: &fs::Metadata) -> f64 {
@@ -964,10 +1021,17 @@ pub async fn exec_local(
     if !meta.is_dir() {
         return Err(ResourceError::not_dir("exec 工作目录必须是目录"));
     }
-    let _permit = timeout(Duration::from_secs(2), exec_semaphore().acquire())
-        .await
-        .map_err(|_| ResourceError::io(429, "exec 并发已满，请稍后重试"))?
-        .map_err(|_| ResourceError::io(500, "exec 信号量已关闭"))?;
+    let _permit = match timeout(Duration::from_secs(2), exec_semaphore().acquire()).await {
+        Ok(Ok(permit)) => permit,
+        Ok(Err(_)) => return Err(ResourceError::io(500, "exec 信号量已关闭")),
+        Err(_) => {
+            exec_metrics()
+                .rejected_backpressure
+                .fetch_add(1, Ordering::Relaxed);
+            return Err(ResourceError::io(429, "exec 并发已满，请稍后重试"));
+        }
+    };
+    let _active_guard = ActiveExecGuard::enter();
 
     let dur = Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_EXEC_TIMEOUT.as_millis() as u64).min(120_000));
     let mut cmd = Command::new(command);
@@ -996,6 +1060,7 @@ pub async fn exec_local(
             let stderr = stderr_task.await.unwrap_or_default();
             let stdout_slice = &stdout[..stdout.len().min(MAX_EXEC_OUTPUT_BYTES)];
             let stderr_slice = &stderr[..stderr.len().min(MAX_EXEC_OUTPUT_BYTES)];
+            exec_metrics().succeeded.fetch_add(1, Ordering::Relaxed);
             Ok(ExecOutput {
                 exit_code: status.code().unwrap_or(-1),
                 stdout: String::from_utf8_lossy(stdout_slice).into_owned(),
@@ -1007,6 +1072,7 @@ pub async fn exec_local(
             kill_process_group_and_reap(&mut child, &mut pg_guard).await;
             stdout_task.abort();
             stderr_task.abort();
+            exec_metrics().timed_out.fetch_add(1, Ordering::Relaxed);
             Ok(ExecOutput {
                 exit_code: -1,
                 stdout: String::new(),
@@ -1444,6 +1510,65 @@ mod tests {
                 assert!(
                     !Path::new(&format!("/proc/{pid}")).exists(),
                     "grandchild process {pid} should be killed on task abort"
+                );
+            }
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn exec_local_concurrent_timeout_and_leak_regression() {
+        let dir = std::env::temp_dir().join(format!("ursi-exec-perf-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let pids_file = dir.join("pids.txt");
+        let before = exec_metrics_snapshot();
+        let started_at = std::time::Instant::now();
+
+        let mut handles = Vec::new();
+        for idx in 0..32 {
+            let dir_str = dir.to_str().unwrap().to_string();
+            let script = format!("sleep 30 & echo $! >> {}; wait", pids_file.display());
+            handles.push(tokio::spawn(async move {
+                let res = exec_local(
+                    &dir_str,
+                    &[],
+                    "sh",
+                    &["-c".to_string(), script],
+                    Some(120),
+                )
+                .await;
+                (idx, res)
+            }));
+        }
+
+        let mut timed_out_count = 0usize;
+        for h in handles {
+            let (_idx, res) = h.await.unwrap();
+            let out = res.expect("32 concurrent 120ms timeouts should complete within 2s semaphore wait");
+            if out.timed_out {
+                timed_out_count += 1;
+            }
+        }
+
+        let elapsed = started_at.elapsed();
+        assert_eq!(timed_out_count, 32);
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "expected bounded concurrent timeout batch < 3s, got {elapsed:?}"
+        );
+
+        let after = exec_metrics_snapshot();
+        assert_eq!(after.active, 0, "no active exec should remain");
+        assert!(after.timed_out >= before.timed_out + 32);
+
+        if let Ok(raw) = fs::read_to_string(&pids_file) {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            for pid in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+                assert!(
+                    !Path::new(&format!("/proc/{pid}")).exists(),
+                    "leaked grandchild process {pid} found in /proc"
                 );
             }
         }

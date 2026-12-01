@@ -104,7 +104,7 @@ impl SshHub {
                 "LogLevel=ERROR",
                 "--",
             ])
-            .arg(bootstrap_probe_script(AGENT_VERSION))
+            .arg(bootstrap_probe_script(crate::AGENT_FINGERPRINT))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

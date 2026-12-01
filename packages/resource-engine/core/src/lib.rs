@@ -6,6 +6,10 @@ pub mod protocol;
 pub mod ssh;
 pub mod types;
 
+/// 包含源码构建指纹的版本标识，用于确保代码变更后 SshHub 必定重新上传远端 agent。
+pub const AGENT_FINGERPRINT: &str =
+    concat!(env!("CARGO_PKG_VERSION"), "+", env!("URSI_AGENT_BUILD_HASH"));
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
