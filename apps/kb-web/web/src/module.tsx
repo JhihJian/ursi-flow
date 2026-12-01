@@ -19,6 +19,7 @@ import {
   KbDiffView,
   KbRenderedMarkdownView,
 } from './markdown-view'
+import { KbPrReviewView } from './pr-review-view'
 import { createKbController, KbProvider, useKbStore, type KbController } from './store'
 import type {
   KbCatalogItem,
@@ -157,6 +158,9 @@ export function KbSidebar({
     selectedPath,
     busyAction,
     agentTarget,
+    remoteStatus,
+    prs,
+    selectedPrNumber,
     openEntry,
     controller,
   } = useKbStore()
@@ -425,6 +429,37 @@ export function KbSidebar({
           </div>
 
           <div className="kb-filter-bar">
+            <div className="kb-remote-strip" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6, fontSize: 12 }}>
+              {remoteStatus?.hasOrigin ? (
+                <>
+                  <span className="kb-entry-path" title={remoteStatus.remoteUrl ?? ''}>
+                    GitHub · {remoteStatus.branch ?? 'main'}
+                    {remoteStatus.behind > 0 ? ` ↓${remoteStatus.behind}` : ''}
+                    {remoteStatus.ahead > 0 ? ` ↑${remoteStatus.ahead}` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    className="kb-mini-btn"
+                    disabled={Boolean(busyAction)}
+                    title="从 origin 拉取最新 main"
+                    onClick={() => void controller.pullMain()}
+                  >
+                    {busyAction === 'pull' ? '拉取中…' : 'Pull'}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <span className="kb-entry-path">纯本地仓（未绑定 GitHub）</span>
+                  <button
+                    type="button"
+                    className="kb-mini-btn"
+                    onClick={onOpenConfigDialog}
+                  >
+                    绑定 / 克隆
+                  </button>
+                </>
+              )}
+            </div>
             <div className="kb-kind-switch" role="group" aria-label="知识体裁过滤">
               {(
                 [
@@ -472,6 +507,32 @@ export function KbSidebar({
           </div>
 
           <div className="kb-sidebar-list">
+            {/* 0. GitHub Open PRs（PR 评审队列） */}
+            {prs.length > 0 ? (
+              <SidebarGroup
+                label="待审 PRs"
+                title="GitHub 仓库中的 Open Pull Requests（审阅通过并 Merge 后合入 main）"
+                open={!closedGroups['__prs__']}
+                onToggle={() => toggleGroup('__prs__')}
+                trailing={<span className="kb-count-pill is-pending">{prs.length}</span>}
+              >
+                {prs.map((pr) => (
+                  <SidebarRow
+                    key={`pr:${pr.number}`}
+                    active={selectedPrNumber === pr.number}
+                    className="kb-entry-row is-pending-row"
+                    label={`#${pr.number} ${pr.title}`}
+                    meta={`${pr.headRefName} · @${pr.author} · +${pr.additions}/-${pr.deletions}`}
+                    trailing={<span className="kb-status-badge is-a">PR</span>}
+                    onClick={() => {
+                      select(null)
+                      void controller.selectPr(pr.number)
+                    }}
+                  />
+                ))}
+              </SidebarGroup>
+            ) : null}
+
             {/* 1. 待审变更（Working Tree Diff） */}
             {pendingChanges.length > 0 ? (
               <SidebarGroup
@@ -664,6 +725,9 @@ export function KbWorkspace({
     activeTab,
     busyAction,
     agentTarget,
+    selectedPrNumber,
+    prDetail,
+    prLoading,
     currentAnnotations,
     openEntry,
     controller,
@@ -771,7 +835,13 @@ export function KbWorkspace({
         </div>
       ) : null}
 
-      {!selectedPath ? (
+      {selectedPrNumber !== null ? (
+        prLoading || !prDetail ? (
+          <div className="kb-loading">正在读取 PR #{selectedPrNumber}…</div>
+        ) : (
+          <KbPrReviewView detail={prDetail} host={host} />
+        )
+      ) : !selectedPath ? (
         <div className="kb-home-empty">
           <div className="kb-home-card">
             <h2 className="kb-serif-title">体系文章 + 原子词条 知识把关台</h2>
@@ -1240,7 +1310,7 @@ function KbDialogs({
   configOpen: boolean
   onCloseConfig: () => void
 }) {
-  const { overview, busyAction, controller } = useKbStore()
+  const { overview, remoteStatus, busyAction, controller } = useKbStore()
   const { select } = useWorkspace()
 
   const [preset, setPreset] = useState<KbTemplatePreset>('card')
@@ -1252,6 +1322,9 @@ function KbDialogs({
   const [formErr, setFormErr] = useState<string | null>(null)
 
   const [homeInput, setHomeInput] = useState('')
+  const [cloneUrl, setCloneUrl] = useState('')
+  const [remoteUrlInput, setRemoteUrlInput] = useState('')
+  const [configTab, setConfigTab] = useState<'local' | 'clone'>('local')
   const [homeErr, setHomeErr] = useState<string | null>(null)
 
   const defaultPathForPreset = (folderPrefix: string, nextPreset: KbTemplatePreset): string => {
@@ -1276,9 +1349,12 @@ function KbDialogs({
   useEffect(() => {
     if (configOpen) {
       setHomeInput(overview?.kbHome ?? '')
+      setRemoteUrlInput(remoteStatus?.remoteUrl ?? '')
+      setCloneUrl('')
+      setConfigTab('local')
       setHomeErr(null)
     }
-  }, [configOpen, overview?.kbHome])
+  }, [configOpen, overview?.kbHome, remoteStatus?.remoteUrl])
 
   const handlePresetChange = (next: KbTemplatePreset) => {
     setPreset(next)
@@ -1325,17 +1401,31 @@ function KbDialogs({
     }
   }
 
-  const applyNewHome = async (uriOrPath: string) => {
+  const applyNewHome = async (uriOrPath: string, optionalCloneUrl?: string) => {
     setHomeErr(null)
     if (uriOrPath.trim().startsWith('ssh://')) {
       setHomeErr('知识库根目录必须是本机目录（不支持 ssh://）')
       return
     }
-    const ok = await controller.updateKbHome(uriOrPath)
+    const ok = await controller.updateKbHome(uriOrPath, optionalCloneUrl)
     if (ok) {
       onCloseConfig()
     } else {
       setHomeErr(controller.getState().error ?? '保存失败')
+    }
+  }
+
+  const applyBindRemote = async () => {
+    setHomeErr(null)
+    if (!remoteUrlInput.trim()) {
+      setHomeErr('请输入 GitHub 远端地址')
+      return
+    }
+    const ok = await controller.bindRemote(remoteUrlInput.trim())
+    if (ok) {
+      onCloseConfig()
+    } else {
+      setHomeErr(controller.getState().error ?? '绑定失败')
     }
   }
 
@@ -1442,34 +1532,49 @@ function KbDialogs({
 
       <Dialog
         open={configOpen}
-        title="知识库根目录（本机 Git 仓库）"
+        title="知识库仓库与 GitHub 远端"
         onClose={onCloseConfig}
         width={560}
       >
         <div className="kb-module kb-dialog-body">
-          <p className="kb-dialog-desc">
-            接受本机位置契约 URI（<code>file:///abs/path</code>）或本机绝对路径；目录不存在时自动初始化为 Git 仓库。
-          </p>
-          {host.listDir ? (
-            <DirCompleter
-              variant="dialog"
-              initial={overview?.kbHome ?? '~'}
-              listDir={host.listDir}
-              createDir={host.createDir}
-              submitLabel="使用此目录"
-              pending={busyAction === 'config'}
-              error={homeErr}
-              onPick={(uri) => void applyNewHome(uri)}
-              onCancel={onCloseConfig}
-            />
-          ) : (
+          <div className="kb-kind-switch" style={{ marginBottom: 8 }}>
+            <button
+              type="button"
+              className={`kb-kind-filter-btn${configTab === 'local' ? ' is-active' : ''}`}
+              onClick={() => setConfigTab('local')}
+            >
+              本地目录 / 绑定远端
+            </button>
+            <button
+              type="button"
+              className={`kb-kind-filter-btn${configTab === 'clone' ? ' is-active' : ''}`}
+              onClick={() => setConfigTab('clone')}
+            >
+              从 GitHub 仓库克隆
+            </button>
+          </div>
+
+          {configTab === 'clone' ? (
             <>
+              <p className="kb-dialog-desc">
+                从已有 GitHub 私有/公开仓库克隆到本地目录（复用本机 git SSH/凭据），并自动补齐 <code>AGENTS.md</code> 规范。
+              </p>
               <label className="kb-field-label">
-                本机目录路径或 `file://` URI
+                GitHub 仓库地址（SSH / HTTPS）
                 <input
                   type="text"
                   className="kb-input kb-mono"
-                  placeholder="例如 /home/user/.ursi/kb 或 file:///data/kb"
+                  placeholder="例如 git@github.com:your-name/my-kb.git"
+                  value={cloneUrl}
+                  onChange={(e) => setCloneUrl(e.target.value)}
+                />
+              </label>
+              <label className="kb-field-label">
+                本机存放目录或 `file://` URI
+                <input
+                  type="text"
+                  className="kb-input kb-mono"
+                  placeholder="例如 ~/.ursi/kb 或 /data/kb"
                   value={homeInput}
                   onChange={(e) => setHomeInput(e.target.value)}
                 />
@@ -1482,12 +1587,78 @@ function KbDialogs({
                 <button
                   type="button"
                   className="kb-primary-btn"
-                  disabled={!homeInput.trim() || busyAction === 'config'}
-                  onClick={() => void applyNewHome(homeInput)}
+                  disabled={!cloneUrl.trim() || !homeInput.trim() || busyAction === 'config'}
+                  onClick={() => void applyNewHome(homeInput, cloneUrl.trim())}
                 >
-                  保存并重扫
+                  {busyAction === 'config' ? '克隆中…' : '克隆并使用'}
                 </button>
               </div>
+            </>
+          ) : (
+            <>
+              <p className="kb-dialog-desc">
+                接受本机位置契约 URI（<code>file:///abs/path</code>）或本机绝对路径；目录不存在时自动初始化为 Git 仓库并生成 <code>AGENTS.md</code>。
+              </p>
+              <label className="kb-field-label">
+                绑定 GitHub 远端（`origin`，可选）
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <input
+                    type="text"
+                    className="kb-input kb-mono"
+                    placeholder="例如 git@github.com:your-name/my-kb.git"
+                    value={remoteUrlInput}
+                    onChange={(e) => setRemoteUrlInput(e.target.value)}
+                  />
+                  <button
+                    type="button"
+                    className="kb-ghost-btn"
+                    disabled={!remoteUrlInput.trim() || busyAction === 'remote'}
+                    onClick={() => void applyBindRemote()}
+                  >
+                    {busyAction === 'remote' ? '绑定中…' : '绑定 origin'}
+                  </button>
+                </div>
+              </label>
+              {host.listDir ? (
+                <DirCompleter
+                  variant="dialog"
+                  initial={overview?.kbHome ?? '~'}
+                  listDir={host.listDir}
+                  createDir={host.createDir}
+                  submitLabel="使用此目录"
+                  pending={busyAction === 'config'}
+                  error={homeErr}
+                  onPick={(uri) => void applyNewHome(uri)}
+                  onCancel={onCloseConfig}
+                />
+              ) : (
+                <>
+                  <label className="kb-field-label">
+                    本机目录路径或 `file://` URI
+                    <input
+                      type="text"
+                      className="kb-input kb-mono"
+                      placeholder="例如 /home/user/.ursi/kb 或 file:///data/kb"
+                      value={homeInput}
+                      onChange={(e) => setHomeInput(e.target.value)}
+                    />
+                  </label>
+                  {homeErr ? <div className="kb-inline-err">{homeErr}</div> : null}
+                  <div className="kb-dialog-foot">
+                    <button type="button" className="kb-ghost-btn" onClick={onCloseConfig}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="kb-primary-btn"
+                      disabled={!homeInput.trim() || busyAction === 'config'}
+                      onClick={() => void applyNewHome(homeInput)}
+                    >
+                      保存并重扫
+                    </button>
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>

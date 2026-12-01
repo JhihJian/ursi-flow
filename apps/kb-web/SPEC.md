@@ -15,13 +15,15 @@ references:
 
 遵循「基座是契约不是服务、一个模块只做一件事」原则：
 
-- **单一真源与 Git 读写隔离**：知识真源是本机知识库目录下的 `.md` 文件，不建业务数据库、不建向量库。对外供 Router Agent 调用的目录检索（`/api/catalog`）与文档读取（`/api/docs`）**永远只读 `Git HEAD`（已提交态）**；Agent 沉淀新知、归纳长文或修改旧知只写工作区（Working Tree），在人工 `Approve`（执行单文件 `git commit`）前绝不进入检索视野。
+- **单一真源与 Git/GitHub 读写隔离**：知识真源是本机 Git 托管的知识库目录（可绑定/克隆私有 GitHub 仓库），不建业务数据库、不建向量库。对外供 Router Agent 调用的目录检索（`/api/catalog`）与文档读取（`/api/docs`）**永远只读 `Git HEAD`（`main` 已合入态）**。Agent 编写/修改知识时自行拉分支并通过 `gh pr create` 提交 PR（或在本地工作区保留草稿），在人工审阅通过门禁并 `Approve`（Merge PR 或单文件 commit）前绝不进入检索视野。
 - **双速双层知识模型（体系长文 + 原子词条 + 专题总纲）**：
   - **专题总纲（`<dir>/INDEX.md`）**：每个专题目录的入口地图，说明顶层原则、整体架构与各篇阅读路由，在目录树与检索结果中自动置顶标识；
   - **体系长文（`kind: article`）**：承载慢变量（原理、架构边界、设计取舍），不限全文总行数，强制用 `##` 二级标题划分逻辑章节；人顺着大纲连贯精读，Router Agent 通过 `/api/catalog` 查看章节骨架并通过 `/api/docs?paths=xxx.md#章节` 按节精确切片读取；
   - **原子词条（`kind: card`，默认）**：承载快变量（设备参数、标准步骤、单点排障避坑），限制单篇 ≤ 150 行，支持按项目/岗位/设备三维标签交叉拼装，并在积累后通过 `Tidy` 归纳升华进体系长文。
-- **仓库级 `AGENTS.md` 维护规范**：初始化知识库根目录时自动生成 `AGENTS.md`（写明双体裁模型、Frontmatter 规范、行数门禁与严禁 `git add`/`git commit` 铁律），供所有主流 Agent 在该目录工作时直接读取遵守；根目录 `AGENTS.md`、`README.md` 与以 `.` 开头的隐藏目录（如 `.github/`）不作为知识条目进入检索、目录树、待审列表或门禁校验。
-- **行内划线批注返工**：审阅未入库变更（Diff）或已入库文档时，框选文字即可标记「划线删除（Redline）」或「行内批注（Comment）」，通过组合根注入的 `host.dispatchAgent`（来自 `agent-web`，支持选择 `pi` / `agy`）让 Agent 按批注原地重修工作区文件。
+- **仓库级 `AGENTS.md` 维护规范**：初始化知识库根目录时自动生成 `AGENTS.md`，明确定义知识结构规则（双体裁模型、Frontmatter 规范、行数门禁）与 GitHub PR 协作方法（禁止直接提交 `main`，应拉分支并用 `gh pr create` 提 PR），供所有主流 Agent 在该目录工作时直接读取遵守；根目录 `AGENTS.md`、`README.md` 与以 `.` 开头的隐藏目录（如 `.github/`）不作为知识条目进入检索、目录树、待审列表或门禁校验。
+- **GitHub 仓库引导与 PR 评审工作台**：
+  - 支持在配置/初始化弹窗中从已有 GitHub 仓库 `git clone`，或为本地仓库绑定 `origin` 远端并一键 `Pull` 同步；
+  - 侧边栏直接展示当前仓库的 **Open PRs**（通过本机 `gh` CLI 获取），支持查看 PR 变更文件、Diff 与门禁校验结果，并对 PR 内容做行内划线批注，通过 `host.dispatchAgent`（支持选择 `pi` / `agy`）派发 Agent 到对应 PR 分支原地返工并 push，最终一键 **Approve & Merge PR**（原子合入 `main` 并同步本地 `HEAD`）；同时保留本地工作区「待审变更」兜底。
 
 ## 关键功能与验收
 

@@ -151,3 +151,50 @@ export interface KbSearchSnippet {
   lineCount: number
   score: number
 }
+
+export interface KbGitRemoteStatus {
+  hasOrigin: boolean
+  remoteUrl: string | null
+  branch: string | null
+  ahead: number
+  behind: number
+  ghAvailable: boolean
+  ghAuthenticated: boolean
+}
+
+export interface KbPullRequestSummary {
+  number: number
+  title: string
+  headRefName: string
+  baseRefName: string
+  author: string
+  url: string
+  updatedAt: string
+  additions: number
+  deletions: number
+  changedFiles: number
+}
+
+export interface KbPullRequestFile {
+  path: string
+  isKbEntry: boolean
+  kind: KbEntryKind
+  isIndex: boolean
+  status: KbChangeStatus
+  title: string
+  when: string
+  tags: string[]
+  lineCount: number
+  addedLines: number
+  removedLines: number
+  diff: string
+  raw: string | null
+  lintIssues: KbLintIssue[]
+}
+
+export interface KbPullRequestDetail {
+  pr: KbPullRequestSummary
+  files: KbPullRequestFile[]
+  lintIssues: Array<{ path: string; issues: KbLintIssue[] }>
+  worktreePath: string | null
+}

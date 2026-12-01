@@ -7,15 +7,18 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from 'react'
-import { buildRevisePrompt, buildTidyPrompt } from './annotations'
+import { buildPrRevisePrompt, buildRevisePrompt, buildTidyPrompt } from './annotations'
 import { createKbApiClient, type KbApiClient } from './api'
 import type {
   KbAgentTarget,
   KbAnnotation,
   KbAnnotationType,
   KbEntryDetail,
+  KbGitRemoteStatus,
   KbModuleHost,
   KbOverviewResponse,
+  KbPullRequestDetail,
+  KbPullRequestSummary,
 } from './types'
 
 export type KbViewTab = 'diff' | 'read' | 'edit' | 'history'
@@ -32,6 +35,13 @@ interface KbStoreState {
   busyAction: string | null
   annotationsByPath: Record<string, KbAnnotation[]>
   agentTarget: KbAgentTarget
+  remoteStatus: KbGitRemoteStatus | null
+  prs: KbPullRequestSummary[]
+  prsMessage: string | null
+  selectedPrNumber: number | null
+  prDetail: KbPullRequestDetail | null
+  prLoading: boolean
+  selectedPrFilePath: string | null
 }
 
 function loadSavedAgentTarget(storageKey: string): KbAgentTarget {
@@ -94,6 +104,13 @@ export function createKbController(
     busyAction: null,
     annotationsByPath: loadSavedAnnotations(storageKey),
     agentTarget: loadSavedAgentTarget(storageKey),
+    remoteStatus: null,
+    prs: [],
+    prsMessage: null,
+    selectedPrNumber: null,
+    prDetail: null,
+    prLoading: false,
+    selectedPrFilePath: null,
   }
 
   let entryReqGen = 0
@@ -110,9 +127,25 @@ export function createKbController(
   async function refreshOverview(keepSelection = true): Promise<KbOverviewResponse | null> {
     patch({ loading: true, error: null })
     try {
-      const overview = await api.getOverview()
-      patch({ overview, loading: false })
-      if (keepSelection && state.selectedPath) {
+      const [overview, remoteRes, prsRes] = await Promise.all([
+        api.getOverview(),
+        api.getRemoteStatus().catch(() => null),
+        api.listPrs().catch(() => null),
+      ])
+      patch({
+        overview,
+        loading: false,
+        ...(remoteRes ? { remoteStatus: remoteRes } : {}),
+        ...(prsRes ? { prs: prsRes.prs, prsMessage: prsRes.message ?? null } : {}),
+      })
+      if (keepSelection && state.selectedPrNumber !== null) {
+        const stillOpen = prsRes?.prs.some((p) => p.number === state.selectedPrNumber) ?? false
+        if (stillOpen) {
+          await selectPr(state.selectedPrNumber)
+        } else {
+          patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null })
+        }
+      } else if (keepSelection && state.selectedPath) {
         const stillExists =
           overview.pendingChanges.some((p) => p.path === state.selectedPath) ||
           overview.headEntries.some((e) => e.path === state.selectedPath)
@@ -132,6 +165,41 @@ export function createKbController(
     }
   }
 
+  async function selectPr(prNumber: number | null): Promise<void> {
+    if (prNumber === null) {
+      patch({ selectedPrNumber: null, prDetail: null, prLoading: false, selectedPrFilePath: null })
+      return
+    }
+    patch({
+      selectedPrNumber: prNumber,
+      selectedPath: null,
+      entryDetail: null,
+      prLoading: true,
+      error: null,
+    })
+    try {
+      const detail = await api.getPrDetail(prNumber)
+      const firstFile = detail.files[0]?.path ?? null
+      patch({
+        prDetail: detail,
+        prLoading: false,
+        selectedPrFilePath:
+          state.selectedPrFilePath && detail.files.some((f) => f.path === state.selectedPrFilePath)
+            ? state.selectedPrFilePath
+            : firstFile,
+      })
+    } catch (err) {
+      patch({
+        prLoading: false,
+        error: err instanceof Error ? err.message : String(err),
+      })
+    }
+  }
+
+  function selectPrFile(filePath: string | null) {
+    patch({ selectedPrFilePath: filePath })
+  }
+
   async function selectEntry(
     path: string | null,
     opts?: { preserveTab?: boolean; preferTab?: KbViewTab },
@@ -141,7 +209,14 @@ export function createKbController(
       return
     }
     const myGen = ++entryReqGen
-    patch({ selectedPath: path, entryLoading: true, error: null })
+    patch({
+      selectedPath: path,
+      selectedPrNumber: null,
+      prDetail: null,
+      selectedPrFilePath: null,
+      entryLoading: true,
+      error: null,
+    })
     try {
       const detail = await api.getEntry(path)
       if (myGen !== entryReqGen) return
@@ -429,18 +504,139 @@ export function createKbController(
     }
   }
 
-  async function updateKbHome(nextHome: string): Promise<boolean> {
+  async function updateKbHome(nextHome: string, cloneUrl?: string): Promise<boolean> {
     patch({ busyAction: 'config', error: null, notice: null })
     try {
-      await api.updateConfig(nextHome)
-      patch({ selectedPath: null, entryDetail: null, busyAction: null })
+      await api.updateConfig(nextHome, cloneUrl)
+      patch({
+        selectedPath: null,
+        entryDetail: null,
+        selectedPrNumber: null,
+        prDetail: null,
+        selectedPrFilePath: null,
+        busyAction: null,
+      })
       await refreshOverview(false)
-      patch({ notice: '已切换知识库根目录' })
+      patch({ notice: cloneUrl ? '已克隆 GitHub 仓库并初始化知识库' : '已切换知识库根目录' })
       return true
     } catch (err) {
       patch({
         busyAction: null,
         error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function bindRemote(remoteUrl: string): Promise<boolean> {
+    patch({ busyAction: 'remote', error: null, notice: null })
+    try {
+      await api.bindRemote(remoteUrl)
+      await refreshOverview(true)
+      patch({ busyAction: null, notice: `已绑定 origin 远端：${remoteUrl}` })
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function pullMain(): Promise<boolean> {
+    patch({ busyAction: 'pull', error: null, notice: '正在从 origin 拉取最新 main…' })
+    try {
+      const res = await api.pullMain()
+      await refreshOverview(true)
+      patch({ busyAction: null, notice: `已同步最新 main：${res.output}` })
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function mergePr(prNumber: number): Promise<boolean> {
+    patch({ busyAction: 'merge-pr', error: null, notice: `正在校验门禁并合并 PR #${prNumber}…` })
+    try {
+      await api.mergePr(prNumber)
+      patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null, busyAction: null })
+      await refreshOverview(false)
+      patch({ notice: `PR #${prNumber} 已通过门禁并合入 main（已同步最新 HEAD）` })
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function closePr(prNumber: number): Promise<boolean> {
+    patch({ busyAction: 'close-pr', error: null, notice: null })
+    try {
+      await api.closePr(prNumber)
+      patch({ selectedPrNumber: null, prDetail: null, selectedPrFilePath: null, busyAction: null })
+      await refreshOverview(false)
+      patch({ notice: `已关闭 PR #${prNumber}` })
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: err instanceof Error ? err.message : String(err),
+      })
+      return false
+    }
+  }
+
+  async function revisePrWithAgent(
+    prNumber: number,
+    filePath: string,
+    globalNote?: string,
+  ): Promise<boolean> {
+    if (!host.dispatchAgent && !host.prompt) {
+      patch({ error: '当前环境未注入 Agent 执行能力，请复制返工指令交给 CLI 执行' })
+      return false
+    }
+    const detail = state.prDetail
+    const file = detail?.files.find((f) => f.path === filePath)
+    if (!detail || !file) return false
+
+    patch({
+      busyAction: 'revise',
+      error: null,
+      notice: `正在准备 PR #${prNumber} worktree 并调用 Agent (${state.agentTarget}) 返工…`,
+    })
+    try {
+      const { worktreePath, branch } = await api.preparePrWorktree(prNumber)
+      const annotations = state.annotationsByPath[filePath] ?? []
+      const instruct = buildPrRevisePrompt({
+        worktreePath,
+        prNumber,
+        branch,
+        path: filePath,
+        kind: file.kind,
+        annotations,
+        lintIssues: file.lintIssues,
+        globalNote,
+      })
+      await runAgentInstruct(instruct, worktreePath)
+      clearAnnotations(filePath)
+      await selectPr(prNumber)
+      patch({
+        busyAction: null,
+        notice: `Agent 已在分支 ${branch} 完成返工并更新 PR #${prNumber}，请核对最新 Diff`,
+      })
+      return true
+    } catch (err) {
+      patch({
+        busyAction: null,
+        error: `PR 返工失败：${err instanceof Error ? err.message : String(err)}`,
       })
       return false
     }
@@ -455,6 +651,8 @@ export function createKbController(
     },
     refreshOverview,
     selectEntry,
+    selectPr,
+    selectPrFile,
     setActiveTab,
     setNotice,
     clearError,
@@ -467,8 +665,13 @@ export function createKbController(
     deleteEntryPath,
     setAgentTarget,
     reviseWithAgent,
+    revisePrWithAgent,
     tidyFolder,
     updateKbHome,
+    bindRemote,
+    pullMain,
+    mergePr,
+    closePr,
   }
 }
 

@@ -31,7 +31,34 @@
 
 ### `GET /api/config` / `PUT /api/config`
 - `GET` 返回 `{ kbHome, rootDir, headSha }`。
-- `PUT` 接收 `{ "kbHome": "file:///abs/path | /abs/path | ~/kb" }`，拒绝 `ssh://` 与相对路径（`400 bad_request`）。
+- `PUT` 接收 `{ "kbHome": "file:///abs/path | /abs/path | ~/kb", "cloneUrl"?: "git@github.com:..." }`：
+  - 拒绝 `ssh://` 与相对路径的 `kbHome`（`400 bad_request`）；
+  - 若提供 `cloneUrl`，自动将该 GitHub/Git 仓库 `git clone` 到目标目录并补齐 `AGENTS.md`。
+
+### `GET /api/git/remote` / `POST /api/git/remote` / `POST /api/git/pull`
+- `GET /api/git/remote`：返回 `{ hasOrigin, remoteUrl, branch, ahead, behind, ghAvailable, ghAuthenticated }`。
+- `POST /api/git/remote`：接收 `{ remoteUrl }`，为当前知识库绑定或更新 `origin` 远端地址。
+- `POST /api/git/pull`：从 `origin` 拉取最新 `main`（`git pull --ff-only`）并刷新 `headSha`。
+
+---
+
+## 4. GitHub PR 评审与合并接口（基于本机 `git` + `gh` CLI）
+
+### `GET /api/prs`
+- 调用 `gh pr list` 返回当前仓库 Open PR 列表：`{ ghAvailable, ghAuthenticated, prs: [{ number, title, headRefName, baseRefName, author, url, updatedAt, additions, deletions, changedFiles }] }`。
+
+### `GET /api/prs/:number`
+- 返回单个 PR 的元信息、所有变更 `.md` 知识文件的结构化门禁校验结果（`lintIssues`）、各文件 Diff 与完整内容。
+
+### `POST /api/prs/:number/merge`
+- 先对 PR 内所有非删除 `.md` 知识文件执行双体裁门禁校验（`card ≤ 150` 行、`article` 需 `## ` 且单节 `≤ 200` 行），不通过则返回 `422 lint_failed`；
+- 通过后调用 `gh pr merge <number> --squash --delete-branch` 合入 `main`，并自动在本地执行 `git pull --ff-only` 更新 `HEAD`。
+
+### `POST /api/prs/:number/close`
+- 调用 `gh pr close <number>` 关闭 PR。
+
+### `POST /api/prs/:number/worktree` / `DELETE /api/prs/:number/worktree`
+- 为 `Revise 返工` 准备或清理该 PR 分支的独立 `git worktree` 路径，使 Agent 在不切换主目录 `main` 的前提下直接修改 PR 分支并 `git push`。
 
 ---
 

@@ -48,12 +48,17 @@ const execFileAsync = promisify(execFile)
  */
 export const KB_AGENTS_MD = `# 知识库维护规范（AGENTS.md）
 
-本目录是由 \`kb-web\` 托管的本地 Git 结构化 Markdown 知识库。所有在本目录创建、修改或整理知识文档的 Agent 必须遵守以下规范。
+本目录是由 \`kb-web\` 可视化托管的 Git / GitHub 结构化 Markdown 知识库。所有在本目录创建、修改或整理知识文档的 Agent 必须遵守以下规范。
 
-## 1. Git 读写隔离铁律
+## 1. Git / GitHub 协作铁律（PR 驱动）
 
-- **只写工作区（Working Tree）**：直接创建、编辑或删除工作区中的 \`.md\` 文件即可。
-- **严禁执行 \`git add\` 或 \`git commit\`**：所有变更必须留在工作区，由人类在 \`kb-web\` 审阅 Diff 并点击 **Approve** 后单文件提交进 \`Git HEAD\`。未入库前不会进入检索视野。
+- **严禁直接向 \`main\` 分支提交或推送**：\`main\` 分支代表已验收的正式知识真源（\`Router Agent\` 只读 \`main\` 的 \`HEAD\`）。
+- **标准提交流程（绑定了 GitHub 远端时）**：
+  1. 从最新 \`main\` 拉出独立特性分支（例如 \`git checkout -b kb/lan-services\`）；
+  2. 在分支内创建、修改或整理 \`.md\` 文档，并自检满足下方双体裁与门禁限制；
+  3. 在特性分支执行 \`git add\` / \`git commit\`，推送并使用 \`gh pr create\` 创建 Pull Request，等待人工在 \`kb-web\`（或 GitHub）审阅并合并；
+  4. 合并后切换回干净的 \`main\` 分支。
+- **纯本地未绑定远端时**：只写工作区（Working Tree），**严禁执行 \`git add\` 或 \`git commit\`**，留给人工在 \`kb-web\` 审阅 Approve 入库。
 
 ## 2. 双体裁知识模型与门禁限制
 
@@ -85,7 +90,7 @@ tags: [project:ursi-flow, role:netops]
 
 - **先读后写**：新增文档前先查看对应目录的 \`INDEX.md\` 与现有文件，避免重复建卡或内容冲突。
 - **快慢分离**：多张零散 \`card\` 沉淀出共性规律或架构边界时，将其归纳升华进目录 \`INDEX.md\` 或 \`kind: article\` 长文的对应 \`## \` 章节，并清理已被覆盖的临时碎词条；高频变动的参数、命令与坑点保留为精悍的 \`card\`。
-- **禁止改动本文件**：\`AGENTS.md\` 是仓库维护规范，不作为知识条目参与检索或 Approve 流程。
+- **保留元文件**：根目录 \`AGENTS.md\`、\`README.md\` 与 \`.\` 开头的隐藏目录（如 \`.github/\`）不作为知识条目参与检索、门禁或入库。
 `
 
 export class KbRepoError extends Error {
@@ -240,6 +245,113 @@ export class KbRepository {
     if (res.code !== 0) return null
     const sha = res.stdout.trim()
     return sha || null
+  }
+
+  invalidateCache(): void {
+    this.headCache = null
+  }
+
+  async cloneFromRemote(remoteUrl: string, targetDir: string): Promise<string> {
+    const cleanUrl = remoteUrl.trim()
+    if (!cleanUrl || /[\r\n\0]/.test(cleanUrl)) {
+      throw new KbRepoError(400, 'bad_request', 'Git 仓库地址不合法')
+    }
+    const resolvedTarget = path.resolve(targetDir)
+    if (existsSync(resolvedTarget)) {
+      const entries = readdirSync(resolvedTarget)
+      if (entries.length > 0 && !existsSync(path.join(resolvedTarget, '.git'))) {
+        throw new KbRepoError(409, 'conflict', `目标目录非空且不是 Git 仓库: "${resolvedTarget}"`)
+      }
+    } else {
+      mkdirSync(path.dirname(resolvedTarget), { recursive: true })
+    }
+
+    if (!existsSync(path.join(resolvedTarget, '.git'))) {
+      try {
+        await execFileAsync('git', ['clone', cleanUrl, resolvedTarget], {
+          maxBuffer: 16 * 1024 * 1024,
+        })
+      } catch (err: unknown) {
+        const e = err as { stderr?: string; message?: string }
+        throw new KbRepoError(
+          400,
+          'bad_request',
+          `克隆仓库失败：${(e.stderr || e.message || '').trim()}`,
+        )
+      }
+    }
+
+    this.headCache = null
+    this.initializedRoots.delete(resolvedTarget)
+    return this.ensureRepo(resolvedTarget)
+  }
+
+  async bindRemote(rootDir: string, remoteUrl: string): Promise<{ remoteUrl: string }> {
+    const cleanUrl = remoteUrl.trim()
+    if (!cleanUrl || /[\r\n\0]/.test(cleanUrl)) {
+      throw new KbRepoError(400, 'bad_request', 'Git 远端地址不合法')
+    }
+    const realRoot = await this.ensureRepo(rootDir)
+    const existing = await runGit(realRoot, ['remote', 'get-url', 'origin'], {
+      allowExitCodes: [2, 128],
+    })
+    if (existing.code === 0) {
+      await runGit(realRoot, ['remote', 'set-url', 'origin', cleanUrl])
+    } else {
+      await runGit(realRoot, ['remote', 'add', 'origin', cleanUrl])
+    }
+    return { remoteUrl: cleanUrl }
+  }
+
+  async pullMain(rootDir: string): Promise<{ headSha: string | null; output: string }> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const remoteRes = await runGit(realRoot, ['remote', 'get-url', 'origin'], {
+      allowExitCodes: [2, 128],
+    })
+    if (remoteRes.code !== 0 || !remoteRes.stdout.trim()) {
+      throw new KbRepoError(400, 'bad_request', '当前知识库尚未绑定 origin 远端仓库')
+    }
+    const pullRes = await runGit(realRoot, ['pull', '--ff-only'])
+    this.headCache = null
+    const headSha = await this.getHeadSha(realRoot)
+    return { headSha, output: pullRes.stdout.trim() || 'Already up to date.' }
+  }
+
+  async getGitRemoteInfo(rootDir: string): Promise<{
+    hasOrigin: boolean
+    remoteUrl: string | null
+    branch: string | null
+    ahead: number
+    behind: number
+  }> {
+    const realRoot = await this.ensureRepo(rootDir)
+    const [remoteRes, branchRes] = await Promise.all([
+      runGit(realRoot, ['remote', 'get-url', 'origin'], { allowExitCodes: [2, 128] }),
+      runGit(realRoot, ['rev-parse', '--abbrev-ref', 'HEAD'], { allowExitCodes: [128] }),
+    ])
+    const remoteUrl = remoteRes.code === 0 ? remoteRes.stdout.trim() || null : null
+    const branch = branchRes.code === 0 ? branchRes.stdout.trim() || null : null
+    let ahead = 0
+    let behind = 0
+    if (remoteUrl && branch) {
+      const counts = await runGit(
+        realRoot,
+        ['rev-list', '--left-right', '--count', `HEAD...@{upstream}`],
+        { allowExitCodes: [128] },
+      )
+      if (counts.code === 0) {
+        const [a, b] = counts.stdout.trim().split(/\s+/).map((n) => Number(n) || 0)
+        ahead = a ?? 0
+        behind = b ?? 0
+      }
+    }
+    return {
+      hasOrigin: Boolean(remoteUrl),
+      remoteUrl,
+      branch,
+      ahead,
+      behind,
+    }
   }
 
   async loadHeadSnapshot(rootDir: string): Promise<{

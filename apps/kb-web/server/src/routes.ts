@@ -4,6 +4,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
 import type { KbConfigStore } from './config.ts'
 import { KbRepoError, type KbRepository } from './git-repo.ts'
+import { createKbPrService, type KbPrService } from './pr-service.ts'
 import type { KbLintIssue } from './types.ts'
 
 const MIME_BY_EXT: Record<string, string> = {
@@ -69,8 +70,13 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-export function createApiHandler(deps: { configStore: KbConfigStore; repo: KbRepository }) {
+export function createApiHandler(deps: {
+  configStore: KbConfigStore
+  repo: KbRepository
+  prService?: KbPrService
+}) {
   const { configStore, repo } = deps
+  const prService = deps.prService ?? createKbPrService({ repo })
 
   return async function handleApiRequest(
     req: IncomingMessage,
@@ -112,12 +118,45 @@ export function createApiHandler(deps: { configStore: KbConfigStore; repo: KbRep
           sendError(res, 400, 'bad_request', saved.message)
           return true
         }
+        if (typeof body.cloneUrl === 'string' && body.cloneUrl.trim()) {
+          await repo.cloneFromRemote(body.cloneUrl, saved.rootDir)
+        }
         const headSha = await repo.getHeadSha(saved.rootDir)
         sendJson(res, 200, {
           kbHome: saved.kbHome,
           rootDir: saved.rootDir,
           headSha,
         })
+        return true
+      }
+
+      // 2.5 Git 远端状态、绑定与拉取同步
+      if (pathname === '/api/git/remote' && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const [gitInfo, ghStatus] = await Promise.all([
+          repo.getGitRemoteInfo(rootDir),
+          prService.checkGhStatus(rootDir),
+        ])
+        sendJson(res, 200, { ...gitInfo, ...ghStatus })
+        return true
+      }
+
+      if (pathname === '/api/git/remote' && method === 'POST') {
+        const body = await readJsonBody(req)
+        if (typeof body.remoteUrl !== 'string' || !body.remoteUrl.trim()) {
+          sendError(res, 400, 'bad_request', '缺少字符串字段 remoteUrl')
+          return true
+        }
+        const { rootDir } = configStore.get()
+        const bound = await repo.bindRemote(rootDir, body.remoteUrl)
+        sendJson(res, 200, { ok: true, ...bound })
+        return true
+      }
+
+      if (pathname === '/api/git/pull' && method === 'POST') {
+        const { rootDir } = configStore.get()
+        const pulled = await repo.pullMain(rootDir)
+        sendJson(res, 200, { ok: true, ...pulled })
         return true
       }
 
@@ -258,6 +297,49 @@ export function createApiHandler(deps: { configStore: KbConfigStore; repo: KbRep
         const result = await repo.discardChanges(rootDir, body.path)
         sendJson(res, 200, result)
         return true
+      }
+
+      // 7. GitHub PR 列表、详情评审、worktree 返工准备与合并/关闭
+      if (pathname === '/api/prs' && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const result = await prService.listOpenPrs(rootDir)
+        sendJson(res, 200, result)
+        return true
+      }
+
+      const prDetailMatch = /^\/api\/prs\/(\d+)$/.exec(pathname)
+      if (prDetailMatch && method === 'GET') {
+        const { rootDir } = configStore.get()
+        const detail = await prService.getPrDetail(rootDir, Number(prDetailMatch[1]))
+        sendJson(res, 200, detail)
+        return true
+      }
+
+      const prActionMatch = /^\/api\/prs\/(\d+)\/(merge|close|worktree)$/.exec(pathname)
+      if (prActionMatch) {
+        const prNumber = Number(prActionMatch[1])
+        const action = prActionMatch[2]
+        const { rootDir } = configStore.get()
+        if (action === 'merge' && method === 'POST') {
+          const result = await prService.mergePr(rootDir, prNumber)
+          sendJson(res, 200, result)
+          return true
+        }
+        if (action === 'close' && method === 'POST') {
+          const result = await prService.closePr(rootDir, prNumber)
+          sendJson(res, 200, result)
+          return true
+        }
+        if (action === 'worktree' && method === 'POST') {
+          const result = await prService.preparePrWorktree(rootDir, prNumber)
+          sendJson(res, 200, result)
+          return true
+        }
+        if (action === 'worktree' && method === 'DELETE') {
+          await prService.cleanupPrWorktree(rootDir, prNumber)
+          sendJson(res, 200, { ok: true, prNumber })
+          return true
+        }
       }
 
       sendError(res, 404, 'not_found', `未找到接口: ${method} ${pathname}`)

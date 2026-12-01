@@ -482,6 +482,72 @@ export function buildRevisePrompt(input: {
 }
 
 /**
+ * 构造 PR 分支返工指令：引导 Agent 在 PR 对应 worktree 分支原地修订后 commit 并 push 更新 PR。
+ */
+export function buildPrRevisePrompt(input: {
+  worktreePath: string
+  prNumber: number
+  branch: string
+  path: string
+  kind?: KbEntryKind
+  annotations: KbAnnotation[]
+  lintIssues?: KbLintIssue[]
+  globalNote?: string
+}): string {
+  const cleanRoot = input.worktreePath.replace(/\/+$/, '')
+  const targetAbs = `${cleanRoot}/${input.path}`
+  const isArticle = input.kind === 'article'
+  const kindRule = isArticle
+    ? '体裁为 `kind: article`（须用 `## ` 分节，单节 ≤ 200 行）。'
+    : '体裁为 `kind: card`（全文 ≤ 150 行；若属长篇原理请改为 `kind: article` 并按 `## ` 分节）。'
+
+  const sections: string[] = [
+    `请遵循工作目录 \`${cleanRoot}/AGENTS.md\` 的知识库维护规范，在 PR #${input.prNumber}（分支 \`${input.branch}\`）的 worktree 目录 \`${cleanRoot}\` 中修订文件 \`${targetAbs}\`。`,
+    '',
+    '## 本次 PR 返工约束',
+    `1. 只修改 \`${targetAbs}\` 这一处文件，${kindRule}`,
+    `2. 修改完成后请在 \`${cleanRoot}\` 执行 \`git add\`、\`git commit\` 并 \`git push origin ${input.branch}\` 更新 PR #${input.prNumber}。`,
+    '3. **严禁切换或推送到 `main` 分支**。',
+  ]
+
+  if (input.lintIssues && input.lintIssues.length > 0) {
+    sections.push('', '## 必须同时修复的格式门禁问题')
+    input.lintIssues.forEach((issue, idx) => {
+      sections.push(`${idx + 1}. [${issue.code}] ${issue.message}`)
+    })
+  }
+
+  if (input.annotations.length > 0) {
+    sections.push('', '## 行内批注与划线修改（按源文件位置）')
+    const sorted = [...input.annotations].sort((a, b) => a.lineStart - b.lineStart)
+    sorted.forEach((ann, idx) => {
+      const span = formatLineSpan(ann.lineStart, ann.lineEnd)
+      if (ann.type === 'DELETION') {
+        sections.push(
+          `### ${idx + 1}. [划线删除 Redline] (${span})`,
+          `选中原文：${JSON.stringify(ann.quote)}`,
+          '要求：删除该处错误或冗余表述，并保持上下文衔接通顺。',
+          '',
+        )
+      } else {
+        sections.push(
+          `### ${idx + 1}. [行内批注 Comment] (${span})`,
+          `选中原文：${JSON.stringify(ann.quote)}`,
+          `人工批注：${ann.comment || '请核实并修正此处'}`,
+          '',
+        )
+      }
+    })
+  }
+
+  if (input.globalNote?.trim()) {
+    sections.push('', '## 补充整体修订要求', input.globalNote.trim())
+  }
+
+  return sections.join('\n').trim()
+}
+
+/**
  * 构造专题级持续整理（Tidy）指令：驱动「实战词条 → 体系长文 / INDEX.md 总纲」的归纳演进。
  */
 export function buildTidyPrompt(input: {
@@ -499,7 +565,7 @@ export function buildTidyPrompt(input: {
     '',
     '1. 区分慢变量（`INDEX.md` / `kind: article`）与快变量（`kind: card`），将零散词条中的共性规律归纳进 `INDEX.md` 或长文 `## ` 章节，并清理已被覆盖的临时碎词条；具体参数、命令与坑点保留为精悍的 `card`。',
     '2. 若现有目录已经清晰精炼、无重复与冲突，则不做无意义改动（Nothing to change）。',
-    '3. **严禁执行 `git add` 或 `git commit`**：所有变更留在工作区，由人工在 kb-web 审阅 Diff 后 Approve 入库。',
+    '3. 若仓库已绑定 GitHub `origin` 远端，请先拉出独立分支完成整理后通过 `gh pr create` 提交 PR（并切回 `main`）；若为纯本地仓库则留在工作区，严禁直接提交到 `main`。',
   ]
 
   if (input.extraInstruction?.trim()) {

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildDefaultEntryTemplate,
   buildKnowledgeTree,
+  buildPrRevisePrompt,
   buildRevisePrompt,
   computeBodyStartLine,
   computeSiblingNavigation,
@@ -93,6 +94,19 @@ describe('kb-web Markdown 语义块解析与批注编译', () => {
     expect(prompt).toContain('[行内批注 Comment] (第 7 行)')
     expect(prompt).toContain('[section_too_long] 章节超过 200 行')
     expect(prompt).toContain('严禁执行 `git add` 或 `git commit`')
+
+    const prPrompt = buildPrRevisePrompt({
+      worktreePath: '/home/test/.ursi/kb/.kb-worktrees/pr-12',
+      prNumber: 12,
+      branch: 'kb/lan',
+      path: 'lan/ports.md',
+      kind: 'card',
+      annotations: [],
+      globalNote: '补充 caddy 端口',
+    })
+    expect(prPrompt).toContain('PR #12')
+    expect(prPrompt).toContain('git push origin kb/lan')
+    expect(prPrompt).toContain('补充 caddy 端口')
   })
 
   it('构建多级专题目录树（INDEX.md 置顶 + 自然数字序）并计算上下篇连读导航', () => {

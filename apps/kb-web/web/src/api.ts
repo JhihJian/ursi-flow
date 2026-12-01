@@ -3,7 +3,10 @@ import type {
   KbCatalogQueryParams,
   KbDocItem,
   KbEntryDetail,
+  KbGitRemoteStatus,
   KbOverviewResponse,
+  KbPullRequestDetail,
+  KbPullRequestSummary,
   KbSearchSnippet,
 } from './types'
 
@@ -54,11 +57,58 @@ export function createKbApiClient(apiBaseUrl = '') {
       return request<KbOverviewResponse>('/api/overview')
     },
 
-    updateConfig(kbHome: string): Promise<{ kbHome: string; rootDir: string; headSha: string | null }> {
+    updateConfig(
+      kbHome: string,
+      cloneUrl?: string,
+    ): Promise<{ kbHome: string; rootDir: string; headSha: string | null }> {
       return request('/api/config', {
         method: 'PUT',
-        body: JSON.stringify({ kbHome }),
+        body: JSON.stringify(cloneUrl ? { kbHome, cloneUrl } : { kbHome }),
       })
+    },
+
+    getRemoteStatus(): Promise<KbGitRemoteStatus> {
+      return request<KbGitRemoteStatus>('/api/git/remote')
+    },
+
+    bindRemote(remoteUrl: string): Promise<{ ok: true; remoteUrl: string }> {
+      return request('/api/git/remote', {
+        method: 'POST',
+        body: JSON.stringify({ remoteUrl }),
+      })
+    },
+
+    pullMain(): Promise<{ ok: true; headSha: string | null; output: string }> {
+      return request('/api/git/pull', { method: 'POST' })
+    },
+
+    listPrs(): Promise<{
+      ghAvailable: boolean
+      ghAuthenticated: boolean
+      prs: KbPullRequestSummary[]
+      message?: string
+    }> {
+      return request('/api/prs')
+    },
+
+    getPrDetail(prNumber: number): Promise<KbPullRequestDetail> {
+      return request<KbPullRequestDetail>(`/api/prs/${prNumber}`)
+    },
+
+    mergePr(prNumber: number): Promise<{ ok: true; prNumber: number; headSha: string | null }> {
+      return request(`/api/prs/${prNumber}/merge`, { method: 'POST' })
+    },
+
+    closePr(prNumber: number): Promise<{ ok: true; prNumber: number }> {
+      return request(`/api/prs/${prNumber}/close`, { method: 'POST' })
+    },
+
+    preparePrWorktree(prNumber: number): Promise<{ worktreePath: string; branch: string }> {
+      return request(`/api/prs/${prNumber}/worktree`, { method: 'POST' })
+    },
+
+    cleanupPrWorktree(prNumber: number): Promise<{ ok: true; prNumber: number }> {
+      return request(`/api/prs/${prNumber}/worktree`, { method: 'DELETE' })
     },
 
     getEntry(path: string): Promise<KbEntryDetail> {

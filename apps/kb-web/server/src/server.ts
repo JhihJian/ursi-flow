@@ -7,16 +7,20 @@ import {
   type KbConfigStore,
 } from './config.ts'
 import { KbRepository } from './git-repo.ts'
+import { createKbPrService, type GhRunner, type KbPrService } from './pr-service.ts'
 import { createApiHandler, createStaticHandler, sendError } from './routes.ts'
 
 export function createKbServer(opts?: {
   configStore?: KbConfigStore
   repo?: KbRepository
+  prService?: KbPrService
+  ghRunner?: GhRunner
   staticDir?: string
 }) {
   const configStore = opts?.configStore ?? createKbConfigStore()
   const repo = opts?.repo ?? new KbRepository()
-  const handleApi = createApiHandler({ configStore, repo })
+  const prService = opts?.prService ?? createKbPrService({ repo, gh: opts?.ghRunner })
+  const handleApi = createApiHandler({ configStore, repo, prService })
   const serveStatic = createStaticHandler(opts?.staticDir ?? STATIC_DIR)
 
   const server = http.createServer((req, res) => {

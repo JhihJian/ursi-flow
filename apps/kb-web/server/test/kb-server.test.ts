@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import os from 'node:os'
@@ -420,4 +421,170 @@ test('知识库根目录自动生成 AGENTS.md 维护规范，且不进入待审
   assert.equal(readmeRead.status, 400)
   const hiddenRead = await requestJson('/api/entry?path=.github/workflows/notes.md')
   assert.equal(hiddenRead.status, 400)
+})
+
+test('GitHub PR 评审流程：远端绑定、PR 门禁拦截超长词条、合规后合并并同步本地 HEAD', async () => {
+  const prTmp = mkdtempSync(path.join(os.tmpdir(), 'ursi-kb-pr-test-'))
+  try {
+    const bareRemote = path.join(prTmp, 'remote.git')
+    const seedDir = path.join(prTmp, 'seed')
+    const cloneTarget = path.join(prTmp, 'kb-clone')
+    const prStateDir = path.join(prTmp, 'state')
+
+    execFileSync('git', ['init', '--bare', '-q', bareRemote])
+    execFileSync('git', ['clone', '-q', bareRemote, seedDir])
+    execFileSync('git', ['-C', seedDir, 'config', 'user.name', 'tester'])
+    execFileSync('git', ['-C', seedDir, 'config', 'user.email', 'tester@local'])
+    execFileSync('git', ['-C', seedDir, 'checkout', '-q', '-b', 'main'])
+    writeFileSync(path.join(seedDir, 'README.md'), '# KB\n', 'utf8')
+    execFileSync('git', ['-C', seedDir, 'add', 'README.md'])
+    execFileSync('git', ['-C', seedDir, 'commit', '-q', '-m', 'init'])
+    execFileSync('git', ['-C', seedDir, 'push', '-q', '-u', 'origin', 'main'])
+    execFileSync('git', ['--git-dir', bareRemote, 'symbolic-ref', 'HEAD', 'refs/heads/main'])
+
+    // 推一个 PR 分支（模拟 refs/pull/12/head），初始包含一个超长词条
+    execFileSync('git', ['-C', seedDir, 'checkout', '-q', '-b', 'kb/lan'])
+    const badCard = serializeEntry({
+      title: '超长词条',
+      when: '测试门禁',
+      tags: ['lan'],
+      body: Array.from({ length: 155 }, (_, i) => `line ${i + 1}`).join('\n'),
+    })
+    mkdirSync(path.join(seedDir, 'lan'), { recursive: true })
+    writeFileSync(path.join(seedDir, 'lan/ports.md'), badCard, 'utf8')
+    execFileSync('git', ['-C', seedDir, 'add', 'lan/ports.md'])
+    execFileSync('git', ['-C', seedDir, 'commit', '-q', '-m', 'bad pr'])
+    execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'kb/lan:refs/pull/12/head'])
+    execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'kb/lan'])
+
+    let merged = false
+    const mockGh = async (_cwd: string, args: string[]) => {
+      if (args[0] === '--version') return { stdout: 'gh version 2.0.0', stderr: '', code: 0 }
+      if (args[0] === 'auth') return { stdout: 'Logged in', stderr: '', code: 0 }
+      if (args[0] === 'pr' && args[1] === 'list') {
+        return {
+          stdout: JSON.stringify(
+            merged
+              ? []
+              : [
+                  {
+                    number: 12,
+                    title: '新增局域网端口词条',
+                    headRefName: 'kb/lan',
+                    baseRefName: 'main',
+                    author: { login: 'agent' },
+                    url: 'https://github.com/test/kb/pull/12',
+                    updatedAt: '2026-12-01T00:00:00Z',
+                    additions: 160,
+                    deletions: 0,
+                    changedFiles: 1,
+                  },
+                ],
+          ),
+          stderr: '',
+          code: 0,
+        }
+      }
+      if (args[0] === 'pr' && args[1] === 'view') {
+        return {
+          stdout: JSON.stringify({
+            number: 12,
+            title: '新增局域网端口词条',
+            headRefName: 'kb/lan',
+            baseRefName: 'main',
+            author: { login: 'agent' },
+            url: 'https://github.com/test/kb/pull/12',
+            updatedAt: '2026-12-01T00:00:00Z',
+            additions: 160,
+            deletions: 0,
+            changedFiles: 1,
+            files: [{ path: 'lan/ports.md', status: 'ADDED', additions: 160, deletions: 0 }],
+          }),
+          stderr: '',
+          code: 0,
+        }
+      }
+      if (args[0] === 'pr' && args[1] === 'diff') {
+        const diff = execFileSync(
+          'git',
+          ['-C', seedDir, 'diff', 'main...kb/lan'],
+          { encoding: 'utf8' },
+        )
+        return { stdout: diff, stderr: '', code: 0 }
+      }
+      if (args[0] === 'pr' && args[1] === 'merge') {
+        // 模拟 GitHub Merge 到 main
+        execFileSync('git', ['-C', seedDir, 'checkout', '-q', 'main'])
+        execFileSync('git', ['-C', seedDir, 'merge', '-q', '--squash', 'kb/lan'])
+        execFileSync('git', ['-C', seedDir, 'commit', '-q', '-m', 'merge pr #12'])
+        execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'main'])
+        merged = true
+        return { stdout: 'Merged', stderr: '', code: 0 }
+      }
+      return { stdout: '', stderr: 'unsupported', code: 1 }
+    }
+
+    const cfgStore = createKbConfigStore({ stateDir: prStateDir, defaultHomeInput: cloneTarget })
+    const prRepo = new KbRepository()
+    const { server } = createKbServer({ configStore: cfgStore, repo: prRepo, ghRunner: mockGh })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    const api = async (p: string, init?: RequestInit) => {
+      const r = await fetch(`http://127.0.0.1:${port}${p}`, {
+        ...init,
+        headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+      })
+      return { status: r.status, body: (await r.json()) as Record<string, any> }
+    }
+
+    try {
+      // 1. 克隆 GitHub 仓库到本地
+      const cloneRes = await api('/api/config', {
+        method: 'PUT',
+        body: JSON.stringify({ kbHome: cloneTarget, cloneUrl: bareRemote }),
+      })
+      assert.equal(cloneRes.status, 200)
+      assert.equal(existsSync(path.join(cloneTarget, 'AGENTS.md')), true)
+
+      const remoteStatus = await api('/api/git/remote')
+      assert.equal(remoteStatus.status, 200)
+      assert.equal(remoteStatus.body.hasOrigin, true)
+      assert.equal(remoteStatus.body.ghAuthenticated, true)
+
+      // 2. 列出 PR 并尝试 Merge：应被门禁拦截返回 422
+      const listRes = await api('/api/prs')
+      assert.equal(listRes.body.prs.length, 1)
+      const failMerge = await api('/api/prs/12/merge', { method: 'POST' })
+      assert.equal(failMerge.status, 422)
+      assert.equal(failMerge.body.error.code, 'lint_failed')
+
+      // 3. 在 PR 分支修复超长词条后重新尝试 Merge，应成功并同步本地 HEAD
+      const goodCard = serializeEntry({
+        title: '局域网端口清单',
+        when: '查询本机开放局域网端口时必读',
+        tags: ['lan', 'ports'],
+        body: '## 端口\n- 8098: kb-web\n',
+      })
+      execFileSync('git', ['-C', seedDir, 'checkout', '-q', 'kb/lan'])
+      writeFileSync(path.join(seedDir, 'lan/ports.md'), goodCard, 'utf8')
+      execFileSync('git', ['-C', seedDir, 'add', 'lan/ports.md'])
+      execFileSync('git', ['-C', seedDir, 'commit', '-q', '-m', 'fix card length'])
+      execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'kb/lan:refs/pull/12/head'])
+      execFileSync('git', ['-C', seedDir, 'push', '-q', 'origin', 'kb/lan'])
+
+      const okMerge = await api('/api/prs/12/merge', { method: 'POST' })
+      assert.equal(okMerge.status, 200)
+      assert.equal(okMerge.body.ok, true)
+
+      const searchAfter = await api('/api/search?q=8098')
+      assert.equal(searchAfter.status, 200)
+      assert.ok(searchAfter.body.snippets.some((s: { path: string }) => s.path === 'lan/ports.md'))
+    } finally {
+      await new Promise<void>((resolve, reject) =>
+        server.close((err) => (err ? reject(err) : resolve())),
+      )
+    }
+  } finally {
+    rmSync(prTmp, { recursive: true, force: true })
+  }
 })
