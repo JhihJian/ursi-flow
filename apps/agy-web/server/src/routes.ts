@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, promises as fs } from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
-import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT } from './config.ts'
+import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_API } from './config.ts'
 import { getAgyCliConfig } from './agy-config.ts'
 import { getAgyUsage } from './agy-usage.ts'
 import {
@@ -20,7 +20,7 @@ import {
   resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
-import { getResourceEngine } from './remote.ts'
+import { getResourceEngine, isRemoteEnabled } from './remote.ts'
 import { isTmuxAvailable, killManagedTmuxSession } from './pty-bridge.ts'
 import {
   abortAgySessionTask,
@@ -154,6 +154,8 @@ export async function handleApiRequest(
       agyHomeExists: existsSync(AGY_HOME),
       agyBin: AGY_BIN,
       tmuxAvailable: isTmuxAvailable(),
+      fsWebApi: FS_WEB_API,
+      remoteEnabled: isRemoteEnabled(),
       heartbeatPlugin: plugin,
       activeSessions: listAgySessions({ includeHistory: false }).length,
       tasks: cap,

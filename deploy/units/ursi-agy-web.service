@@ -1,12 +1,13 @@
 [Unit]
 Description=ursi-flow agy-web
-After=network.target
+After=network.target ursi-fs-web.service
 
 [Service]
 Type=simple
 WorkingDirectory=@ROOT@/apps/agy-web/server
 Environment=AGY_WEB_HOST=@BACKEND_HOST@
 Environment=AGY_WEB_PORT=@AGY_WEB_PORT@
+Environment=FS_WEB_API=http://@BACKEND_HOST@:@FS_PORT@/api/fs-web
 Environment=AGY_WEB_STATIC_DIR=@ROOT@/apps/agy-web/web/dist
 ExecStart=@NODE@ src/server.ts
 Restart=always

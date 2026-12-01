@@ -10,7 +10,7 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/health` | 返回服务状态、`agyHome`（默认 `~/.gemini/antigravity-cli`）、`agyBin`、`tmuxAvailable`、当前活跃会话数与运行中任务数 |
+| `GET /api/health` | 返回服务状态、`agyHome`（默认 `~/.gemini/antigravity-cli`）、`agyBin`、`tmuxAvailable`、`fsWebApi`、`remoteEnabled`、当前活跃会话数与运行中任务数 |
 
 ### 会话域（活跃会话流与历史查询）
 
