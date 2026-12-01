@@ -1399,46 +1399,69 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-pub fn collect_agy_snapshot_json(agy_home: &Path) -> String {
+fn read_agy_summaries_json(agy_home: &Path) -> Vec<serde_json::Value> {
     let mut summaries = Vec::new();
     let db_path = agy_home.join("conversation_summaries.db");
-    if db_path.is_file() {
-        if let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
-            let _ = conn.busy_timeout(Duration::from_millis(200));
-            if let Ok(mut stmt) = conn.prepare(
-                "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-                 last_user_input_time, workspace_uris, status, project_id, agent_name, \
-                 parent_conversation_id, not_fully_idle \
-                 FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30",
-            ) {
-                if let Ok(mut rows) = stmt.query([]) {
-                    while let Ok(Some(row)) = rows.next() {
-                        let get_str = |idx: usize| -> String {
-                            row.get::<_, Option<String>>(idx).ok().flatten().unwrap_or_default()
-                        };
-                        let get_i64 = |idx: usize| -> i64 {
-                            row.get::<_, Option<i64>>(idx).ok().flatten().unwrap_or(0)
-                        };
-                        summaries.push(serde_json::json!({
-                            "conversationId": get_str(0),
-                            "title": get_str(1),
-                            "preview": get_str(2),
-                            "stepCount": get_i64(3),
-                            "lastModifiedTimeMs": get_i64(4),
-                            "lastUserInputTimeMs": get_i64(5),
-                            "workspaceUris": get_str(6),
-                            "status": get_str(7),
-                            "projectId": get_str(8),
-                            "agentName": get_str(9),
-                            "parentConversationId": get_str(10),
-                            "notFullyIdle": get_i64(11) != 0,
-                        }));
-                    }
-                }
-            }
-        }
+    if !db_path.is_file() {
+        return summaries;
     }
+    let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
+        return summaries;
+    };
+    let _ = conn.busy_timeout(Duration::from_millis(200));
+    let Ok(mut stmt) = conn.prepare(
+        "SELECT conversation_id, title, preview, step_count, last_modified_time, \
+         last_user_input_time, workspace_uris, status, project_id, agent_name, \
+         parent_conversation_id, not_fully_idle \
+         FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30",
+    ) else {
+        return summaries;
+    };
+    let Ok(mut rows) = stmt.query([]) else {
+        return summaries;
+    };
+    while let Ok(Some(row)) = rows.next() {
+        let get_str = |idx: usize| -> String {
+            row.get::<_, Option<String>>(idx).ok().flatten().unwrap_or_default()
+        };
+        let get_i64 = |idx: usize| -> i64 {
+            row.get::<_, Option<i64>>(idx).ok().flatten().unwrap_or(0)
+        };
+        summaries.push(serde_json::json!({
+            "conversationId": get_str(0),
+            "title": get_str(1),
+            "preview": get_str(2),
+            "stepCount": get_i64(3),
+            "lastModifiedTimeMs": get_i64(4),
+            "lastUserInputTimeMs": get_i64(5),
+            "workspaceUris": get_str(6),
+            "status": get_str(7),
+            "projectId": get_str(8),
+            "agentName": get_str(9),
+            "parentConversationId": get_str(10),
+            "notFullyIdle": get_i64(11) != 0,
+        }));
+    }
+    summaries
+}
 
+fn read_heartbeat_if_alive(path: &Path, now_ms: i64) -> Option<serde_json::Value> {
+    let raw = fs::read_to_string(path).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
+    let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+    let updated_at = val.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+    if pid > 0 {
+        if !is_pid_alive(pid) {
+            return None;
+        }
+    } else if now_ms - updated_at > 60_000 {
+        return None;
+    }
+    Some(val)
+}
+
+pub fn collect_agy_snapshot_json(agy_home: &Path) -> String {
+    let summaries = read_agy_summaries_json(agy_home);
     let mut heartbeats = Vec::new();
     let hb_dir = agy_home.join("state").join("running-sessions");
     if let Ok(entries) = fs::read_dir(&hb_dir) {
@@ -1448,29 +1471,16 @@ pub fn collect_agy_snapshot_json(agy_home: &Path) -> String {
             .unwrap_or(0);
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-            let Ok(raw) = fs::read_to_string(&path) else {
-                continue;
-            };
-            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
-                continue;
-            };
-            let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-            let updated_at = val.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
-            if pid > 0 {
-                if !is_pid_alive(pid) {
-                    continue;
+            if path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(val) = read_heartbeat_if_alive(&path, now_ms) {
+                    heartbeats.push(val);
                 }
-            } else if now_ms - updated_at > 60_000 {
-                continue;
             }
-            heartbeats.push(val);
         }
     }
 
     serde_json::json!({
+        "mode": "snapshot",
         "summaries": summaries,
         "heartbeats": heartbeats,
     })
@@ -1486,7 +1496,12 @@ pub fn open_watch_agy_sessions_local(
         return Err(ResourceError::not_dir("agy_home 必须是目录"));
     }
     let dirty = std::sync::Arc::new(tokio::sync::Notify::new());
+    let pending = std::sync::Arc::new(std::sync::Mutex::new((
+        false,
+        std::collections::HashSet::<PathBuf>::new(),
+    )));
     let dirty_cb = std::sync::Arc::clone(&dirty);
+    let pending_cb = std::sync::Arc::clone(&pending);
 
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else {
@@ -1495,11 +1510,22 @@ pub fn open_watch_agy_sessions_local(
         if matches!(ev.kind, EventKind::Access(_)) {
             return;
         }
-        let relevant = ev.paths.iter().any(|p| {
+        let mut changed = false;
+        let Ok(mut guard) = pending_cb.lock() else {
+            return;
+        };
+        for p in &ev.paths {
             let s = p.to_string_lossy();
-            s.ends_with(".json") || s.contains("conversation_summaries.db") || s.ends_with("running-sessions")
-        });
-        if relevant {
+            if s.ends_with(".json") {
+                guard.1.insert(p.clone());
+                changed = true;
+            } else if s.contains("conversation_summaries.db") {
+                guard.0 = true;
+                changed = true;
+            }
+        }
+        drop(guard);
+        if changed {
             dirty_cb.notify_one();
         }
     })
@@ -1513,23 +1539,71 @@ pub fn open_watch_agy_sessions_local(
 
     let handle = tokio::spawn(async move {
         let _keep_watcher = watcher;
-        let mut last_json = collect_agy_snapshot_json(&agy_home);
-        if tx.send(StreamEvent::AgySnapshot(last_json.clone())).is_err() {
+        let initial_home = agy_home.clone();
+        let initial_json = tokio::task::spawn_blocking(move || collect_agy_snapshot_json(&initial_home))
+            .await
+            .unwrap_or_default();
+        if initial_json.is_empty() || tx.send(StreamEvent::AgySnapshot(initial_json)).is_err() {
             return;
         }
         loop {
             tokio::select! {
                 _ = tx.closed() => break,
                 _ = dirty.notified() => {
-                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    let (db_dirty, json_paths) = {
+                        let Ok(mut guard) = pending.lock() else {
+                            continue;
+                        };
+                        let db = guard.0;
+                        guard.0 = false;
+                        let paths = std::mem::take(&mut guard.1);
+                        (db, paths)
+                    };
+                    if !db_dirty && json_paths.is_empty() {
+                        continue;
+                    }
                     let home = agy_home.clone();
-                    let next_json = tokio::task::spawn_blocking(move || collect_agy_snapshot_json(&home))
-                        .await
-                        .unwrap_or_default();
-                    if !next_json.is_empty() && next_json != last_json {
-                        last_json = next_json.clone();
-                        if tx.send(StreamEvent::AgySnapshot(next_json)).is_err() {
-                            break;
+                    let events = tokio::task::spawn_blocking(move || {
+                        let mut out = Vec::new();
+                        if db_dirty {
+                            out.push(serde_json::json!({
+                                "mode": "summaries",
+                                "summaries": read_agy_summaries_json(&home),
+                            }).to_string());
+                        }
+                        if !json_paths.is_empty() {
+                            let now_ms = SystemTime::now()
+                                .duration_since(UNIX_EPOCH)
+                                .map(|d| d.as_millis() as i64)
+                                .unwrap_or(0);
+                            let mut upserts = Vec::new();
+                            let mut removes = Vec::new();
+                            for p in json_paths {
+                                if let Some(val) = read_heartbeat_if_alive(&p, now_ms) {
+                                    upserts.push(val);
+                                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                                    if !stem.is_empty() {
+                                        removes.push(stem.to_string());
+                                    }
+                                }
+                            }
+                            if !upserts.is_empty() || !removes.is_empty() {
+                                out.push(serde_json::json!({
+                                    "mode": "delta",
+                                    "upsertHeartbeats": upserts,
+                                    "removeIds": removes,
+                                }).to_string());
+                            }
+                        }
+                        out
+                    })
+                    .await
+                    .unwrap_or_default();
+
+                    for msg in events {
+                        if tx.send(StreamEvent::AgySnapshot(msg)).is_err() {
+                            return;
                         }
                     }
                 }

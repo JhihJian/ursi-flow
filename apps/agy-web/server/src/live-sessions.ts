@@ -1,12 +1,9 @@
 import {
-  closeSync,
   copyFileSync,
   existsSync,
   mkdirSync,
-  openSync,
   readdirSync,
   readFileSync,
-  readSync,
   renameSync,
   rmSync,
   statSync,
@@ -424,313 +421,6 @@ function parseIsoMs(raw: unknown): number | null {
   return Number.isFinite(ms) ? ms : null
 }
 
-function summarizeToolArgs(toolName: string, args: unknown): string | null {
-  if (!args || typeof args !== 'object') return null
-  const obj = args as Record<string, unknown>
-  const clean = (val: unknown): string | null => {
-    if (typeof val !== 'string') return null
-    const stripped = val.replace(/^"+|"+$/g, '').replace(/\s+/g, ' ').trim()
-    return stripped ? (stripped.length > 72 ? `${stripped.slice(0, 72)}…` : stripped) : null
-  }
-  return (
-    clean(obj.toolSummary) ??
-    clean(obj.Path) ??
-    clean(obj.CommandLine) ??
-    clean(obj.query) ??
-    clean(obj.Role) ??
-    clean(obj.Description) ??
-    null
-  )
-}
-
-/**
- * 解析 transcript.jsonl 内容，提取首末指令、回合数、模型、累计 Token 与细粒度 phase。
- * 纯函数导出，方便单元测试直接喂样本验证。
- */
-export function analyzeTranscriptText(
-  jsonlText: string,
-  options: { isAlive: boolean; sqliteStatus?: string; fallbackTimeMs?: number } = { isAlive: false },
-): TranscriptAnalysis {
-  const fallbackNow = options.fallbackTimeMs ?? Date.now()
-  let firstMessage: string | null = null
-  let latestMessage: string | null = null
-  let completedTurns = 0
-  let modelId: string | null = null
-  let startedAt: number | null = null
-  let updatedAt: number | null = null
-
-  let totalInput = 0
-  let totalOutput = 0
-  let totalCacheRead = 0
-  let latestContextTokens: number | null = null
-  let latestStepInputTokens = 0
-  let latestStepOutputTokens = 0
-
-  interface StepRecord {
-    type: string
-    status: string
-    createdAtMs: number
-    outputTokens: number
-    inputTokens: number
-    toolCalls: Array<{ name: string; detail: string | null }>
-  }
-
-  let lastStep: StepRecord | null = null
-  let prevStepTimeMs: number | null = null
-
-  for (const rawLine of jsonlText.split('\n')) {
-    const line = rawLine.trim()
-    if (!line) continue
-    let row: Record<string, unknown>
-    try {
-      row = JSON.parse(line) as Record<string, unknown>
-    } catch {
-      continue
-    }
-
-    const stepType = typeof row.type === 'string' ? row.type : 'UNKNOWN'
-    const stepStatus = typeof row.status === 'string' ? row.status : 'DONE'
-    const createdAtMs = parseIsoMs(row.created_at) ?? updatedAt ?? fallbackNow
-    if (startedAt === null) startedAt = createdAtMs
-    prevStepTimeMs = updatedAt
-    updatedAt = Math.max(updatedAt ?? 0, createdAtMs)
-
-    if (stepType === 'USER_INPUT') {
-      const prompt = extractCleanUserPrompt(row.content)
-      if (prompt) {
-        if (!firstMessage) firstMessage = prompt
-        latestMessage = prompt
-      }
-      completedTurns += 1
-    }
-
-    if (typeof row.model === 'string' && row.model.trim()) {
-      modelId = row.model.trim()
-    }
-
-    const inTok = typeof row.input_tokens === 'number' && Number.isFinite(row.input_tokens) ? row.input_tokens : 0
-    const outTok = typeof row.output_tokens === 'number' && Number.isFinite(row.output_tokens) ? row.output_tokens : 0
-    const cacheTok =
-      typeof row.cache_read_tokens === 'number' && Number.isFinite(row.cache_read_tokens)
-        ? row.cache_read_tokens
-        : 0
-
-    if (inTok > 0 || outTok > 0 || cacheTok > 0) {
-      totalInput += inTok
-      totalOutput += outTok
-      totalCacheRead += cacheTok
-      latestStepInputTokens = inTok + cacheTok
-      latestStepOutputTokens = outTok
-      latestContextTokens = inTok + cacheTok + outTok
-    }
-
-    const toolCalls: Array<{ name: string; detail: string | null }> = []
-    if (Array.isArray(row.tool_calls)) {
-      for (const tc of row.tool_calls) {
-        if (tc && typeof tc === 'object') {
-          const tcObj = tc as { name?: unknown; args?: unknown }
-          if (typeof tcObj.name === 'string' && tcObj.name) {
-            toolCalls.push({
-              name: tcObj.name,
-              detail: summarizeToolArgs(tcObj.name, tcObj.args),
-            })
-          }
-        }
-      }
-    }
-
-    lastStep = {
-      type: stepType,
-      status: stepStatus,
-      createdAtMs,
-      outputTokens: outTok,
-      inputTokens: inTok + cacheTok,
-      toolCalls,
-    }
-  }
-
-  const tokens: SessionTokens = {
-    input: totalInput,
-    output: totalOutput,
-    cacheRead: totalCacheRead,
-    cacheWrite: 0,
-    total: totalInput + totalOutput + totalCacheRead,
-    contextTokens: latestContextTokens,
-  }
-
-  const isRunningStatus =
-    options.sqliteStatus === 'CASCADE_RUN_STATUS_RUNNING' ||
-    (options.isAlive && lastStep !== null && lastStep.status !== 'DONE')
-
-  const since = lastStep?.createdAtMs ?? updatedAt ?? startedAt ?? fallbackNow
-
-  // 估算最近一次 PLANNER_RESPONSE 的输出 TPS
-  let estimatedTps: number | null = null
-  if (lastStep && lastStep.outputTokens > 0 && prevStepTimeMs && lastStep.createdAtMs > prevStepTimeMs) {
-    const deltaSec = (lastStep.createdAtMs - prevStepTimeMs) / 1000
-    if (deltaSec >= 0.2 && deltaSec <= 120) {
-      estimatedTps = Math.round((lastStep.outputTokens / deltaSec) * 10) / 10
-    }
-  }
-
-  let phase: SessionPhase = {
-    category: 'wait',
-    substate: 'wait_user',
-    since,
-    interactionKind: 'idle',
-  }
-
-  if (options.isAlive && lastStep) {
-    const ageMs = Math.max(0, fallbackNow - lastStep.createdAtMs)
-    const recentlyActive = ageMs < 45_000 || isRunningStatus
-
-    if (lastStep.type === 'USER_INPUT' && recentlyActive) {
-      // 用户刚提交输入，等待模型首字响应
-      phase = {
-        category: 'wait',
-        substate: 'wait_llm',
-        since: lastStep.createdAtMs,
-      }
-    } else if (lastStep.type === 'PLANNER_RESPONSE') {
-      if (lastStep.toolCalls.length > 0 && recentlyActive) {
-        const primaryTool = lastStep.toolCalls[0]
-        if (primaryTool.name === 'ask_question') {
-          phase = {
-            category: 'wait',
-            substate: 'wait_user',
-            since: lastStep.createdAtMs,
-            toolName: primaryTool.name,
-            toolDetail: primaryTool.detail,
-            interactionKind: 'select',
-          }
-        } else if (lastStep.status !== 'DONE') {
-          phase = {
-            category: 'output',
-            substate: 'tool_calling',
-            since: lastStep.createdAtMs,
-            toolName: primaryTool.name,
-            metrics: {
-              inputTokens: latestStepInputTokens,
-              outputTps: estimatedTps,
-              streamingOutputTokens: latestStepOutputTokens,
-            },
-          }
-        } else {
-          // PLANNER_RESPONSE 已落盘且包含 tool_calls，但对应的工具返回 (GENERIC) 尚未落盘 -> 正在执行工具
-          phase = {
-            category: 'wait',
-            substate: 'wait_tool',
-            since: lastStep.createdAtMs,
-            toolName: primaryTool.name,
-            toolDetail: primaryTool.detail,
-          }
-        }
-      } else if (lastStep.status !== 'DONE' || (isRunningStatus && ageMs < 15_000)) {
-        phase = {
-          category: 'output',
-          substate: 'talking',
-          since: lastStep.createdAtMs,
-          metrics: {
-            inputTokens: latestStepInputTokens,
-            outputTps: estimatedTps,
-            streamingOutputTokens: latestStepOutputTokens,
-          },
-        }
-      }
-    } else if (lastStep.type === 'GENERIC' && recentlyActive) {
-      // 工具执行结果刚返回，等待下一轮 LLM 推理
-      phase = {
-        category: 'wait',
-        substate: 'wait_llm',
-        since: lastStep.createdAtMs,
-      }
-    }
-  }
-
-  return {
-    firstMessage,
-    latestMessage,
-    completedTurns,
-    modelId,
-    startedAt,
-    updatedAt,
-    tokens,
-    phase,
-  }
-}
-
-/** 读取某个会话的 transcript.jsonl（大文件只取头部 32KB + 尾部 256KB 避免阻塞）。 */
-const transcriptCache = new Map<string, { mtimeMs: number; size: number; data: TranscriptAnalysis; wasAlive: boolean }>()
-
-export function readTranscriptAnalysis(
-  agyHome: string,
-  conversationId: string,
-  isAlive: boolean,
-  sqliteStatus?: string,
-): TranscriptAnalysis | null {
-  const transcriptPath = join(
-    agyHome,
-    'brain',
-    conversationId,
-    '.system_generated',
-    'logs',
-    'transcript.jsonl',
-  )
-  let st: ReturnType<typeof statSync>
-  try {
-    st = statSync(transcriptPath)
-  } catch {
-    return null
-  }
-  const cached = transcriptCache.get(transcriptPath)
-  if (
-    cached &&
-    cached.mtimeMs === st.mtimeMs &&
-    cached.size === st.size &&
-    cached.wasAlive === isAlive &&
-    !isAlive
-  ) {
-    return cached.data
-  }
-
-  let text = ''
-  let fd: number | null = null
-  try {
-    if (st.size <= MAX_TRANSCRIPT_BYTES) {
-      text = readFileSync(transcriptPath, 'utf8')
-    } else {
-      fd = openSync(transcriptPath, 'r')
-      const headBuf = Buffer.allocUnsafe(32 * 1024)
-      const headBytes = readSync(fd, headBuf, 0, headBuf.length, 0)
-      const tailSize = 256 * 1024
-      const tailBuf = Buffer.allocUnsafe(tailSize)
-      const tailBytes = readSync(fd, tailBuf, 0, tailSize, Math.max(0, st.size - tailSize))
-      const headText = headBuf.toString('utf8', 0, headBytes)
-      const firstNewline = headText.lastIndexOf('\n')
-      const tailText = tailBuf.toString('utf8', 0, tailBytes)
-      const tailStart = tailText.indexOf('\n')
-      text =
-        (firstNewline > 0 ? headText.slice(0, firstNewline) : headText) +
-        '\n' +
-        (tailStart >= 0 ? tailText.slice(tailStart + 1) : tailText)
-    }
-  } catch {
-    return null
-  } finally {
-    if (fd !== null) closeSync(fd)
-  }
-
-  const analysis = analyzeTranscriptText(text, { isAlive, sqliteStatus })
-  if (transcriptCache.size > 300) transcriptCache.clear()
-  transcriptCache.set(transcriptPath, {
-    mtimeMs: st.mtimeMs,
-    size: st.size,
-    data: analysis,
-    wasAlive: isAlive,
-  })
-  return analysis
-}
-
 /** 只读查询 conversation_summaries.db。 */
 export function readSqliteSummaries(
   agyHome = AGY_HOME,
@@ -1020,7 +710,6 @@ function buildSessionEntitiesFromData(params: {
     const isAlive =
       Boolean(beat) ||
       (local !== undefined && (local.status === "running" || local.status === "idle"))
-    const transcript = isLocal ? readTranscriptAnalysis(basePath, id, isAlive, summary?.status) : null
 
     const rawUriOrPath = summary?.workspaceUris?.[0] ?? beat?.cwd ?? local?.cwd ?? ""
     const resolved = isLocal
@@ -1029,7 +718,6 @@ function buildSessionEntitiesFromData(params: {
 
     const startedAt =
       beat?.startedAt ??
-      transcript?.startedAt ??
       local?.startedAt ??
       summary?.lastUserInputTimeMs ??
       summary?.lastModifiedTimeMs ??
@@ -1037,21 +725,20 @@ function buildSessionEntitiesFromData(params: {
     const updatedAt =
       Math.max(
         beat?.updatedAt ?? 0,
-        transcript?.updatedAt ?? 0,
         local?.updatedAt ?? 0,
         summary?.lastModifiedTimeMs ?? 0,
       ) || startedAt
 
     const firstMessage =
-      beat?.firstMessage ?? transcript?.firstMessage ?? local?.firstMessage ?? (summary?.preview || null)
-    const latestMessage = beat?.latestMessage ?? transcript?.latestMessage ?? firstMessage
+      beat?.firstMessage ?? local?.firstMessage ?? (summary?.preview || null)
+    const latestMessage = beat?.latestMessage ?? firstMessage
     const title =
       (summary?.title && summary.title.trim()) ||
       beat?.name ||
       local?.title ||
       firstMessage ||
       `Antigravity #${id.slice(0, 8)}`
-    const rawModel = beat?.model ?? transcript?.modelId ?? local?.model ?? (summary?.agentName || null)
+    const rawModel = beat?.model ?? local?.model ?? (summary?.agentName || null)
     const model = rawModel
       ? {
           provider: rawModel.includes("/") ? rawModel.split("/")[0] : "google",
@@ -1063,17 +750,13 @@ function buildSessionEntitiesFromData(params: {
     const kind: AgySessionEntity["kind"] =
       local?.kind === "task" ? "task" : parentId ? "subagent" : local?.kind === "chat" ? "chat" : "cli"
 
-    const preferBeatPhase =
-      beat !== undefined && (transcript === null || beat.updatedAt >= (transcript.updatedAt ?? 0))
     const defaultPhase: SessionPhase =
       local?.status === "running"
         ? { category: "wait", substate: "wait_llm", since: startedAt }
         : { category: "wait", substate: "wait_user", since: updatedAt, interactionKind: "idle" }
-    const phase = preferBeatPhase ? beat.phase : (transcript?.phase ?? beat?.phase ?? defaultPhase)
+    const phase = beat?.phase ?? defaultPhase
     const tokens: SessionTokens =
-      transcript && transcript.tokens.total > 0
-        ? transcript.tokens
-        : beat?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null }
+      beat?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null }
 
     const runtimes: SessionRuntimeFact[] = []
     if (local && (local.status === "running" || local.status === "idle")) {
@@ -1138,8 +821,7 @@ function buildSessionEntitiesFromData(params: {
       telemetry: {
         startedAt,
         completedTurns:
-          Math.max(beat?.completedTurns ?? 0, transcript?.completedTurns ?? 0) ||
-          Math.max(0, Math.floor((summary?.stepCount ?? 0) / 3)),
+          beat?.completedTurns ?? Math.max(0, Math.floor((summary?.stepCount ?? 0) / 3)),
         tmuxPane: beat?.tmuxPane ?? null,
         tokens,
         phase,
@@ -1216,48 +898,82 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
   mergeAndEmitEntities(agyHome)
 }
 
-function applyAgySnapshotJson(device: string | null, basePath: string, rawJson: string): void {
-  let parsed: { summaries?: Array<Record<string, unknown>>; heartbeats?: Array<Record<string, unknown>> }
-  try {
-    parsed = JSON.parse(rawJson) as typeof parsed
-  } catch {
-    return
-  }
-  const now = Date.now()
+const scopeSummaries = new Map<string, Map<string, SqliteConversationSummary>>()
+const scopeHeartbeats = new Map<string, Map<string, HeartbeatFileRecord>>()
+
+function parseSummaryRows(rows: Array<Record<string, unknown>>): Map<string, SqliteConversationSummary> {
   const summaries = new Map<string, SqliteConversationSummary>()
-  for (const row of parsed.summaries ?? []) {
-    const id = typeof row.conversationId === "string" ? row.conversationId : ""
+  for (const row of rows) {
+    const id = typeof row.conversationId === 'string' ? row.conversationId : ''
     if (!id) continue
     let workspaceUris: string[] = []
-    if (typeof row.workspaceUris === "string" && row.workspaceUris.trim()) {
+    if (typeof row.workspaceUris === 'string' && row.workspaceUris.trim()) {
       try {
         const arr = JSON.parse(row.workspaceUris)
-        if (Array.isArray(arr)) workspaceUris = arr.filter((x): x is string => typeof x === "string")
+        if (Array.isArray(arr)) workspaceUris = arr.filter((x): x is string => typeof x === 'string')
       } catch {
         // ignore
       }
     }
     summaries.set(id, {
       conversationId: id,
-      title: typeof row.title === "string" ? row.title : "",
-      preview: typeof row.preview === "string" ? row.preview : "",
+      title: typeof row.title === 'string' ? row.title : '',
+      preview: typeof row.preview === 'string' ? row.preview : '',
       stepCount: Number(row.stepCount ?? 0) || 0,
       lastModifiedTimeMs: Number(row.lastModifiedTimeMs ?? 0) || 0,
       lastUserInputTimeMs: Number(row.lastUserInputTimeMs ?? 0) || 0,
       workspaceUris,
-      status: typeof row.status === "string" ? row.status : "",
-      projectId: typeof row.projectId === "string" ? row.projectId : "",
-      agentName: typeof row.agentName === "string" ? row.agentName : "",
-      parentConversationId: typeof row.parentConversationId === "string" ? row.parentConversationId : "",
+      status: typeof row.status === 'string' ? row.status : '',
+      projectId: typeof row.projectId === 'string' ? row.projectId : '',
+      agentName: typeof row.agentName === 'string' ? row.agentName : '',
+      parentConversationId: typeof row.parentConversationId === 'string' ? row.parentConversationId : '',
       notFullyIdle: Boolean(row.notFullyIdle),
     })
   }
+  return summaries
+}
 
-  const heartbeats = new Map<string, HeartbeatFileRecord>()
-  for (const rawBeat of parsed.heartbeats ?? []) {
-    const beat = parseHeartbeatRecord(rawBeat, now)
-    if (beat) heartbeats.set(beat.sessionId, beat)
+export function applyAgySnapshotJson(device: string | null, basePath: string, rawJson: string): void {
+  let parsed: {
+    mode?: 'snapshot' | 'summaries' | 'delta'
+    summaries?: Array<Record<string, unknown>>
+    heartbeats?: Array<Record<string, unknown>>
+    upsertHeartbeats?: Array<Record<string, unknown>>
+    removeIds?: string[]
   }
+  try {
+    parsed = JSON.parse(rawJson) as typeof parsed
+  } catch {
+    return
+  }
+  const scopeKey = device ?? '__local__'
+  const now = Date.now()
+  const mode = parsed.mode ?? 'snapshot'
+
+  let summaries = scopeSummaries.get(scopeKey) ?? new Map<string, SqliteConversationSummary>()
+  let heartbeats = scopeHeartbeats.get(scopeKey) ?? new Map<string, HeartbeatFileRecord>()
+
+  if (mode === 'snapshot') {
+    summaries = parseSummaryRows(parsed.summaries ?? [])
+    heartbeats = new Map<string, HeartbeatFileRecord>()
+    for (const rawBeat of parsed.heartbeats ?? []) {
+      const beat = parseHeartbeatRecord(rawBeat, now)
+      if (beat) heartbeats.set(beat.sessionId, beat)
+    }
+  } else if (mode === 'summaries') {
+    summaries = parseSummaryRows(parsed.summaries ?? [])
+  } else if (mode === 'delta') {
+    for (const id of parsed.removeIds ?? []) {
+      heartbeats.delete(id)
+    }
+    for (const rawBeat of parsed.upsertHeartbeats ?? []) {
+      const beat = parseHeartbeatRecord(rawBeat, now)
+      if (beat) heartbeats.set(beat.sessionId, beat)
+    }
+  }
+
+  scopeSummaries.set(scopeKey, summaries)
+  scopeHeartbeats.set(scopeKey, heartbeats)
 
   const { nextActive, nextAll } = buildSessionEntitiesFromData({
     device,

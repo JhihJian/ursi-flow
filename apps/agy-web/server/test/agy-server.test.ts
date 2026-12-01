@@ -8,9 +8,10 @@ import {
   handleHookPayload,
 } from '../../plugin/agy-session-heartbeat/heartbeat.mjs'
 import {
-  analyzeTranscriptText,
+  applyAgySnapshotJson,
   detectHeartbeatPlugin,
   extractCleanUserPrompt,
+  getAgySession,
   installHeartbeatPlugin,
   listAgySessions,
   readHeartbeatFiles,
@@ -35,75 +36,64 @@ The current local time is: 2026-11-30T17:24:22+08:00.
   assert.equal(extractCleanUserPrompt(raw), '实现 agy-web 的服务端与前端模块')
 })
 
-test('analyzeTranscriptText 提取首末指令、回合数、Token 水位与细粒度 wait_tool / talking 状态', () => {
-  const now = Date.parse('2026-11-30T09:18:10Z')
-  const sampleJsonl = [
+test('applyAgySnapshotJson 支持 snapshot 与 O(1) delta 增量更新和移除', () => {
+  const now = Date.now()
+  applyAgySnapshotJson(
+    'dev-delta-test',
+    '/home/test/.gemini/antigravity-cli',
     JSON.stringify({
-      step_index: 0,
-      type: 'USER_INPUT',
-      status: 'DONE',
-      created_at: '2026-11-30T09:17:12Z',
-      content: '<USER_REQUEST>\n第一轮提问：检查无头模式\n</USER_REQUEST>',
+      mode: 'snapshot',
+      summaries: [
+        {
+          conversationId: 'conv-delta-1',
+          title: '测试增量会话',
+          preview: 'hello',
+          stepCount: 3,
+          lastModifiedTimeMs: now,
+          lastUserInputTimeMs: now,
+          workspaceUris: '["/data/dev/ursi-flow"]',
+          status: 'RUNNING',
+          projectId: '',
+          agentName: 'gemini-4-hydrogen',
+          parentConversationId: '',
+          notFullyIdle: false,
+        },
+      ],
+      heartbeats: [],
     }),
-    JSON.stringify({
-      step_index: 1,
-      type: 'PLANNER_RESPONSE',
-      status: 'DONE',
-      created_at: '2026-11-30T09:17:15Z',
-      model: 'gemini-4-argon-medium',
-      input_tokens: 10000,
-      cache_read_tokens: 2000,
-      output_tokens: 300,
-      tool_calls: [{ name: 'run_command', args: { toolSummary: '"Check agy CLI help"' } }],
-    }),
-    JSON.stringify({
-      step_index: 2,
-      type: 'GENERIC',
-      status: 'DONE',
-      created_at: '2026-11-30T09:17:18Z',
-      content: 'Usage of agy...',
-    }),
-    JSON.stringify({
-      step_index: 3,
-      type: 'USER_INPUT',
-      status: 'DONE',
-      created_at: '2026-11-30T09:18:00Z',
-      content: '<USER_REQUEST>\n第二轮提问：开始实现 agy-web\n</USER_REQUEST>',
-    }),
-    JSON.stringify({
-      step_index: 4,
-      type: 'PLANNER_RESPONSE',
-      status: 'DONE',
-      created_at: '2026-11-30T09:18:05Z',
-      model: 'gemini-4-argon-medium',
-      input_tokens: 14000,
-      cache_read_tokens: 10000,
-      output_tokens: 250,
-      tool_calls: [{ name: 'write_file', args: { Path: '"/data/dev/ursi-flow/apps/agy-web/SPEC.md"' } }],
-    }),
-  ].join('\n')
+  )
 
-  const res = analyzeTranscriptText(sampleJsonl, {
-    isAlive: true,
-    sqliteStatus: 'CASCADE_RUN_STATUS_RUNNING',
-    fallbackTimeMs: now,
-  })
+  applyAgySnapshotJson(
+    'dev-delta-test',
+    '/home/test/.gemini/antigravity-cli',
+    JSON.stringify({
+      mode: 'delta',
+      upsertHeartbeats: [
+        {
+          sessionId: 'conv-delta-1',
+          host: 'dev-delta-test',
+          pid: 12345,
+          cwd: '/data/dev/ursi-flow',
+          status: 'running',
+          updatedAt: now,
+          phase: { category: 'output', substate: 'talking', since: now, metrics: { inputTokens: 10, outputTps: null, streamingOutputTokens: 5 } },
+        },
+      ],
+      removeIds: [],
+    }),
+  )
 
-  assert.equal(res.firstMessage, '第一轮提问：检查无头模式')
-  assert.equal(res.latestMessage, '第二轮提问：开始实现 agy-web')
-  assert.equal(res.completedTurns, 2)
-  assert.equal(res.modelId, 'gemini-4-argon-medium')
-  assert.equal(res.tokens.input, 24000)
-  assert.equal(res.tokens.cacheRead, 12000)
-  assert.equal(res.tokens.output, 550)
-  assert.equal(res.tokens.total, 36550)
-  assert.equal(res.tokens.contextTokens, 24250)
-  assert.equal(res.phase.category, 'wait')
-  assert.equal(res.phase.substate, 'wait_tool')
-  if (res.phase.category === 'wait') {
-    assert.equal(res.phase.toolName, 'write_file')
-    assert.equal(res.phase.toolDetail, '/data/dev/ursi-flow/apps/agy-web/SPEC.md')
-  }
+  const active = getAgySession('conv-delta-1')
+  assert.ok(active)
+  assert.equal(active.state, 'running')
+  assert.equal(active.title, '测试增量会话')
+
+  applyAgySnapshotJson(
+    'dev-delta-test',
+    '/home/test/.gemini/antigravity-cli',
+    JSON.stringify({ mode: 'delta', upsertHeartbeats: [], removeIds: ['conv-delta-1'] }),
+  )
+  assert.equal(listAgySessions({ includeHistory: false }).some((s) => s.id === 'conv-delta-1'), false)
 })
 
 test('resolveLocalCwd 规范化 file:// 与裸路径并拒绝 ssh:// 远程 URI', () => {
