@@ -160,6 +160,7 @@ export function KbSidebar({
     agentTarget,
     remoteStatus,
     prs,
+    prsMessage,
     selectedPrNumber,
     openEntry,
     controller,
@@ -460,6 +461,15 @@ export function KbSidebar({
                 </>
               )}
             </div>
+            {remoteStatus?.hasOrigin && prsMessage ? (
+              <div
+                className="kb-entry-path"
+                style={{ fontSize: 11, marginBottom: 6, opacity: 0.8 }}
+                title={prsMessage}
+              >
+                PR 不可用：{prsMessage}
+              </div>
+            ) : null}
             <div className="kb-kind-switch" role="group" aria-label="知识体裁过滤">
               {(
                 [
@@ -725,6 +735,7 @@ export function KbWorkspace({
     activeTab,
     busyAction,
     agentTarget,
+    remoteStatus,
     selectedPrNumber,
     prDetail,
     prLoading,
@@ -972,7 +983,7 @@ export function KbWorkspace({
                     </button>
                     <button
                       type="button"
-                      className="kb-ghost-btn"
+                      className={remoteStatus?.hasOrigin ? 'kb-primary-btn' : 'kb-ghost-btn'}
                       disabled={Boolean(busyAction)}
                       onClick={() =>
                         void controller.saveEntryContent({
@@ -984,21 +995,23 @@ export function KbWorkspace({
                     >
                       保存工作区草稿
                     </button>
-                    <button
-                      type="button"
-                      className="kb-primary-btn"
-                      disabled={Boolean(busyAction)}
-                      onClick={() =>
-                        void controller.saveEntryContent({
-                          path: entryDetail.path,
-                          content: editorText,
-                          commit: true,
-                          message: commitMsg || undefined,
-                        })
-                      }
-                    >
-                      保存并直接入库
-                    </button>
+                    {!remoteStatus?.hasOrigin ? (
+                      <button
+                        type="button"
+                        className="kb-primary-btn"
+                        disabled={Boolean(busyAction)}
+                        onClick={() =>
+                          void controller.saveEntryContent({
+                            path: entryDetail.path,
+                            content: editorText,
+                            commit: true,
+                            message: commitMsg || undefined,
+                          })
+                        }
+                      >
+                        保存并直接入库
+                      </button>
+                    ) : null}
                   </>
                 ) : hasFeedback ? (
                   <>
@@ -1217,13 +1230,15 @@ export function KbWorkspace({
                     {editorText ? editorText.replace(/\r\n/g, '\n').split('\n').length : 0} 行 ·
                     词条 ≤ 150 行 / 长文设 <code>kind: article</code> 按 <code>##</code> 分节且单节 ≤ 200 行）
                   </span>
-                  <input
-                    type="text"
-                    className="kb-input kb-commit-msg-input"
-                    placeholder="可选：直接入库时的提交说明…"
-                    value={commitMsg}
-                    onChange={(e) => setCommitMsg(e.target.value)}
-                  />
+                  {!remoteStatus?.hasOrigin ? (
+                    <input
+                      type="text"
+                      className="kb-input kb-commit-msg-input"
+                      placeholder="可选：直接入库时的提交说明…"
+                      value={commitMsg}
+                      onChange={(e) => setCommitMsg(e.target.value)}
+                    />
+                  ) : null}
                 </div>
                 <textarea
                   className="kb-source-textarea"
@@ -1510,14 +1525,20 @@ function KbDialogs({
               onChange={(e) => setNewTags(e.target.value)}
             />
           </label>
-          <label className="kb-checkbox-row">
-            <input
-              type="checkbox"
-              checked={commitImmediately}
-              onChange={(e) => setCommitImmediately(e.target.checked)}
-            />
-            <span>创建后直接提交进正式库 HEAD（不勾选则先进入待审区继续完善正文）</span>
-          </label>
+          {!remoteStatus?.hasOrigin ? (
+            <label className="kb-checkbox-row">
+              <input
+                type="checkbox"
+                checked={commitImmediately}
+                onChange={(e) => setCommitImmediately(e.target.checked)}
+              />
+              <span>创建后直接提交进正式库 HEAD（不勾选则先进入待审区继续完善正文）</span>
+            </label>
+          ) : (
+            <div className="kb-entry-path" style={{ fontSize: 12 }}>
+              当前已绑定 GitHub 远端：文档将创建在工作区，请通过特性分支提交 PR 合并入库。
+            </div>
+          )}
           {formErr ? <div className="kb-inline-err">{formErr}</div> : null}
           <div className="kb-dialog-foot">
             <button type="button" className="kb-ghost-btn" onClick={onCloseCreate}>

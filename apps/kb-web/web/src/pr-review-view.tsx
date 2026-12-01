@@ -47,6 +47,7 @@ export function KbPrReviewView({
     })
     void copyText(prompt).then(() => {
       setCopiedPrompt(true)
+      controller.setNotice('已复制 PR 返工指令，可粘贴给任意 Agent CLI 执行')
       setTimeout(() => setCopiedPrompt(false), 1600)
     })
   }
@@ -211,6 +212,7 @@ export function KbPrReviewView({
 
             <KbDiffView
               diff={activeFile.diff}
+              hint={`提示：核对 PR #${detail.pr.number}（${detail.pr.headRefName} → ${detail.pr.baseRefName}）的文件变更；框选任意行即可标记「划掉 Redline」或添加「批注」发起返工。`}
               annotations={activeAnnotations}
               onAddAnnotation={(ann) =>
                 controller.addAnnotation({

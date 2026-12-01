@@ -607,9 +607,11 @@ export function KbRenderedMarkdownView({
 
 export function KbDiffView({
   diff,
+  hint,
   onAddAnnotation,
 }: {
   diff: string
+  hint?: string
   annotations: KbAnnotation[]
   onAddAnnotation: (input: {
     type: KbAnnotationType
@@ -625,7 +627,7 @@ export function KbDiffView({
     <AnnotatableSurface onAddAnnotation={onAddAnnotation}>
       <div className="kb-diff-container">
         <div className="kb-annotate-hint">
-          提示：核对 Working Tree 相对 Git HEAD 的变更；框选任意变更行即可标记「划掉 Redline」或添加「批注」打回重修。
+          {hint ?? '提示：核对 Working Tree 相对 Git HEAD 的变更；框选任意变更行即可标记「划掉 Redline」或添加「批注」打回重修。'}
         </div>
         {lines.length === 0 ? (
           <div className="kb-empty-note">暂无差异内容</div>
