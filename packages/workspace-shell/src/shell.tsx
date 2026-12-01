@@ -443,7 +443,7 @@ function Surface({
     setExpandedId((previous) => (expanded ? moduleId : previous === moduleId ? null : previous))
   }, [])
 
-  const { selection, select, companionOpen, companionMode } = useWorkspace()
+  const { selection, select, companionOpen, companionMode, setCompanionMode } = useWorkspace()
   const view = findView(views, selection)
   const companionSplitActive = Boolean(
     activeRightModule && companionOpen && !view && companionMode === 'split',
@@ -472,12 +472,15 @@ function Surface({
           setRightCollapsed(false)
         } else {
           setExpandedId(moduleId)
+          if (companionOpen && companionMode === 'focus') {
+            setCompanionMode('split')
+          }
         }
         // 宿主页面占着工作区时先退回模块视图，否则展开后仍然看不见目标模块。
         if (selection && viewKinds.has(selection.kind)) select(null)
       },
     }
-  }, [enabled, rightModules, views, selection, select, setRightCollapsed, setActiveRightId])
+  }, [enabled, rightModules, views, selection, select, setRightCollapsed, setActiveRightId, companionOpen, companionMode, setCompanionMode])
 
   // 侧栏宽度由所有启用模块共享，最小宽度取它们声明的最大值，切模块时不跳。
   const sidebarMinSize = Math.max(

@@ -10,10 +10,10 @@ interface GraphNodeLayout {
   y: number
 }
 
-const NODE_W = 168
-const NODE_H = 62
-const COL_GAP = 64
-const ROW_GAP = 16
+const NODE_W = 144
+const NODE_H = 56
+const COL_GAP = 46
+const ROW_GAP = 14
 
 export function RelationGraph({
   neighborhood,
