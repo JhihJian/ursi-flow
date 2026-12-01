@@ -344,12 +344,8 @@ export function scanPresenceLocksLocal(
     return found
   }
 
-  let out: string
-  try {
-    out = execFileSyncToString('lsof', ['+D', presenceDir])
-  } catch {
-    return found
-  }
+  // macOS 的 lsof 在目录里有不可读条目时会以非零退出但 stdout 完整，所以取 stdout 而不是看退出码
+  const out = execFileSyncToString('lsof', ['+D', presenceDir])
   for (const line of out.split('\n').slice(1)) {
     const cols = line.trim().split(/\s+/)
     if (cols.length < 9) continue
@@ -359,25 +355,27 @@ export function scanPresenceLocksLocal(
     const id = path.slice(path.lastIndexOf('/') + 1, -5)
     if (!id || found.has(id)) continue
     const pid = Number(cols[1])
-    let cwd = ''
-    try {
-      const cwdOut = execFileSyncToString('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-F', 'n'])
-      cwd = cwdOut.split('\n').find((l) => l.startsWith('n/'))?.slice(1) ?? ''
-    } catch {
-      // ignore
-    }
+    const cwdOut = execFileSyncToString('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-F', 'n'])
+    const cwd = cwdOut.split('\n').find((l) => l.startsWith('n/'))?.slice(1) ?? ''
     found.set(id, { conversationId: id, pid, cwd, tmuxPane: null })
   }
   return found
 }
 
+/** 跑一个只关心 stdout 的短命令：非零退出但 stdout 有内容时照样返回 stdout。 */
 function execFileSyncToString(cmd: string, args: string[]): string {
-  return execFileSync(cmd, args, {
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'ignore'],
-    timeout: 5_000,
-    maxBuffer: 4 * 1024 * 1024,
-  })
+  try {
+    return execFileSync(cmd, args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+      timeout: 5_000,
+      maxBuffer: 4 * 1024 * 1024,
+    })
+  } catch (err) {
+    const out = (err as { stdout?: string }).stdout
+    if (typeof out === 'string' && out.trim()) return out
+    return ''
+  }
 }
 
 /**
