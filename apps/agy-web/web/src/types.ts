@@ -99,6 +99,7 @@ export interface AgyModeOption {
 }
 
 export interface AgyCliConfig {
+  defaultCwd?: string
   settings: {
     model: string | null
     toolPermission: string | null

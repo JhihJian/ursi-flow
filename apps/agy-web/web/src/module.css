@@ -586,3 +586,15 @@
   flex-direction: column;
   gap: 8px;
 }
+
+.agy-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--agy-border);
+  background: var(--agy-surface);
+  color: #b03a2e;
+  font-size: 12px;
+}

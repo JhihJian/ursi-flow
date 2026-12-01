@@ -329,8 +329,8 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
 
 test('parseAgyModelsOutput 与 getAgyCliConfig 正确读取 settings.json 并解析 agy models 输出', async () => {
   const sampleOutput = [
-    '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-hydrogen-medium       Gemini 4 Hydrogen (Medium)',
-    'gemini-4-hydrogen-high         Gemini 4 Hydrogen (High)',
+    '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
+    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
     'gemini-pro-orchestrator        Orchestrator (Carbon)',
   ].join('\n')
 
@@ -362,6 +362,7 @@ test('parseAgyModelsOutput 与 getAgyCliConfig 正确读取 settings.json 并解
       agyHome: tmpRoot,
       listModels: async () => sampleOutput,
     })
+    assert.ok(cfg.defaultCwd.length > 0)
     assert.equal(cfg.defaults.model, 'gemini-4-hydrogen-medium')
     assert.equal(cfg.defaults.mode, 'auto')
     assert.equal(cfg.defaults.effort, '')

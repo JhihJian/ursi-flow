@@ -45,6 +45,7 @@ export interface AgyContextValue {
   activeSessions: AgySession[]
   loading: boolean
   error: string | null
+  clearError: () => void
   tabs: AgyTerminalTab[]
   activeSessionId: string | null
   selectedCwd: string
@@ -187,7 +188,29 @@ export function AgyProvider({
   const [tabs, setTabs] = useState<AgyTerminalTab[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
 
-  const [selectedCwd, setSelectedCwd] = useState<string>('/data/dev/ursi-flow')
+  const [selectedCwd, setSelectedCwdState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(`${storageKey}.cwd`)?.trim() ?? ''
+    } catch {
+      return ''
+    }
+  })
+
+  const setSelectedCwd = useCallback(
+    (cwd: string) => {
+      const next = cwd.trim()
+      setSelectedCwdState(next)
+      try {
+        if (next) localStorage.setItem(`${storageKey}.cwd`, next)
+        else localStorage.removeItem(`${storageKey}.cwd`)
+      } catch {
+        // ignore
+      }
+    },
+    [storageKey],
+  )
+
+  const clearError = useCallback(() => setError(null), [])
   const [cliConfig, setCliConfig] = useState<AgyCliConfig | null>(null)
   const [usage, setUsage] = useState<AgyUsage | null>(null)
   const [selectedModel, setSelectedModelState] = useState<string>('')
@@ -240,7 +263,7 @@ export function AgyProvider({
       setSessions(list)
       setError(null)
       if (list.length > 0 && list[0].cwd) {
-        setSelectedCwd((prev) => prev || list[0].cwd)
+        setSelectedCwdState((prev) => prev || list[0].cwd)
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
@@ -258,6 +281,9 @@ export function AgyProvider({
       if (!res.ok) return
       const cfg = (await res.json()) as AgyCliConfig
       setCliConfig(cfg)
+      if (cfg.defaultCwd) {
+        setSelectedCwdState((prev) => prev || cfg.defaultCwd || '')
+      }
       if (!modelTouchedRef.current && cfg.defaults.model) {
         setSelectedModelState(cfg.defaults.model)
       }
@@ -416,35 +442,40 @@ export function AgyProvider({
   const createNewSessionTab = useCallback(
     async (options?: { cwd?: string; initialPrompt?: string }) => {
       const cwd = options?.cwd || selectedCwd
-      const res = await fetch(`${apiBaseUrl}/api/sessions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-        body: JSON.stringify({
-          cwd,
+      try {
+        const res = await fetch(`${apiBaseUrl}/api/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+          body: JSON.stringify({
+            cwd,
+            model: selectedModel || undefined,
+            mode: selectedMode || undefined,
+            effort: selectedEffort || undefined,
+            initialPrompt: options?.initialPrompt,
+          }),
+        })
+        if (!res.ok) {
+          const errPayload = (await res.json().catch(() => ({}))) as {
+            error?: { message?: string }
+          }
+          throw new Error(errPayload.error?.message ?? `新建会话失败 (HTTP ${res.status})`)
+        }
+        const data = (await res.json()) as { session: AgySession }
+        setError(null)
+        openSessionTab({
+          sessionId: data.session.id,
+          cwd: data.session.cwd,
+          title: data.session.title ?? `新会话 · ${data.session.projectName}`,
+          isNew: true,
           model: selectedModel || undefined,
           mode: selectedMode || undefined,
           effort: selectedEffort || undefined,
           initialPrompt: options?.initialPrompt,
-        }),
-      })
-      if (!res.ok) {
-        const errPayload = (await res.json().catch(() => ({}))) as {
-          error?: { message?: string }
-        }
-        throw new Error(errPayload.error?.message ?? `新建会话失败 (HTTP ${res.status})`)
+        })
+        await reloadSessions()
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err))
       }
-      const data = (await res.json()) as { session: AgySession }
-      openSessionTab({
-        sessionId: data.session.id,
-        cwd: data.session.cwd,
-        title: data.session.title ?? `新会话 · ${data.session.projectName}`,
-        isNew: true,
-        model: selectedModel || undefined,
-        mode: selectedMode || undefined,
-        effort: selectedEffort || undefined,
-        initialPrompt: options?.initialPrompt,
-      })
-      await reloadSessions()
     },
     [apiBaseUrl, openSessionTab, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
   )
@@ -511,6 +542,7 @@ export function AgyProvider({
       activeSessions,
       loading,
       error,
+      clearError,
       tabs,
       activeSessionId,
       selectedCwd,
@@ -541,6 +573,7 @@ export function AgyProvider({
       activeSessions,
       loading,
       error,
+      clearError,
       tabs,
       activeSessionId,
       selectedCwd,

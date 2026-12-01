@@ -84,6 +84,18 @@ export interface AgyModuleOptions {
 /** 模块级会话映射，供右侧控制面板的 actions 按 selection.id 读取。 */
 const sessionsById = new Map<string, AgySession>()
 
+/** 统一通过宿主注入的 fs-web 打开本机路径或位置 URI。 */
+function openDirInFiles(
+  host: AgyModuleHost,
+  pathOrUri: string,
+  source: string,
+  label: string,
+): Promise<void> | undefined {
+  if (!host.openInFiles || !pathOrUri) return undefined
+  const uri = pathOrUri.includes('://') ? pathOrUri : build('file', pathOrUri).uri
+  return host.openInFiles({ uri, source, label })
+}
+
 // ---------------------------------------------------------------------------
 // 侧边栏组件：按项目目录分组展示活跃与近期会话 + 底部「+ 新建 TUI 会话」
 // ---------------------------------------------------------------------------
@@ -194,14 +206,7 @@ export function AgySidebar({
           label: '在文件栏打开项目目录',
           disabled: !host.openInFiles || !group.cwd,
           onSelect: () => {
-            if (host.openInFiles && group.cwd) {
-              const uri = build('file', group.cwd).uri
-              void host.openInFiles({
-                uri,
-                source: 'Agy',
-                label: group.projectName,
-              })
-            }
+            void openDirInFiles(host, group.cwd, 'Agy', group.projectName)
           },
         },
       ]
@@ -243,26 +248,15 @@ export function AgySidebar({
           label: '在文件栏打开项目目录',
           disabled: !host.openInFiles || !s.cwd,
           onSelect: () => {
-            if (host.openInFiles && s.cwd) {
-              void host.openInFiles({
-                uri: s.locationUri,
-                source: 'Agy',
-                label: s.projectName,
-              })
-            }
+            void openDirInFiles(host, s.locationUri || s.cwd, 'Agy', s.projectName)
           },
         },
         {
           label: '在文件栏查看 Brain 产物',
           disabled: !host.openInFiles || !s.disk?.brainDir,
           onSelect: () => {
-            if (host.openInFiles && s.disk?.brainDir) {
-              const uri = build('file', s.disk.brainDir).uri
-              void host.openInFiles({
-                uri,
-                source: 'Agy Brain',
-                label: `brain/${s.id.slice(0, 8)}`,
-              })
+            if (s.disk?.brainDir) {
+              void openDirInFiles(host, s.disk.brainDir, 'Agy Brain', `brain/${s.id.slice(0, 8)}`)
             }
           },
         },
@@ -543,6 +537,8 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     activeSessionId,
     selectedCwd,
     setSelectedCwd,
+    error,
+    clearError,
     cliConfig,
     selectedModel,
     setSelectedModel,
@@ -577,6 +573,18 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   const [dirError, setDirError] = useState<string | null>(null)
   const [devices, setDevices] = useState<DeviceOption[]>([])
   const [taskModalOpen, setTaskModalOpen] = useState(false)
+
+  useEffect(() => {
+    if (!dirPickerOpen && !taskModalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setDirPickerOpen(false)
+        setTaskModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [dirPickerOpen, taskModalOpen])
 
   useEffect(() => {
     if (!dirPickerOpen || !host.devices) return
@@ -631,34 +639,23 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   )
 
   const handleOpenBrainDir = useCallback(() => {
-    if (!host.openInFiles || !activeSession?.disk?.brainDir) return
-    const uri = build('file', activeSession.disk.brainDir).uri
-    void host.openInFiles({
-      uri,
-      source: 'Agy Brain',
-      label: `brain/${activeSession.id.slice(0, 8)}`,
-    })
+    if (!activeSession?.disk?.brainDir) return
+    void openDirInFiles(
+      host,
+      activeSession.disk.brainDir,
+      'Agy Brain',
+      `brain/${activeSession.id.slice(0, 8)}`,
+    )
   }, [activeSession, host])
 
   const handleOpenProjectDir = useCallback(() => {
     const cwd = activeSession?.cwd || activeTab?.cwd || selectedCwd
-    if (!host.openInFiles || !cwd) return
-    const uri = build('file', cwd).uri
-    void host.openInFiles({
-      uri,
-      source: 'Agy',
-      label: cwd.split('/').filter(Boolean).pop() || cwd,
-    })
+    if (!cwd) return
+    void openDirInFiles(host, cwd, 'Agy', cwd.split('/').filter(Boolean).pop() || cwd)
   }, [activeSession, activeTab, host, selectedCwd])
 
   const modeOptions: AgyModeOption[] = useMemo(
-    () =>
-      cliConfig?.modes ?? [
-        { id: '', label: '默认 (跟随配置)' },
-        { id: 'auto', label: 'auto (自动执行)' },
-        { id: 'accept-edits', label: 'accept-edits (自动接受编辑)' },
-        { id: 'plan', label: 'plan (仅规划)' },
-      ],
+    () => cliConfig?.modes ?? [{ id: '', label: '默认 (跟随配置)' }],
     [cliConfig?.modes],
   )
 
@@ -719,12 +716,13 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               title="点击选择或切换本机项目目录"
               onClick={() => {
                 setDirError(null)
+                setTaskModalOpen(false)
                 setDirPickerOpen((v) => !v)
               }}
             >
               <span className="agy-cwd-label">CWD</span>
               <span className="agy-cwd-path">
-                {activeSession?.cwd || activeTab?.cwd || selectedCwd}
+                {activeSession?.cwd || activeTab?.cwd || selectedCwd || '选择工作目录'}
               </span>
             </button>
 
@@ -742,6 +740,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             <select
               className="agy-select"
               aria-label="模型选择"
+              title="选择默认模型（新建会话或执行 prompt() 时生效）"
               value={selectedModel}
               onChange={(e) => {
                 setSelectedModel(e.target.value)
@@ -767,6 +766,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             <select
               className="agy-select"
               aria-label="执行模式"
+              title="选择默认执行模式（新建会话或执行 prompt() 时生效）"
               value={selectedMode}
               onChange={(e) => setSelectedMode(e.target.value as AgyModeId)}
             >
@@ -902,7 +902,10 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               type="button"
               className="agy-ghost-btn"
               title="发起一次无头 prompt() Agent 任务"
-              onClick={() => setTaskModalOpen((v) => !v)}
+              onClick={() => {
+                setDirPickerOpen(false)
+                setTaskModalOpen((v) => !v)
+              }}
             >
               prompt() 任务
             </button>
@@ -960,7 +963,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
                   className="agy-text-input"
                   value={selectedCwd}
                   onChange={(e) => setSelectedCwd(e.target.value)}
-                  placeholder="输入本机绝对路径，如 /data/dev/ursi-flow"
+                  placeholder="输入本机绝对路径，如 /path/to/workspace"
                 />
                 <button
                   type="button"
@@ -991,7 +994,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               <input
                 type="text"
                 className="agy-text-input"
-                placeholder="输入一次性任务指令（将在当前 CWD 下以 --print --mode auto 执行，并同步到 agent-web 卡片）…"
+                placeholder={`输入一次性任务指令（将在当前 CWD 下以 --print --mode ${selectedMode || 'auto'} 执行，并同步到 agent-web 卡片）…`}
                 value={taskPrompt}
                 onChange={(e) => setTaskPrompt(e.target.value)}
               />
@@ -1001,6 +1004,20 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             </div>
             {taskResult ? <pre className="agy-task-output">{taskResult}</pre> : null}
           </form>
+        ) : null}
+
+        {error ? (
+          <div className="agy-error-banner" role="alert">
+            <span>{error}</span>
+            <button
+              type="button"
+              className="agy-icon-btn"
+              aria-label="关闭错误提示"
+              onClick={clearError}
+            >
+              ×
+            </button>
+          </div>
         ) : null}
       </header>
 
@@ -1097,7 +1114,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
                   className="agy-primary-btn"
                   onClick={() => void createNewSessionTab()}
                 >
-                  在 {selectedCwd} 启动新 TUI 会话
+                  {selectedCwd ? `在 ${selectedCwd} 启动新 TUI 会话` : '启动新 TUI 会话'}
                 </button>
               </div>
               {sessions.length > 0 ? (
@@ -1182,14 +1199,9 @@ export function createAgyModule(
         return null
       },
       run: async (sel) => {
-        if (!sel || !host.openInFiles) return
-        const s = sessionsById.get(sel.id)
+        const s = sel ? sessionsById.get(sel.id) : null
         if (!s?.cwd) return
-        await host.openInFiles({
-          uri: s.locationUri,
-          source: 'Agy',
-          label: s.projectName,
-        })
+        await openDirInFiles(host, s.locationUri || s.cwd, 'Agy', s.projectName)
       },
     },
     {
@@ -1203,15 +1215,9 @@ export function createAgyModule(
         return null
       },
       run: async (sel, shell) => {
-        if (!sel || !host.openInFiles) return
-        const s = sessionsById.get(sel.id)
+        const s = sel ? sessionsById.get(sel.id) : null
         if (!s?.disk?.brainDir) return
-        const uri = build('file', s.disk.brainDir).uri
-        await host.openInFiles({
-          uri,
-          source: 'Agy Brain',
-          label: `brain/${s.id.slice(0, 8)}`,
-        })
+        await openDirInFiles(host, s.disk.brainDir, 'Agy Brain', `brain/${s.id.slice(0, 8)}`)
         if (shell.enabled('fs-web')) shell.reveal('fs-web')
       },
     },

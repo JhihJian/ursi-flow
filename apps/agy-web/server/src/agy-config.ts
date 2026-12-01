@@ -29,6 +29,7 @@ export interface AgySettingsSnapshot {
 }
 
 export interface AgyCliConfig {
+  defaultCwd: string
   settings: AgySettingsSnapshot
   models: AgyModelOption[]
   modes: AgyModeOption[]
@@ -73,7 +74,7 @@ export function parseAgyModelsOutput(raw: string): AgyModelOption[] {
       ?.trim()
     if (!cleaned) continue
 
-    const match = cleaned.match(/^([a-zA-Z0-9._-]+)\s{2,}(.+)$/)
+    const match = cleaned.match(/^([a-zA-Z0-9._-]+)(?:\t|\s{2,})(.+)$/)
     if (!match) continue
 
     const id = match[1].trim()
@@ -136,7 +137,7 @@ async function fetchAgyModels(agyBin = AGY_BIN, refresh = false): Promise<AgyMod
   if (inflightFetch) return inflightFetch
 
   inflightFetch = execFileAsync(agyBin, ['models'], {
-    timeout: 10_000,
+    timeout: 30_000,
     maxBuffer: 1024 * 1024,
   })
     .then(({ stdout }) => {
@@ -194,6 +195,7 @@ export async function getAgyCliConfig(options?: {
     : await fetchAgyModels(options?.agyBin ?? AGY_BIN, options?.refresh === true)
 
   return {
+    defaultCwd: process.cwd(),
     settings,
     models,
     modes: AGY_MODES,
