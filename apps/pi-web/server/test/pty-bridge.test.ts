@@ -50,7 +50,7 @@ describe('pty-bridge', () => {
     assert.equal(decodeWsFrames(ping).frames[0].opcode, 0x09)
   })
 
-  test('buildPiTerminalCommand 组装 --session-id、--model、--thinking 与 home 环境变量', () => {
+  test('buildPiTerminalCommand 组装 --session-id、--model、--thinking 与 home 环境变量', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'pi-pty-test-'))
     const homeDir = join(tempRoot, 'pi-home')
     const workDir = join(tempRoot, 'proj')
@@ -59,7 +59,7 @@ describe('pty-bridge', () => {
     writeFileSync(join(homeDir, 'settings.json'), '{}')
 
     try {
-      const result = buildPiTerminalCommand({
+      const result = await buildPiTerminalCommand({
         sessionId: '11111111-2222-3333-4444-555555556666',
         isNew: true,
         home: homeDir,
@@ -90,43 +90,40 @@ describe('pty-bridge', () => {
     }
   })
 
-  test('buildPiTerminalCommand 远程 ssh:// 目录：命令包在登录 shell 里并指向该设备', () => {
-    const result = buildPiTerminalCommand({
-      sessionId: 'remote-conv-1',
-      isNew: true,
-      cwd: 'ssh://maco/data/dev/ursi-flow',
-      cols: 120,
-      rows: 36,
-    })
-    assert.equal(result.kind, 'ssh')
-    assert.equal(result.device, 'maco')
-    assert.equal(result.cwd, '/data/dev/ursi-flow')
-    assert.equal(result.locationUri, 'ssh://maco/data/dev/ursi-flow')
-    assert.equal(result.command[0], 'sh')
-    assert.equal(result.command[1], '-lc')
-    assert.ok(result.command[2].includes("-c '/data/dev/ursi-flow'"), result.command[2])
-    assert.ok(result.command[2].includes("'pi' '--session-id' 'remote-conv-1'"), result.command[2])
-    // 本机 home 的心跳扩展不能注入到远程
-    assert.equal(result.command[2].includes('pi-session-heartbeat'), false)
+  test('buildPiTerminalCommand 远程 ssh:// 目录：pi home 取设备上的，不拿本机 home 顶替', async () => {
+    // 测试环境没有 fs-web，解析不到设备就明确报错，而不是用本机 home 去远程起 pi
+    await assert.rejects(
+      buildPiTerminalCommand({
+        sessionId: 'remote-conv-1',
+        isNew: true,
+        cwd: 'ssh://no-such-device/data/dev/ursi-flow',
+        cols: 120,
+        rows: 36,
+      }),
+      (err: unknown) => {
+        assert.ok(err instanceof Error)
+        assert.match(err.message, /no-such-device/)
+        return true
+      },
+    )
   })
 
-  test('buildPiTerminalCommand 拒绝不存在的工作目录', () => {
+  test('buildPiTerminalCommand 拒绝不存在的工作目录', async () => {
     const tempRoot = mkdtempSync(join(tmpdir(), 'pi-pty-missing-'))
     const homeDir = join(tempRoot, 'pi-home')
     mkdirSync(homeDir, { recursive: true })
     writeFileSync(join(homeDir, 'settings.json'), '{}')
 
     try {
-      assert.throws(
-        () =>
-          buildPiTerminalCommand({
-            sessionId: 'sess-missing-cwd',
-            isNew: true,
-            home: homeDir,
-            cwd: join(tempRoot, 'does-not-exist'),
-            cols: 80,
-            rows: 24,
-          }),
+      await assert.rejects(
+        buildPiTerminalCommand({
+          sessionId: 'sess-missing-cwd',
+          isNew: true,
+          home: homeDir,
+          cwd: join(tempRoot, 'does-not-exist'),
+          cols: 80,
+          rows: 24,
+        }),
         /工作目录不存在/,
       )
     } finally {

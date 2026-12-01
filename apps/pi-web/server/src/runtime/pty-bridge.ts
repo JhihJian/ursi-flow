@@ -14,7 +14,7 @@ import {
   syncRuntime,
 } from '../sessions/registry.ts'
 import { detectPlugin } from './live-sessions.ts'
-import { getResourceEngine, resolvePiCwdUri, shellQuote } from './remote.ts'
+import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome, shellQuote } from './remote.ts'
 
 /**
  * RFC 6455 WebSocket 升级与帧编解码 + PTY 桥接。
@@ -132,22 +132,27 @@ export interface PiTerminalLaunch {
   command: string[]
   tmuxSession: string | null
   cwd: string
+  /** pi 在哪台机器上跑就用哪台机器的 home：远程是设备上的路径，不是本机的 */
   homePath: string
 }
 
-/** 构造专职化的 pi CLI TUI 启动命令（本机与远程 ssh:// 同构，都包在登录 shell 里）。 */
-export function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): PiTerminalLaunch {
+/**
+ * 构造专职化的 pi CLI TUI 启动命令（本机与远程 ssh:// 同构，都包在登录 shell 里）。
+ * 远程目录时 pi home 取设备上的 `~/.pi/agent`，本机登记的 home 对远程没有意义。
+ */
+export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promise<PiTerminalLaunch> {
   const existing = getEntity(spec.sessionId)
   const entityHome = existing?.origin.kind === 'home' ? existing.origin.homePath : null
-  const homePath = resolveHomePath(spec.home, entityHome)
   const resolved = resolvePiCwdUri(spec.cwd || existing?.cwd || '')
   const cwd = resolved.cwd
   if (resolved.kind === 'local' && !existsSync(cwd)) {
     throw new HomeError(`工作目录不存在：${cwd}`, 409, 'cwd_missing', { cwd })
   }
+  const homePath =
+    resolved.kind === 'ssh' ? await resolveRemotePiHome(resolved.device!) : resolveHomePath(spec.home, entityHome)
 
   const piCmd: string[] = [PI_BIN]
-  if (!spec.isNew && existing?.filePath && existsSync(existing.filePath)) {
+  if (resolved.kind === 'local' && !spec.isNew && existing?.filePath && existsSync(existing.filePath)) {
     piCmd.push('--session', existing.filePath)
   } else {
     piCmd.push('--session-id', spec.sessionId)
@@ -368,11 +373,11 @@ function acceptWebSocket(socket: Duplex, secKey: string): WsClient {
   }
 }
 
-export function handleTerminalUpgrade(
+export async function handleTerminalUpgrade(
   req: http.IncomingMessage,
   socket: Duplex,
   head: Buffer,
-): void {
+): Promise<void> {
   const url = new URL(req.url ?? '/', 'http://localhost')
   const match = url.pathname.match(/^\/api\/sessions\/([^/]+)\/terminal$/)
   const secKey = req.headers['sec-websocket-key']
@@ -382,6 +387,8 @@ export function handleTerminalUpgrade(
     socket.destroy()
     return
   }
+  // 解析远程 home 要走一次 ssh，期间对端可能已断开
+  const alive = () => !socket.destroyed && socket.writable
 
   const sessionId = decodeURIComponent(match[1])
   const isNew = url.searchParams.get('new') === '1'
@@ -395,7 +402,7 @@ export function handleTerminalUpgrade(
 
   let launch: PiTerminalLaunch
   try {
-    launch = buildPiTerminalCommand({
+    launch = await buildPiTerminalCommand({
       sessionId,
       isNew,
       home: requestedHome,

@@ -74,7 +74,12 @@ const server = http.createServer((req, res) => {
 })
 
 server.on('upgrade', (req, socket, head) => {
-  handleTerminalUpgrade(req, socket, head)
+  handleTerminalUpgrade(req, socket, head).catch((err) => {
+    if (socket.destroyed) return
+    socket.write('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n')
+    socket.destroy()
+    console.warn(`[pi-web] 终端升级失败：${err instanceof Error ? err.message : String(err)}`)
+  })
 })
 
 server.listen(PORT, HOST, () => {
