@@ -24,7 +24,7 @@ use crate::protocol::{Request, Response};
 use crate::types::{
     BrowseOutput, DownloadOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto,
     GitBranchNodeKind, GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto,
-    PresenceLockEntry, ReadOutput, SqlValue, SqliteQueryOutput, StreamEvent, StreamInput,
+    FileContentDelta, ReadOutput, SqlValue, SqliteQueryOutput, StreamEvent, StreamInput,
     WatchEventDto, WatchEventKind, WriteOptions, WriteOutput,
 };
 
@@ -1083,88 +1083,6 @@ pub async fn exec_local(
     }
 }
 
-#[cfg(target_os = "linux")]
-fn read_proc_env_value(pid: u32, key: &str) -> Option<String> {
-    let raw = fs::read(format!("/proc/{pid}/environ")).ok()?;
-    let prefix = format!("{key}=");
-    for item in raw.split(|&b| b == 0) {
-        if let Ok(s) = std::str::from_utf8(item) {
-            if let Some(val) = s.strip_prefix(&prefix) {
-                let trimmed = val.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-/// 原生扫描 `/proc/<pid>/fd/*`，找出持有目标目录 `<conversationId>.lock` 的活跃进程。
-/// 纯文件系统读取，不派生任何子进程。
-pub fn scan_presence_locks_sync(root: &str, segments: &[String]) -> Result<Vec<PresenceLockEntry>> {
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (root, segments);
-        return Ok(Vec::new());
-    }
-    #[cfg(target_os = "linux")]
-    {
-        let (_, presence_dir) = resolve_inside_root(root, segments)?;
-        if !presence_dir.is_dir() {
-            return Ok(Vec::new());
-        }
-        let prefix = format!("{}/", presence_dir.to_string_lossy().trim_end_matches('/'));
-        let mut seen = std::collections::HashSet::new();
-        let mut results = Vec::new();
-        let Ok(proc_entries) = fs::read_dir("/proc") else {
-            return Ok(results);
-        };
-        let self_pid = std::process::id();
-
-        for entry in proc_entries.flatten() {
-            let name = entry.file_name();
-            let Some(pid_str) = name.to_str() else {
-                continue;
-            };
-            let Ok(pid) = pid_str.parse::<u32>() else {
-                continue;
-            };
-            if pid == 0 || pid == self_pid {
-                continue;
-            }
-            let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
-                continue;
-            };
-            for fd in fds.flatten() {
-                let Ok(target) = fs::read_link(fd.path()) else {
-                    continue;
-                };
-                let target_str = target.to_string_lossy();
-                let Some(rest) = target_str.strip_prefix(&prefix) else {
-                    continue;
-                };
-                let Some(id) = rest.strip_suffix(".lock") else {
-                    continue;
-                };
-                if id.is_empty() || !seen.insert(id.to_string()) {
-                    continue;
-                }
-                let cwd = fs::read_link(format!("/proc/{pid}/cwd"))
-                    .ok()
-                    .map(|p| p.to_string_lossy().into_owned());
-                results.push(PresenceLockEntry {
-                    conversation_id: id.to_string(),
-                    pid,
-                    tmux_pane: read_proc_env_value(pid, "TMUX_PANE"),
-                    cwd,
-                });
-            }
-        }
-        Ok(results)
-    }
-}
-
 /// Dispatch any `Request` locally (used by both `LocalBackend` and `ursi-agent`).
 pub async fn dispatch_local(req: Request) -> Result<Response> {
     match req {
@@ -1291,16 +1209,8 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
             .map_err(|e| ResourceError::io(500, e.to_string()))??;
             Ok(Response::SqliteQuery(out))
         }
-        Request::ScanPresenceLocks { root, segments } => {
-            let out = tokio::task::spawn_blocking(move || {
-                scan_presence_locks_sync(&root, &segments)
-            })
-            .await
-            .map_err(|e| ResourceError::io(500, e.to_string()))??;
-            Ok(Response::PresenceLocks(out))
-        }
         Request::WatchOpen { .. }
-        | Request::WatchAgySessions { .. }
+        | Request::WatchDirFiles { .. }
         | Request::PtyOpen { .. } => Err(ResourceError::bad_request(
             "流式请求必须通过 open_stream 调用",
         )),
@@ -1377,131 +1287,48 @@ pub fn sqlite_query_sync(
     Ok(SqliteQueryOutput { columns, rows })
 }
 
-pub fn is_pid_alive(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        extern "C" {
-            fn kill(pid: i32, sig: i32) -> i32;
-        }
-        let rc = unsafe { kill(pid as i32, 0) };
-        if rc == 0 {
-            return true;
-        }
-        return std::io::Error::last_os_error().raw_os_error() == Some(1); // EPERM
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = pid;
-        true
-    }
-}
 
-fn read_agy_summaries_json(agy_home: &Path) -> Vec<serde_json::Value> {
-    let mut summaries = Vec::new();
-    let db_path = agy_home.join("conversation_summaries.db");
-    if !db_path.is_file() {
-        return summaries;
-    }
-    let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) else {
-        return summaries;
+fn read_dir_matching_files(dir: &Path, suffix: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return out;
     };
-    let _ = conn.busy_timeout(Duration::from_millis(200));
-    let Ok(mut stmt) = conn.prepare(
-        "SELECT conversation_id, title, preview, step_count, last_modified_time, \
-         last_user_input_time, workspace_uris, status, project_id, agent_name, \
-         parent_conversation_id, not_fully_idle \
-         FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30",
-    ) else {
-        return summaries;
-    };
-    let Ok(mut rows) = stmt.query([]) else {
-        return summaries;
-    };
-    while let Ok(Some(row)) = rows.next() {
-        let get_str = |idx: usize| -> String {
-            row.get::<_, Option<String>>(idx).ok().flatten().unwrap_or_default()
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
         };
-        let get_i64 = |idx: usize| -> i64 {
-            row.get::<_, Option<i64>>(idx).ok().flatten().unwrap_or(0)
-        };
-        summaries.push(serde_json::json!({
-            "conversationId": get_str(0),
-            "title": get_str(1),
-            "preview": get_str(2),
-            "stepCount": get_i64(3),
-            "lastModifiedTimeMs": get_i64(4),
-            "lastUserInputTimeMs": get_i64(5),
-            "workspaceUris": get_str(6),
-            "status": get_str(7),
-            "projectId": get_str(8),
-            "agentName": get_str(9),
-            "parentConversationId": get_str(10),
-            "notFullyIdle": get_i64(11) != 0,
-        }));
-    }
-    summaries
-}
-
-fn read_heartbeat_if_alive(path: &Path, now_ms: i64) -> Option<serde_json::Value> {
-    let raw = fs::read_to_string(path).ok()?;
-    let val = serde_json::from_str::<serde_json::Value>(&raw).ok()?;
-    let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-    let updated_at = val.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
-    if pid > 0 {
-        if !is_pid_alive(pid) {
-            return None;
+        if !suffix.is_empty() && !name.ends_with(suffix) {
+            continue;
         }
-    } else if now_ms - updated_at > 60_000 {
-        return None;
-    }
-    Some(val)
-}
-
-pub fn collect_agy_snapshot_json(agy_home: &Path) -> String {
-    let summaries = read_agy_summaries_json(agy_home);
-    let mut heartbeats = Vec::new();
-    let hb_dir = agy_home.join("state").join("running-sessions");
-    if let Ok(entries) = fs::read_dir(&hb_dir) {
-        let now_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis() as i64)
-            .unwrap_or(0);
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) == Some("json") {
-                if let Some(val) = read_heartbeat_if_alive(&path, now_ms) {
-                    heartbeats.push(val);
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() && meta.len() <= TEXT_LIMIT_BYTES {
+                if let Ok(content) = fs::read_to_string(&path) {
+                    out.push((name.to_string(), content));
                 }
             }
         }
     }
-
-    serde_json::json!({
-        "mode": "snapshot",
-        "summaries": summaries,
-        "heartbeats": heartbeats,
-    })
-    .to_string()
+    out
 }
 
-pub fn open_watch_agy_sessions_local(
+/// 通用目录文件监听原语：初始推送全量匹配文件，后续仅读取并推送变更的单个文件内容。
+pub fn open_watch_dir_files_local(
     root: &str,
+    segments: &[String],
+    suffix: &str,
     tx: mpsc::UnboundedSender<StreamEvent>,
 ) -> Result<tokio::task::JoinHandle<()>> {
-    let (_, agy_home) = resolve_inside_root(root, &[])?;
-    if !agy_home.is_dir() {
-        return Err(ResourceError::not_dir("agy_home 必须是目录"));
+    let (_, target) = resolve_inside_root(root, segments)?;
+    if !target.is_dir() {
+        return Err(ResourceError::not_dir("监听目录必须是目录"));
     }
+    let suffix_owned = suffix.to_string();
     let dirty = std::sync::Arc::new(tokio::sync::Notify::new());
-    let pending = std::sync::Arc::new(std::sync::Mutex::new((
-        false,
-        std::collections::HashSet::<PathBuf>::new(),
-    )));
+    let pending = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::<PathBuf>::new()));
     let dirty_cb = std::sync::Arc::clone(&dirty);
     let pending_cb = std::sync::Arc::clone(&pending);
+    let suffix_cb = suffix_owned.clone();
 
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         let Ok(ev) = res else {
@@ -1515,12 +1342,12 @@ pub fn open_watch_agy_sessions_local(
             return;
         };
         for p in &ev.paths {
-            let s = p.to_string_lossy();
-            if s.ends_with(".json") {
-                guard.1.insert(p.clone());
-                changed = true;
-            } else if s.contains("conversation_summaries.db") {
-                guard.0 = true;
+            let matches_suffix = suffix_cb.is_empty()
+                || p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(&suffix_cb));
+            if matches_suffix {
+                guard.insert(p.clone());
                 changed = true;
             }
         }
@@ -1529,81 +1356,68 @@ pub fn open_watch_agy_sessions_local(
             dirty_cb.notify_one();
         }
     })
-    .map_err(|e| ResourceError::io(500, format!("创建会话监听失败：{e}")))?;
+    .map_err(|e| ResourceError::io(500, format!("创建文件监听失败：{e}")))?;
 
-    let _ = watcher.watch(&agy_home, RecursiveMode::NonRecursive);
-    let hb_dir = agy_home.join("state").join("running-sessions");
-    if hb_dir.is_dir() {
-        let _ = watcher.watch(&hb_dir, RecursiveMode::NonRecursive);
-    }
+    watcher
+        .watch(&target, RecursiveMode::NonRecursive)
+        .map_err(|e| ResourceError::io(500, format!("启动文件监听失败：{e}")))?;
 
     let handle = tokio::spawn(async move {
         let _keep_watcher = watcher;
-        let initial_home = agy_home.clone();
-        let initial_json = tokio::task::spawn_blocking(move || collect_agy_snapshot_json(&initial_home))
-            .await
-            .unwrap_or_default();
-        if initial_json.is_empty() || tx.send(StreamEvent::AgySnapshot(initial_json)).is_err() {
+        let init_dir = target.clone();
+        let init_suffix = suffix_owned.clone();
+        let init_upserts =
+            tokio::task::spawn_blocking(move || read_dir_matching_files(&init_dir, &init_suffix))
+                .await
+                .unwrap_or_default();
+        if tx
+            .send(StreamEvent::FileChange(FileContentDelta {
+                upserts: init_upserts,
+                removes: Vec::new(),
+            }))
+            .is_err()
+        {
             return;
         }
+
         loop {
             tokio::select! {
                 _ = tx.closed() => break,
                 _ = dirty.notified() => {
                     tokio::time::sleep(Duration::from_millis(15)).await;
-                    let (db_dirty, json_paths) = {
+                    let paths = {
                         let Ok(mut guard) = pending.lock() else {
                             continue;
                         };
-                        let db = guard.0;
-                        guard.0 = false;
-                        let paths = std::mem::take(&mut guard.1);
-                        (db, paths)
+                        std::mem::take(&mut *guard)
                     };
-                    if !db_dirty && json_paths.is_empty() {
+                    if paths.is_empty() {
                         continue;
                     }
-                    let home = agy_home.clone();
-                    let events = tokio::task::spawn_blocking(move || {
-                        let mut out = Vec::new();
-                        if db_dirty {
-                            out.push(serde_json::json!({
-                                "mode": "summaries",
-                                "summaries": read_agy_summaries_json(&home),
-                            }).to_string());
-                        }
-                        if !json_paths.is_empty() {
-                            let now_ms = SystemTime::now()
-                                .duration_since(UNIX_EPOCH)
-                                .map(|d| d.as_millis() as i64)
-                                .unwrap_or(0);
-                            let mut upserts = Vec::new();
-                            let mut removes = Vec::new();
-                            for p in json_paths {
-                                if let Some(val) = read_heartbeat_if_alive(&p, now_ms) {
-                                    upserts.push(val);
-                                } else if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
-                                    if !stem.is_empty() {
-                                        removes.push(stem.to_string());
+                    let delta = tokio::task::spawn_blocking(move || {
+                        let mut upserts = Vec::new();
+                        let mut removes = Vec::new();
+                        for p in paths {
+                            let Some(name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                                continue;
+                            };
+                            match fs::metadata(&p) {
+                                Ok(meta) if meta.is_file() && meta.len() <= TEXT_LIMIT_BYTES => {
+                                    if let Ok(content) = fs::read_to_string(&p) {
+                                        upserts.push((name, content));
                                     }
                                 }
-                            }
-                            if !upserts.is_empty() || !removes.is_empty() {
-                                out.push(serde_json::json!({
-                                    "mode": "delta",
-                                    "upsertHeartbeats": upserts,
-                                    "removeIds": removes,
-                                }).to_string());
+                                _ => removes.push(name),
                             }
                         }
-                        out
+                        FileContentDelta { upserts, removes }
                     })
                     .await
-                    .unwrap_or_default();
+                    .unwrap_or(FileContentDelta { upserts: Vec::new(), removes: Vec::new() });
 
-                    for msg in events {
-                        if tx.send(StreamEvent::AgySnapshot(msg)).is_err() {
-                            return;
+                    if !delta.upserts.is_empty() || !delta.removes.is_empty() {
+                        if tx.send(StreamEvent::FileChange(delta)).is_err() {
+                            break;
                         }
                     }
                 }
@@ -1903,39 +1717,54 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn scan_presence_locks_detects_open_lock_without_spawning() {
-        let dir = std::env::temp_dir().join(format!("ursi-presence-scan-{}", std::process::id()));
+    #[tokio::test]
+    async fn watch_dir_files_emits_initial_and_delta_changes() {
+        let dir = std::env::temp_dir().join(format!("ursi-watch-files-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
-        let presence = dir.join("presence");
-        fs::create_dir_all(&presence).unwrap();
-        let lock_path = presence.join("conv-test-123.lock");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.json"), r#"{"v":1}"#).unwrap();
+        fs::write(dir.join("ignore.txt"), "skip").unwrap();
 
-        let mut child = std::process::Command::new("sh")
-            .args(["-c", &format!("exec 9>\"{}\"; sleep 10", lock_path.display())])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let handle = open_watch_dir_files_local(dir.to_str().unwrap(), &[], ".json", tx).unwrap();
+
+        let first = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
             .unwrap();
-
-        let mut found = Vec::new();
-        for _ in 0..20 {
-            found = scan_presence_locks_sync(dir.to_str().unwrap(), &["presence".to_string()])
-                .unwrap();
-            if !found.is_empty() {
-                break;
+        match first {
+            StreamEvent::FileChange(d) => {
+                assert_eq!(d.upserts, vec![("a.json".to_string(), r#"{"v":1}"#.to_string())]);
+                assert!(d.removes.is_empty());
             }
-            std::thread::sleep(Duration::from_millis(20));
+            other => panic!("unexpected initial event: {other:?}"),
         }
 
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = fs::remove_dir_all(&dir);
+        fs::write(dir.join("b.json"), r#"{"v":2}"#).unwrap();
+        let second = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match second {
+            StreamEvent::FileChange(d) => {
+                assert_eq!(d.upserts, vec![("b.json".to_string(), r#"{"v":2}"#.to_string())]);
+            }
+            other => panic!("unexpected upsert event: {other:?}"),
+        }
 
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].conversation_id, "conv-test-123");
-        assert_eq!(found[0].pid, child.id());
+        fs::remove_file(dir.join("a.json")).unwrap();
+        let third = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        match third {
+            StreamEvent::FileChange(d) => {
+                assert!(d.removes.contains(&"a.json".to_string()));
+            }
+            other => panic!("unexpected remove event: {other:?}"),
+        }
+
+        handle.abort();
+        let _ = fs::remove_dir_all(&dir);
     }
 }

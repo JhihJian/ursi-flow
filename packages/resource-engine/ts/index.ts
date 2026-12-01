@@ -95,11 +95,9 @@ export interface ExecResult {
   timedOut: boolean
 }
 
-export interface PresenceLockEntry {
-  conversationId: string
-  pid: number
-  tmuxPane: string | null
-  cwd: string | null
+export interface FileContentDelta {
+  upserts: Array<{ name: string; content: string }>
+  removes: string[]
 }
 
 export interface PingResult {
@@ -186,10 +184,6 @@ interface NativeBinding {
       args: string[],
       timeoutMs?: number,
     ): Promise<ExecResult>
-    scanPresenceLocks(
-      target: ResourceTargetInput,
-      segments: string[],
-    ): Promise<PresenceLockEntry[]>
     sqliteQuery(
       target: ResourceTargetInput,
       segments: string[],
@@ -202,9 +196,11 @@ interface NativeBinding {
       recursive: boolean,
       onEvent: (ev: WatchEvent) => void,
     ): Promise<WatchHandle>
-    watchAgySessions(
+    watchDirFiles(
       target: ResourceTargetInput,
-      onSnapshot: (json: string) => void,
+      segments: string[],
+      suffix: string,
+      onDelta: (delta: FileContentDelta) => void,
     ): Promise<WatchHandle>
     openPty(
       target: ResourceTargetInput,
@@ -433,14 +429,6 @@ export class ResourceEngine {
     return this.call(() => this.native.exec(input, segments, command, args, timeoutMs))
   }
 
-  async scanPresenceLocks(
-    rootUri: string,
-    segments: string[] = ['presence'],
-  ): Promise<PresenceLockEntry[]> {
-    const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.scanPresenceLocks(input, segments))
-  }
-
   async sqliteQuery(
     rootUri: string,
     segments: string[],
@@ -489,12 +477,14 @@ export class ResourceEngine {
     return this.call(() => this.native.watch(input, segments, recursive, onEvent))
   }
 
-  async watchAgySessions(
+  async watchDirFiles(
     rootUri: string,
-    onSnapshot: (json: string) => void,
+    segments: string[],
+    suffix: string,
+    onDelta: (delta: FileContentDelta) => void,
   ): Promise<WatchHandle> {
     const { input } = await this.toTarget(rootUri)
-    return this.call(() => this.native.watchAgySessions(input, onSnapshot))
+    return this.call(() => this.native.watchDirFiles(input, segments, suffix, onDelta))
   }
 
   async openPty(

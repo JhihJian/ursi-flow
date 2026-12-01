@@ -138,14 +138,6 @@ pub struct ExecOutput {
     pub timed_out: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct PresenceLockEntry {
-    pub conversation_id: String,
-    pub pid: u32,
-    pub tmux_pane: Option<String>,
-    pub cwd: Option<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentHandshake {
     pub version: String,
@@ -185,9 +177,15 @@ pub struct WatchEventDto {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FileContentDelta {
+    pub upserts: Vec<(String, String)>,
+    pub removes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum StreamEvent {
     Watch(WatchEventDto),
-    AgySnapshot(String),
+    FileChange(FileContentDelta),
     PtyData(Vec<u8>),
     PtyExit(Option<i32>),
     Error(String),

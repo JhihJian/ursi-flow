@@ -4,8 +4,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::{ResourceError, Result};
 use crate::types::{
     AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, PresenceLockEntry, ReadOutput, SqlValue, SqliteQueryOutput, WriteOptions,
-    WriteOutput,
+    GitStatusDto, ReadOutput, SqlValue, SqliteQueryOutput, WriteOptions, WriteOutput,
 };
 
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -194,17 +193,15 @@ pub enum Request {
         sql: String,
         params: Vec<SqlValue>,
     },
-    ScanPresenceLocks {
-        root: String,
-        segments: Vec<String>,
-    },
     WatchOpen {
         root: String,
         segments: Vec<String>,
         recursive: bool,
     },
-    WatchAgySessions {
+    WatchDirFiles {
         root: String,
+        segments: Vec<String>,
+        suffix: String,
     },
     PtyOpen {
         root: String,
@@ -235,7 +232,6 @@ pub enum Response {
     GitDiff(GitDiffDto),
     Exec(ExecOutput),
     SqliteQuery(SqliteQueryOutput),
-    PresenceLocks(Vec<PresenceLockEntry>),
     StreamOpened,
     Handshake(AgentHandshake),
 }

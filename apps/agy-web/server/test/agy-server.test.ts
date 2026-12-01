@@ -8,7 +8,8 @@ import {
   handleHookPayload,
 } from '../../plugin/agy-session-heartbeat/heartbeat.mjs'
 import {
-  applyAgySnapshotJson,
+  applyHeartbeatFileDelta,
+  applySummaryRows,
   detectHeartbeatPlugin,
   extractCleanUserPrompt,
   getAgySession,
@@ -36,14 +37,14 @@ The current local time is: 2026-11-30T17:24:22+08:00.
   assert.equal(extractCleanUserPrompt(raw), '实现 agy-web 的服务端与前端模块')
 })
 
-test('applyAgySnapshotJson 支持 snapshot 与 O(1) delta 增量更新和移除', () => {
+test('applyHeartbeatFileDelta 支持 O(1) 单文件增量更新与移除', () => {
   const now = Date.now()
-  applyAgySnapshotJson(
+  applySummaryRows(
     'dev-delta-test',
     '/home/test/.gemini/antigravity-cli',
-    JSON.stringify({
-      mode: 'snapshot',
-      summaries: [
+    new Map([
+      [
+        'conv-delta-1',
         {
           conversationId: 'conv-delta-1',
           title: '测试增量会话',
@@ -51,7 +52,7 @@ test('applyAgySnapshotJson 支持 snapshot 与 O(1) delta 增量更新和移除'
           stepCount: 3,
           lastModifiedTimeMs: now,
           lastUserInputTimeMs: now,
-          workspaceUris: '["/data/dev/ursi-flow"]',
+          workspaceUris: ['/data/dev/ursi-flow'],
           status: 'RUNNING',
           projectId: '',
           agentName: 'gemini-4-hydrogen',
@@ -59,40 +60,41 @@ test('applyAgySnapshotJson 支持 snapshot 与 O(1) delta 增量更新和移除'
           notFullyIdle: false,
         },
       ],
-      heartbeats: [],
-    }),
+    ]),
   )
 
-  applyAgySnapshotJson(
-    'dev-delta-test',
-    '/home/test/.gemini/antigravity-cli',
-    JSON.stringify({
-      mode: 'delta',
-      upsertHeartbeats: [
-        {
+  applyHeartbeatFileDelta('dev-delta-test', '/home/test/.gemini/antigravity-cli', {
+    upserts: [
+      {
+        name: 'conv-delta-1.json',
+        content: JSON.stringify({
           sessionId: 'conv-delta-1',
           host: 'dev-delta-test',
           pid: 12345,
           cwd: '/data/dev/ursi-flow',
           status: 'running',
           updatedAt: now,
-          phase: { category: 'output', substate: 'talking', since: now, metrics: { inputTokens: 10, outputTps: null, streamingOutputTokens: 5 } },
-        },
-      ],
-      removeIds: [],
-    }),
-  )
+          phase: {
+            category: 'output',
+            substate: 'talking',
+            since: now,
+            metrics: { inputTokens: 10, outputTps: null, streamingOutputTokens: 5 },
+          },
+        }),
+      },
+    ],
+    removes: [],
+  })
 
   const active = getAgySession('conv-delta-1')
   assert.ok(active)
   assert.equal(active.state, 'running')
   assert.equal(active.title, '测试增量会话')
 
-  applyAgySnapshotJson(
-    'dev-delta-test',
-    '/home/test/.gemini/antigravity-cli',
-    JSON.stringify({ mode: 'delta', upsertHeartbeats: [], removeIds: ['conv-delta-1'] }),
-  )
+  applyHeartbeatFileDelta('dev-delta-test', '/home/test/.gemini/antigravity-cli', {
+    upserts: [],
+    removes: ['conv-delta-1.json'],
+  })
   assert.equal(listAgySessions({ includeHistory: false }).some((s) => s.id === 'conv-delta-1'), false)
 })
 

@@ -14,15 +14,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use error::{ResourceError, Result};
-use local::{dispatch_local, open_pty_local, open_watch_agy_sessions_local, open_watch_local};
+use local::{dispatch_local, open_pty_local, open_watch_dir_files_local, open_watch_local};
 use mux::MuxClient;
 use protocol::{Request, Response};
 use ssh::SshHub;
 use tokio::sync::mpsc;
 use types::{
     AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, PresenceLockEntry, ReadOutput, ResourceTarget, SqlValue, SqliteQueryOutput,
-    StreamEvent, StreamInput, WriteOptions, WriteOutput,
+    GitStatusDto, ReadOutput, ResourceTarget, SqlValue, SqliteQueryOutput, StreamEvent,
+    StreamInput, WriteOptions, WriteOutput,
 };
 
 pub struct WatchHandle {
@@ -470,26 +470,6 @@ impl ResourceEngine {
         }
     }
 
-    pub async fn scan_presence_locks(
-        &self,
-        target: &ResourceTarget,
-        segments: Vec<String>,
-    ) -> Result<Vec<PresenceLockEntry>> {
-        match self
-            .execute(
-                target,
-                Request::ScanPresenceLocks {
-                    root: target.root().to_string(),
-                    segments,
-                },
-            )
-            .await?
-        {
-            Response::PresenceLocks(entries) => Ok(entries),
-            _ => Err(ResourceError::io(500, "unexpected response variant")),
-        }
-    }
-
     pub async fn sqlite_query(
         &self,
         target: &ResourceTarget,
@@ -554,11 +534,16 @@ impl ResourceEngine {
         }
     }
 
-    pub async fn watch_agy_sessions(&self, target: &ResourceTarget) -> Result<WatchHandle> {
+    pub async fn watch_dir_files(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+        suffix: String,
+    ) -> Result<WatchHandle> {
         match target {
             ResourceTarget::Local { root } => {
                 let (ev_tx, ev_rx) = mpsc::unbounded_channel();
-                let handle = open_watch_agy_sessions_local(root, ev_tx)?;
+                let handle = open_watch_dir_files_local(root, &segments, &suffix, ev_tx)?;
                 Ok(WatchHandle {
                     events: ev_rx,
                     cancel_fn: Some(Box::new(move || handle.abort())),
@@ -571,7 +556,11 @@ impl ResourceEngine {
             } => {
                 let client: Arc<MuxClient> = self.ssh.client_for(device, ssh_args).await?;
                 let (stream_id, ev_rx) = client
-                    .open_stream(Request::WatchAgySessions { root: root.clone() })
+                    .open_stream(Request::WatchDirFiles {
+                        root: root.clone(),
+                        segments,
+                        suffix,
+                    })
                     .await?;
                 Ok(WatchHandle {
                     events: ev_rx,

@@ -148,11 +148,15 @@ pub struct JsExecResult {
 }
 
 #[napi(object)]
-pub struct JsPresenceLockEntry {
-    pub conversation_id: String,
-    pub pid: u32,
-    pub tmux_pane: Option<String>,
-    pub cwd: Option<String>,
+pub struct JsFileContentEntry {
+    pub name: String,
+    pub content: String,
+}
+
+#[napi(object)]
+pub struct JsFileContentDelta {
+    pub upserts: Vec<JsFileContentEntry>,
+    pub removes: Vec<String>,
 }
 
 #[napi(object)]
@@ -448,29 +452,6 @@ impl NativeResourceEngine {
     }
 
     #[napi]
-    pub async fn scan_presence_locks(
-        &self,
-        target: JsTarget,
-        segments: Vec<String>,
-    ) -> Result<Vec<JsPresenceLockEntry>> {
-        let t = ResourceTarget::try_from(target)?;
-        let entries = self
-            .inner
-            .scan_presence_locks(&t, segments)
-            .await
-            .map_err(to_napi_err)?;
-        Ok(entries
-            .into_iter()
-            .map(|e| JsPresenceLockEntry {
-                conversation_id: e.conversation_id,
-                pid: e.pid,
-                tmux_pane: e.tmux_pane,
-                cwd: e.cwd,
-            })
-            .collect())
-    }
-
-    #[napi]
     pub async fn sqlite_query(
         &self,
         target: JsTarget,
@@ -539,15 +520,17 @@ impl NativeResourceEngine {
     }
 
     #[napi]
-    pub async fn watch_agy_sessions(
+    pub async fn watch_dir_files(
         &self,
         target: JsTarget,
-        on_snapshot: ThreadsafeFunction<String, ErrorStrategy::Fatal>,
+        segments: Vec<String>,
+        suffix: String,
+        on_delta: ThreadsafeFunction<JsFileContentDelta, ErrorStrategy::Fatal>,
     ) -> Result<JsWatchHandle> {
         let t = ResourceTarget::try_from(target)?;
         let mut handle = self
             .inner
-            .watch_agy_sessions(&t)
+            .watch_dir_files(&t, segments, suffix)
             .await
             .map_err(to_napi_err)?;
         let mut rx = std::mem::replace(
@@ -556,8 +539,16 @@ impl NativeResourceEngine {
         );
         let pump = tokio::spawn(async move {
             while let Some(ev) = rx.recv().await {
-                if let StreamEvent::AgySnapshot(json) = ev {
-                    on_snapshot.call(json, ThreadsafeFunctionCallMode::NonBlocking);
+                if let StreamEvent::FileChange(delta) = ev {
+                    let js_delta = JsFileContentDelta {
+                        upserts: delta
+                            .upserts
+                            .into_iter()
+                            .map(|(name, content)| JsFileContentEntry { name, content })
+                            .collect(),
+                        removes: delta.removes,
+                    };
+                    on_delta.call(js_delta, ThreadsafeFunctionCallMode::NonBlocking);
                 }
             }
         });

@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::error::{ResourceError, Result};
-use crate::local::{dispatch_local, open_pty_local, open_watch_agy_sessions_local, open_watch_local};
+use crate::local::{dispatch_local, open_pty_local, open_watch_dir_files_local, open_watch_local};
 use crate::protocol::{
     decode, encode, read_frame, write_frame, Frame, FrameKind, Request, Response, PROTOCOL_VERSION,
 };
@@ -439,9 +439,13 @@ where
                             tasks_ref.lock().unwrap().remove(&stream_id);
                             return;
                         }
-                        Request::WatchAgySessions { root } => {
+                        Request::WatchDirFiles {
+                            root,
+                            segments,
+                            suffix,
+                        } => {
                             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
-                            match open_watch_agy_sessions_local(&root, ev_tx) {
+                            match open_watch_dir_files_local(&root, &segments, &suffix, ev_tx) {
                                 Ok(watch_handle) => {
                                     let _ = tx_resp
                                         .send(Frame {
