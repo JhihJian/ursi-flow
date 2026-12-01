@@ -35,10 +35,16 @@ const GIT_SYNC_TIMEOUT: Duration = Duration::from_secs(60);
 const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_EXEC_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_CONCURRENT_EXEC: usize = 16;
+const MAX_CONCURRENT_SQLITE: usize = 4;
 
 fn exec_semaphore() -> &'static Semaphore {
     static SEM: OnceLock<Semaphore> = OnceLock::new();
     SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_EXEC))
+}
+
+fn sqlite_semaphore() -> &'static Semaphore {
+    static SEM: OnceLock<Semaphore> = OnceLock::new();
+    SEM.get_or_init(|| Semaphore::new(MAX_CONCURRENT_SQLITE))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1202,6 +1208,10 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
             sql,
             params,
         } => {
+            let _permit = timeout(Duration::from_secs(2), sqlite_semaphore().acquire())
+                .await
+                .map_err(|_| ResourceError::io(429, "sqlite 查询并发已满，请稍后重试"))?
+                .map_err(|_| ResourceError::io(500, "sqlite 信号量已关闭"))?;
             let out = tokio::task::spawn_blocking(move || {
                 sqlite_query_sync(&root, &segments, &sql, &params)
             })
@@ -1440,7 +1450,7 @@ pub fn open_watch_local(
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         match res {
             Ok(ev) => {
-                if matches!(ev.kind, EventKind::Access(_)) {
+                if matches!(ev.kind, EventKind::Access(_) | EventKind::Other) {
                     return;
                 }
                 let kind = match ev.kind {

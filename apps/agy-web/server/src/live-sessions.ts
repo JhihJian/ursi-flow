@@ -1036,36 +1036,6 @@ function ensureRemoteStat(device: string): RemoteStreamStats {
   return stat
 }
 
-const summaryRefreshTimers = new Map<string, NodeJS.Timeout>()
-const summaryRefreshInFlight = new Set<string>()
-const summaryRefreshCooldownUntil = new Map<string, number>()
-
-function isSummaryDbWriteEvent(ev: { kind: string; paths: string[] }): boolean {
-  if (ev.kind !== 'create' && ev.kind !== 'modify') return false
-  return ev.paths.some(
-    (p) => p === 'conversation_summaries.db' || p === 'conversation_summaries.db-wal',
-  )
-}
-
-function scheduleSummaryRefresh(scopeKey: string, fn: () => Promise<void> | void): void {
-  if (Date.now() < (summaryRefreshCooldownUntil.get(scopeKey) ?? 0)) return
-  if (summaryRefreshInFlight.has(scopeKey) || summaryRefreshTimers.has(scopeKey)) return
-  const timer = setTimeout(() => {
-    summaryRefreshTimers.delete(scopeKey)
-    if (summaryRefreshInFlight.has(scopeKey)) return
-    summaryRefreshInFlight.add(scopeKey)
-    Promise.resolve(fn())
-      .catch(() => undefined)
-      .finally(() => {
-        summaryRefreshInFlight.delete(scopeKey)
-        // 避免只读打开 SQLite WAL 时触发的自激 watch 事件
-        summaryRefreshCooldownUntil.set(scopeKey, Date.now() + 1_500)
-      })
-  }, 1_000)
-  timer.unref?.()
-  summaryRefreshTimers.set(scopeKey, timer)
-}
-
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
   if (streamHandles.has(device) || streamConnecting.has(device)) return
@@ -1075,7 +1045,7 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
     const engine = getResourceEngine()
     const remoteHomePath = await resolveRemoteAgyHome(device)
     const remoteHomeUri = build("ssh", device, remoteHomePath).uri
-    const [summaries, hbHandle, dbHandle] = await Promise.all([
+    const [summaries, hbHandle] = await Promise.all([
       fetchRemoteSummaries(device, remoteHomeUri),
       engine
         .watchDirFiles(remoteHomeUri, ["state", "running-sessions"], ".json", (delta) => {
@@ -1088,25 +1058,10 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
           applyHeartbeatFileDelta(device, remoteHomePath, delta)
         })
         .catch(() => null),
-      engine
-        .watch(remoteHomeUri, [], false, (ev) => {
-          if (isSummaryDbWriteEvent(ev)) {
-            scheduleSummaryRefresh(device, async () => {
-              const s = await fetchRemoteSummaries(device, remoteHomeUri)
-              applySummaryRows(device, remoteHomePath, s)
-            })
-          }
-        })
-        .catch(() => null),
     ])
     applySummaryRows(device, remoteHomePath, summaries)
-    if (hbHandle || dbHandle) {
-      streamHandles.set(device, {
-        close: () => {
-          hbHandle?.close()
-          dbHandle?.close()
-        },
-      })
+    if (hbHandle) {
+      streamHandles.set(device, hbHandle)
     }
     stat.connected = true
     stat.consecutiveFailures = 0
@@ -1143,31 +1098,14 @@ export async function syncAllRemoteAgyDevices(): Promise<void> {
 export function startLiveSessionSync(intervalMs = 60_000): () => void {
   syncAgySessions()
   if (existsSync(AGY_HOME)) {
-    const localUri = `file://${AGY_HOME}`
-    const engine = getResourceEngine()
-    void Promise.all([
-      engine
-        .watchDirFiles(localUri, ["state", "running-sessions"], ".json", (delta) =>
-          applyHeartbeatFileDelta(null, AGY_HOME, delta),
-        )
-        .catch(() => null),
-      engine
-        .watch(localUri, [], false, (ev) => {
-          if (isSummaryDbWriteEvent(ev)) {
-            scheduleSummaryRefresh('__local__', () => {
-              applySummaryRows(null, AGY_HOME, readSqliteSummaries(AGY_HOME, 50))
-            })
-          }
-        })
-        .catch(() => null),
-    ]).then(([hb, db]) => {
-      streamHandles.set("__local__", {
-        close: () => {
-          hb?.close()
-          db?.close()
-        },
+    void getResourceEngine()
+      .watchDirFiles(`file://${AGY_HOME}`, ["state", "running-sessions"], ".json", (delta) =>
+        applyHeartbeatFileDelta(null, AGY_HOME, delta),
+      )
+      .then((hb) => {
+        if (hb) streamHandles.set("__local__", hb)
       })
-    })
+      .catch(() => null)
   }
 
   let discoveryTimer: NodeJS.Timeout | null = null
@@ -1181,8 +1119,6 @@ export function startLiveSessionSync(intervalMs = 60_000): () => void {
 
   return () => {
     if (discoveryTimer) clearInterval(discoveryTimer)
-    for (const t of summaryRefreshTimers.values()) clearTimeout(t)
-    summaryRefreshTimers.clear()
     for (const t of remoteRetryTimers.values()) clearTimeout(t)
     remoteRetryTimers.clear()
     for (const h of streamHandles.values()) h.close()
