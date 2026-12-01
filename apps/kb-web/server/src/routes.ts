@@ -2,7 +2,7 @@ import { existsSync } from 'node:fs'
 import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import path from 'node:path'
-import type { KbConfigStore } from './config.ts'
+import { resolveLocalKbHome, type KbConfigStore } from './config.ts'
 import { KbRepoError, type KbRepository } from './git-repo.ts'
 import { createKbPrService, type KbPrService } from './pr-service.ts'
 import type { KbLintIssue } from './types.ts'
@@ -113,13 +113,18 @@ export function createApiHandler(deps: {
           sendError(res, 400, 'bad_request', '缺少字符串字段 kbHome')
           return true
         }
+        if (typeof body.cloneUrl === 'string' && body.cloneUrl.trim()) {
+          const preview = resolveLocalKbHome(body.kbHome)
+          if (!preview.ok) {
+            sendError(res, 400, 'bad_request', preview.message)
+            return true
+          }
+          await repo.cloneFromRemote(body.cloneUrl, preview.rootDir)
+        }
         const saved = configStore.set(body.kbHome)
         if (!saved.ok) {
           sendError(res, 400, 'bad_request', saved.message)
           return true
-        }
-        if (typeof body.cloneUrl === 'string' && body.cloneUrl.trim()) {
-          await repo.cloneFromRemote(body.cloneUrl, saved.rootDir)
         }
         const headSha = await repo.getHeadSha(saved.rootDir)
         sendJson(res, 200, {

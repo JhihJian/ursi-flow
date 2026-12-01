@@ -7,6 +7,7 @@ import {
   readFileSync,
   realpathSync,
   renameSync,
+  rmSync,
   rmdirSync,
   unlinkSync,
   writeFileSync,
@@ -257,16 +258,48 @@ export class KbRepository {
       throw new KbRepoError(400, 'bad_request', 'Git 仓库地址不合法')
     }
     const resolvedTarget = path.resolve(targetDir)
+    let shouldClone = true
     if (existsSync(resolvedTarget)) {
       const entries = readdirSync(resolvedTarget)
-      if (entries.length > 0 && !existsSync(path.join(resolvedTarget, '.git'))) {
+      const hasGit = existsSync(path.join(resolvedTarget, '.git'))
+      if (!hasGit && entries.length > 0) {
         throw new KbRepoError(409, 'conflict', `目标目录非空且不是 Git 仓库: "${resolvedTarget}"`)
+      }
+      if (hasGit) {
+        const originRes = await runGit(resolvedTarget, ['remote', 'get-url', 'origin'], {
+          allowExitCodes: [2, 128],
+        })
+        const existingOrigin = originRes.code === 0 ? originRes.stdout.trim() : ''
+        if (existingOrigin === cleanUrl) {
+          shouldClone = false
+        } else if (existingOrigin) {
+          throw new KbRepoError(
+            409,
+            'conflict',
+            `目标目录已绑定其他 Git 远端 (${existingOrigin})，请更换新目录`,
+          )
+        } else {
+          const headCheck = await runGit(resolvedTarget, ['rev-parse', '--verify', 'HEAD'], {
+            allowExitCodes: [1, 128],
+          })
+          const nonMeta = entries.filter((e) => e !== '.git' && e !== 'AGENTS.md')
+          if (headCheck.code === 0 || nonMeta.length > 0) {
+            throw new KbRepoError(
+              409,
+              'conflict',
+              '目标目录已有本地提交或知识文件，请更换新目录或使用「绑定 origin」',
+            )
+          }
+          // 仅是 kb-web 自动初始化的空仓：清理后执行真正的 git clone
+          rmSync(resolvedTarget, { recursive: true, force: true })
+          mkdirSync(path.dirname(resolvedTarget), { recursive: true })
+        }
       }
     } else {
       mkdirSync(path.dirname(resolvedTarget), { recursive: true })
     }
 
-    if (!existsSync(path.join(resolvedTarget, '.git'))) {
+    if (shouldClone && !existsSync(path.join(resolvedTarget, '.git'))) {
       try {
         await execFileAsync('git', ['clone', cleanUrl, resolvedTarget], {
           maxBuffer: 16 * 1024 * 1024,
