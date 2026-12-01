@@ -8,6 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { parse } from '@ursi/location'
 import type {
   AgyCliConfig,
   AgyEffortLevel,
@@ -174,21 +175,58 @@ export function createAgyController(apiBaseUrl: string, storageKey = 'ursi.agy')
   }
 }
 
+/** 从位置 URI 解析本机目录；agy 仅支持本机目录，ssh:// 或空值返回空字符串。 */
+export function resolveAgyLocalCwdFromUri(uri: string | null | undefined): string {
+  if (!uri) return ''
+  try {
+    const loc = parse(uri)
+    return loc.scheme === 'file' ? loc.path : ''
+  } catch {
+    return ''
+  }
+}
+
+export interface AgyFsSelectionBindings {
+  getSelectedLocation?: () => string | null
+  subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
+}
+
 export function AgyProvider({
   controller,
+  fsSelection,
   children,
 }: {
   controller: ReturnType<typeof createAgyController>
+  fsSelection?: AgyFsSelectionBindings
   children: ReactNode
 }) {
   const { apiBaseUrl, storageKey } = controller
+  const hasFsSelection = Boolean(fsSelection?.subscribeSelectedLocation || fsSelection?.getSelectedLocation)
   const [sessions, setSessions] = useState<AgySession[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [tabs, setTabs] = useState<AgyTerminalTab[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
 
-  const [selectedCwd, setSelectedCwdState] = useState<string>(() => {
+  const [fsCwd, setFsCwd] = useState<string>(() =>
+    resolveAgyLocalCwdFromUri(fsSelection?.getSelectedLocation?.()),
+  )
+  const getSelectedLocation = fsSelection?.getSelectedLocation
+  const subscribeSelectedLocation = fsSelection?.subscribeSelectedLocation
+
+  useEffect(() => {
+    if (!subscribeSelectedLocation && !getSelectedLocation) return
+    if (getSelectedLocation) {
+      setFsCwd(resolveAgyLocalCwdFromUri(getSelectedLocation()))
+    }
+    if (!subscribeSelectedLocation) return
+    return subscribeSelectedLocation((uri) => {
+      setFsCwd(resolveAgyLocalCwdFromUri(uri))
+    })
+  }, [getSelectedLocation, subscribeSelectedLocation])
+
+  const [selectedCwdState, setSelectedCwdState] = useState<string>(() => {
+    if (hasFsSelection) return ''
     try {
       return localStorage.getItem(`${storageKey}.cwd`)?.trim() ?? ''
     } catch {
@@ -196,8 +234,11 @@ export function AgyProvider({
     }
   })
 
+  const selectedCwd = hasFsSelection ? fsCwd : selectedCwdState
+
   const setSelectedCwd = useCallback(
     (cwd: string) => {
+      if (hasFsSelection) return
       const next = cwd.trim()
       setSelectedCwdState(next)
       try {
@@ -207,7 +248,7 @@ export function AgyProvider({
         // ignore
       }
     },
-    [storageKey],
+    [hasFsSelection, storageKey],
   )
 
   const clearError = useCallback(() => setError(null), [])
@@ -262,7 +303,7 @@ export function AgyProvider({
       const list = payload.sessions ?? []
       setSessions(list)
       setError(null)
-      if (list.length > 0 && list[0].cwd) {
+      if (!hasFsSelection && list.length > 0 && list[0].cwd) {
         setSelectedCwdState((prev) => prev || list[0].cwd)
       }
     } catch (err) {
@@ -281,7 +322,7 @@ export function AgyProvider({
       if (!res.ok) return
       const cfg = (await res.json()) as AgyCliConfig
       setCliConfig(cfg)
-      if (cfg.defaultCwd) {
+      if (!hasFsSelection && cfg.defaultCwd) {
         setSelectedCwdState((prev) => prev || cfg.defaultCwd || '')
       }
       if (!modelTouchedRef.current && cfg.defaults.model) {
@@ -442,6 +483,10 @@ export function AgyProvider({
   const createNewSessionTab = useCallback(
     async (options?: { cwd?: string; initialPrompt?: string }) => {
       const cwd = options?.cwd || selectedCwd
+      if (!cwd) {
+        setError(hasFsSelection ? '请先在右侧文件栏选择本机工作目录' : '请先选择工作目录')
+        return
+      }
       try {
         const res = await fetch(`${apiBaseUrl}/api/sessions`, {
           method: 'POST',
@@ -477,7 +522,7 @@ export function AgyProvider({
         setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [apiBaseUrl, openSessionTab, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
+    [apiBaseUrl, hasFsSelection, openSessionTab, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
   )
 
   const closeSessionTab = useCallback(
@@ -517,17 +562,21 @@ export function AgyProvider({
 
   const runPromptTask = useCallback(
     async (options: AgyPromptOptions) => {
+      const cwd = options.cwd || selectedCwd
+      if (!cwd) {
+        throw new Error(hasFsSelection ? '请先在右侧文件栏选择本机工作目录' : '请先选择工作目录')
+      }
       const result = await controller.prompt({
-        cwd: options.cwd || selectedCwd,
+        ...options,
+        cwd,
         model: options.model || selectedModel || undefined,
         mode: options.mode || (selectedMode || undefined),
         effort: options.effort || (selectedEffort || undefined),
-        ...options,
       })
       await reloadSessions()
       return result
     },
-    [controller, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
+    [controller, hasFsSelection, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
   )
 
   const activeSessions = useMemo(

@@ -1,7 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { parse } from '@ursi/location'
-import { Dialog } from '@ursi/sidebar'
-import { DirCompleter, type DeviceOption } from '@ursi/directory-picker'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
 import { usePiHost } from '../../host'
@@ -33,83 +30,14 @@ function RunningTime({ startedAt }: { startedAt: number }) {
   return <span className="pichat-tool-time">已运行 {label}</span>
 }
 
-function CwdDialog({
-  initial,
-  onPick,
-  onClose,
-}: {
-  initial: string
-  onPick: (path: string) => void
-  onClose: () => void
-}) {
-  const host = usePiHost()
-  const [devices, setDevices] = useState<DeviceOption[]>([])
-  const [commands, setCommands] = useState<Record<string, string>>({})
-  const [error, setError] = useState<string | null>(null)
-  const listDevices = host.devices
-  const deviceCommandOf = host.deviceCommandOf
-  useEffect(() => {
-    if (!listDevices) return
-    let cancelled = false
-    listDevices()
-      .then(async (list) => {
-        if (cancelled) return
-        setDevices(list)
-        if (!deviceCommandOf) return
-        const entries = await Promise.all(
-          list.map(async (item) => [item.device, await deviceCommandOf(item.device)] as const),
-        )
-        if (!cancelled) {
-          setCommands(
-            Object.fromEntries(entries.filter((pair): pair is readonly [string, string] => typeof pair[1] === 'string')),
-          )
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setDevices([])
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [listDevices, deviceCommandOf])
-
-  if (!host.listDir) return null
-  return (
-    <Dialog open title="选择工作目录" onClose={onClose} width={620}>
-      {error ? <p className="pichat-banner is-error">{error}</p> : null}
-      <DirCompleter
-        variant="dialog"
-        listDir={host.listDir}
-        createDir={host.createDir}
-        devices={devices}
-        deviceCommandOf={(device) => commands[device]}
-        initial={initial}
-        submitLabel="用这个目录"
-        onCancel={onClose}
-        onPick={(uri) => {
-          if (uri.startsWith('ssh://')) {
-            setError('pi 只能在本机目录运行')
-            return
-          }
-          setError(null)
-          onPick(uri.startsWith('file://') ? parse(uri).path : uri)
-          onClose()
-        }}
-      />
-    </Dialog>
-  )
-}
-
 export function ChatPage({ sessionId }: { sessionId: string | null }) {
-  const { cwd: navCwd, setCwd } = usePiNav()
+  const { cwd: navCwd } = usePiNav()
   const { home } = usePi()
   const host = usePiHost()
   const { root, listing, api } = useSessionsController()
   const chat = useChatController()
   const { active } = chat
-
-  const [pickingDir, setPickingDir] = useState(false)
-  const [manualDir, setManualDir] = useState<string | null>(null)
+  const hasFsSelection = Boolean(host.subscribeSelectedLocation || host.getSelectedLocation)
 
   const row = useMemo(
     () => (sessionId === null ? null : (listing?.sessions.find((item) => item.id === sessionId) ?? null)),
@@ -262,7 +190,7 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         cwd={
           sessionId === null && !cwd
             ? home
-              ? `${home.name} · 选择工作目录`
+              ? `${home.name} · ${hasFsSelection ? '请在文件栏选择本机目录' : '未选择工作目录'}`
               : '未选 pi home'
             : cwd
         }
@@ -275,65 +203,13 @@ export function ChatPage({ sessionId }: { sessionId: string | null }) {
         }
         facts={sessionId !== null && !unpersistedExternal ? <FactsPanel sessionId={sessionId} tick={chat.factsTick} /> : null}
         actions={
-          <>
-            {sessionId === null ? (
-              host.listDir ? (
-                <button
-                  type="button"
-                  className="pichat-button is-sm"
-                  onClick={() => setPickingDir(true)}
-                >
-                  选择目录
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="pichat-button is-sm"
-                  onClick={() => setManualDir((cur) => (cur === null ? cwd : null))}
-                >
-                  {manualDir === null ? '目录' : '取消'}
-                </button>
-              )
-            ) : null}
-            {chat.streaming ? (
-              <button type="button" className="pichat-button is-sm" onClick={() => void stop()}>
-                停止
-              </button>
-            ) : null}
-          </>
+          chat.streaming ? (
+            <button type="button" className="pichat-button is-sm" onClick={() => void stop()}>
+              停止
+            </button>
+          ) : null
         }
       />
-
-      {sessionId === null && manualDir !== null && !host.listDir ? (
-        <form
-          className="pichat-banner"
-          onSubmit={(event) => {
-            event.preventDefault()
-            const trimmed = manualDir.trim()
-            if (trimmed) setCwd(trimmed)
-            setManualDir(null)
-          }}
-        >
-          <input
-            className="pichat-input"
-            value={manualDir}
-            placeholder="输入本机工作目录绝对路径"
-            autoFocus
-            onChange={(event) => setManualDir(event.target.value)}
-          />
-          <button type="submit" className="pichat-button is-sm is-primary">
-            确定
-          </button>
-        </form>
-      ) : null}
-
-      {pickingDir ? (
-        <CwdDialog
-          initial={cwd}
-          onPick={(path) => setCwd(path)}
-          onClose={() => setPickingDir(false)}
-        />
-      ) : null}
 
       {chat.error ? (
         <div className="pichat-banner is-error" onClick={chat.clearError} title="点击关闭">

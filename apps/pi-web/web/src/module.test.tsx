@@ -247,8 +247,11 @@ function visible(selector: string): Element | null {
   return null
 }
 
-function mount(apiBaseUrl = '') {
-  const mod = createPiModule({ apiBaseUrl, storageKey: 'test.pi' })
+function mount(
+  apiBaseUrl = '',
+  host?: NonNullable<Parameters<typeof createPiModule>[0]>['host'],
+) {
+  const mod = createPiModule({ apiBaseUrl, storageKey: 'test.pi', host })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -344,5 +347,27 @@ describe('Pi Web 模块（CLI TUI 复用版）', () => {
     await waitFor(() => visible('.pi-tui-pane') === null)
     // TUI 面板仍在 DOM 中（只是父容器 hidden），保持终端状态
     expect(container?.querySelector('.pi-tui-pane')).not.toBeNull()
+  })
+
+  test('注入 fs-web 选中订阅时统一跟随 fs-web 目录，不再提供独立 cwd 选择弹窗', async () => {
+    let selectedUri: string | null = 'file:///data/dev/fs-proj'
+    const listeners = new Set<(uri: string | null) => void>()
+    mount('', {
+      getSelectedLocation: () => selectedUri,
+      subscribeSelectedLocation: (fn) => {
+        listeners.add(fn)
+        return () => listeners.delete(fn)
+      },
+    })
+
+    await waitFor(() => Boolean(visible('.pi-tui-empty-card')))
+    expect(visible('.pi-tui-cwd-path')?.textContent).toBe('/data/dev/fs-proj')
+    expect(visible('button.pi-tui-cwd-pill')).toBeNull()
+
+    act(() => {
+      selectedUri = 'file:///data/dev/another-proj'
+      for (const fn of listeners) fn(selectedUri)
+    })
+    await waitFor(() => visible('.pi-tui-cwd-path')?.textContent === '/data/dev/another-proj')
   })
 })

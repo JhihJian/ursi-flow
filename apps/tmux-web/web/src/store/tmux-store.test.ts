@@ -1,6 +1,7 @@
 import { expect, test, vi } from 'vitest'
 import type { TmuxApi } from '../api/client'
 import { createTmuxStore } from './tmux-store'
+import { resolveSelectedCwdForDevice } from '../tmux-context'
 
 function fakeApi(overrides: Partial<TmuxApi> = {}): TmuxApi {
   return {
@@ -129,4 +130,12 @@ test('refreshDevices 时若当前选中设备已被移除，则清空 activeDevi
   expect(store.getState().activeDevice).toBeNull()
   expect(store.getState().sessionsByDevice.nm106).toBeUndefined()
   expect(listTmuxSessions).not.toHaveBeenCalled()
+})
+
+test('resolveSelectedCwdForDevice 仅在 fs-web 选中位置匹配当前设备时返回目录路径', () => {
+  expect(resolveSelectedCwdForDevice('nm105', () => 'ssh://nm105/srv/app')).toBe('/srv/app')
+  expect(resolveSelectedCwdForDevice('nm106', () => 'ssh://nm105/srv/app')).toBeUndefined()
+  expect(resolveSelectedCwdForDevice('local', () => 'file:///data/dev/ursi-flow')).toBe('/data/dev/ursi-flow')
+  expect(resolveSelectedCwdForDevice('nm105', () => 'file:///data/dev/ursi-flow')).toBeUndefined()
+  expect(resolveSelectedCwdForDevice('nm105', () => null)).toBeUndefined()
 })

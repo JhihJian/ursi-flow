@@ -582,7 +582,7 @@ export function resolveSelectedLocationUri(
       const parentEntries = dirs[parentKey]?.entries
       const entryName = keyName(selectedDirKey)
       const hit = parentEntries?.find((entry) => entry.name === entryName)
-      targetKey = hit?.kind === 'file' ? parentKey : selectedDirKey
+      targetKey = hit?.type === 'file' ? parentKey : selectedDirKey
     }
   }
 

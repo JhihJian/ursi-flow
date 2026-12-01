@@ -6,6 +6,7 @@ import {
   formatTokenCount,
 } from './module'
 import { formatUsageDetail, formatUsageWindow, type AgyUsage } from './types'
+import { resolveAgyLocalCwdFromUri } from './store'
 
 describe('agy-web module contract', () => {
   it('createAgyModule 导出符合工作区外壳契约的 id、context.kind 与 commands (openSession + prompt)', () => {
@@ -69,5 +70,11 @@ describe('agy-web usage formatting', () => {
     expect(detail).toContain('Gemini Models · W 已用 9%')
     expect(detail).toContain('Claude and GPT models · W 已用 0% · 未使用')
     expect(formatUsageDetail({ ...okUsage, status: 'unavailable', error: '未登录' })).toBe('未登录')
+  })
+
+  it('resolveAgyLocalCwdFromUri 仅接受 file:// 本机目录并忽略 ssh:// 远程目录', () => {
+    expect(resolveAgyLocalCwdFromUri('file:///data/dev/ursi-flow')).toBe('/data/dev/ursi-flow')
+    expect(resolveAgyLocalCwdFromUri('ssh://nm105/srv/app')).toBe('')
+    expect(resolveAgyLocalCwdFromUri(null)).toBe('')
   })
 })

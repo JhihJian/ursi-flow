@@ -1,18 +1,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText } from '@ursi/clipboard'
-import {
-  DirCompleter,
-  type CreateDirFn,
-  type DeviceOption,
-  type ListDirFn,
-} from '@ursi/directory-picker'
-import { build, parse } from '@ursi/location'
+import { build } from '@ursi/location'
 import type { EntityProvider, ItemAction, ObjectAction } from '@ursi/entity'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
 import { SidebarFrame, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
-import { AgyProvider, createAgyController, useAgyStore } from './store'
+import {
+  AgyProvider,
+  createAgyController,
+  resolveAgyLocalCwdFromUri,
+  useAgyStore,
+} from './store'
 import {
   agyTerminalBackground,
   openAgyTerminalBridge,
@@ -47,14 +46,6 @@ export { formatPhaseSummary, formatTokenCount } from './types'
 export const AGY_SESSION_KIND = 'agy.session'
 
 export interface AgyModuleHost {
-  /** 目录浏览器数据源（来自 fs-web commands.browse） */
-  listDir?: ListDirFn
-  /** 新建目录（来自 fs-web commands.createDir） */
-  createDir?: CreateDirFn
-  /** 可用远程设备清单（来自 fs-web commands.listDevices） */
-  devices?: () => Promise<DeviceOption[]>
-  /** 获取设备连接命令 */
-  deviceCommandOf?: (device: string) => string | Promise<string | undefined> | undefined
   /** 在右侧常驻 fs-web 文件管理器中打开项目目录或 brain/<id> 产物目录 */
   openInFiles?: (target: {
     uri: string
@@ -62,6 +53,10 @@ export interface AgyModuleHost {
     label?: string
     filePath?: string
   }) => Promise<void>
+  /** 读取 fs-web 当前选中的目录位置 URI */
+  getSelectedLocation?: () => string | null
+  /** 订阅 fs-web 选中目录位置 URI 的变化 */
+  subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
 }
 
 export interface AgyCommands {
@@ -547,7 +542,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     tabs,
     activeSessionId,
     selectedCwd,
-    setSelectedCwd,
     error,
     clearError,
     cliConfig,
@@ -580,36 +574,19 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   }, [refreshUsage, usageRefreshing])
 
   const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
-  const [dirPickerOpen, setDirPickerOpen] = useState(false)
-  const [dirError, setDirError] = useState<string | null>(null)
-  const [devices, setDevices] = useState<DeviceOption[]>([])
   const [taskModalOpen, setTaskModalOpen] = useState(false)
+  const hasFsSelection = Boolean(host.subscribeSelectedLocation || host.getSelectedLocation)
 
   useEffect(() => {
-    if (!dirPickerOpen && !taskModalOpen) return
+    if (!taskModalOpen) return
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setDirPickerOpen(false)
         setTaskModalOpen(false)
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [dirPickerOpen, taskModalOpen])
-
-  useEffect(() => {
-    if (!dirPickerOpen || !host.devices) return
-    let cancelled = false
-    host
-      .devices()
-      .then((list) => {
-        if (!cancelled) setDevices(list)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [dirPickerOpen, host.devices])
+  }, [taskModalOpen])
   const [taskPrompt, setTaskPrompt] = useState('')
   const [taskRunning, setTaskRunning] = useState(false)
   const [taskResult, setTaskResult] = useState<string | null>(null)
@@ -721,21 +698,18 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
       <header className="agy-header">
         <div className="agy-control-bar">
           <div className="agy-control-left">
-            <button
-              type="button"
+            <div
               className="agy-cwd-pill"
-              title="点击选择或切换本机项目目录"
-              onClick={() => {
-                setDirError(null)
-                setTaskModalOpen(false)
-                setDirPickerOpen((v) => !v)
-              }}
+              title={hasFsSelection ? '工作目录来自右侧文件栏当前选中目录' : '当前工作目录'}
             >
               <span className="agy-cwd-label">CWD</span>
               <span className="agy-cwd-path">
-                {activeSession?.cwd || activeTab?.cwd || selectedCwd || '选择工作目录'}
+                {activeSession?.cwd ||
+                  activeTab?.cwd ||
+                  selectedCwd ||
+                  (hasFsSelection ? '请在文件栏选择本机目录' : '未选择工作目录')}
               </span>
-            </button>
+            </div>
 
             {host.openInFiles ? (
               <button
@@ -914,7 +888,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               className="agy-ghost-btn"
               title="发起一次无头 prompt() Agent 任务"
               onClick={() => {
-                setDirPickerOpen(false)
                 setTaskModalOpen((v) => !v)
               }}
             >
@@ -932,63 +905,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
           </div>
         </div>
 
-        {/* 3. 可展开的目录选择器面板 */}
-        {dirPickerOpen ? (
-          <div className="agy-popover-panel">
-            {host.listDir ? (
-              <DirCompleter
-                initial={
-                  selectedCwd.startsWith('ssh://') || selectedCwd.startsWith('file://')
-                    ? selectedCwd
-                    : `file://${selectedCwd}`
-                }
-                listDir={host.listDir}
-                createDir={host.createDir}
-                devices={devices}
-                deviceCommandOf={
-                  host.deviceCommandOf
-                    ? (d) => {
-                        const r = host.deviceCommandOf?.(d)
-                        return typeof r === 'string' ? r : undefined
-                      }
-                    : undefined
-                }
-                submitLabel="设为当前工作目录"
-                error={dirError}
-                onPick={(uri: string) => {
-                  try {
-                    const loc = parse(uri)
-                    setSelectedCwd(loc.scheme === 'ssh' ? loc.uri : loc.path)
-                    setDirPickerOpen(false)
-                    setDirError(null)
-                  } catch (err) {
-                    setDirError(err instanceof Error ? err.message : String(err))
-                  }
-                }}
-                onCancel={() => setDirPickerOpen(false)}
-              />
-            ) : (
-              <div className="agy-inline-dir-form">
-                <input
-                  type="text"
-                  className="agy-text-input"
-                  value={selectedCwd}
-                  onChange={(e) => setSelectedCwd(e.target.value)}
-                  placeholder="输入本机绝对路径，如 /path/to/workspace"
-                />
-                <button
-                  type="button"
-                  className="agy-primary-btn"
-                  onClick={() => setDirPickerOpen(false)}
-                >
-                  确定
-                </button>
-              </div>
-            )}
-          </div>
-        ) : null}
-
-        {/* 4. 可展开的无头 prompt() 任务面板 */}
+        {/* 3. 可展开的无头 prompt() 任务面板 */}
         {taskModalOpen ? (
           <form className="agy-popover-panel agy-task-panel" onSubmit={handleRunHeadlessPrompt}>
             <div className="agy-task-head">
@@ -1250,7 +1167,9 @@ export function createAgyModule(
     title: 'Agy',
     version,
     Provider: ({ children }) => (
-      <AgyProvider controller={controller}>{children}</AgyProvider>
+      <AgyProvider controller={controller} fsSelection={host}>
+        {children}
+      </AgyProvider>
     ),
     Sidebar: (props) => <AgySidebar {...props} host={host} />,
     Workspace: () => <AgyWorkspace host={host} />,
@@ -1265,11 +1184,27 @@ export function createAgyModule(
     minSidebarSize: 240,
     commands: {
       openSession: (target) => controller.openSession(target),
-      prompt: (req) => controller.prompt(req),
+      prompt: (req) =>
+        controller.prompt({
+          ...req,
+          cwd: req.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+        }),
       entityPrompt: (input) =>
-        entityFetch('/api/entity/prompt', { method: 'POST', body: JSON.stringify(input) }),
+        entityFetch('/api/entity/prompt', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...input,
+            cwd: input.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+          }),
+        }),
       spawn: (input) =>
-        entityFetch('/api/entity/spawn', { method: 'POST', body: JSON.stringify(input) }),
+        entityFetch('/api/entity/spawn', {
+          method: 'POST',
+          body: JSON.stringify({
+            ...input,
+            cwd: input.cwd || resolveAgyLocalCwdFromUri(host.getSelectedLocation?.()) || undefined,
+          }),
+        }),
     },
     entityProvider: {
       meta: () => entityFetch('/api/entity/meta'),

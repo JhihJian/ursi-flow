@@ -463,63 +463,6 @@ export function PiTuiWorkspace({
             </button>
           </div>
         </div>
-
-        {dirPickerOpen ? (
-          <div className="pi-tui-popover-panel">
-            {host.listDir ? (
-              <DirCompleter
-                initial={
-                  effectiveCwd
-                    ? effectiveCwd.startsWith('ssh://') || effectiveCwd.startsWith('file://')
-                      ? effectiveCwd
-                      : `file://${effectiveCwd}`
-                    : 'file:///'
-                }
-                listDir={host.listDir}
-                createDir={host.createDir}
-                devices={devices}
-                deviceCommandOf={
-                  host.deviceCommandOf
-                    ? (d) => {
-                        const r = host.deviceCommandOf?.(d)
-                        return typeof r === 'string' ? r : undefined
-                      }
-                    : undefined
-                }
-                submitLabel="设为当前工作目录"
-                error={dirError}
-                onPick={(uri: string) => {
-                  try {
-                    const loc = parse(uri)
-                    setCwd(loc.scheme === 'ssh' ? loc.uri : loc.path)
-                    setDirPickerOpen(false)
-                    setDirError(null)
-                  } catch (err) {
-                    setDirError(err instanceof Error ? err.message : String(err))
-                  }
-                }}
-                onCancel={() => setDirPickerOpen(false)}
-              />
-            ) : (
-              <div className="pi-tui-inline-dir">
-                <input
-                  type="text"
-                  className="pi-tui-text-input"
-                  value={cwd ?? ''}
-                  onChange={(e) => setCwd(e.target.value)}
-                  placeholder="输入本机绝对路径，如 /data/dev/ursi-flow"
-                />
-                <button
-                  type="button"
-                  className="pi-tui-primary-btn"
-                  onClick={() => setDirPickerOpen(false)}
-                >
-                  确定
-                </button>
-              </div>
-            )}
-          </div>
-        ) : null}
       </header>
 
       <div className="pi-tui-stage">

@@ -235,12 +235,14 @@ let syncFilesLocation:
 let openInFiles:
   | ((target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>)
   | undefined
+let getFilesSelectedLocation: (() => string | null) | undefined
 
 const tmux = createTmuxModule({
   apiBaseUrl: '/api/tmux-web',
   host: {
     syncFilesLocation: (target) => syncFilesLocation?.(target),
     openInFiles: (target) => openInFiles?.(target) ?? Promise.resolve(),
+    getSelectedLocation: () => getFilesSelectedLocation?.() ?? null,
   },
 })
 
@@ -255,6 +257,7 @@ const files = createFsModule({
 
 syncFilesLocation = files.commands.syncLocation
 openInFiles = files.commands.openLocation
+getFilesSelectedLocation = files.commands.getSelectedLocation
 
 /** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
 // pi 的选 home 目录也走 fs 的 browse：仓库里只有这一份浏览实现，pi 自己的路由已删。
@@ -268,6 +271,8 @@ const piModule = createPiModule({
     devices: files.commands.listDevices,
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
     openInFiles: files.commands.openLocation,
+    getSelectedLocation: files.commands.getSelectedLocation,
+    subscribeSelectedLocation: files.commands.subscribeSelectedLocation,
   },
 })
 
@@ -275,11 +280,9 @@ const agyModule = createAgyModule({
   apiBaseUrl: '/api/agy',
   storageKey: 'ursi.agy',
   host: {
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
-    devices: files.commands.listDevices,
-    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
     openInFiles: files.commands.openLocation,
+    getSelectedLocation: files.commands.getSelectedLocation,
+    subscribeSelectedLocation: files.commands.subscribeSelectedLocation,
   },
 })
 
@@ -585,7 +588,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'tmux-web',
     to: 'fs-web',
     capability:
-      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；服务端：向 fs-web 查设备清单与 ssh 参数',
+      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation → fs.commands.getSelectedLocation；服务端：向 fs-web 查设备清单与 ssh 参数',
   },
   {
     from: 'agent-web',
@@ -603,7 +606,13 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'agy',
     to: 'fs-web',
     capability:
-      'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
+      'host.openInFiles → fs.commands.openLocation；host.getSelectedLocation / subscribeSelectedLocation → fs.commands.getSelectedLocation / subscribeSelectedLocation',
+  },
+  {
+    from: 'pi',
+    to: 'fs-web',
+    capability:
+      'host.listDir / createDir / devices → fs.commands（Pi home 选择）；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation / subscribeSelectedLocation → fs.commands.getSelectedLocation / subscribeSelectedLocation',
   },
   {
     from: 'agent-web',
