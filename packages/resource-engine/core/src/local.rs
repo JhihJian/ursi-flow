@@ -24,8 +24,8 @@ use crate::protocol::{Request, Response};
 use crate::types::{
     BrowseOutput, DownloadOutput, EntryDto, EntryType, ExecOutput, GitBranchNodeDto,
     GitBranchNodeKind, GitBranchesDto, GitChangeDto, GitChangeKind, GitDiffDto, GitStatusDto,
-    ReadOutput, SqlValue, SqliteQueryOutput, StreamEvent, StreamInput, WatchEventDto,
-    WatchEventKind, WriteOptions, WriteOutput,
+    PresenceLockEntry, ReadOutput, SqlValue, SqliteQueryOutput, StreamEvent, StreamInput,
+    WatchEventDto, WatchEventKind, WriteOptions, WriteOutput,
 };
 
 const TEXT_LIMIT_BYTES: u64 = 2 * 1024 * 1024;
@@ -1083,6 +1083,88 @@ pub async fn exec_local(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn read_proc_env_value(pid: u32, key: &str) -> Option<String> {
+    let raw = fs::read(format!("/proc/{pid}/environ")).ok()?;
+    let prefix = format!("{key}=");
+    for item in raw.split(|&b| b == 0) {
+        if let Ok(s) = std::str::from_utf8(item) {
+            if let Some(val) = s.strip_prefix(&prefix) {
+                let trimmed = val.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// 原生扫描 `/proc/<pid>/fd/*`，找出持有目标目录 `<conversationId>.lock` 的活跃进程。
+/// 纯文件系统读取，不派生任何子进程。
+pub fn scan_presence_locks_sync(root: &str, segments: &[String]) -> Result<Vec<PresenceLockEntry>> {
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (root, segments);
+        return Ok(Vec::new());
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let (_, presence_dir) = resolve_inside_root(root, segments)?;
+        if !presence_dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let prefix = format!("{}/", presence_dir.to_string_lossy().trim_end_matches('/'));
+        let mut seen = std::collections::HashSet::new();
+        let mut results = Vec::new();
+        let Ok(proc_entries) = fs::read_dir("/proc") else {
+            return Ok(results);
+        };
+        let self_pid = std::process::id();
+
+        for entry in proc_entries.flatten() {
+            let name = entry.file_name();
+            let Some(pid_str) = name.to_str() else {
+                continue;
+            };
+            let Ok(pid) = pid_str.parse::<u32>() else {
+                continue;
+            };
+            if pid == 0 || pid == self_pid {
+                continue;
+            }
+            let Ok(fds) = fs::read_dir(format!("/proc/{pid}/fd")) else {
+                continue;
+            };
+            for fd in fds.flatten() {
+                let Ok(target) = fs::read_link(fd.path()) else {
+                    continue;
+                };
+                let target_str = target.to_string_lossy();
+                let Some(rest) = target_str.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let Some(id) = rest.strip_suffix(".lock") else {
+                    continue;
+                };
+                if id.is_empty() || !seen.insert(id.to_string()) {
+                    continue;
+                }
+                let cwd = fs::read_link(format!("/proc/{pid}/cwd"))
+                    .ok()
+                    .map(|p| p.to_string_lossy().into_owned());
+                results.push(PresenceLockEntry {
+                    conversation_id: id.to_string(),
+                    pid,
+                    tmux_pane: read_proc_env_value(pid, "TMUX_PANE"),
+                    cwd,
+                });
+            }
+        }
+        Ok(results)
+    }
+}
+
 /// Dispatch any `Request` locally (used by both `LocalBackend` and `ursi-agent`).
 pub async fn dispatch_local(req: Request) -> Result<Response> {
     match req {
@@ -1208,6 +1290,14 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
             .await
             .map_err(|e| ResourceError::io(500, e.to_string()))??;
             Ok(Response::SqliteQuery(out))
+        }
+        Request::ScanPresenceLocks { root, segments } => {
+            let out = tokio::task::spawn_blocking(move || {
+                scan_presence_locks_sync(&root, &segments)
+            })
+            .await
+            .map_err(|e| ResourceError::io(500, e.to_string()))??;
+            Ok(Response::PresenceLocks(out))
         }
         Request::WatchOpen { .. } | Request::PtyOpen { .. } => Err(ResourceError::bad_request(
             "流式请求必须通过 open_stream 调用",
@@ -1573,5 +1663,41 @@ mod tests {
             }
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scan_presence_locks_detects_open_lock_without_spawning() {
+        let dir = std::env::temp_dir().join(format!("ursi-presence-scan-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let presence = dir.join("presence");
+        fs::create_dir_all(&presence).unwrap();
+        let lock_path = presence.join("conv-test-123.lock");
+
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", &format!("exec 9>\"{}\"; sleep 10", lock_path.display())])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+
+        let mut found = Vec::new();
+        for _ in 0..20 {
+            found = scan_presence_locks_sync(dir.to_str().unwrap(), &["presence".to_string()])
+                .unwrap();
+            if !found.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].conversation_id, "conv-test-123");
+        assert_eq!(found[0].pid, child.id());
     }
 }

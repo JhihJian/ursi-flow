@@ -21,8 +21,8 @@ use ssh::SshHub;
 use tokio::sync::mpsc;
 use types::{
     AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, ReadOutput, ResourceTarget, SqlValue, SqliteQueryOutput, StreamEvent,
-    StreamInput, WriteOptions, WriteOutput,
+    GitStatusDto, PresenceLockEntry, ReadOutput, ResourceTarget, SqlValue, SqliteQueryOutput,
+    StreamEvent, StreamInput, WriteOptions, WriteOutput,
 };
 
 pub struct WatchHandle {
@@ -466,6 +466,26 @@ impl ResourceEngine {
             .await?
         {
             Response::Exec(e) => Ok(e),
+            _ => Err(ResourceError::io(500, "unexpected response variant")),
+        }
+    }
+
+    pub async fn scan_presence_locks(
+        &self,
+        target: &ResourceTarget,
+        segments: Vec<String>,
+    ) -> Result<Vec<PresenceLockEntry>> {
+        match self
+            .execute(
+                target,
+                Request::ScanPresenceLocks {
+                    root: target.root().to_string(),
+                    segments,
+                },
+            )
+            .await?
+        {
+            Response::PresenceLocks(entries) => Ok(entries),
             _ => Err(ResourceError::io(500, "unexpected response variant")),
         }
     }

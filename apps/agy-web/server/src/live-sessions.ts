@@ -1331,9 +1331,6 @@ const remoteActiveEntities = new Map<string, AgySessionEntity>()
 const remoteAllEntities = new Map<string, AgySessionEntity>()
 const remoteWatchers = new Map<string, { close: () => void }>()
 const remoteSyncScheduler = new RemoteDeviceSyncScheduler()
-const remoteLastLockProbeAt = new Map<string, number>()
-const remoteCachedLocks = new Map<string, Map<string, PresenceLockInfo>>()
-const REMOTE_LOCK_PROBE_INTERVAL_MS = 30_000
 
 export function getRemoteSyncStats(): RemoteSyncDeviceStats[] {
   return remoteSyncScheduler.getStats()
@@ -1376,20 +1373,6 @@ function normalizeRemoteWorkspaceUri(device: string, rawUriOrPath: string): Reso
   }
 }
 
-// 使用 find 在内核态/C 层过滤 /proc/*/fd，避免 shell 循环为每个 fd fork 一次 readlink。
-const REMOTE_LOCK_PROBE_SCRIPT = `
-TAB=$(printf '\\t')
-find /proc/[0-9]*/fd -maxdepth 1 -lname '*/presence/*.lock' -printf '%l\\t%p\\n' 2>/dev/null |
-while IFS="$TAB" read -r t f; do
-  [ -n "$t" ] || continue
-  pid=\${f#/proc/}; pid=\${pid%%/*}
-  id=\${t##*/}; id=\${id%.lock}
-  cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null)
-  pane=$(tr '\\0' '\\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^TMUX_PANE=//p' | head -n1)
-  printf '%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$pane" "$cwd"
-done
-`.trim()
-
 async function ensureRemoteHeartbeatWatch(device: string, remoteHomePath: string): Promise<void> {
   if (remoteWatchers.has(device)) return
   try {
@@ -1421,11 +1404,7 @@ async function syncRemoteAgyDeviceImpl(device: string): Promise<void> {
 
   void ensureRemoteHeartbeatWatch(device, remoteHomePath)
 
-  const probeNow = Date.now()
-  const shouldProbeLocks =
-    probeNow - (remoteLastLockProbeAt.get(device) ?? 0) >= REMOTE_LOCK_PROBE_INTERVAL_MS
-
-  // 并行探测远端：1) SQLite 只读摘要  2) 心跳目录  3) 低频 /proc presence 锁校验
+  // 并行探测远端：1) SQLite 只读摘要  2) 心跳目录  3) ursi-agent 原生 /proc presence 锁扫描
   const [summariesRes, heartbeatsRes, locksRes] = await Promise.all([
     engine
       .sqliteQuery(
@@ -1436,16 +1415,8 @@ async function syncRemoteAgyDeviceImpl(device: string): Promise<void> {
       )
       .catch(() => null),
     engine.list(remoteHomeUri, ['state', 'running-sessions']).catch(() => []),
-    shouldProbeLocks
-      ? engine
-          .exec(remoteHomeUri, [], 'sh', ['-lc', REMOTE_LOCK_PROBE_SCRIPT], 5_000)
-          .catch(() => null)
-      : Promise.resolve(null),
+    engine.scanPresenceLocks(remoteHomeUri, ['presence']).catch(() => []),
   ])
-
-  if (locksRes?.timedOut) {
-    throw new Error('远端 /proc presence 锁探测超时')
-  }
 
   const summaries = new Map<string, SqliteConversationSummary>()
   const strCell = (v: unknown): string => (typeof v === 'string' ? v : '')
@@ -1483,24 +1454,16 @@ async function syncRemoteAgyDeviceImpl(device: string): Promise<void> {
     }
   }
 
-  let locks: Map<string, PresenceLockInfo>
-  if (shouldProbeLocks && locksRes && locksRes.exitCode === 0) {
-    locks = new Map<string, PresenceLockInfo>()
-    for (const line of locksRes.stdout.split('\n')) {
-      const [id, pidStr, pane, cwd] = line.split('\t')
-      if (!id || locks.has(id)) continue
-      locks.set(id, {
-        conversationId: id,
-        pid: Number(pidStr) || 0,
-        tmuxPane: pane?.trim() || null,
-        cwd: cwd?.trim() || null,
-        lockMtimeMs: Date.now(),
-      })
-    }
-    remoteLastLockProbeAt.set(device, probeNow)
-    remoteCachedLocks.set(device, locks)
-  } else {
-    locks = remoteCachedLocks.get(device) ?? new Map<string, PresenceLockInfo>()
+  const locks = new Map<string, PresenceLockInfo>()
+  for (const item of locksRes) {
+    if (!item.conversationId || locks.has(item.conversationId)) continue
+    locks.set(item.conversationId, {
+      conversationId: item.conversationId,
+      pid: item.pid,
+      tmuxPane: item.tmuxPane,
+      cwd: item.cwd,
+      lockMtimeMs: Date.now(),
+    })
   }
 
   const heartbeats = new Map<string, HeartbeatFileRecord>()

@@ -33,6 +33,10 @@ fn main() {
 
     let mut hash: u64 = 0xcbf29ce484222325;
     for path in &files {
+        // ssh.rs 仅用于控制端连接远端，不影响 ursi-agent 产物内容。
+        if path.file_name().and_then(|n| n.to_str()) == Some("ssh.rs") {
+            continue;
+        }
         println!("cargo:rerun-if-changed={}", path.display());
         if let Ok(bytes) = fs::read(path) {
             fnv1a_update(&mut hash, path.to_string_lossy().as_bytes());

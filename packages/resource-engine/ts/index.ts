@@ -95,6 +95,13 @@ export interface ExecResult {
   timedOut: boolean
 }
 
+export interface PresenceLockEntry {
+  conversationId: string
+  pid: number
+  tmuxPane: string | null
+  cwd: string | null
+}
+
 export interface PingResult {
   rttMs: number
   version: string
@@ -179,6 +186,10 @@ interface NativeBinding {
       args: string[],
       timeoutMs?: number,
     ): Promise<ExecResult>
+    scanPresenceLocks(
+      target: ResourceTargetInput,
+      segments: string[],
+    ): Promise<PresenceLockEntry[]>
     sqliteQuery(
       target: ResourceTargetInput,
       segments: string[],
@@ -416,6 +427,14 @@ export class ResourceEngine {
   ): Promise<ExecResult> {
     const { input } = await this.toTarget(rootUri)
     return this.call(() => this.native.exec(input, segments, command, args, timeoutMs))
+  }
+
+  async scanPresenceLocks(
+    rootUri: string,
+    segments: string[] = ['presence'],
+  ): Promise<PresenceLockEntry[]> {
+    const { input } = await this.toTarget(rootUri)
+    return this.call(() => this.native.scanPresenceLocks(input, segments))
   }
 
   async sqliteQuery(
