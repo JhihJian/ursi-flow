@@ -187,6 +187,7 @@ pub struct WatchEventDto {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum StreamEvent {
     Watch(WatchEventDto),
+    AgySnapshot(String),
     PtyData(Vec<u8>),
     PtyExit(Option<i32>),
     Error(String),

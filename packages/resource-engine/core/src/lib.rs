@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use error::{ResourceError, Result};
-use local::{dispatch_local, open_pty_local, open_watch_local};
+use local::{dispatch_local, open_pty_local, open_watch_agy_sessions_local, open_watch_local};
 use mux::MuxClient;
 use protocol::{Request, Response};
 use ssh::SshHub;
@@ -541,6 +541,37 @@ impl ResourceEngine {
                         segments,
                         recursive,
                     })
+                    .await?;
+                Ok(WatchHandle {
+                    events: ev_rx,
+                    cancel_fn: Some(Box::new(move || {
+                        tokio::spawn(async move {
+                            client.cancel(stream_id).await;
+                        });
+                    })),
+                })
+            }
+        }
+    }
+
+    pub async fn watch_agy_sessions(&self, target: &ResourceTarget) -> Result<WatchHandle> {
+        match target {
+            ResourceTarget::Local { root } => {
+                let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+                let handle = open_watch_agy_sessions_local(root, ev_tx)?;
+                Ok(WatchHandle {
+                    events: ev_rx,
+                    cancel_fn: Some(Box::new(move || handle.abort())),
+                })
+            }
+            ResourceTarget::Ssh {
+                device,
+                ssh_args,
+                root,
+            } => {
+                let client: Arc<MuxClient> = self.ssh.client_for(device, ssh_args).await?;
+                let (stream_id, ev_rx) = client
+                    .open_stream(Request::WatchAgySessions { root: root.clone() })
                     .await?;
                 Ok(WatchHandle {
                     events: ev_rx,

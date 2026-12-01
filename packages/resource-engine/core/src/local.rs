@@ -1299,7 +1299,9 @@ pub async fn dispatch_local(req: Request) -> Result<Response> {
             .map_err(|e| ResourceError::io(500, e.to_string()))??;
             Ok(Response::PresenceLocks(out))
         }
-        Request::WatchOpen { .. } | Request::PtyOpen { .. } => Err(ResourceError::bad_request(
+        Request::WatchOpen { .. }
+        | Request::WatchAgySessions { .. }
+        | Request::PtyOpen { .. } => Err(ResourceError::bad_request(
             "流式请求必须通过 open_stream 调用",
         )),
     }
@@ -1373,6 +1375,168 @@ pub fn sqlite_query_sync(
     }
 
     Ok(SqliteQueryOutput { columns, rows })
+}
+
+pub fn is_pid_alive(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        extern "C" {
+            fn kill(pid: i32, sig: i32) -> i32;
+        }
+        let rc = unsafe { kill(pid as i32, 0) };
+        if rc == 0 {
+            return true;
+        }
+        return std::io::Error::last_os_error().raw_os_error() == Some(1); // EPERM
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        true
+    }
+}
+
+pub fn collect_agy_snapshot_json(agy_home: &Path) -> String {
+    let mut summaries = Vec::new();
+    let db_path = agy_home.join("conversation_summaries.db");
+    if db_path.is_file() {
+        if let Ok(conn) = Connection::open_with_flags(&db_path, OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            let _ = conn.busy_timeout(Duration::from_millis(200));
+            if let Ok(mut stmt) = conn.prepare(
+                "SELECT conversation_id, title, preview, step_count, last_modified_time, \
+                 last_user_input_time, workspace_uris, status, project_id, agent_name, \
+                 parent_conversation_id, not_fully_idle \
+                 FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30",
+            ) {
+                if let Ok(mut rows) = stmt.query([]) {
+                    while let Ok(Some(row)) = rows.next() {
+                        let get_str = |idx: usize| -> String {
+                            row.get::<_, Option<String>>(idx).ok().flatten().unwrap_or_default()
+                        };
+                        let get_i64 = |idx: usize| -> i64 {
+                            row.get::<_, Option<i64>>(idx).ok().flatten().unwrap_or(0)
+                        };
+                        summaries.push(serde_json::json!({
+                            "conversationId": get_str(0),
+                            "title": get_str(1),
+                            "preview": get_str(2),
+                            "stepCount": get_i64(3),
+                            "lastModifiedTimeMs": get_i64(4),
+                            "lastUserInputTimeMs": get_i64(5),
+                            "workspaceUris": get_str(6),
+                            "status": get_str(7),
+                            "projectId": get_str(8),
+                            "agentName": get_str(9),
+                            "parentConversationId": get_str(10),
+                            "notFullyIdle": get_i64(11) != 0,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    let mut heartbeats = Vec::new();
+    let hb_dir = agy_home.join("state").join("running-sessions");
+    if let Ok(entries) = fs::read_dir(&hb_dir) {
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis() as i64)
+            .unwrap_or(0);
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            let pid = val.get("pid").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+            let updated_at = val.get("updatedAt").and_then(|v| v.as_i64()).unwrap_or(0);
+            if pid > 0 {
+                if !is_pid_alive(pid) {
+                    continue;
+                }
+            } else if now_ms - updated_at > 60_000 {
+                continue;
+            }
+            heartbeats.push(val);
+        }
+    }
+
+    serde_json::json!({
+        "summaries": summaries,
+        "heartbeats": heartbeats,
+    })
+    .to_string()
+}
+
+pub fn open_watch_agy_sessions_local(
+    root: &str,
+    tx: mpsc::UnboundedSender<StreamEvent>,
+) -> Result<tokio::task::JoinHandle<()>> {
+    let (_, agy_home) = resolve_inside_root(root, &[])?;
+    if !agy_home.is_dir() {
+        return Err(ResourceError::not_dir("agy_home 必须是目录"));
+    }
+    let dirty = std::sync::Arc::new(tokio::sync::Notify::new());
+    let dirty_cb = std::sync::Arc::clone(&dirty);
+
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        let Ok(ev) = res else {
+            return;
+        };
+        if matches!(ev.kind, EventKind::Access(_)) {
+            return;
+        }
+        let relevant = ev.paths.iter().any(|p| {
+            let s = p.to_string_lossy();
+            s.ends_with(".json") || s.contains("conversation_summaries.db") || s.ends_with("running-sessions")
+        });
+        if relevant {
+            dirty_cb.notify_one();
+        }
+    })
+    .map_err(|e| ResourceError::io(500, format!("创建会话监听失败：{e}")))?;
+
+    let _ = watcher.watch(&agy_home, RecursiveMode::NonRecursive);
+    let hb_dir = agy_home.join("state").join("running-sessions");
+    if hb_dir.is_dir() {
+        let _ = watcher.watch(&hb_dir, RecursiveMode::NonRecursive);
+    }
+
+    let handle = tokio::spawn(async move {
+        let _keep_watcher = watcher;
+        let mut last_json = collect_agy_snapshot_json(&agy_home);
+        if tx.send(StreamEvent::AgySnapshot(last_json.clone())).is_err() {
+            return;
+        }
+        loop {
+            tokio::select! {
+                _ = tx.closed() => break,
+                _ = dirty.notified() => {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    let home = agy_home.clone();
+                    let next_json = tokio::task::spawn_blocking(move || collect_agy_snapshot_json(&home))
+                        .await
+                        .unwrap_or_default();
+                    if !next_json.is_empty() && next_json != last_json {
+                        last_json = next_json.clone();
+                        if tx.send(StreamEvent::AgySnapshot(next_json)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    });
+    Ok(handle)
 }
 
 pub fn open_watch_local(

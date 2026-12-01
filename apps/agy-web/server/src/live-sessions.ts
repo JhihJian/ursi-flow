@@ -6,7 +6,6 @@ import {
   openSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   readSync,
   renameSync,
   rmSync,
@@ -24,7 +23,6 @@ import {
   listRegisteredDevices,
   resolveRemoteAgyHome,
 } from './remote.ts'
-import { RemoteDeviceSyncScheduler, type RemoteSyncDeviceStats } from './remote-sync-scheduler.ts'
 import type {
   AgySessionEntity,
   CollectionFrame,
@@ -133,11 +131,115 @@ export function installHeartbeatPlugin(
   return { ok: true, pluginId: HEARTBEAT_PLUGIN_ID, replaced, installedPath: targetDir }
 }
 
+export function parseHeartbeatRecord(
+  raw: Record<string, unknown>,
+  now = Date.now(),
+): HeartbeatFileRecord | null {
+  const sessionId = typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : ''
+  const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : null
+  if (!sessionId || updatedAt === null) return null
+
+  const host = typeof raw.host === 'string' && raw.host ? raw.host : HOST
+  const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) ? raw.pid : 0
+  const status: 'running' | 'idle' = raw.status === 'running' ? 'running' : 'idle'
+  const rawTokens = (raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}) as Record<string, unknown>
+  const tIn = typeof rawTokens.input === 'number' && Number.isFinite(rawTokens.input) ? rawTokens.input : 0
+  const tOut = typeof rawTokens.output === 'number' && Number.isFinite(rawTokens.output) ? rawTokens.output : 0
+  const tCr = typeof rawTokens.cacheRead === 'number' && Number.isFinite(rawTokens.cacheRead) ? rawTokens.cacheRead : 0
+  const tCw = typeof rawTokens.cacheWrite === 'number' && Number.isFinite(rawTokens.cacheWrite) ? rawTokens.cacheWrite : 0
+  const tTot =
+    typeof rawTokens.total === 'number' && Number.isFinite(rawTokens.total)
+      ? rawTokens.total
+      : tIn + tOut + tCr + tCw
+  const tCtx =
+    typeof rawTokens.contextTokens === 'number' && Number.isFinite(rawTokens.contextTokens)
+      ? rawTokens.contextTokens
+      : null
+
+  let phase: SessionPhase =
+    status === 'running'
+      ? { category: 'wait', substate: 'wait_llm', since: updatedAt }
+      : { category: 'wait', substate: 'wait_user', since: updatedAt, interactionKind: 'idle' }
+
+  if (raw.phase && typeof raw.phase === 'object') {
+    const pObj = raw.phase as Record<string, unknown>
+    const since = typeof pObj.since === 'number' && Number.isFinite(pObj.since) ? pObj.since : updatedAt
+    if (pObj.category === 'output') {
+      const sub =
+        pObj.substate === 'thinking' || pObj.substate === 'tool_calling' ? pObj.substate : 'talking'
+      const m = (pObj.metrics && typeof pObj.metrics === 'object' ? pObj.metrics : {}) as Record<string, unknown>
+      phase = {
+        category: 'output',
+        substate: sub,
+        since,
+        ...(typeof pObj.toolName === 'string' && pObj.toolName ? { toolName: pObj.toolName } : {}),
+        metrics: {
+          inputTokens: typeof m.inputTokens === 'number' && Number.isFinite(m.inputTokens) ? m.inputTokens : 0,
+          outputTps: typeof m.outputTps === 'number' && Number.isFinite(m.outputTps) ? m.outputTps : null,
+          streamingOutputTokens:
+            typeof m.streamingOutputTokens === 'number' && Number.isFinite(m.streamingOutputTokens)
+              ? m.streamingOutputTokens
+              : 0,
+        },
+      }
+    } else if (pObj.category === 'wait') {
+      const sub =
+        pObj.substate === 'wait_tool' || pObj.substate === 'wait_llm' ? pObj.substate : 'wait_user'
+      const kind = pObj.interactionKind
+      const interactionKind =
+        kind === 'confirm' ||
+        kind === 'select' ||
+        kind === 'input' ||
+        kind === 'editor' ||
+        kind === 'custom' ||
+        kind === 'idle'
+          ? kind
+          : undefined
+      phase = {
+        category: 'wait',
+        substate: sub,
+        since,
+        ...(typeof pObj.toolName === 'string' && pObj.toolName ? { toolName: pObj.toolName } : {}),
+        ...(typeof pObj.toolDetail === 'string' ? { toolDetail: pObj.toolDetail } : {}),
+        ...(interactionKind ? { interactionKind } : {}),
+      }
+    }
+  }
+
+  return {
+    sessionId,
+    host,
+    pid,
+    sessionFile: typeof raw.sessionFile === 'string' ? raw.sessionFile : null,
+    parentSessionFile: typeof raw.parentSessionFile === 'string' ? raw.parentSessionFile : null,
+    tmuxPane: typeof raw.tmuxPane === 'string' ? raw.tmuxPane : null,
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    name: typeof raw.name === 'string' ? raw.name : null,
+    firstMessage: typeof raw.firstMessage === 'string' ? raw.firstMessage : null,
+    latestMessage: typeof raw.latestMessage === 'string' ? raw.latestMessage : null,
+    mode: typeof raw.mode === 'string' ? raw.mode : 'auto',
+    model: typeof raw.model === 'string' ? raw.model : null,
+    status,
+    startedAt: typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : updatedAt,
+    updatedAt,
+    completedTurns:
+      typeof raw.completedTurns === 'number' && Number.isFinite(raw.completedTurns)
+        ? Math.max(0, Math.floor(raw.completedTurns))
+        : 0,
+    tokens: {
+      input: tIn,
+      output: tOut,
+      cacheRead: tCr,
+      cacheWrite: tCw,
+      total: tTot,
+      contextTokens: tCtx,
+    },
+    phase,
+  }
+}
+
 /** 读取 `<agyHome>/state/running-sessions/<sessionId>.json` 下的所有有效心跳文件。 */
-export function readHeartbeatFiles(
-  agyHome = AGY_HOME,
-  activeLocks?: Map<string, PresenceLockInfo>,
-): Map<string, HeartbeatFileRecord> {
+export function readHeartbeatFiles(agyHome = AGY_HOME): Map<string, HeartbeatFileRecord> {
   const dir = join(agyHome, 'state', 'running-sessions')
   const map = new Map<string, HeartbeatFileRecord>()
   if (!existsSync(dir)) return map
@@ -159,15 +261,10 @@ export function readHeartbeatFiles(
     } catch {
       continue
     }
-    const sessionId = typeof raw.sessionId === 'string' && raw.sessionId ? raw.sessionId : ''
-    const updatedAt = typeof raw.updatedAt === 'number' && Number.isFinite(raw.updatedAt) ? raw.updatedAt : null
-    if (!sessionId || updatedAt === null) continue
-
-    const host = typeof raw.host === 'string' && raw.host ? raw.host : HOST
-    const pid = typeof raw.pid === 'number' && Number.isFinite(raw.pid) ? raw.pid : 0
-    const sameHost = host === HOST
-    const hasPresenceLock = activeLocks?.has(sessionId) ?? false
-    const alive = hasPresenceLock || (sameHost ? isProcessAlive(pid) : now - updatedAt <= HEARTBEAT_STALE_MS)
+    const beat = parseHeartbeatRecord(raw, now)
+    if (!beat) continue
+    const sameHost = beat.host === HOST
+    const alive = sameHost ? isProcessAlive(beat.pid) : now - beat.updatedAt <= HEARTBEAT_STALE_MS
     if (!alive) {
       if (sameHost) {
         try {
@@ -178,104 +275,7 @@ export function readHeartbeatFiles(
       }
       continue
     }
-
-    const status: 'running' | 'idle' = raw.status === 'running' ? 'running' : 'idle'
-    const rawTokens = (raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}) as Record<string, unknown>
-    const tIn = typeof rawTokens.input === 'number' && Number.isFinite(rawTokens.input) ? rawTokens.input : 0
-    const tOut = typeof rawTokens.output === 'number' && Number.isFinite(rawTokens.output) ? rawTokens.output : 0
-    const tCr =
-      typeof rawTokens.cacheRead === 'number' && Number.isFinite(rawTokens.cacheRead) ? rawTokens.cacheRead : 0
-    const tCw =
-      typeof rawTokens.cacheWrite === 'number' && Number.isFinite(rawTokens.cacheWrite) ? rawTokens.cacheWrite : 0
-    const tTot =
-      typeof rawTokens.total === 'number' && Number.isFinite(rawTokens.total)
-        ? rawTokens.total
-        : tIn + tOut + tCr + tCw
-    const tCtx =
-      typeof rawTokens.contextTokens === 'number' && Number.isFinite(rawTokens.contextTokens)
-        ? rawTokens.contextTokens
-        : null
-
-    let phase: SessionPhase =
-      status === 'running'
-        ? { category: 'wait', substate: 'wait_llm', since: updatedAt }
-        : { category: 'wait', substate: 'wait_user', since: updatedAt, interactionKind: 'idle' }
-
-    if (raw.phase && typeof raw.phase === 'object') {
-      const pObj = raw.phase as Record<string, unknown>
-      const since = typeof pObj.since === 'number' && Number.isFinite(pObj.since) ? pObj.since : updatedAt
-      if (pObj.category === 'output') {
-        const sub =
-          pObj.substate === 'thinking' || pObj.substate === 'tool_calling' ? pObj.substate : 'talking'
-        const m = (pObj.metrics && typeof pObj.metrics === 'object' ? pObj.metrics : {}) as Record<string, unknown>
-        phase = {
-          category: 'output',
-          substate: sub,
-          since,
-          ...(typeof pObj.toolName === 'string' && pObj.toolName ? { toolName: pObj.toolName } : {}),
-          metrics: {
-            inputTokens: typeof m.inputTokens === 'number' && Number.isFinite(m.inputTokens) ? m.inputTokens : 0,
-            outputTps: typeof m.outputTps === 'number' && Number.isFinite(m.outputTps) ? m.outputTps : null,
-            streamingOutputTokens:
-              typeof m.streamingOutputTokens === 'number' && Number.isFinite(m.streamingOutputTokens)
-                ? m.streamingOutputTokens
-                : 0,
-          },
-        }
-      } else if (pObj.category === 'wait') {
-        const sub =
-          pObj.substate === 'wait_tool' || pObj.substate === 'wait_llm' ? pObj.substate : 'wait_user'
-        const kind = pObj.interactionKind
-        const interactionKind =
-          kind === 'confirm' ||
-          kind === 'select' ||
-          kind === 'input' ||
-          kind === 'editor' ||
-          kind === 'custom' ||
-          kind === 'idle'
-            ? kind
-            : undefined
-        phase = {
-          category: 'wait',
-          substate: sub,
-          since,
-          ...(typeof pObj.toolName === 'string' && pObj.toolName ? { toolName: pObj.toolName } : {}),
-          ...(typeof pObj.toolDetail === 'string' ? { toolDetail: pObj.toolDetail } : {}),
-          ...(interactionKind ? { interactionKind } : {}),
-        }
-      }
-    }
-
-    map.set(sessionId, {
-      sessionId,
-      host,
-      pid,
-      sessionFile: typeof raw.sessionFile === 'string' ? raw.sessionFile : null,
-      parentSessionFile: typeof raw.parentSessionFile === 'string' ? raw.parentSessionFile : null,
-      tmuxPane: typeof raw.tmuxPane === 'string' ? raw.tmuxPane : null,
-      cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
-      name: typeof raw.name === 'string' ? raw.name : null,
-      firstMessage: typeof raw.firstMessage === 'string' ? raw.firstMessage : null,
-      latestMessage: typeof raw.latestMessage === 'string' ? raw.latestMessage : null,
-      mode: typeof raw.mode === 'string' ? raw.mode : 'auto',
-      model: typeof raw.model === 'string' ? raw.model : null,
-      status,
-      startedAt: typeof raw.startedAt === 'number' && Number.isFinite(raw.startedAt) ? raw.startedAt : updatedAt,
-      updatedAt,
-      completedTurns:
-        typeof raw.completedTurns === 'number' && Number.isFinite(raw.completedTurns)
-          ? Math.max(0, Math.floor(raw.completedTurns))
-          : 0,
-      tokens: {
-        input: tIn,
-        output: tOut,
-        cacheRead: tCr,
-        cacheWrite: tCw,
-        total: tTot,
-        contextTokens: tCtx,
-      },
-      phase,
-    })
+    map.set(beat.sessionId, beat)
   }
   return map
 }
@@ -731,89 +731,6 @@ export function readTranscriptAnalysis(
   return analysis
 }
 
-function readProcEnvironValue(pid: number, key: string): string | null {
-  try {
-    const raw = readFileSync(`/proc/${pid}/environ`, 'utf8')
-    const prefix = `${key}=`
-    for (const entry of raw.split('\0')) {
-      if (entry.startsWith(prefix)) {
-        const val = entry.slice(prefix.length).trim()
-        return val || null
-      }
-    }
-  } catch {
-    // 非本用户或已退出进程忽略
-  }
-  return null
-}
-
-function readProcCwd(pid: number): string | null {
-  try {
-    return readlinkSync(`/proc/${pid}/cwd`)
-  } catch {
-    return null
-  }
-}
-
-/**
- * 扫描 /proc/<pid>/fd/* 找出所有持有 `<agyHome>/presence/<conversationId>.lock` 的活跃进程。
- * 纯文件系统读取，耗时 ~2ms，无需派生 fuser 子进程。
- */
-export function scanActivePresenceLocks(agyHome = AGY_HOME): Map<string, PresenceLockInfo> {
-  const presenceDir = join(agyHome, 'presence')
-  const result = new Map<string, PresenceLockInfo>()
-  if (!existsSync(presenceDir)) return result
-
-  const prefix = `${presenceDir}/`
-  const suffix = '.lock'
-
-  let procEntries: string[] = []
-  try {
-    procEntries = readdirSync('/proc')
-  } catch {
-    return result
-  }
-
-  for (const entry of procEntries) {
-    if (!/^\d+$/.test(entry)) continue
-    const pid = Number(entry)
-    if (pid <= 0 || pid === process.pid) continue
-    const fdDir = `/proc/${pid}/fd`
-    let fds: string[]
-    try {
-      fds = readdirSync(fdDir)
-    } catch {
-      continue
-    }
-    for (const fd of fds) {
-      let target: string
-      try {
-        target = readlinkSync(`${fdDir}/${fd}`)
-      } catch {
-        continue
-      }
-      if (target.startsWith(prefix) && target.endsWith(suffix)) {
-        const conversationId = target.slice(prefix.length, -suffix.length)
-        if (!conversationId || result.has(conversationId)) continue
-        let lockMtimeMs = Date.now()
-        try {
-          lockMtimeMs = statSync(target).mtimeMs
-        } catch {
-          // ignore
-        }
-        result.set(conversationId, {
-          conversationId,
-          pid,
-          tmuxPane: readProcEnvironValue(pid, 'TMUX_PANE'),
-          cwd: readProcCwd(pid),
-          lockMtimeMs,
-        })
-      }
-    }
-  }
-  return result
-}
-
 /** 只读查询 conversation_summaries.db。 */
 export function readSqliteSummaries(
   agyHome = AGY_HOME,
@@ -1011,67 +928,104 @@ function serializeEntitySignature(entity: AgySessionEntity): string {
 }
 
 const lastSignatures = new Map<string, string>()
+const localActiveEntities = new Map<string, AgySessionEntity>()
+const localAllEntities = new Map<string, AgySessionEntity>()
+const remoteActiveByDevice = new Map<string, Map<string, AgySessionEntity>>()
+const remoteAllByDevice = new Map<string, Map<string, AgySessionEntity>>()
+const streamHandles = new Map<string, { close: () => void }>()
+const streamConnecting = new Set<string>()
+const remoteRetryTimers = new Map<string, NodeJS.Timeout>()
 
-export function syncAgySessions(agyHome = AGY_HOME): void {
-  const locks = scanActivePresenceLocks(agyHome)
-  const heartbeats = readHeartbeatFiles(agyHome, locks)
-  const summaries = readSqliteSummaries(agyHome, 50)
+export interface RemoteStreamStats {
+  device: string
+  connected: boolean
+  snapshotCount: number
+  errorCount: number
+  consecutiveFailures: number
+  backoffMs: number
+  lastSnapshotAt: number | null
+  lastError: string | null
+}
+
+const remoteStats = new Map<string, RemoteStreamStats>()
+
+export function getRemoteSyncStats(): RemoteStreamStats[] {
+  return Array.from(remoteStats.values(), (s) => ({ ...s }))
+}
+
+function normalizeRemoteWorkspaceUri(device: string, rawUriOrPath: string): ResolvedCwdUri {
+  const trimmed = rawUriOrPath.trim()
+  if (!trimmed) {
+    return {
+      kind: "ssh",
+      device,
+      cwd: "/",
+      locationUri: build("ssh", device, "/").uri,
+      projectName: device,
+    }
+  }
+  if (trimmed.startsWith("ssh://")) return resolveCwdUri(trimmed)
+  const pathPart = trimmed.startsWith("file://") ? trimmed.slice("file://".length) : trimmed
+  const absPath = pathPart.startsWith("/") ? pathPart : `/${pathPart}`
+  const loc = build("ssh", device, absPath)
+  return {
+    kind: "ssh",
+    device,
+    cwd: loc.path,
+    locationUri: loc.uri,
+    projectName: basename(loc) || pathBasename(loc.path) || device,
+  }
+}
+
+function buildSessionEntitiesFromData(params: {
+  device: string | null
+  basePath: string
+  summaries: Map<string, SqliteConversationSummary>
+  heartbeats: Map<string, HeartbeatFileRecord>
+}): { nextActive: Map<string, AgySessionEntity>; nextAll: Map<string, AgySessionEntity> } {
+  const { device, basePath, summaries, heartbeats } = params
+  const isLocal = device === null
   const now = Date.now()
 
-  // 记录最新观测到的 tmuxPane，并清理已退出的本地 chat 会话
-  for (const [id, lock] of locks.entries()) {
-    if (lock.tmuxPane) lastKnownTmuxPanes.set(id, lock.tmuxPane)
-  }
-  for (const [id, beat] of heartbeats.entries()) {
-    if (beat.tmuxPane) lastKnownTmuxPanes.set(id, beat.tmuxPane)
-  }
-
-  for (const [id, local] of [...localSessions.entries()]) {
-    if (local.kind !== 'chat') continue
-    const hasLockOrBeat = locks.has(id) || heartbeats.has(id)
-    if (hasLockOrBeat) {
-      local.hasObservedPresence = true
-      const pane = locks.get(id)?.tmuxPane ?? heartbeats.get(id)?.tmuxPane
-      if (pane) local.tmuxPane = pane
-      continue
+  if (isLocal) {
+    for (const [id, beat] of heartbeats.entries()) {
+      if (beat.tmuxPane) lastKnownTmuxPanes.set(id, beat.tmuxPane)
     }
-    const ptyAlive = isProcessAlive(local.pid)
-    // 若曾观测到 agy 进程锁/心跳且现已消失，或关联的 PTY 进程已退出且超过启动缓冲期，自动注销本地会话
-    if (local.hasObservedPresence || (!ptyAlive && now - local.updatedAt > 3_000)) {
-      localSessions.delete(id)
+    for (const [id, local] of [...localSessions.entries()]) {
+      if (local.kind !== "chat") continue
+      const beat = heartbeats.get(id)
+      if (beat) {
+        local.hasObservedPresence = true
+        if (beat.tmuxPane) local.tmuxPane = beat.tmuxPane
+        continue
+      }
+      if (local.hasObservedPresence || (!isProcessAlive(local.pid) && now - local.updatedAt > 3_000)) {
+        localSessions.delete(id)
+      }
     }
   }
 
   const candidateIds = new Set<string>([
-    ...locks.keys(),
     ...heartbeats.keys(),
-    ...localSessions.keys(),
     ...summaries.keys(),
+    ...(isLocal ? localSessions.keys() : []),
   ])
-
   const nextActive = new Map<string, AgySessionEntity>()
   const nextAll = new Map<string, AgySessionEntity>()
 
   for (const id of candidateIds) {
-    const lock = locks.get(id)
     const beat = heartbeats.get(id)
     const summary = summaries.get(id)
-    const local = localSessions.get(id)
-
+    const local = isLocal ? localSessions.get(id) : undefined
     const isAlive =
-      Boolean(lock) ||
       Boolean(beat) ||
-      (local !== undefined && (local.status === 'running' || local.status === 'idle'))
-    const transcript = readTranscriptAnalysis(agyHome, id, isAlive, summary?.status)
+      (local !== undefined && (local.status === "running" || local.status === "idle"))
+    const transcript = isLocal ? readTranscriptAnalysis(basePath, id, isAlive, summary?.status) : null
 
-    // 决定工作目录与位置 URI
-    const rawUriOrPath =
-      summary?.workspaceUris?.[0] ??
-      beat?.cwd ??
-      local?.cwd ??
-      lock?.cwd ??
-      process.cwd()
-    const { cwd, locationUri, projectName } = resolveLocalCwd(rawUriOrPath)
+    const rawUriOrPath = summary?.workspaceUris?.[0] ?? beat?.cwd ?? local?.cwd ?? ""
+    const resolved = isLocal
+      ? resolveLocalCwd(rawUriOrPath || process.cwd())
+      : normalizeRemoteWorkspaceUri(device, rawUriOrPath)
 
     const startedAt =
       beat?.startedAt ??
@@ -1079,147 +1033,114 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
       local?.startedAt ??
       summary?.lastUserInputTimeMs ??
       summary?.lastModifiedTimeMs ??
-      lock?.lockMtimeMs ??
-      Date.now()
-
+      now
     const updatedAt =
       Math.max(
         beat?.updatedAt ?? 0,
         transcript?.updatedAt ?? 0,
         local?.updatedAt ?? 0,
         summary?.lastModifiedTimeMs ?? 0,
-        lock?.lockMtimeMs ?? 0,
       ) || startedAt
 
     const firstMessage =
-      beat?.firstMessage ??
-      transcript?.firstMessage ??
-      local?.firstMessage ??
-      (summary?.preview ? summary.preview : null)
-
-    const latestMessage =
-      beat?.latestMessage ??
-      transcript?.latestMessage ??
-      firstMessage
-
+      beat?.firstMessage ?? transcript?.firstMessage ?? local?.firstMessage ?? (summary?.preview || null)
+    const latestMessage = beat?.latestMessage ?? transcript?.latestMessage ?? firstMessage
     const title =
       (summary?.title && summary.title.trim()) ||
       beat?.name ||
       local?.title ||
       firstMessage ||
       `Antigravity #${id.slice(0, 8)}`
-
-    const rawModel =
-      beat?.model ??
-      transcript?.modelId ??
-      local?.model ??
-      (summary?.agentName ? summary.agentName : null)
-
+    const rawModel = beat?.model ?? transcript?.modelId ?? local?.model ?? (summary?.agentName || null)
     const model = rawModel
       ? {
-          provider: rawModel.includes('/') ? rawModel.split('/')[0] : 'google',
-          modelId: rawModel.includes('/') ? rawModel.split('/').slice(1).join('/') : rawModel,
+          provider: rawModel.includes("/") ? rawModel.split("/")[0] : "google",
+          modelId: rawModel.includes("/") ? rawModel.split("/").slice(1).join("/") : rawModel,
         }
       : null
 
     const parentId = summary?.parentConversationId ? summary.parentConversationId : null
-    const kind: AgySessionEntity['kind'] =
-      local?.kind === 'task'
-        ? 'task'
-        : parentId
-          ? 'subagent'
-          : local?.kind === 'chat'
-            ? 'chat'
-            : 'cli'
+    const kind: AgySessionEntity["kind"] =
+      local?.kind === "task" ? "task" : parentId ? "subagent" : local?.kind === "chat" ? "chat" : "cli"
 
-    // 当心跳插件刚写入最新事件（beat.updatedAt >= transcript.updatedAt）时，优先采用心跳的实时 phase（如 PreToolUse 精确捕获的 wait_tool）
     const preferBeatPhase =
-      beat !== undefined &&
-      (transcript === null || beat.updatedAt >= (transcript.updatedAt ?? 0))
+      beat !== undefined && (transcript === null || beat.updatedAt >= (transcript.updatedAt ?? 0))
     const defaultPhase: SessionPhase =
-      local?.status === 'running'
-        ? { category: 'wait', substate: 'wait_llm', since: startedAt }
-        : { category: 'wait', substate: 'wait_user', since: updatedAt, interactionKind: 'idle' }
-
+      local?.status === "running"
+        ? { category: "wait", substate: "wait_llm", since: startedAt }
+        : { category: "wait", substate: "wait_user", since: updatedAt, interactionKind: "idle" }
     const phase = preferBeatPhase ? beat.phase : (transcript?.phase ?? beat?.phase ?? defaultPhase)
     const tokens: SessionTokens =
       transcript && transcript.tokens.total > 0
         ? transcript.tokens
-        : beat?.tokens ?? {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            total: 0,
-            contextTokens: null,
-          }
+        : beat?.tokens ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, contextTokens: null }
 
     const runtimes: SessionRuntimeFact[] = []
-    if (local && (local.status === 'running' || local.status === 'idle')) {
+    if (local && (local.status === "running" || local.status === "idle")) {
       runtimes.push({
         instanceId: `local:${id}`,
-        origin: 'local',
+        origin: "local",
         host: HOST,
         pid: local.pid || process.pid,
-        status: local.status === 'running' ? 'running' : 'idle',
+        status: local.status === "running" ? "running" : "idle",
         updatedAt,
       })
     }
-    const processPid = lock?.pid ?? beat?.pid
-    if (processPid) {
+    if (beat?.pid) {
       runtimes.push({
-        instanceId: `process:${beat?.host ?? HOST}:${processPid}:${id}`,
-        origin: 'process',
-        host: beat?.host ?? HOST,
-        pid: processPid,
+        instanceId: `process:${beat.host || device || HOST}:${beat.pid}:${id}`,
+        origin: "process",
+        host: beat.host || device || HOST,
+        pid: beat.pid,
         status:
-          beat?.status === 'running' ||
-          phase.category === 'output' ||
-          phase.substate === 'wait_tool' ||
-          phase.substate === 'wait_llm'
-            ? 'running'
-            : 'idle',
+          beat.status === "running" ||
+          phase.category === "output" ||
+          phase.substate === "wait_tool" ||
+          phase.substate === "wait_llm"
+            ? "running"
+            : "idle",
         updatedAt,
       })
     }
 
-    const brainDir = join(agyHome, 'brain', id)
-    const hasBrainDir = existsSync(brainDir)
-    const resolvedTmuxPane = lock?.tmuxPane ?? beat?.tmuxPane ?? null
-    const isWebManagedChat = local?.kind === 'chat'
-    const occupiedByExternal = Boolean((lock || beat) && !isWebManagedChat)
+    const brainDir = isLocal
+      ? existsSync(join(basePath, "brain", id))
+        ? join(basePath, "brain", id)
+        : null
+      : build("ssh", device, `${basePath}/brain/${id}`).uri
+    const occupiedByExternal = Boolean(beat && local?.kind !== "chat")
 
     const entity: AgySessionEntity = {
       id,
-      agentType: 'agy',
+      agentType: "agy",
       kind,
-      originated: local ? 'web' : null,
-      cwd,
-      locationUri,
-      projectName,
+      originated: local ? "web" : null,
+      cwd: resolved.cwd,
+      locationUri: resolved.locationUri,
+      projectName: resolved.projectName,
       title,
       firstMessage,
       latestMessage,
       parentConversationId: parentId,
       state:
-        local?.status === 'error'
-          ? 'failed'
-          : beat?.status === 'running' ||
-              phase.category === 'output' ||
-              phase.substate === 'wait_tool' ||
-              phase.substate === 'wait_llm' ||
-              local?.status === 'running'
-            ? 'running'
+        local?.status === "error"
+          ? "failed"
+          : beat?.status === "running" ||
+              phase.category === "output" ||
+              phase.substate === "wait_tool" ||
+              phase.substate === "wait_llm" ||
+              local?.status === "running"
+            ? "running"
             : isAlive
-              ? 'ready'
-              : 'idle',
+              ? "ready"
+              : "idle",
       model,
       telemetry: {
         startedAt,
         completedTurns:
           Math.max(beat?.completedTurns ?? 0, transcript?.completedTurns ?? 0) ||
           Math.max(0, Math.floor((summary?.stepCount ?? 0) / 3)),
-        tmuxPane: resolvedTmuxPane,
+        tmuxPane: beat?.tmuxPane ?? null,
         tokens,
         phase,
       },
@@ -1227,50 +1148,133 @@ export function syncAgySessions(agyHome = AGY_HOME): void {
         firstMessage: firstMessage ?? undefined,
         createdAt: startedAt,
         updatedAt,
-        projectName,
+        projectName: resolved.projectName,
         stepCount: summary?.stepCount ?? 0,
-        brainDir: hasBrainDir ? brainDir : null,
+        brainDir,
       },
       runtimes,
       capabilities: {
         occupied: occupiedByExternal,
         hasTmux: true,
         tmuxSession: tmuxSessionNameOf(id),
-        canAttachTui: !occupiedByExternal && local?.status !== 'running',
+        canAttachTui: !occupiedByExternal && local?.status !== "running",
       },
       execution:
-        local?.kind === 'task'
+        local?.kind === "task"
           ? {
               timeoutMs: 600_000,
               outcome:
-                local.status === 'running'
-                  ? 'running'
-                  : local.status === 'done'
-                    ? 'ok'
-                    : local.status === 'cancelled'
-                      ? 'cancelled'
-                      : 'error',
+                local.status === "running"
+                  ? "running"
+                  : local.status === "done"
+                    ? "ok"
+                    : local.status === "cancelled"
+                      ? "cancelled"
+                      : "error",
               outputLength: local.outputLength ?? 0,
-              lastText: local.answer ?? '',
+              lastText: local.answer ?? "",
             }
           : null,
     }
 
     nextAll.set(id, entity)
-    if (isAlive) {
-      nextActive.set(id, entity)
+    if (isAlive) nextActive.set(id, entity)
+  }
+
+  return { nextActive, nextAll }
+}
+
+function mergeAndEmitEntities(agyHome = AGY_HOME): void {
+  const mergedActive = new Map(localActiveEntities)
+  const mergedAll = new Map(localAllEntities)
+  for (const devMap of remoteActiveByDevice.values()) {
+    for (const [id, ent] of devMap.entries()) {
+      if (!mergedActive.has(id)) mergedActive.set(id, ent)
     }
   }
-
-  // 合入远端已发现的会话实体（由 syncAllRemoteAgyDevices 异步刷新）
-  for (const [id, entity] of remoteAllEntities.entries()) {
-    if (!nextAll.has(id)) nextAll.set(id, entity)
+  for (const devMap of remoteAllByDevice.values()) {
+    for (const [id, ent] of devMap.entries()) {
+      if (!mergedAll.has(id)) mergedAll.set(id, ent)
+    }
   }
-  for (const [id, entity] of remoteActiveEntities.entries()) {
-    if (!nextActive.has(id)) nextActive.set(id, entity)
+  emitCollectionDiff(mergedActive, mergedAll, agyHome)
+}
+
+export function syncAgySessions(agyHome = AGY_HOME): void {
+  const heartbeats = readHeartbeatFiles(agyHome)
+  const summaries = readSqliteSummaries(agyHome, 50)
+  const { nextActive, nextAll } = buildSessionEntitiesFromData({
+    device: null,
+    basePath: agyHome,
+    summaries,
+    heartbeats,
+  })
+  localActiveEntities.clear()
+  for (const [id, e] of nextActive.entries()) localActiveEntities.set(id, e)
+  localAllEntities.clear()
+  for (const [id, e] of nextAll.entries()) localAllEntities.set(id, e)
+  mergeAndEmitEntities(agyHome)
+}
+
+function applyAgySnapshotJson(device: string | null, basePath: string, rawJson: string): void {
+  let parsed: { summaries?: Array<Record<string, unknown>>; heartbeats?: Array<Record<string, unknown>> }
+  try {
+    parsed = JSON.parse(rawJson) as typeof parsed
+  } catch {
+    return
+  }
+  const now = Date.now()
+  const summaries = new Map<string, SqliteConversationSummary>()
+  for (const row of parsed.summaries ?? []) {
+    const id = typeof row.conversationId === "string" ? row.conversationId : ""
+    if (!id) continue
+    let workspaceUris: string[] = []
+    if (typeof row.workspaceUris === "string" && row.workspaceUris.trim()) {
+      try {
+        const arr = JSON.parse(row.workspaceUris)
+        if (Array.isArray(arr)) workspaceUris = arr.filter((x): x is string => typeof x === "string")
+      } catch {
+        // ignore
+      }
+    }
+    summaries.set(id, {
+      conversationId: id,
+      title: typeof row.title === "string" ? row.title : "",
+      preview: typeof row.preview === "string" ? row.preview : "",
+      stepCount: Number(row.stepCount ?? 0) || 0,
+      lastModifiedTimeMs: Number(row.lastModifiedTimeMs ?? 0) || 0,
+      lastUserInputTimeMs: Number(row.lastUserInputTimeMs ?? 0) || 0,
+      workspaceUris,
+      status: typeof row.status === "string" ? row.status : "",
+      projectId: typeof row.projectId === "string" ? row.projectId : "",
+      agentName: typeof row.agentName === "string" ? row.agentName : "",
+      parentConversationId: typeof row.parentConversationId === "string" ? row.parentConversationId : "",
+      notFullyIdle: Boolean(row.notFullyIdle),
+    })
   }
 
-  emitCollectionDiff(nextActive, nextAll, agyHome)
+  const heartbeats = new Map<string, HeartbeatFileRecord>()
+  for (const rawBeat of parsed.heartbeats ?? []) {
+    const beat = parseHeartbeatRecord(rawBeat, now)
+    if (beat) heartbeats.set(beat.sessionId, beat)
+  }
+
+  const { nextActive, nextAll } = buildSessionEntitiesFromData({
+    device,
+    basePath,
+    summaries,
+    heartbeats,
+  })
+  if (device === null) {
+    localActiveEntities.clear()
+    for (const [id, e] of nextActive.entries()) localActiveEntities.set(id, e)
+    localAllEntities.clear()
+    for (const [id, e] of nextAll.entries()) localAllEntities.set(id, e)
+  } else {
+    remoteActiveByDevice.set(device, nextActive)
+    remoteAllByDevice.set(device, nextAll)
+  }
+  mergeAndEmitEntities(device === null ? basePath : AGY_HOME)
 }
 
 function emitCollectionDiff(
@@ -1287,8 +1291,8 @@ function emitCollectionDiff(
       lastSignatures.delete(prevId)
       const prevEntity = activeEntities.get(prevId)
       const prevPane = prevEntity?.telemetry.tmuxPane ?? lastKnownTmuxPanes.get(prevId) ?? null
-      const wasManagedWeb = prevEntity?.originated === 'web'
-      const isRemote = prevEntity?.locationUri.startsWith('ssh://') ?? false
+      const wasManagedWeb = prevEntity?.originated === "web"
+      const isRemote = prevEntity?.locationUri.startsWith("ssh://") ?? false
       lastKnownTmuxPanes.delete(prevId)
       if (!isRemote) {
         removeHeartbeatFile(prevId, agyHome)
@@ -1325,408 +1329,67 @@ function emitCollectionDiff(
   }
 }
 
-const remoteActiveByDevice = new Map<string, Map<string, AgySessionEntity>>()
-const remoteAllByDevice = new Map<string, Map<string, AgySessionEntity>>()
-const remoteActiveEntities = new Map<string, AgySessionEntity>()
-const remoteAllEntities = new Map<string, AgySessionEntity>()
-const remoteWatchers = new Map<string, { close: () => void }>()
-const remoteSyncScheduler = new RemoteDeviceSyncScheduler()
-
-export function getRemoteSyncStats(): RemoteSyncDeviceStats[] {
-  return remoteSyncScheduler.getStats()
-}
-
-function rebuildRemoteAggregates(): void {
-  remoteActiveEntities.clear()
-  remoteAllEntities.clear()
-  for (const devMap of remoteActiveByDevice.values()) {
-    for (const [id, ent] of devMap.entries()) remoteActiveEntities.set(id, ent)
-  }
-  for (const devMap of remoteAllByDevice.values()) {
-    for (const [id, ent] of devMap.entries()) remoteAllEntities.set(id, ent)
-  }
-}
-
-function normalizeRemoteWorkspaceUri(device: string, rawUriOrPath: string): ResolvedCwdUri {
-  const trimmed = rawUriOrPath.trim()
-  if (!trimmed) {
-    return {
-      kind: 'ssh',
+function ensureRemoteStat(device: string): RemoteStreamStats {
+  let stat = remoteStats.get(device)
+  if (!stat) {
+    stat = {
       device,
-      cwd: '/',
-      locationUri: build('ssh', device, '/').uri,
-      projectName: device,
+      connected: false,
+      snapshotCount: 0,
+      errorCount: 0,
+      consecutiveFailures: 0,
+      backoffMs: 0,
+      lastSnapshotAt: null,
+      lastError: null,
     }
+    remoteStats.set(device, stat)
   }
-  if (trimmed.startsWith('ssh://')) {
-    return resolveCwdUri(trimmed)
-  }
-  const pathPart = trimmed.startsWith('file://') ? trimmed.slice('file://'.length) : trimmed
-  const absPath = pathPart.startsWith('/') ? pathPart : `/${pathPart}`
-  const loc = build('ssh', device, absPath)
-  return {
-    kind: 'ssh',
-    device,
-    cwd: loc.path,
-    locationUri: loc.uri,
-    projectName: basename(loc) || pathBasename(loc.path) || device,
-  }
-}
-
-async function ensureRemoteHeartbeatWatch(device: string, remoteHomePath: string): Promise<void> {
-  if (remoteWatchers.has(device)) return
-  try {
-    const engine = getResourceEngine()
-    const handle = await engine.watch(
-      `ssh://${device}${remoteHomePath}`,
-      ['state', 'running-sessions'],
-      false,
-      () => {
-        remoteSyncScheduler.schedule(device, syncRemoteAgyDeviceImpl)
-      },
-    )
-    remoteWatchers.set(device, handle)
-  } catch {
-    // 远端 running-sessions 目录尚不存在时跳过 watch，定时同步会继续兜底
-  }
+  return stat
 }
 
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
-  return remoteSyncScheduler.run(device, syncRemoteAgyDeviceImpl)
-}
-
-async function syncRemoteAgyDeviceImpl(device: string): Promise<void> {
-  if (!isRemoteEnabled()) return
-  const engine = getResourceEngine()
-  const remoteHomePath = await resolveRemoteAgyHome(device)
-  const remoteHomeUri = build('ssh', device, remoteHomePath).uri
-
-  void ensureRemoteHeartbeatWatch(device, remoteHomePath)
-
-  // 并行探测远端：1) SQLite 只读摘要  2) 心跳目录  3) ursi-agent 原生 /proc presence 锁扫描
-  const [summariesRes, heartbeatsRes, locksRes] = await Promise.all([
-    engine
-      .sqliteQuery(
-        remoteHomeUri,
-        ['conversation_summaries.db'],
-        `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, status, project_id, agent_name, parent_conversation_id, not_fully_idle
-         FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30`,
-      )
-      .catch(() => null),
-    engine.list(remoteHomeUri, ['state', 'running-sessions']).catch(() => []),
-    engine.scanPresenceLocks(remoteHomeUri, ['presence']).catch(() => []),
-  ])
-
-  const summaries = new Map<string, SqliteConversationSummary>()
-  const strCell = (v: unknown): string => (typeof v === 'string' ? v : '')
-  if (summariesRes) {
-    const idx = Object.fromEntries(summariesRes.columns.map((c, i) => [c, i]))
-    for (const row of summariesRes.rows) {
-      const id = strCell(row[idx.conversation_id])
-      if (!id) continue
-      let workspaceUris: string[] = []
-      const rawWs = row[idx.workspace_uris]
-      if (typeof rawWs === 'string' && rawWs.trim()) {
-        try {
-          const parsed = JSON.parse(rawWs)
-          if (Array.isArray(parsed)) {
-            workspaceUris = parsed.filter((x): x is string => typeof x === 'string')
-          }
-        } catch {
-          // ignore
-        }
-      }
-      summaries.set(id, {
-        conversationId: id,
-        title: strCell(row[idx.title]),
-        preview: strCell(row[idx.preview]),
-        stepCount: Number(row[idx.step_count] ?? 0) || 0,
-        lastModifiedTimeMs: Number(row[idx.last_modified_time] ?? 0) || 0,
-        lastUserInputTimeMs: Number(row[idx.last_user_input_time] ?? 0) || 0,
-        workspaceUris,
-        status: strCell(row[idx.status]),
-        projectId: strCell(row[idx.project_id]),
-        agentName: strCell(row[idx.agent_name]),
-        parentConversationId: strCell(row[idx.parent_conversation_id]),
-        notFullyIdle: Boolean(row[idx.not_fully_idle]),
-      })
-    }
-  }
-
-  const locks = new Map<string, PresenceLockInfo>()
-  for (const item of locksRes) {
-    if (!item.conversationId || locks.has(item.conversationId)) continue
-    locks.set(item.conversationId, {
-      conversationId: item.conversationId,
-      pid: item.pid,
-      tmuxPane: item.tmuxPane,
-      cwd: item.cwd,
-      lockMtimeMs: Date.now(),
+  if (streamHandles.has(device) || streamConnecting.has(device)) return
+  streamConnecting.add(device)
+  const stat = ensureRemoteStat(device)
+  try {
+    const engine = getResourceEngine()
+    const remoteHomePath = await resolveRemoteAgyHome(device)
+    const remoteHomeUri = build("ssh", device, remoteHomePath).uri
+    const handle = await engine.watchAgySessions(remoteHomeUri, (json) => {
+      stat.connected = true
+      stat.snapshotCount += 1
+      stat.consecutiveFailures = 0
+      stat.backoffMs = 0
+      stat.lastSnapshotAt = Date.now()
+      stat.lastError = null
+      applyAgySnapshotJson(device, remoteHomePath, json)
     })
+    streamHandles.set(device, handle)
+    stat.connected = true
+    stat.consecutiveFailures = 0
+    stat.backoffMs = 0
+    stat.lastError = null
+  } catch (err) {
+    stat.connected = false
+    stat.errorCount += 1
+    stat.consecutiveFailures += 1
+    stat.backoffMs = Math.min(60_000, 4_000 * 2 ** (stat.consecutiveFailures - 1))
+    stat.lastError = err instanceof Error ? err.message : String(err)
+    console.warn(
+      `[agy-web] 远端设备 ${device} 会话流连接失败（第 ${stat.consecutiveFailures} 次），退避 ${stat.backoffMs}ms：${stat.lastError}`,
+    )
+    const prev = remoteRetryTimers.get(device)
+    if (prev) clearTimeout(prev)
+    const timer = setTimeout(() => {
+      remoteRetryTimers.delete(device)
+      void syncRemoteAgyDevice(device)
+    }, stat.backoffMs)
+    timer.unref?.()
+    remoteRetryTimers.set(device, timer)
+  } finally {
+    streamConnecting.delete(device)
   }
-
-  const heartbeats = new Map<string, HeartbeatFileRecord>()
-  const now = Date.now()
-  await Promise.all(
-    heartbeatsRes
-      .filter((e) => e.type === 'file' && e.name.endsWith('.json'))
-      .map(async (entry) => {
-        try {
-          const file = await engine.read(remoteHomeUri, ['state', 'running-sessions', entry.name])
-          const raw = JSON.parse(file.content) as Record<string, unknown>
-          const sessionId = typeof raw.sessionId === 'string' ? raw.sessionId : ''
-          const updatedAt = typeof raw.updatedAt === 'number' ? raw.updatedAt : null
-          if (!sessionId || updatedAt === null) return
-          if (!locks.has(sessionId) && now - updatedAt > HEARTBEAT_STALE_MS) return
-          const rawTokens = (
-            raw.tokens && typeof raw.tokens === 'object' ? raw.tokens : {}
-          ) as Record<string, unknown>
-          const tIn = Number(rawTokens.input ?? 0) || 0
-          const tOut = Number(rawTokens.output ?? 0) || 0
-          const tCr = Number(rawTokens.cacheRead ?? 0) || 0
-          const tCw = Number(rawTokens.cacheWrite ?? 0) || 0
-          const rawPhase = (
-            raw.phase && typeof raw.phase === 'object' ? raw.phase : {}
-          ) as Record<string, unknown>
-          const phase: SessionPhase =
-            rawPhase.category === 'output'
-              ? {
-                  category: 'output',
-                  substate:
-                    rawPhase.substate === 'thinking' ||
-                    rawPhase.substate === 'talking' ||
-                    rawPhase.substate === 'tool_calling'
-                      ? rawPhase.substate
-                      : 'talking',
-                  since: Number(rawPhase.since ?? updatedAt) || updatedAt,
-                  metrics: {
-                    inputTokens: tIn,
-                    outputTps: null,
-                    streamingOutputTokens: tOut,
-                  },
-                }
-              : {
-                  category: 'wait',
-                  substate:
-                    rawPhase.substate === 'wait_tool' ||
-                    rawPhase.substate === 'wait_user' ||
-                    rawPhase.substate === 'wait_llm'
-                      ? rawPhase.substate
-                      : 'wait_user',
-                  since: Number(rawPhase.since ?? updatedAt) || updatedAt,
-                  ...(typeof rawPhase.toolName === 'string' ? { toolName: rawPhase.toolName } : {}),
-                  ...(typeof rawPhase.toolDetail === 'string'
-                    ? { toolDetail: rawPhase.toolDetail }
-                    : {}),
-                }
-          heartbeats.set(sessionId, {
-            sessionId,
-            host: typeof raw.host === 'string' && raw.host ? raw.host : device,
-            pid: Number(raw.pid ?? 0) || 0,
-            sessionFile: typeof raw.sessionFile === 'string' ? raw.sessionFile : null,
-            parentSessionFile:
-              typeof raw.parentSessionFile === 'string' ? raw.parentSessionFile : null,
-            tmuxPane: typeof raw.tmuxPane === 'string' ? raw.tmuxPane : null,
-            cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
-            name: typeof raw.name === 'string' ? raw.name : null,
-            firstMessage: typeof raw.firstMessage === 'string' ? raw.firstMessage : null,
-            latestMessage: typeof raw.latestMessage === 'string' ? raw.latestMessage : null,
-            mode: typeof raw.mode === 'string' ? raw.mode : 'auto',
-            model: typeof raw.model === 'string' ? raw.model : null,
-            status: raw.status === 'running' ? 'running' : 'idle',
-            startedAt: Number(raw.startedAt ?? updatedAt) || updatedAt,
-            updatedAt,
-            completedTurns: Number(raw.completedTurns ?? 0) || 0,
-            tokens: {
-              input: tIn,
-              output: tOut,
-              cacheRead: tCr,
-              cacheWrite: tCw,
-              total: Number(rawTokens.total ?? 0) || tIn + tOut + tCr + tCw,
-              contextTokens:
-                typeof rawTokens.contextTokens === 'number' ? rawTokens.contextTokens : null,
-            },
-            phase,
-          })
-        } catch {
-          // ignore malformed remote heartbeat
-        }
-      }),
-  )
-
-  const devActive = new Map<string, AgySessionEntity>()
-  const devAll = new Map<string, AgySessionEntity>()
-  const candidateIds = new Set<string>([
-    ...locks.keys(),
-    ...heartbeats.keys(),
-    ...summaries.keys(),
-  ])
-
-  for (const id of candidateIds) {
-    const lock = locks.get(id)
-    const beat = heartbeats.get(id)
-    const summary = summaries.get(id)
-    const local = localSessions.get(id)
-    const isRemoteLocal =
-      local !== undefined &&
-      local.cwd.startsWith(`ssh://${device}/`) &&
-      (local.status === 'running' || local.status === 'idle')
-    const isAlive = Boolean(lock) || Boolean(beat) || isRemoteLocal
-
-    let transcript: ReturnType<typeof analyzeTranscriptText> | null = null
-    if (isAlive) {
-      try {
-        const res = await engine.read(remoteHomeUri, [
-          'brain',
-          id,
-          '.system_generated',
-          'logs',
-          'transcript.jsonl',
-        ])
-        transcript = analyzeTranscriptText(res.content, { isAlive, sqliteStatus: summary?.status })
-      } catch {
-        // ignore if no transcript yet
-      }
-    }
-
-    const rawPath =
-      summary?.workspaceUris?.[0] ?? beat?.cwd ?? lock?.cwd ?? (isRemoteLocal ? local.cwd : '/')
-    const resolved = normalizeRemoteWorkspaceUri(device, rawPath)
-    const startedAt =
-      beat?.startedAt ??
-      transcript?.startedAt ??
-      (isRemoteLocal ? local.startedAt : undefined) ??
-      summary?.lastUserInputTimeMs ??
-      summary?.lastModifiedTimeMs ??
-      lock?.lockMtimeMs ??
-      now
-    const updatedAt =
-      Math.max(
-        beat?.updatedAt ?? 0,
-        transcript?.updatedAt ?? 0,
-        isRemoteLocal ? local.updatedAt : 0,
-        summary?.lastModifiedTimeMs ?? 0,
-        lock?.lockMtimeMs ?? 0,
-      ) || startedAt
-    const firstMessage =
-      beat?.firstMessage ??
-      transcript?.firstMessage ??
-      (isRemoteLocal ? local.firstMessage : null) ??
-      (summary?.preview || null)
-    const latestMessage = beat?.latestMessage ?? transcript?.latestMessage ?? firstMessage
-    const title =
-      (summary?.title && summary.title.trim()) ||
-      beat?.name ||
-      (isRemoteLocal ? local.title : null) ||
-      firstMessage ||
-      `Antigravity #${id.slice(0, 8)}`
-    const rawModel =
-      beat?.model ?? transcript?.modelId ?? (isRemoteLocal ? local.model : null) ?? summary?.agentName ?? null
-    const model = rawModel
-      ? {
-          provider: rawModel.includes('/') ? rawModel.split('/')[0] : 'google',
-          modelId: rawModel.includes('/') ? rawModel.split('/').slice(1).join('/') : rawModel,
-        }
-      : null
-    const parentId = summary?.parentConversationId || null
-    const defaultPhase: SessionPhase = {
-      category: 'wait',
-      substate: 'wait_user',
-      since: updatedAt,
-      interactionKind: 'idle',
-    }
-    const preferBeatPhase =
-      beat !== undefined && (transcript === null || beat.updatedAt >= (transcript.updatedAt ?? 0))
-    const phase = preferBeatPhase ? beat.phase : (transcript?.phase ?? beat?.phase ?? defaultPhase)
-    const tokens: SessionTokens =
-      transcript && transcript.tokens.total > 0
-        ? transcript.tokens
-        : beat?.tokens ?? {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            total: 0,
-            contextTokens: null,
-          }
-    const isWebManagedChat = isRemoteLocal && local.kind === 'chat'
-    const occupiedByExternal = Boolean((lock || beat) && !isWebManagedChat)
-    const runtimes: SessionRuntimeFact[] = []
-    const processPid = lock?.pid ?? beat?.pid
-    if (processPid) {
-      runtimes.push({
-        instanceId: `remote:${device}:${processPid}:${id}`,
-        origin: 'process',
-        host: device,
-        pid: processPid,
-        status:
-          beat?.status === 'running' ||
-          phase.category === 'output' ||
-          phase.substate === 'wait_tool' ||
-          phase.substate === 'wait_llm'
-            ? 'running'
-            : 'idle',
-        updatedAt,
-      })
-    }
-
-    const entity: AgySessionEntity = {
-      id,
-      agentType: 'agy',
-      kind: isRemoteLocal && local.kind === 'task' ? 'task' : parentId ? 'subagent' : isWebManagedChat ? 'chat' : 'cli',
-      originated: isRemoteLocal ? 'web' : null,
-      cwd: resolved.cwd,
-      locationUri: resolved.locationUri,
-      projectName: `${device}:${resolved.projectName}`,
-      title,
-      firstMessage,
-      latestMessage,
-      parentConversationId: parentId,
-      state:
-        beat?.status === 'running' ||
-        phase.category === 'output' ||
-        phase.substate === 'wait_tool' ||
-        phase.substate === 'wait_llm'
-          ? 'running'
-          : isAlive
-            ? 'ready'
-            : 'idle',
-      model,
-      telemetry: {
-        startedAt,
-        completedTurns:
-          Math.max(beat?.completedTurns ?? 0, transcript?.completedTurns ?? 0) ||
-          Math.max(0, Math.floor((summary?.stepCount ?? 0) / 3)),
-        tmuxPane: lock?.tmuxPane ?? beat?.tmuxPane ?? null,
-        tokens,
-        phase,
-      },
-      disk: {
-        firstMessage: firstMessage ?? undefined,
-        createdAt: startedAt,
-        updatedAt,
-        projectName: resolved.projectName,
-        stepCount: summary?.stepCount ?? 0,
-        brainDir: build('ssh', device, `${remoteHomePath}/brain/${id}`).uri,
-      },
-      runtimes,
-      capabilities: {
-        occupied: occupiedByExternal,
-        hasTmux: true,
-        tmuxSession: tmuxSessionNameOf(id),
-        canAttachTui: !occupiedByExternal,
-      },
-      execution: null,
-    }
-    devAll.set(id, entity)
-    if (isAlive) devActive.set(id, entity)
-  }
-
-  remoteActiveByDevice.set(device, devActive)
-  remoteAllByDevice.set(device, devAll)
-  rebuildRemoteAggregates()
-  syncAgySessions()
 }
 
 export async function syncAllRemoteAgyDevices(): Promise<void> {
@@ -1735,34 +1398,34 @@ export async function syncAllRemoteAgyDevices(): Promise<void> {
   await Promise.all(devices.map((dev) => syncRemoteAgyDevice(dev)))
 }
 
-export function startLiveSessionSync(intervalMs = 2_000): () => void {
+export function startLiveSessionSync(intervalMs = 60_000): () => void {
   syncAgySessions()
-  const timer = setInterval(() => {
-    try {
-      syncAgySessions()
-    } catch {
-      // ignore transient errors
-    }
-  }, intervalMs)
-  timer.unref?.()
+  if (existsSync(AGY_HOME)) {
+    void getResourceEngine()
+      .watchAgySessions(`file://${AGY_HOME}`, (json) => applyAgySnapshotJson(null, AGY_HOME, json))
+      .then((handle) => {
+        streamHandles.set("__local__", handle)
+      })
+      .catch(() => {
+        // ignore if local watch unavailable
+      })
+  }
 
-  let remoteTimer: NodeJS.Timeout | null = null
+  let discoveryTimer: NodeJS.Timeout | null = null
   if (isRemoteEnabled()) {
     void syncAllRemoteAgyDevices()
-    remoteTimer = setInterval(() => {
+    discoveryTimer = setInterval(() => {
       void syncAllRemoteAgyDevices()
-    }, Math.max(4_000, intervalMs * 2))
-    remoteTimer.unref?.()
+    }, Math.max(30_000, intervalMs))
+    discoveryTimer.unref?.()
   }
 
   return () => {
-    clearInterval(timer)
-    if (remoteTimer) clearInterval(remoteTimer)
-    remoteSyncScheduler.dispose()
-    for (const w of remoteWatchers.values()) {
-      w.close()
-    }
-    remoteWatchers.clear()
+    if (discoveryTimer) clearInterval(discoveryTimer)
+    for (const t of remoteRetryTimers.values()) clearTimeout(t)
+    remoteRetryTimers.clear()
+    for (const h of streamHandles.values()) h.close()
+    streamHandles.clear()
   }
 }
 

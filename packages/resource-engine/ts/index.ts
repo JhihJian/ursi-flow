@@ -202,6 +202,10 @@ interface NativeBinding {
       recursive: boolean,
       onEvent: (ev: WatchEvent) => void,
     ): Promise<WatchHandle>
+    watchAgySessions(
+      target: ResourceTargetInput,
+      onSnapshot: (json: string) => void,
+    ): Promise<WatchHandle>
     openPty(
       target: ResourceTargetInput,
       segments: string[],
@@ -483,6 +487,14 @@ export class ResourceEngine {
   ): Promise<WatchHandle> {
     const { input } = await this.toTarget(rootUri)
     return this.call(() => this.native.watch(input, segments, recursive, onEvent))
+  }
+
+  async watchAgySessions(
+    rootUri: string,
+    onSnapshot: (json: string) => void,
+  ): Promise<WatchHandle> {
+    const { input } = await this.toTarget(rootUri)
+    return this.call(() => this.native.watchAgySessions(input, onSnapshot))
   }
 
   async openPty(

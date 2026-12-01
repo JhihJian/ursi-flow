@@ -8,7 +8,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use crate::error::{ResourceError, Result};
-use crate::local::{dispatch_local, open_pty_local, open_watch_local};
+use crate::local::{dispatch_local, open_pty_local, open_watch_agy_sessions_local, open_watch_local};
 use crate::protocol::{
     decode, encode, read_frame, write_frame, Frame, FrameKind, Request, Response, PROTOCOL_VERSION,
 };
@@ -398,6 +398,50 @@ where
                         } => {
                             let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
                             match open_watch_local(&root, &segments, recursive, ev_tx) {
+                                Ok(watch_handle) => {
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseOk,
+                                            flags: 0,
+                                            payload: encode(&Response::StreamOpened).unwrap_or_default(),
+                                        })
+                                        .await;
+                                    while let Some(ev) = ev_rx.recv().await {
+                                        if let Ok(payload) = encode(&ev) {
+                                            if tx_resp
+                                                .send(Frame {
+                                                    stream_id,
+                                                    kind: FrameKind::StreamEvent,
+                                                    flags: 0,
+                                                    payload,
+                                                })
+                                                .await
+                                                .is_err()
+                                            {
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    watch_handle.abort();
+                                }
+                                Err(err) => {
+                                    let _ = tx_resp
+                                        .send(Frame {
+                                            stream_id,
+                                            kind: FrameKind::ResponseErr,
+                                            flags: 0,
+                                            payload: encode(&err).unwrap_or_default(),
+                                        })
+                                        .await;
+                                }
+                            }
+                            tasks_ref.lock().unwrap().remove(&stream_id);
+                            return;
+                        }
+                        Request::WatchAgySessions { root } => {
+                            let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+                            match open_watch_agy_sessions_local(&root, ev_tx) {
                                 Ok(watch_handle) => {
                                     let _ = tx_resp
                                         .send(Frame {

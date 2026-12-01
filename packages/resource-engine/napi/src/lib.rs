@@ -539,6 +539,34 @@ impl NativeResourceEngine {
     }
 
     #[napi]
+    pub async fn watch_agy_sessions(
+        &self,
+        target: JsTarget,
+        on_snapshot: ThreadsafeFunction<String, ErrorStrategy::Fatal>,
+    ) -> Result<JsWatchHandle> {
+        let t = ResourceTarget::try_from(target)?;
+        let mut handle = self
+            .inner
+            .watch_agy_sessions(&t)
+            .await
+            .map_err(to_napi_err)?;
+        let mut rx = std::mem::replace(
+            &mut handle.events,
+            tokio::sync::mpsc::unbounded_channel().1,
+        );
+        let pump = tokio::spawn(async move {
+            while let Some(ev) = rx.recv().await {
+                if let StreamEvent::AgySnapshot(json) = ev {
+                    on_snapshot.call(json, ThreadsafeFunctionCallMode::NonBlocking);
+                }
+            }
+        });
+        Ok(JsWatchHandle {
+            inner: Arc::new(Mutex::new(Some((handle, pump)))),
+        })
+    }
+
+    #[napi]
     pub async fn open_pty(
         &self,
         target: JsTarget,

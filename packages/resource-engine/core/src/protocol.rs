@@ -203,6 +203,9 @@ pub enum Request {
         segments: Vec<String>,
         recursive: bool,
     },
+    WatchAgySessions {
+        root: String,
+    },
     PtyOpen {
         root: String,
         segments: Vec<String>,
