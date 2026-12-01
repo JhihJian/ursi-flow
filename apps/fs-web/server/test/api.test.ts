@@ -240,6 +240,7 @@ interface GitStatusJson {
   root: string | null
   branch: string | null
   upstream?: string
+  latestCommitTitle?: string
   changes: GitChangeJson[]
   additions: number
   deletions: number
@@ -300,6 +301,7 @@ test('git-status 返回分支、各状态码与增删行数', wrap(async (ctx) =
   assert.equal(body.root, ctx.root)
   assert.equal(body.branch, 'main')
   assert.equal(body.upstream, undefined)
+  assert.equal(body.latestCommitTitle, 'init')
 
   assert.deepEqual(changeOf(body, 'tracked.txt'), { path: ['tracked.txt'], index: ' ', worktree: 'M', kind: 'file' })
   assert.deepEqual(changeOf(body, 'staged-new.txt'), { path: ['staged-new.txt'], index: 'A', worktree: ' ', kind: 'file' })
@@ -338,6 +340,7 @@ test('git-status 空仓库（无 HEAD）分支可读且行数置 0', wrap(async 
   const body = json as GitStatusJson
   assert.equal(body.isRepo, true)
   assert.equal(body.branch, 'main')
+  assert.equal(body.latestCommitTitle, undefined)
   assert.deepEqual(body.changes.map((change) => change.path.join('/')), ['only.txt'])
   assert.equal(body.additions, 0)
   assert.equal(body.deletions, 0)

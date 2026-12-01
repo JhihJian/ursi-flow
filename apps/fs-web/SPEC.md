@@ -74,13 +74,13 @@ workspace 清单由服务端持有并可运行时变更：首次启动用内置�
 
 ### Git 状态视图与上游同步
 
-资源管理器的主要浏览对象是 Git 仓库，最高频的问题是「仓库现在什么状态、刚改了哪些文件」。服务端跑三条只读命令（`git --no-optional-locks status --porcelain=v1 -z --branch`、`rev-parse --show-toplevel`、`diff --numstat HEAD`）拼出快照，与用户终端的 git 操作并存；快照里的分支行同时解析 ahead/behind 计数。`gitStatus` 是 provider 的可选能力，仅 local 实现。前端由独立的 git store 持有快照，树行按变更状态显示字母徽标（M/A/D/R/C/U），目录聚合变更计数。
+资源管理器的主要浏览对象是 Git 仓库，最高频的问题是「仓库现在什么状态、刚改了哪些文件」。服务端跑四条只读命令（`git --no-optional-locks status --porcelain=v1 -z --branch`、`rev-parse --show-toplevel`、`diff --numstat HEAD`、`log -1 --format=%s`）拼出快照，与用户终端的 git 操作并存；快照里的分支行同时解析 ahead/behind 计数，并附带当前最新 commit 的标题。`gitStatus` 是 provider 的可选能力，仅 local 实现。前端由独立的 git store 持有快照，树行按变更状态显示字母徽标（M/A/D/R/C/U），目录聚合变更计数。
 
 除快照外，摘要条提供两个同步动作：推送（`git push`）与拉取（`git pull --ff-only`，分叉或冲突时拒绝，不产生合并提交）。同步命令前置校验当前分支有 upstream，60 秒超时，失败不重试；每次同步结束（无论成败）都重取快照。provider 对应可选能力 `gitPush` / `gitPull`，仅 local 实现。
 
 #### 验收
 
-- git 仓库 workspace 显示分支（detached 显示 detached）、变更文件数、+x/-y 行数，以及待推送（↑N）与待拉取（↓M）计数。
+- git 仓库 workspace 显示分支（detached 显示 detached）、变更文件数、+x/-y 行数、待推送（↑N）与待拉取（↓M）计数，以及当前最新 commit 的提交标题（无提交的空仓库不显示）。
 - 点击分支 chip 弹出分支树：本地分支与远端分支（按远端名分组）各一棵树，斜杠分层为可折叠目录，显示当前分支与短 hash；`gitBranches` 是 provider 可选能力（仅 local），一次 for-each-ref 读 refs/heads + refs/remotes。
 - 点击变更 chip 弹出变更文件树：目录按路径前缀聚合、默认全展开，文件行显示状态字母徽标，点击打开该文件。
 - 两个弹层都 portal 进侧栏根（不滚动），以侧栏根的相对坐标定位在 chip 下方，下方放不下翻到上方，高度夹在侧栏内；点弹层外、Esc、滚动关闭，点 chip 本身不关（交给 chip 自己的 toggle）。不用全局 `position: fixed`，嵌入外壳时不会越栏。打开后焦点进第一个可点的行，关闭后还给 chip。fs web 没有组件测试基础设施，弹层的定位、关闭、焦点逻辑与 `@ursi/sidebar` 的 `ContextMenu` 同构，由后者的测试覆盖。

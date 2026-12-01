@@ -92,6 +92,7 @@ pub struct GitStatusDto {
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    pub latest_commit_title: Option<String>,
     pub changes: Vec<GitChangeDto>,
     pub additions: u32,
     pub deletions: u32,

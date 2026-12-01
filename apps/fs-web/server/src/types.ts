@@ -74,6 +74,8 @@ export interface GitStatusDto {
   ahead: number
   /** 落后上游的提交数；无 upstream 或无跟踪关系时为 0。 */
   behind: number
+  /** 当前最新 commit 的标题（第一行）；无提交仓库或非仓库时缺省。 */
+  latestCommitTitle?: string
   changes: GitChangeDto[]
   additions: number
   deletions: number

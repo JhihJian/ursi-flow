@@ -58,6 +58,31 @@
 
 /* ---- git 摘要条：对齐 todo-web status-target 徽标风格 ---- */
 
+.wsx-git-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+  margin-bottom: 12px;
+  /* 右侧留 6px：侧栏内容区到面板边没有内边距，不留白时最右的 ↓ 徽标会压在边框上。 */
+  padding: 0 6px 0 0;
+}
+
+.wsx-git-summary > .wsx-git-bar {
+  margin-bottom: 0;
+  padding: 0;
+}
+
+.wsx-git-commit-title {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--wsx-dim, var(--ws-muted, #999999));
+  text-align: right;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .wsx-git-bar {
   display: flex;
   align-items: center;

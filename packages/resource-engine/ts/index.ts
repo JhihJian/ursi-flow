@@ -60,6 +60,7 @@ export interface GitStatusDto {
   upstream?: string
   ahead: number
   behind: number
+  latestCommitTitle?: string
   changes: GitChangeDto[]
   additions: number
   deletions: number

@@ -311,56 +311,63 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
 
   return (
     <>
-      <div className="wsx-git-bar">
-        <button
-          type="button"
-          className={
-            'wsx-git-chip wsx-git-chip--branch' +
-            (data?.kind === 'branches' ? ' wsx-git-chip--open' : '')
-          }
-          onClick={(event) => openBranches(event.currentTarget)}
-          title={`${upstreamTitle}，点击查看分支列表`}
-        >
-          <span className="wsx-git-branch">{loading ? '…' : branchLabel}</span>
-        </button>
-        <button
-          type="button"
-          className={
-            'wsx-git-chip' + (data?.kind === 'changes' ? ' wsx-git-chip--open' : '')
-          }
-          onClick={(event) => openChanges(event.currentTarget)}
-          title={`${changes.length} 个文件有改动，共新增 ${additions} 行、删除 ${deletions} 行（相对上次提交），点击查看变更文件`}
-        >
-          {changes.length} +{additions}/-{deletions}
-        </button>
-        <span className="wsx-git-sync">
+      <div className="wsx-git-summary">
+        <div className="wsx-git-bar">
           <button
             type="button"
-            className="wsx-git-chip wsx-git-sync-btn"
-            disabled={!canPush}
-            onClick={() => void useGitStore.getState().syncUpstream(api, workspaceId, 'push')}
-            title={
-              snapshot.upstream
-                ? `推送 ${snapshot.ahead} 个提交到 ${snapshot.upstream}`
-                : '当前分支没有上游，无法推送'
+            className={
+              'wsx-git-chip wsx-git-chip--branch' +
+              (data?.kind === 'branches' ? ' wsx-git-chip--open' : '')
             }
+            onClick={(event) => openBranches(event.currentTarget)}
+            title={`${upstreamTitle}，点击查看分支列表`}
           >
-            ↑{snapshot.ahead}
+            <span className="wsx-git-branch">{loading ? '…' : branchLabel}</span>
           </button>
           <button
             type="button"
-            className="wsx-git-chip wsx-git-sync-btn"
-            disabled={!canPull}
-            onClick={() => void useGitStore.getState().syncUpstream(api, workspaceId, 'pull')}
-            title={
-              snapshot.upstream
-                ? `从 ${snapshot.upstream} 拉取 ${snapshot.behind} 个提交`
-                : '当前分支没有上游，无法拉取'
+            className={
+              'wsx-git-chip' + (data?.kind === 'changes' ? ' wsx-git-chip--open' : '')
             }
+            onClick={(event) => openChanges(event.currentTarget)}
+            title={`${changes.length} 个文件有改动，共新增 ${additions} 行、删除 ${deletions} 行（相对上次提交），点击查看变更文件`}
           >
-            ↓{snapshot.behind}
+            {changes.length} +{additions}/-{deletions}
           </button>
-        </span>
+          <span className="wsx-git-sync">
+            <button
+              type="button"
+              className="wsx-git-chip wsx-git-sync-btn"
+              disabled={!canPush}
+              onClick={() => void useGitStore.getState().syncUpstream(api, workspaceId, 'push')}
+              title={
+                snapshot.upstream
+                  ? `推送 ${snapshot.ahead} 个提交到 ${snapshot.upstream}`
+                  : '当前分支没有上游，无法推送'
+              }
+            >
+              ↑{snapshot.ahead}
+            </button>
+            <button
+              type="button"
+              className="wsx-git-chip wsx-git-sync-btn"
+              disabled={!canPull}
+              onClick={() => void useGitStore.getState().syncUpstream(api, workspaceId, 'pull')}
+              title={
+                snapshot.upstream
+                  ? `从 ${snapshot.upstream} 拉取 ${snapshot.behind} 个提交`
+                  : '当前分支没有上游，无法拉取'
+              }
+            >
+              ↓{snapshot.behind}
+            </button>
+          </span>
+        </div>
+        {snapshot.latestCommitTitle ? (
+          <div className="wsx-git-commit-title" title={`最新提交：${snapshot.latestCommitTitle}`}>
+            {snapshot.latestCommitTitle}
+          </div>
+        ) : null}
       </div>
       <GitPopover state={popover} onClose={closePopover} />
     </>

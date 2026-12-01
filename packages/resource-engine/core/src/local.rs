@@ -597,6 +597,7 @@ pub async fn git_status_local(root: &str) -> Result<GitStatusDto> {
                 upstream: None,
                 ahead: 0,
                 behind: 0,
+                latest_commit_title: None,
                 changes: Vec::new(),
                 additions: 0,
                 deletions: 0,
@@ -612,14 +613,16 @@ pub async fn git_status_local(root: &str) -> Result<GitStatusDto> {
     } else {
         real_str.as_str()
     };
-    let numstat = run_git(
-        &real_root,
-        &["diff", "HEAD", "--numstat", "--", pathspec],
-        GIT_TIMEOUT,
-        true,
-    )
-    .await
-    .unwrap_or_default();
+    let numstat_args = ["diff", "HEAD", "--numstat", "--", pathspec];
+    let (numstat_res, commit_title_res) = tokio::join!(
+        run_git(&real_root, &numstat_args, GIT_TIMEOUT, true),
+        run_git(&real_root, &["log", "-1", "--format=%s"], GIT_TIMEOUT, true),
+    );
+    let numstat = numstat_res.unwrap_or_default();
+    let latest_commit_title = commit_title_res
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
 
     let (fields, branch_line) = split_records(&status_out)?;
     let (branch, upstream, ahead, behind) = parse_branch_line(branch_line.as_deref());
@@ -634,6 +637,7 @@ pub async fn git_status_local(root: &str) -> Result<GitStatusDto> {
         upstream,
         ahead,
         behind,
+        latest_commit_title,
         changes,
         additions,
         deletions,

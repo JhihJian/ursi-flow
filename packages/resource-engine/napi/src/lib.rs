@@ -108,6 +108,7 @@ pub struct JsGitStatus {
     pub upstream: Option<String>,
     pub ahead: u32,
     pub behind: u32,
+    pub latest_commit_title: Option<String>,
     pub changes: Vec<JsGitChange>,
     pub additions: u32,
     pub deletions: u32,
@@ -325,6 +326,7 @@ impl NativeResourceEngine {
             upstream: s.upstream,
             ahead: s.ahead,
             behind: s.behind,
+            latest_commit_title: s.latest_commit_title,
             changes: s
                 .changes
                 .into_iter()
