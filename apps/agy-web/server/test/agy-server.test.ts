@@ -107,6 +107,30 @@ test('resolveLocalCwd 规范化 file:// 与裸路径并拒绝 ssh:// 远程 URI'
   assert.throws(() => resolveLocalCwd('ssh://nm105/srv/app'), /仅支持在本机目录运行/)
 })
 
+test('registerLocalSession 支持注册 ssh:// 远程目录会话并被 getAgySession 正常投影', () => {
+  const id = 'test-remote-register-1'
+  registerLocalSession({
+    id,
+    kind: 'chat',
+    cwd: 'ssh://nm105/srv/app',
+    title: '远程测试会话',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: Date.now(),
+    updatedAt: Date.now(),
+    pid: process.pid,
+    status: 'idle',
+  })
+  const session = getAgySession(id)
+  assert.ok(session)
+  assert.equal(session.cwd, '/srv/app')
+  assert.equal(session.locationUri, 'ssh://nm105/srv/app')
+  assert.equal(session.projectName, 'app')
+  removeLocalSession(id)
+})
+
 test('buildAgyPrintArgs 与 startAgySessionTask 支持无头 prompt() 结构化任务与取消', async () => {
   const cliArgs = buildAgyPrintArgs({
     instruct: '运行测试并汇总',

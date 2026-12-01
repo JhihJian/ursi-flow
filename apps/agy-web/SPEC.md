@@ -59,7 +59,7 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 #### 验收
 
 - `POST /api/session-tasks` 接收 `{ instruct, cwd?, model?, effort?, mode?, agent?, jsonSchema?, timeoutMs?, wait? }`：
-  - 校验 `instruct` 非空，`cwd` 只接受本机位置（`file:///abs/path`、裸绝对路径或 `~`），拒绝 `ssh://` 远程位置（400）。
+  - 校验 `instruct` 非空，`cwd` 支持本机位置（`file:///abs/path`、裸绝对路径或 `~`）与远程 `ssh://<设备>/abs/path`（缺少设备名或格式非法返回 400）。
   - 在目标 `cwd` 下通过 `agy --print "<instruct>" --output-format json`（或 `stream-json`）启动无头子进程，默认 `--mode auto --dangerously-skip-permissions`，支持传入 `--model`、`--effort`、`--agent` 与 `--json-schema`。
   - 任务运行期间自动注册进活跃会话表（`kind: 'task'`），实时同步到 `GET /api/sessions/events`，在 `agent-web` 观察台中以 `AGY · TASK` 卡片展示进度。
   - `wait: true` 时等待任务完成并返回 `{ session, task }`（含 `answer` 与解析后的 `structured` JSON）；`wait: false`（默认）时立即返回 201 `{ session, task }`，调用方可通过 `GET /api/session-tasks/:id` 查询或 `POST /api/sessions/:id/abort` 取消。

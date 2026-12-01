@@ -683,7 +683,7 @@ function buildSingleSessionEntity(
 
   const rawUriOrPath = summary?.workspaceUris?.[0] ?? beat?.cwd ?? local?.cwd ?? ""
   const resolved = isLocal
-    ? resolveLocalCwd(rawUriOrPath || process.cwd())
+    ? resolveCwdUri(rawUriOrPath || process.cwd())
     : normalizeRemoteWorkspaceUri(device, rawUriOrPath)
 
   const startedAt =
@@ -1036,6 +1036,36 @@ function ensureRemoteStat(device: string): RemoteStreamStats {
   return stat
 }
 
+const summaryRefreshTimers = new Map<string, NodeJS.Timeout>()
+const summaryRefreshInFlight = new Set<string>()
+const summaryRefreshCooldownUntil = new Map<string, number>()
+
+function isSummaryDbWriteEvent(ev: { kind: string; paths: string[] }): boolean {
+  if (ev.kind !== 'create' && ev.kind !== 'modify') return false
+  return ev.paths.some(
+    (p) => p === 'conversation_summaries.db' || p === 'conversation_summaries.db-wal',
+  )
+}
+
+function scheduleSummaryRefresh(scopeKey: string, fn: () => Promise<void> | void): void {
+  if (Date.now() < (summaryRefreshCooldownUntil.get(scopeKey) ?? 0)) return
+  if (summaryRefreshInFlight.has(scopeKey) || summaryRefreshTimers.has(scopeKey)) return
+  const timer = setTimeout(() => {
+    summaryRefreshTimers.delete(scopeKey)
+    if (summaryRefreshInFlight.has(scopeKey)) return
+    summaryRefreshInFlight.add(scopeKey)
+    Promise.resolve(fn())
+      .catch(() => undefined)
+      .finally(() => {
+        summaryRefreshInFlight.delete(scopeKey)
+        // 避免只读打开 SQLite WAL 时触发的自激 watch 事件
+        summaryRefreshCooldownUntil.set(scopeKey, Date.now() + 1_500)
+      })
+  }, 1_000)
+  timer.unref?.()
+  summaryRefreshTimers.set(scopeKey, timer)
+}
+
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
   if (streamHandles.has(device) || streamConnecting.has(device)) return
@@ -1060,10 +1090,11 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
         .catch(() => null),
       engine
         .watch(remoteHomeUri, [], false, (ev) => {
-          if (ev.paths.some((p) => p.includes("conversation_summaries.db"))) {
-            void fetchRemoteSummaries(device, remoteHomeUri).then((s) =>
-              applySummaryRows(device, remoteHomePath, s),
-            )
+          if (isSummaryDbWriteEvent(ev)) {
+            scheduleSummaryRefresh(device, async () => {
+              const s = await fetchRemoteSummaries(device, remoteHomeUri)
+              applySummaryRows(device, remoteHomePath, s)
+            })
           }
         })
         .catch(() => null),
@@ -1122,8 +1153,10 @@ export function startLiveSessionSync(intervalMs = 60_000): () => void {
         .catch(() => null),
       engine
         .watch(localUri, [], false, (ev) => {
-          if (ev.paths.some((p) => p.includes("conversation_summaries.db"))) {
-            applySummaryRows(null, AGY_HOME, readSqliteSummaries(AGY_HOME, 50))
+          if (isSummaryDbWriteEvent(ev)) {
+            scheduleSummaryRefresh('__local__', () => {
+              applySummaryRows(null, AGY_HOME, readSqliteSummaries(AGY_HOME, 50))
+            })
           }
         })
         .catch(() => null),
@@ -1148,6 +1181,8 @@ export function startLiveSessionSync(intervalMs = 60_000): () => void {
 
   return () => {
     if (discoveryTimer) clearInterval(discoveryTimer)
+    for (const t of summaryRefreshTimers.values()) clearTimeout(t)
+    summaryRefreshTimers.clear()
     for (const t of remoteRetryTimers.values()) clearTimeout(t)
     remoteRetryTimers.clear()
     for (const h of streamHandles.values()) h.close()
