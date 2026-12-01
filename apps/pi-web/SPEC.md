@@ -19,7 +19,7 @@ pi coding agent 的浏览器端工作台：参考 `agy-web` 架构，专注以�
 
 交付形态：
 
-- `server/`：一个零依赖 Node 24 进程，托管 `/api/*`、WebSocket TUI 终端桥（`WS /api/sessions/:id/terminal`）与独立页面。
+- `server/`：一个零依赖 Node 24 进程，托管 `/api/*`、WebSocket TUI 终端桥（`WS /api/sessions/:id/terminal`，PTY 一律经 `@ursi/resource-engine.openPty` 打开，本机 `file://` 与远程 `ssh://` 同一条路径）与独立页面。
 - `web/`：一个工作区模块 `pi`，一个侧栏（home 管理区、基于心跳的活跃会话列表、底部按钮排）与两种页面（TUI 对话工作区 `PiTuiWorkspace`、配置页 `ConfigPage`）。
 - 数据与状态：`$URSI_HOME/pi-web`（home 清单、模型目录缓存、界面发起记录）。
 
@@ -33,7 +33,7 @@ pi coding agent 的浏览器端工作台：参考 `agy-web` 架构，专注以�
 
 - `GET /api/homes` 的每条记录都带 `sessionsRoot`、`profileRevision` 与 `capabilities`（skill / agent / mcp / 插件数量、默认模型、是否有可用凭据），前端不自己拼路径或统计。
 - home 清单原子落盘到 `$PI_WEB_STATE/homes.json`；条目 id 是 realpath 的 sha256 前 16 位，跨重启稳定。
-- 创建支持初始化、复制、登记三种模式，只创建最后一级目录，目标已存在且非空返回 409。路径输入框旁的「浏览」按钮打开 `Dialog` 弹框，内嵌宽版面选目录器 `DirCompleter`（`variant=dialog`，双栏带检索，数据源是组合根注入的 fs-web `browse`），选中本机位置回填路径；选中远程位置在弹框内就地报「pi home 只能在本机」。独立入口没有组合根时不渲染「浏览」按钮，只保留手输。服务端没有浏览路由。
+- 创建支持初始化、复制、登记三种模式，只创建最后一级目录，目标已存在且非空返回 409。路径手输；pi home 只能是本机目录，远程 `ssh://` 位置不是 home 的合法入参。服务端没有浏览路由。
 - 目录入参是[位置契约](../../packages/location/SPEC.md)的 URI：pi home 配置管理仍只接受 `file:///abs/path` 与本机简写；工作目录（`cwd`）支持本机 `file://` 与远程 `ssh://<设备>/abs/path`。服务端默认通过 `@ursi/resource-engine` 向 fs-web（默认 `http://127.0.0.1:8199/api/fs-web`，可用 `FS_WEB_HOST` / `FS_WEB_PORT` 覆盖）复用 SSH 通道提供远程 PTY TUI 终端、无头一次性任务以及远程设备心跳 `watch` 发现。
 - `GET /api/homes/:id/runtime-profile` 返回服务端解析好的模型候选（`enabledModels` 范围、provider 与显示名、支持的思考档位与映射）、subagent 清单、默认 cwd 与会话根；前端不重算匹配规则。
 - 配置写入返回新的 `profileRevision`；该 home 下已加载的会话据此标记 `stale`。
@@ -61,7 +61,7 @@ pi coding agent 的浏览器端工作台：参考 `agy-web` 架构，专注以�
 - 侧栏只有一个：默认省去外框标题行并隐藏 pi home 管理区，自上而下直接展示「活跃会话列表（按项目分组，无折叠箭头、以缩进表达归属，搜索框）+ 底部按钮排（新对话、当前 home 切换开关、配置）」。点底部 home 名称展开/收起 pi home 管理区（列表点行切换，右键重命名/移除，「+」展开新增面板）；折叠成 32px 窄条时只显示 home 名。
 - 工作区两种页面：对话页（`ChatPage`）、配置页（`ConfigPage`）。页面不持久化，刷新回到空对话页。
 - 点侧栏活跃会话行直接进入 `ChatPage`：普通会话立即装配运行时并接通 `/events` 事件流；被其它进程占用的会话做惰性分叉，先只读预览前文，发送首条消息时才分叉装配。外部进程刚启动且尚未将 `.jsonl` 落盘时，心跳合流将其 `filePath` 视为 `null`（直到文件实际出现），`ChatPage` 不提前请求 `/trajectory` 与 `/facts` 并给出未落盘提示。
-- 空对话页的 `cwd` 默认回落到 `runtime-profile` 的 `defaultCwd`，也可在顶栏通过「选择目录」（工作台接入 `DirCompleter` 弹框，独立入口行内输入）或点侧栏项目组切换；选中远程 `ssh://` 位置时就地拒绝「pi 只能在本机目录运行」。
+- 空对话页的 `cwd` 默认回落到 `runtime-profile` 的 `defaultCwd`。工作台接入时跟随 fs-web 当前选中目录（选中文件取所在目录），本机 `file://` 与远程 `ssh://<设备>/abs/path` 都接受：远程目录原样作为 `cwd` 传给服务端，TUI 与无头任务在该设备上启动，顶栏显示该 URI。独立入口没有文件栏时只保留 `defaultCwd`。
 - `ChatPage` 顶栏保留「本次运行」事实胶囊（`FactsPanel`），主区使用 `ChatReadingView`（保留左侧 `Outline` 大纲树与连续 tool call 汇聚折叠），去掉独立的「轨迹」切换按钮与 `TrajectoryViewer`（已迁至 `review-web`）。
 - 会话行右键菜单给复制会话 ID、复制文件路径、释放运行时（仅本进程装配过的会话可用，释放当前会话后回到空对话页）、删除会话，不再重复给「继续会话」或「打开」。
 - 状态栏给出 home 与当前页面的摘要。

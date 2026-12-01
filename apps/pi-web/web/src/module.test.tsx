@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { WorkspaceProvider } from '@ursi/workspace-shell'
 import { createPiModule } from './module'
+import { resolvePiCwdFromUri } from './host'
 import { useAppStore } from './pi-store'
 
 vi.mock('./terminal-bridge', () => ({
@@ -369,5 +370,16 @@ describe('Pi Web 模块（CLI TUI 复用版）', () => {
       for (const fn of listeners) fn(selectedUri)
     })
     await waitFor(() => visible('.pi-tui-cwd-path')?.textContent === '/data/dev/another-proj')
+  })
+})
+
+describe('resolvePiCwdFromUri', () => {
+  test('file:// 变绝对路径，ssh:// 原样保留供服务端远程启动，空值返回 null', () => {
+    expect(resolvePiCwdFromUri('file:///data/dev/ursi-flow')).toEqual({ cwd: '/data/dev/ursi-flow', isRemote: false })
+    expect(resolvePiCwdFromUri('ssh://maco/data/dev/ursi-flow')).toEqual({
+      cwd: 'ssh://maco/data/dev/ursi-flow',
+      isRemote: true,
+    })
+    expect(resolvePiCwdFromUri(null)).toEqual({ cwd: null, isRemote: false })
   })
 })

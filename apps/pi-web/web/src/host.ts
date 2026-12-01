@@ -25,8 +25,11 @@ export interface PiHost {
   subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
 }
 
-/** 从位置 URI 解析本机目录；pi 仅支持本机目录，ssh:// 位置返回 isRemote: true。 */
-export function resolveLocalCwdFromUri(uri: string | null | undefined): {
+/**
+ * 文件栏选中位置 → pi 工作目录。返回服务端 `resolvePiCwdUri` 认得的形态：
+ * 本机目录返回绝对路径，远程目录原样返回 `ssh://<设备>/abs/path`，两种都直接启动 TUI 与无头任务。
+ */
+export function resolvePiCwdFromUri(uri: string | null | undefined): {
   cwd: string | null
   isRemote: boolean
 } {
@@ -34,7 +37,7 @@ export function resolveLocalCwdFromUri(uri: string | null | undefined): {
   try {
     const loc = parse(uri)
     if (loc.scheme === 'file') return { cwd: loc.path, isRemote: false }
-    if (loc.scheme === 'ssh') return { cwd: null, isRemote: true }
+    if (loc.scheme === 'ssh') return { cwd: loc.uri, isRemote: true }
     return { cwd: null, isRemote: false }
   } catch {
     return { cwd: null, isRemote: false }

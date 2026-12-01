@@ -44,13 +44,13 @@
 
 ### runtime 域（TUI 终端桥接与一次性任务）
 
-多轮交互对话直接复用原生 `pi` CLI TUI（通过本机 PTY + `tmux` 与 WebSocket 终端桥接），不再在 Node 进程内装配 SDK 对话运行时；一次性无头任务仍由 `session-task.ts` 驱动。
+多轮交互对话直接复用原生 `pi` CLI TUI（PTY 一律经 `@ursi/resource-engine.openPty` 打开，本机 `file://` 与远程 `ssh://` 同一条路径，命令包在 `sh -lc` 登录 shell 里；有 `tmux` 时再套一层受管 `tmux` 会话），不再在 Node 进程内装配 SDK 对话运行时；一次性无头任务仍由 `session-task.ts` 驱动。启动失败以 `error` 帧回给页面并撤登记，服务进程不退出。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
 | `GET /api/terminal/status` | none | 探测本机 `tmux` 是否可用（`{ tmuxAvailable }`） |
 | `POST /api/sessions` | none | 预建一个交互式 TUI 会话：`home`（或 `homeId`）必填，可带 `cwd`、`model`、`thinkingLevel`、`title`、`initialPrompt`。分配 `sessionId`、标记界面发起并同步进活跃会话注册表，返回 `{ session }` |
-| `GET /api/sessions/:id/terminal` | none | WebSocket 升级接口：建立或附着到 `pi` CLI TUI PTY（`tmux` 会话名 `pi-<id前12位>`，无 `tmux` 时回退直接 PTY）；支持查询参数 `new=1`、`home=`、`cwd=`、`cols=`、`rows=`、`model=`、`thinkingLevel=`、`prompt=`。客户端发送 `{"type":"input","data":"..."}` 与 `{"type":"resize","cols":120,"rows":36}`，服务端下发 `meta`/`closed`/`error` JSON 文本帧与原始 PTY 二进制字节流 |
+| `GET /api/sessions/:id/terminal` | none | WebSocket 升级接口：建立或附着到 `pi` CLI TUI PTY（`tmux` 会话名 `pi-<id前12位>`，无 `tmux` 时回退直接 PTY）；支持查询参数 `new=1`、`home=`、`cwd=`（本机路径或 `ssh://<设备>/abs/path`，缺省取会话实体的 `cwd`）、`cols=`、`rows=`、`model=`、`thinkingLevel=`、`prompt=`。客户端发送 `{"type":"input","data":"..."}` 与 `{"type":"resize","cols":120,"rows":36}`，服务端下发 `meta`/`closed`/`error` JSON 文本帧与原始 PTY 二进制字节流 |
 | `POST /api/session-tasks` | none | 一次性任务：`home`、`instruct` 必填，可带 `cwd`、`model`、`thinkingLevel`、`subagent`。返回 `{ session, task }` |
 | `POST /api/sessions/:id/abort` | none | 中止运行中的一次性任务或终止受管 Web TUI 的 `tmux` 会话（外部终端会话返回 409 `external_session_protected`） |
 | `POST /api/sessions/:id/evict` | none | 释放受管 Web TUI 会话（终止 `tmux` 会话、清理心跳残留并从本地运行态摘除），保留磁盘历史文件 |

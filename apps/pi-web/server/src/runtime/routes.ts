@@ -15,9 +15,8 @@ import { localPathOf } from '../shared/locate.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import {
   isTmuxAvailable,
-  killManagedTmuxSession,
+  killManagedTmuxSessionWhere,
   removeHeartbeatFile,
-  tmuxSessionNameOf,
   tuiInstanceIdOf,
 } from './pty-bridge.ts'
 import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
@@ -124,21 +123,7 @@ route('POST', '/api/sessions/:id/abort', 'none', async ({ params }) => {
   if (entity.originated !== 'web') {
     throw new HomeError('外部终端会话受保护，请在原终端操作', 409, 'external_session_protected')
   }
-  let killed = killManagedTmuxSession(entity.id)
-  if (!killed && entity.cwd.startsWith('ssh://')) {
-    try {
-      const res = await getResourceEngine().exec(
-        entity.cwd,
-        [],
-        'tmux',
-        ['kill-session', '-t', tmuxSessionNameOf(entity.id)],
-        4_000,
-      )
-      killed = res.exitCode === 0
-    } catch {
-      // ignore
-    }
-  }
+  const killed = await killManagedTmuxSessionWhere(entity.id, entity.cwd)
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
   removeHeartbeatFile(homePath, entity.id)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
@@ -156,21 +141,7 @@ route('POST', '/api/sessions/:id/evict', 'none', async ({ params }) => {
   if (entity.originated !== 'web') {
     return { ok: false, externalProtected: true }
   }
-  let killedTmux = killManagedTmuxSession(entity.id)
-  if (!killedTmux && entity.cwd.startsWith('ssh://')) {
-    try {
-      const res = await getResourceEngine().exec(
-        entity.cwd,
-        [],
-        'tmux',
-        ['kill-session', '-t', tmuxSessionNameOf(entity.id)],
-        4_000,
-      )
-      killedTmux = res.exitCode === 0
-    } catch {
-      // ignore
-    }
-  }
+  const killedTmux = await killManagedTmuxSessionWhere(entity.id, entity.cwd)
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
   removeHeartbeatFile(homePath, entity.id)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))

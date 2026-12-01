@@ -73,15 +73,41 @@ describe('pty-bridge', () => {
 
       assert.equal(result.homePath, homeDir)
       assert.equal(result.cwd, workDir)
-      const joined = result.command.join(' ')
-      assert.ok(joined.includes('--session-id 11111111-2222-3333-4444-555555556666'))
-      assert.ok(joined.includes(`--session-dir ${join(homeDir, 'sessions')}`))
-      assert.ok(joined.includes('--model anthropic/claude-sonnet-4'))
-      assert.ok(joined.includes('--thinking high'))
-      assert.ok(joined.includes('检查测试'))
+      assert.equal(result.kind, 'local')
+      assert.equal(result.locationUri, `file://${workDir}`)
+      // 本机与远程同构：都包在登录 shell 里，参数逐个 shell 引用
+      assert.equal(result.command[0], 'sh')
+      assert.equal(result.command[1], '-lc')
+      const script = result.command[2]
+      assert.ok(script.startsWith("if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s 'pi-11111111-222' -c "), script)
+      assert.ok(script.includes(`-- 'env' 'PI_CODING_AGENT_DIR=${homeDir}' 'pi' '--session-id' '11111111-2222-3333-4444-555555556666'`), script)
+      assert.ok(script.includes(`'--session-dir' '${join(homeDir, 'sessions')}'`), script)
+      assert.ok(script.includes(`'--model' 'anthropic/claude-sonnet-4'`), script)
+      assert.ok(script.includes(`'--thinking' 'high'`), script)
+      assert.ok(script.includes(`'--' '检查测试'`), script)
     } finally {
       rmSync(tempRoot, { recursive: true, force: true })
     }
+  })
+
+  test('buildPiTerminalCommand 远程 ssh:// 目录：命令包在登录 shell 里并指向该设备', () => {
+    const result = buildPiTerminalCommand({
+      sessionId: 'remote-conv-1',
+      isNew: true,
+      cwd: 'ssh://maco/data/dev/ursi-flow',
+      cols: 120,
+      rows: 36,
+    })
+    assert.equal(result.kind, 'ssh')
+    assert.equal(result.device, 'maco')
+    assert.equal(result.cwd, '/data/dev/ursi-flow')
+    assert.equal(result.locationUri, 'ssh://maco/data/dev/ursi-flow')
+    assert.equal(result.command[0], 'sh')
+    assert.equal(result.command[1], '-lc')
+    assert.ok(result.command[2].includes("-c '/data/dev/ursi-flow'"), result.command[2])
+    assert.ok(result.command[2].includes("'pi' '--session-id' 'remote-conv-1'"), result.command[2])
+    // 本机 home 的心跳扩展不能注入到远程
+    assert.equal(result.command[2].includes('pi-session-heartbeat'), false)
   })
 
   test('buildPiTerminalCommand 拒绝不存在的工作目录', () => {

@@ -8,7 +8,7 @@ import { PiSidebar } from './pi-sidebar'
 import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
 import { ManagerProvider } from './views/config/module'
-import { PiHostContext, resolveLocalCwdFromUri, usePiHost, type PiHost } from './host'
+import { PiHostContext, resolvePiCwdFromUri, usePiHost, type PiHost } from './host'
 import { SessionsProvider } from './views/sessions/sessions-context'
 import { version } from '../package.json'
 
@@ -65,7 +65,7 @@ function FollowFsLocation() {
   useEffect(() => {
     if (!subscribe && !getSelected) return
     const sync = (uri: string | null) => {
-      setCwd(resolveLocalCwdFromUri(uri).cwd)
+      setCwd(resolvePiCwdFromUri(uri).cwd)
     }
     if (getSelected) sync(getSelected())
     if (!subscribe) return
@@ -193,7 +193,7 @@ export function createPiModule(
         } | null
         home = homesJson?.homes?.[0]?.path ?? '~/.pi/agent'
       }
-      const resolvedCwd = promptOpts.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined
+      const resolvedCwd = promptOpts.cwd || resolvePiCwdFromUri(host.getSelectedLocation?.()).cwd || undefined
       const res = await fetch(`${prefix}/api/session-tasks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -223,7 +223,7 @@ export function createPiModule(
         method: 'POST',
         body: JSON.stringify({
           ...input,
-          cwd: input.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
+          cwd: input.cwd || resolvePiCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
           home: input.home || activeHomePath || undefined,
         }),
       }),
@@ -232,7 +232,7 @@ export function createPiModule(
         method: 'POST',
         body: JSON.stringify({
           ...input,
-          cwd: input.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
+          cwd: input.cwd || resolvePiCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
           home: input.home || activeHomePath || undefined,
         }),
       }),

@@ -10,10 +10,9 @@ import { createSessionService } from './sessions/service.ts'
 import { detachRuntime } from './sessions/registry.ts'
 import { setBeforeDeleteHook, setSessionService } from './sessions/routes.ts'
 import {
-  disposeAllTerminals,
   handleTerminalUpgrade,
   isTmuxAvailable,
-  killManagedTmuxSession,
+  killManagedTmuxSessionWhere,
   removeHeartbeatFile,
   tuiInstanceIdOf,
 } from './runtime/pty-bridge.ts'
@@ -32,7 +31,8 @@ const service = await createSessionService()
 setSessionService(service)
 setBeforeDeleteHook((entity) => {
   if (entity.originated === 'web') {
-    killManagedTmuxSession(entity.id)
+    // 钩子是同步的，远程 tmux 杀不掉也照删登记；PTY 退出时还会再收一次
+    void killManagedTmuxSessionWhere(entity.id, entity.cwd).catch(() => false)
     const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
     removeHeartbeatFile(homePath, entity.id)
     detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
@@ -92,7 +92,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true
     void (async () => {
       stopHeartbeatSync()
-      disposeAllTerminals()
       service.flush()
       server.close(() => process.exit(0))
       setTimeout(() => process.exit(0), 1500).unref()
