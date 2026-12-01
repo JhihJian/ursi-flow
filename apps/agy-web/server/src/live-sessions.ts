@@ -19,6 +19,7 @@ import { AGY_HOME, AgyError } from './config.ts'
 import {
   getResourceEngine,
   isRemoteEnabled,
+  isSelfDevice,
   listRegisteredDevices,
   resolveRemoteAgyHome,
   shellQuote,
@@ -849,13 +850,10 @@ function buildSingleSessionEntity(
   const kind: AgySessionEntity["kind"] =
     local?.kind === "task" ? "task" : parentId ? "subagent" : local?.kind === "chat" ? "chat" : "cli"
 
-  // 没有心跳时只有两处能说明「在跑」：SQLite 的 status 与本服务的任务状态
+  // 「在跑」的依据：心跳阶段（输出 / 等工具 / 等模型）、SQLite 的 status、本服务任务状态。
+  // 心跳的 status 字段不看：空闲时 agy 不触发钩子，status 可能停在 running 而阶段早已是 wait_user。
   const summaryRunning = /RUNNING|IN_PROGRESS|ACTIVE/i.test(summary?.status ?? "")
-  const busy =
-    beat?.status === "running" ||
-    isPhaseBusy(beat?.phase) ||
-    local?.status === "running" ||
-    summaryRunning
+  const busy = isPhaseBusy(beat?.phase) || local?.status === "running" || summaryRunning
   const defaultPhase: SessionPhase =
     local?.status === "running" || summaryRunning
       ? { category: "wait", substate: "wait_llm", since: startedAt }
@@ -1240,6 +1238,8 @@ function ensureRemoteStat(device: string): RemoteStreamStats {
 /** 每台设备一个不重叠的锁扫描循环；设备从 fs-web 消失时由 stopRemoteDevice 收掉。 */
 const remoteScanTimers = new Map<string, NodeJS.Timeout>()
 const remoteScanning = new Set<string>()
+/** 判定过是本机别名的设备名，不再反复 ssh 探测。 */
+const selfDevices = new Set<string>()
 
 async function scanRemoteLocksOnce(device: string, remoteHomePath: string): Promise<void> {
   if (remoteScanning.has(device)) return
@@ -1277,6 +1277,8 @@ function startRemoteLockScan(device: string, remoteHomePath: string): void {
 
 /** 设备被注销或重连前，收掉它的扫描循环、心跳流与全部实体。 */
 export function stopRemoteDevice(device: string): void {
+  const stat = remoteStats.get(device)
+  if (stat && selfDevices.has(device)) stat.lastError = '本机别名，已并入本机作用域'
   const timer = remoteScanTimers.get(device)
   if (timer) clearInterval(timer)
   remoteScanTimers.delete(device)
@@ -1288,7 +1290,7 @@ export function stopRemoteDevice(device: string): void {
   scopeLocks.delete(device)
   scopeHeartbeats.delete(device)
   scopeSummaries.delete(device)
-  remoteStats.delete(device)
+  if (!selfDevices.has(device)) remoteStats.delete(device)
   const removed: string[] = []
   for (const [id, ent] of [...activeEntities.entries()]) {
     if (ent.locationUri.startsWith(`ssh://${device}/`)) {
@@ -1307,6 +1309,14 @@ export async function syncRemoteAgyDevice(device: string): Promise<void> {
   streamConnecting.add(device)
   const stat = ensureRemoteStat(device)
   try {
+    if (!selfDevices.has(device) && (await isSelfDevice(device))) {
+      selfDevices.add(device)
+    }
+    if (selfDevices.has(device)) {
+      // ssh 回到本机：本机作用域已经扫过，不再按远程重复一份
+      stopRemoteDevice(device)
+      return
+    }
     const engine = getResourceEngine()
     const remoteHomePath = await resolveRemoteAgyHome(device)
     const remoteHomeUri = build("ssh", device, remoteHomePath).uri

@@ -1,6 +1,8 @@
+import { hostname } from 'node:os'
 import { ResourceEngine } from '@ursi/resource-engine'
 import { AgyError, FS_WEB_URL } from './config.ts'
 
+const HOSTNAME = hostname()
 const SSH_ARGS_CACHE_MS = 60_000
 const REMOTE_HOME_CACHE_MS = 5 * 60_000
 
@@ -121,6 +123,20 @@ export async function resolveRemoteAgyHome(device: string): Promise<string> {
       expiresAt: Date.now() + REMOTE_HOME_CACHE_MS,
     })
     return homePath
+  }
+}
+
+/**
+ * 设备是否就是本机（如 fs-web 里登记的 `localhost`，或 ssh 回到自己的别名）。
+ * 是本机就不该再按远程扫一遍，否则同一进程会在列表里出现两份。
+ */
+export async function isSelfDevice(device: string): Promise<boolean> {
+  const engine = getResourceEngine()
+  try {
+    const out = await engine.exec(`ssh://${device}/`, [], 'hostname', [], 8_000)
+    return out.stdout.trim() === HOSTNAME
+  } catch {
+    return false
   }
 }
 
