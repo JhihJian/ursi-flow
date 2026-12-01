@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState, type MouseEvent } from 'react'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import { TmuxInstallHint } from './TmuxInstallHint'
-import { useTmuxContainer, useTmuxController, useTmuxStore } from '../tmux-context'
+import {
+  resolveSelectedCwdForDevice,
+  useTmuxContainer,
+  useTmuxController,
+  useTmuxHost,
+  useTmuxStore,
+} from '../tmux-context'
 import type { SessionsState } from '../store/tmux-store'
 
 /**
@@ -10,6 +16,7 @@ import type { SessionsState } from '../store/tmux-store'
  */
 export function DeviceTree() {
   const container = useTmuxContainer()
+  const host = useTmuxHost()
   const { store } = useTmuxController()
   const [menu, setMenu] = useState<MenuState | null>(null)
   /** 已展开的设备集合：默认全部收起，避免启动时批量查询所有设备的 tmux 会话。 */
@@ -65,7 +72,11 @@ export function DeviceTree() {
     const items: MenuState['items'] = []
     if (device !== null) {
       items.push(
-        { label: 'Open', onSelect: () => openTerminal(device, null) },
+        {
+          label: 'Open',
+          onSelect: () =>
+            openTerminal(device, null, resolveSelectedCwdForDevice(device, host.getSelectedLocation)),
+        },
         { label: 'New session', onSelect: () => void selectDevice(device).then(openSessionForm) },
       )
     }

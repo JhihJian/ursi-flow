@@ -129,7 +129,7 @@ URI 只负责标清「哪台机器的哪个目录」，怎么传文件是另一�
 fs-web 的 ssh provider 从 URI 解出设备名后直接查库，不出进程。
 tmux-web 服务端自己不持有设备数据，需要参数时问这条路由，参数缓存 60 秒并按设备单飞，设备清单不缓存。
 
-服务之间只有一条边，方向是 tmux-web 到 fs-web，地址由 `FS_WEB_API` 注入。
+服务之间只有一条边，方向是 tmux-web 到 fs-web，默认直连 `http://127.0.0.1:8199/api/fs-web`（部署时按 `FS_WEB_HOST` / `FS_WEB_PORT` 渲染）。
 它不经过浏览器，也不经过组合根，因为调用发生在服务端进程之间，与前端怎么接线无关。
 fs-web 不依赖任何模块，它是最底下那一个：设备未登记返回 `device_not_found`，ssh 自身失败返回 `ssh_unavailable`。
 fs-web 没起来时 tmux-web 照常启动，涉及设备的操作返回 503 `fs_unavailable`，本机位置不受影响。

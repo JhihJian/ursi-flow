@@ -143,7 +143,7 @@ FS_WEB_CONFIG=xxx.json node fs-web/server/src/server.ts --host 0.0.0.0 --port 81
 npm run dev:shell-web                           # http://localhost:5191
 ```
 
-shell-web 的 Vite 已把 `/api/fs-web` 代理到 `127.0.0.1:8199`（`FS_WEB_API` 可覆盖）。
+shell-web 的 Vite 已把 `/api/fs-web` 代理到 `127.0.0.1:8199`（`FS_WEB_HOST` / `FS_WEB_PORT` 可覆盖）。
 
 ## API
 

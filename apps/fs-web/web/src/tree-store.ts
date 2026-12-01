@@ -557,6 +557,38 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   },
 }))
 
+/**
+ * 解析当前 fs-web 选中的目录位置 URI：
+ * - 若选中行是目录（或根节点），取该目录位置；
+ * - 若选中行是文件，取其父目录位置；
+ * - 未选中行时回退当前激活 workspace 的根目录；
+ * - 无激活 workspace 时返回 null。
+ */
+export function resolveSelectedLocationUri(
+  state: Pick<TreeState, 'workspaces' | 'activeWorkspaceId' | 'selectedDirKey' | 'dirs' | 'locationOf'>,
+): string | null {
+  const { activeWorkspaceId, selectedDirKey, dirs, locationOf } = state
+  if (!activeWorkspaceId) return null
+
+  const rootKey = makeKey(activeWorkspaceId, [])
+  let targetKey = rootKey
+
+  if (selectedDirKey && keySegments(selectedDirKey).workspaceId === activeWorkspaceId) {
+    const segments = keySegments(selectedDirKey).path
+    if (segments.length === 0 || dirs[selectedDirKey]) {
+      targetKey = selectedDirKey
+    } else {
+      const parentKey = keyToParent(selectedDirKey)?.parentKey ?? rootKey
+      const parentEntries = dirs[parentKey]?.entries
+      const entryName = keyName(selectedDirKey)
+      const hit = parentEntries?.find((entry) => entry.name === entryName)
+      targetKey = hit?.kind === 'file' ? parentKey : selectedDirKey
+    }
+  }
+
+  return locationOf(targetKey)?.uri ?? null
+}
+
 export { useGitRefreshOf }
 
 // 避免 tree-store 直接依赖 editor-store 造成环：用注入回调。

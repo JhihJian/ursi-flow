@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { DirCompleter, type DeviceOption } from '@ursi/directory-picker'
-import { build, parse } from '@ursi/location'
+import { build } from '@ursi/location'
 import { usePiHost } from '../../host'
 import { usePi } from '../../pi-context'
 import { usePiNav } from '../../pi-nav'
@@ -167,25 +166,9 @@ export function PiTuiWorkspace({
   const [options, setOptions] = useState<ChatOptions | null>(null)
   const [selectedModel, setSelectedModel] = useState<string>('')
   const [selectedThinking, setSelectedThinking] = useState<string>('')
-  const [dirPickerOpen, setDirPickerOpen] = useState(false)
-  const [devices, setDevices] = useState<DeviceOption[]>([])
-
-  useEffect(() => {
-    if (!dirPickerOpen || !host.devices) return
-    let cancelled = false
-    host
-      .devices()
-      .then((list) => {
-        if (!cancelled) setDevices(list)
-      })
-      .catch(() => {})
-    return () => {
-      cancelled = true
-    }
-  }, [dirPickerOpen, host.devices])
-  const [dirError, setDirError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
+  const hasFsSelection = Boolean(host.subscribeSelectedLocation || host.getSelectedLocation)
 
   const [terminalLight, setTerminalLight] = useState<boolean>(() => {
     try {
@@ -231,7 +214,7 @@ export function PiTuiWorkspace({
       .then((opts) => {
         if (cancelled) return
         setOptions(opts)
-        if (!cwd && opts.defaultCwd) setCwd(opts.defaultCwd)
+        if (!hasFsSelection && !cwd && opts.defaultCwd) setCwd(opts.defaultCwd)
         setSelectedModel((prev) => prev || opts.defaultModel || '')
         setSelectedThinking((prev) => prev || opts.defaultThinkingLevel || '')
       })
@@ -241,7 +224,7 @@ export function PiTuiWorkspace({
     return () => {
       cancelled = true
     }
-  }, [homePath, apiBaseUrl, cwd, setCwd])
+  }, [homePath, apiBaseUrl, cwd, setCwd, hasFsSelection])
 
   // 当从外部或侧栏选中一个 web 发起的会话时，确保打开对应 TUI 标签
   useEffect(() => {
@@ -255,12 +238,12 @@ export function PiTuiWorkspace({
           sessionId: activeSessionId,
           isNew: false,
           homePath,
-          cwd: activeSession?.cwd || cwd || options?.defaultCwd || '',
+          cwd: activeSession?.cwd || cwd || (!hasFsSelection ? options?.defaultCwd : '') || '',
           status: 'connecting',
         },
       ]
     })
-  }, [activeSessionId, activeSession, homePath, cwd, options?.defaultCwd])
+  }, [activeSessionId, activeSession, homePath, cwd, options?.defaultCwd, hasFsSelection])
 
   // 当服务端集合流中某个会话被移除时，自动关掉对应的 TUI 标签
   useEffect(() => {
@@ -277,7 +260,8 @@ export function PiTuiWorkspace({
     [tabs, activeSessionId],
   )
 
-  const effectiveCwd = activeSession?.cwd || activeTab?.cwd || cwd || options?.defaultCwd || ''
+  const effectiveCwd =
+    activeSession?.cwd || activeTab?.cwd || cwd || (!hasFsSelection ? options?.defaultCwd : '') || ''
 
   const updateTabStatus = useCallback(
     (sessionId: string, status: PiTerminalTab['status']) => {
@@ -368,18 +352,15 @@ export function PiTuiWorkspace({
       <header className="pi-tui-header">
         <div className="pi-tui-control-bar">
           <div className="pi-tui-control-left">
-            <button
-              type="button"
+            <div
               className="pi-tui-cwd-pill"
-              title="点击选择或切换本机项目目录"
-              onClick={() => {
-                setDirError(null)
-                setDirPickerOpen((v) => !v)
-              }}
+              title={hasFsSelection ? '工作目录来自右侧文件栏当前选中目录' : '当前工作目录'}
             >
               <span className="pi-tui-cwd-label">CWD</span>
-              <span className="pi-tui-cwd-path">{effectiveCwd || '未选择目录'}</span>
-            </button>
+              <span className="pi-tui-cwd-path">
+                {effectiveCwd || (hasFsSelection ? '请在文件栏选择本机目录' : '未选择目录')}
+              </span>
+            </div>
 
             {host.openInFiles && effectiveCwd ? (
               <button

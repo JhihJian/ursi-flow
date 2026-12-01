@@ -1,4 +1,5 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
+import { parse } from '@ursi/location'
 import { useStore, type StoreApi, type UseBoundStore } from 'zustand'
 import { TmuxApi } from './api/client'
 import type { TerminalEvent } from './terminal/bridge'
@@ -10,6 +11,28 @@ export interface TmuxHostBindings {
   syncFilesLocation?: (target: { uri: string; source?: string; label?: string } | null) => void
   /** 主动在文件栏打开指定目录或终端输出里的文件路径。 */
   openInFiles?: (target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>
+  /** 读取 fs-web 当前选中的目录位置 URI（file:///... 或 ssh://<device>/...）。 */
+  getSelectedLocation?: () => string | null
+}
+
+/**
+ * 从 fs-web 选中的位置 URI 解析出匹配指定设备的设备内目录路径；
+ * 设备不匹配或未选中时返回 undefined。
+ */
+export function resolveSelectedCwdForDevice(
+  device: string,
+  getSelectedLocation?: () => string | null,
+): string | undefined {
+  const uri = getSelectedLocation?.()
+  if (!uri) return undefined
+  try {
+    const loc = parse(uri)
+    if (loc.scheme === 'ssh' && loc.device === device) return loc.path
+    if (loc.scheme === 'file' && device === 'local') return loc.path
+    return undefined
+  } catch {
+    return undefined
+  }
 }
 
 const NO_HOST: TmuxHostBindings = {}

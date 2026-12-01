@@ -10,7 +10,7 @@ references:
 
 ## 功能意图
 
-tmux-web 为内网主机提供浏览器里的远端 PTY 终端与 tmux 会话管理，也是 ursi-flow 工作区的一栏模块。它不持有设备数据：设备清单与每台设备的 ssh 参数经 fs-web 的 HTTP 路由（`FS_WEB_API`）取得，连接的新建、编辑、删除、导入、自检都在 fs-web 的「设备」对话框里，本模块只读。点设备即由服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，前端用 xterm.js 通过 WebSocket 操控远端 PTY。认证（密码、口令、agent）、跳板、`~/.ssh/config` 别名等全部交给 OpenSSH 自身处理，交互提示直接出现在终端里。远端有 tmux 时会话接入 `tmux new -A -s <会话名>`：浏览器断开后远端会话保活，重新连接自动恢复屏幕；无 tmux 时回退普通 shell 并提示。服务端另按需采样远端 `/proc`，得到 CPU 使用率与负载、内存构成、磁盘、网卡收发速率与 ssh 通道往返延迟，并取内存占用最高的几个进程：状态栏缩略显示 CPU、内存与延迟，工作区右侧资源面板展开完整指标与走势线。服务与页面由同一个 Rust 进程托管，进程内没有数据库、不读 `~/.ursi` 下任何数据，唯一的外部依赖是 fs-web 的设备接口，ssh 参数在进程内缓存 60 秒并按设备单飞。界面为 todo-web 的出版物风格；独立入口与工作区嵌入共用同一套组件，侧边栏与工作区在嵌入时分别落到外壳的侧栏堆叠与中间工作区，样式作用域在模块容器内，API 前缀由入口注入。
+tmux-web 为内网主机提供浏览器里的远端 PTY 终端与 tmux 会话管理，也是 ursi-flow 工作区的一栏模块。它不持有设备数据：设备清单与每台设备的 ssh 参数经 fs-web 的 HTTP 路由取得，连接的新建、编辑、删除、导入、自检都在 fs-web 的「设备」对话框里，本模块只读。点设备即由服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，前端用 xterm.js 通过 WebSocket 操控远端 PTY。认证（密码、口令、agent）、跳板、`~/.ssh/config` 别名等全部交给 OpenSSH 自身处理，交互提示直接出现在终端里。远端有 tmux 时会话接入 `tmux new -A -s <会话名>`：浏览器断开后远端会话保活，重新连接自动恢复屏幕；无 tmux 时回退普通 shell 并提示。服务端另按需采样远端 `/proc`，得到 CPU 使用率与负载、内存构成、磁盘、网卡收发速率与 ssh 通道往返延迟，并取内存占用最高的几个进程：状态栏缩略显示 CPU、内存与延迟，工作区右侧资源面板展开完整指标与走势线。服务与页面由同一个 Rust 进程托管，进程内没有数据库、不读 `~/.ursi` 下任何数据，唯一的外部依赖是 fs-web 的设备接口，ssh 参数在进程内缓存 60 秒并按设备单飞。界面为 todo-web 的出版物风格；独立入口与工作区嵌入共用同一套组件，侧边栏与工作区在嵌入时分别落到外壳的侧栏堆叠与中间工作区，样式作用域在模块容器内，API 前缀由入口注入。
 
 ## 关键功能与验收
 
@@ -18,10 +18,10 @@ tmux-web 为内网主机提供浏览器里的远端 PTY 终端与 tmux 会话管
 
 #### 验收
 
-- 设备清单的唯一事实源是 fs-web 的连接表。本模块不存连接、不读 `~/.ssh/config`：`GET /api/devices` 每次请求都转发 fs-web 的 `GET devices`（`FS_WEB_API` 形如 `http://127.0.0.1:8199/api/fs-web`），不在本地缓存。fs-web 里新增、改名或删除设备后，侧栏标题行的 ↻ 或右键 `Refresh devices` 立即看到变化，不需要重启本服务。
+- 设备清单的唯一事实源是 fs-web 的连接表。本模块不存连接、不读 `~/.ssh/config`：`GET /api/devices` 每次请求都转发 fs-web 的 `GET devices`（默认 `http://127.0.0.1:8199/api/fs-web`，可通过 `FS_WEB_HOST`、`FS_WEB_PORT` 覆盖），不在本地缓存。fs-web 里新增、改名或删除设备后，侧栏标题行的 ↻ 或右键 `Refresh devices` 立即看到变化，不需要重启本服务。
 - 按设备名寻址的请求先校验设备名（`[A-Za-z0-9][A-Za-z0-9._-]*`，首字符为字母数字），不合法返回 400 `bad_request` 且不问 fs-web；合法时由服务端向 fs-web 的 `GET devices/{device}/ssh-args` 取这条连接的 ssh 参数（已去掉首词 `ssh` 与 `-t`/`-tt`）。设备名即[位置契约](../../packages/location/SPEC.md) `ssh://<设备名>/path` 的那一节，大小写敏感，`nm105` 与 `NM105` 是两台设备。设备名是 URL 路径参数，一律 percent-encode。
 - ssh 参数在进程内缓存 60 秒，同一台设备的并发请求只发一次 HTTP（按设备单飞，等待者复用先到者的结果）；fs-web 里改了连接命令最迟 60 秒后生效。设备清单不缓存。
-- `FS_WEB_API` 未配置或 fs-web 不可达：进程照常启动，静态页面与 `GET /api/health` 照常可用，所有涉及设备的接口返回 503 `fs_unavailable`（消息说明未配置地址或不可达原因）；未配置时启动日志给一行提示，不算失败。启动不探测 fs-web，fs-web 后起或重启都不需要重启本服务。fs-web 明确回 404（设备已被删）映射为 404 `device_not_found`。
+- fs-web 不可达：进程照常启动，静态页面与 `GET /api/health` 照常可用，所有涉及设备的接口返回 503 `fs_unavailable`（消息说明不可达原因）。启动不探测 fs-web，fs-web 后起或重启都不需要重启本服务。fs-web 明确回 404（设备已被删）映射为 404 `device_not_found`。
 - 前端把清单失败说清楚：`fs_unavailable` 显示「连不上 fs-web，设备清单不可用」，其余错误原样显示服务端消息。设备清单为空时侧栏提示连接在 fs-web 里维护。
 - 侧栏没有连接管理入口：新建、编辑、删除、导入、自检全部在 fs-web 的「设备」对话框。模块导出的 `commands` 也不再代理设备清单，需要设备清单的模块用 fs-web 的 `commands.listDevices`。
 
@@ -80,5 +80,5 @@ tmux-web 为内网主机提供浏览器里的远端 PTY 终端与 tmux 会话管
 
 #### 验收
 
-- 服务默认监听 `0.0.0.0:8091`（`PORT` 覆盖端口，`HOST` 覆盖地址），托管静态页面与同源 API；静态目录默认 `web/dist`，`TMUX_WEB_STATIC_DIR` 可覆盖；fs-web 地址由 `FS_WEB_API` 提供。服务端没有数据库，不读本机任何数据文件。接口契约见 [server/HTTP.md](server/HTTP.md)。
+- 服务默认监听 `0.0.0.0:8091`（`PORT` 覆盖端口，`HOST` 覆盖地址），托管静态页面与同源 API；静态目录默认 `web/dist`，`TMUX_WEB_STATIC_DIR` 可覆盖；fs-web 默认连 `http://127.0.0.1:8199/api/fs-web`（`FS_WEB_HOST`、`FS_WEB_PORT` 可覆盖）。服务端没有数据库，不读本机任何数据文件。接口契约见 [server/HTTP.md](server/HTTP.md)。
 - `GET /api/health` 返回 `ok`。设备清单转发、tmux 会话列表、window 操作、设备资源采样与终端 WS 全部走同源 `/api` 前缀，错误统一为 `{error, code}` JSON：`bad_request`（400）、`device_not_found`（404）、`ssh_error`（502）、`fs_unavailable`（503）、`internal`（500）。

@@ -7,7 +7,8 @@ Type=simple
 WorkingDirectory=@ROOT@/apps/agy-web/server
 Environment=AGY_WEB_HOST=@BACKEND_HOST@
 Environment=AGY_WEB_PORT=@AGY_WEB_PORT@
-Environment=FS_WEB_API=http://@BACKEND_HOST@:@FS_PORT@/api/fs-web
+Environment=FS_WEB_HOST=@BACKEND_HOST@
+Environment=FS_WEB_PORT=@FS_PORT@
 Environment=AGY_WEB_STATIC_DIR=@ROOT@/apps/agy-web/web/dist
 ExecStart=@NODE@ src/server.ts
 Restart=always

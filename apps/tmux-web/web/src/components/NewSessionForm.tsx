@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useTmuxStore } from '../tmux-context'
+import { resolveSelectedCwdForDevice, useTmuxHost, useTmuxStore } from '../tmux-context'
 
 /** tmux 会话名：字母数字下划线连字符，1-64 字符，与服务端白名单一致。 */
 const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
@@ -8,6 +8,7 @@ const NAME_PATTERN = /^[A-Za-z0-9_-]{1,64}$/
 export function NewSessionForm() {
   const [name, setName] = useState('')
   const [error, setError] = useState<string | null>(null)
+  const host = useTmuxHost()
   const activeDevice = useTmuxStore((state) => state.activeDevice)
   const openTerminal = useTmuxStore((state) => state.openTerminal)
   const closeSessionForm = useTmuxStore((state) => state.closeSessionForm)
@@ -23,7 +24,11 @@ export function NewSessionForm() {
       return
     }
     closeSessionForm()
-    openTerminal(activeDevice, trimmed)
+    openTerminal(
+      activeDevice,
+      trimmed,
+      resolveSelectedCwdForDevice(activeDevice, host.getSelectedLocation),
+    )
   }
 
   return (

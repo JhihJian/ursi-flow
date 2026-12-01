@@ -1,4 +1,5 @@
 import { createContext, useContext } from 'react'
+import { parse } from '@ursi/location'
 import type { CreateDirFn, DeviceOption, ListDirFn } from '@ursi/directory-picker'
 
 /** pi 模块需要的宿主能力；由组合根经工厂选项注入，组件经 React context 读取，不进 store。 */
@@ -18,6 +19,26 @@ export interface PiHost {
     label?: string
     filePath?: string
   }) => Promise<void>
+  /** 读取 fs-web 当前选中的目录位置 URI。 */
+  getSelectedLocation?: () => string | null
+  /** 订阅 fs-web 选中目录位置 URI 的变化。 */
+  subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
+}
+
+/** 从位置 URI 解析本机目录；pi 仅支持本机目录，ssh:// 位置返回 isRemote: true。 */
+export function resolveLocalCwdFromUri(uri: string | null | undefined): {
+  cwd: string | null
+  isRemote: boolean
+} {
+  if (!uri) return { cwd: null, isRemote: false }
+  try {
+    const loc = parse(uri)
+    if (loc.scheme === 'file') return { cwd: loc.path, isRemote: false }
+    if (loc.scheme === 'ssh') return { cwd: null, isRemote: true }
+    return { cwd: null, isRemote: false }
+  } catch {
+    return { cwd: null, isRemote: false }
+  }
 }
 
 export const PiHostContext = createContext<PiHost>({})

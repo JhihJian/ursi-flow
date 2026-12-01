@@ -8,7 +8,7 @@ import { useEditorStore } from './editor-store.ts'
 import { reloadParentOf } from './explorer.tsx'
 import { resolveFollowTargetAndFile } from './follow-path.ts'
 import { useGitStore } from './git-store.ts'
-import { useTreeStore, type FollowTarget, type FsHostBindings } from './tree-store.ts'
+import { resolveSelectedLocationUri, useTreeStore, type FollowTarget, type FsHostBindings } from './tree-store.ts'
 import { FsScope, FsSidebar, FsWorkspace, SIDEBAR_COMPACT_MIN_SIZE } from './parts.tsx'
 import { version } from '../package.json'
 
@@ -61,6 +61,10 @@ export interface FsCommands {
    * 传入 filePath 时自动展开路径并在工作区打开文件视图。
    */
   openLocation: (target: OpenLocationTarget) => Promise<void>
+  /** 获取当前 fs-web 选中的目录位置 URI（file:///... 或 ssh://...），未选中时返回 null。 */
+  getSelectedLocation: () => string | null
+  /** 订阅 fs-web 选中目录位置 URI 的变化，返回取消订阅函数。 */
+  subscribeSelectedLocation: (listener: (uri: string | null) => void) => () => void
 }
 
 const KIND = 'workspace.file'
@@ -144,6 +148,22 @@ export function createFsModule(
       void store.revealPath(workspace.id, segments)
       await useEditorStore.getState().openFile(api, fileKey)
       fileUiOpener?.(fileKey)
+    },
+    getSelectedLocation: () => resolveSelectedLocationUri(useTreeStore.getState()),
+    subscribeSelectedLocation: (listener) => {
+      const store = useTreeStore.getState()
+      store.setApi(api)
+      if (store.workspaces.length === 0) {
+        void store.loadWorkspaces()
+      }
+      let lastUri = resolveSelectedLocationUri(useTreeStore.getState())
+      return useTreeStore.subscribe((state) => {
+        const nextUri = resolveSelectedLocationUri(state)
+        if (nextUri !== lastUri) {
+          lastUri = nextUri
+          listener(nextUri)
+        }
+      })
     },
   }
 

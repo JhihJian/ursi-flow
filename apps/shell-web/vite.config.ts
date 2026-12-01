@@ -10,7 +10,7 @@ const todoSrc = fileURLToPath(new URL('../todo-web/web/src', import.meta.url))
 /** todo-web 的同源 API。 */
 const todoApi = process.env.TODO_WEB_API ?? 'http://127.0.0.1:8090'
 /** fs-web 的同源 API。 */
-const fsApi = process.env.FS_WEB_API ?? 'http://127.0.0.1:8199'
+const fsApi = `http://${process.env.FS_WEB_HOST ?? '127.0.0.1'}:${process.env.FS_WEB_PORT ?? '8199'}`
 /** tmux-web（目录 apps/tmux-web）的同源 API；前缀在代理层重写，服务端路由保持 /api 不动。 */
 const tmuxApi = process.env.TMUX_WEB_API ?? 'http://127.0.0.1:8091'
 /** 沙箱 Gateway 控制台（server.mjs，含 HTTP Basic 认证代理）。 */

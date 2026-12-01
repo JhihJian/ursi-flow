@@ -585,7 +585,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     from: 'tmux-web',
     to: 'fs-web',
     capability:
-      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；服务端：经 FS_WEB_API 查设备清单与 ssh 参数',
+      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；服务端：向 fs-web 查设备清单与 ssh 参数',
   },
   {
     from: 'agent-web',

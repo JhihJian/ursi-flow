@@ -22,12 +22,9 @@ fn static_dir() -> PathBuf {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    app::init_app(fs_client::FsClient::from_env());
-    match std::env::var("FS_WEB_API") {
-        Ok(base) if !base.trim().is_empty() => println!("fs-web: {base}"),
-        // 不是致命错误：设备相关接口会回 503，前端能读到明确原因。
-        _ => println!("FS_WEB_API 未配置，设备相关接口将返回 503"),
-    }
+    let fs = fs_client::FsClient::from_env();
+    println!("fs-web: {}", fs.base_url());
+    app::init_app(fs);
 
     let index = static_dir().join("index.html");
     let app = Router::new()

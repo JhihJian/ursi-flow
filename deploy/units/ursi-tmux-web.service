@@ -7,7 +7,8 @@ Type=simple
 WorkingDirectory=@ROOT@/apps/tmux-web
 Environment=PORT=@SSH_PORT@
 Environment=HOST=@BACKEND_HOST@
-Environment=FS_WEB_API=http://@BACKEND_HOST@:@FS_PORT@/api/fs-web
+Environment=FS_WEB_HOST=@BACKEND_HOST@
+Environment=FS_WEB_PORT=@FS_PORT@
 Environment=TMUX_WEB_STATIC_DIR=@ROOT@/apps/tmux-web/web/dist
 ExecStart=@ROOT@/apps/tmux-web/target/release/tmux-web-server
 Restart=always

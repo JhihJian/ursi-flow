@@ -11,7 +11,7 @@ import {
   type EntityUri,
   type ObjectStatus,
 } from '@ursi/entity'
-import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_API, ITEMS_DIR } from './config.ts'
+import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_URL, ITEMS_DIR } from './config.ts'
 import { getAgyCliConfig } from './agy-config.ts'
 import { getAgyUsage } from './agy-usage.ts'
 import {
@@ -164,7 +164,7 @@ export async function handleApiRequest(
       agyHomeExists: existsSync(AGY_HOME),
       agyBin: AGY_BIN,
       tmuxAvailable: isTmuxAvailable(),
-      fsWebApi: FS_WEB_API,
+      fsWebApi: FS_WEB_URL,
       remoteEnabled: isRemoteEnabled(),
       remoteSync: getRemoteSyncStats(),
       heartbeatPlugin: plugin,

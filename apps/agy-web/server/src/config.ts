@@ -11,8 +11,10 @@ export const URSI_HOME = resolve(
 )
 export const ITEMS_DIR = join(URSI_HOME, 'agy', 'items')
 export const AGY_BIN = process.env.AGY_BIN ?? 'agy'
-export const FS_WEB_API =
-  (process.env.FS_WEB_API ?? '').trim().replace(/\/+$/, '') || null
+const fsHostRaw = (process.env.FS_WEB_HOST ?? '').trim()
+const fsHost = !fsHostRaw || fsHostRaw === '0.0.0.0' ? '127.0.0.1' : fsHostRaw
+const fsPort = (process.env.FS_WEB_PORT ?? '').trim() || '8199'
+export const FS_WEB_URL = `http://${fsHost}:${fsPort}/api/fs-web`
 export const STATIC_DIR = resolve(
   process.env.AGY_WEB_STATIC_DIR ?? join(import.meta.dirname, '..', '..', 'web', 'dist'),
 )

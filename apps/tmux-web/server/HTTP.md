@@ -15,7 +15,7 @@
 | 400 | `bad_request` | 设备名、tmux 会话名、window 名或 cwd 不合法，请求未被转发 |
 | 404 | `device_not_found` | 设备名合法，但 fs-web 的连接表里没有这台设备 |
 | 502 | `ssh_error` | 上游 SSH 失败（连不上、认证失败、tmux 自身报错等），消息里附 stderr |
-| 503 | `fs_unavailable` | 未配置 `FS_WEB_API`，或 fs-web 不可达、超时、回非 2xx |
+| 503 | `fs_unavailable` | fs-web 不可达、超时、回非 2xx |
 | 500 | `internal` | 服务自身错误，响应体固定为「内部错误」 |
 
 ## 设备名
@@ -27,11 +27,10 @@
 - 设备名是 URL 路径参数，客户端必须按 RFC 3986 做 percent-encode；服务端按解码后的值校验与使用。
 - 非法设备名由本服务直接回 400 `bad_request`，不问 fs-web。
 
-## FS_WEB_API 未配置或 fs-web 不可达时的行为
+## fs-web 不可达时的行为
 
-`FS_WEB_API` 是 fs-web 的 API 根（含前缀），形如 `http://127.0.0.1:8199/api/fs-web`。
+本服务默认连 `http://127.0.0.1:8199/api/fs-web`（可通过 `FS_WEB_HOST`、`FS_WEB_PORT` 覆盖）。
 
-- 未配置（未设置或空串）：进程照常启动，静态页面与 `GET /health` 正常；`GET /devices` 以及所有按设备寻址的接口回 503 `fs_unavailable`，消息说明未配置 `FS_WEB_API`。启动日志只提示一行，不算失败。
 - 启动不探测 fs-web。fs-web 后起、重启或短暂不可用都不需要重启本服务。
 - fs-web 不可达、5 秒超时或回非 2xx（404 之外）：503 `fs_unavailable`，消息附原因。
 - fs-web 明确回 404：404 `device_not_found`，前端提示设备已不在清单里。

@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 import { defineConfig } from 'vite'
 
 /** fs-web 独立预览：以 web/ 为 vite root，API 代理到本机 fs-web 服务。 */
-const fsApi = process.env.FS_WEB_API ?? 'http://127.0.0.1:8199'
+const fsApi = `http://${process.env.FS_WEB_HOST ?? '127.0.0.1'}:${process.env.FS_WEB_PORT ?? '8199'}`
 
 export default defineConfig({
   plugins: [react()],

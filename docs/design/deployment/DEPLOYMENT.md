@@ -44,7 +44,6 @@
 | `CADDY` | PATH 里的 `caddy` | 入口单元与配置校验使用 |
 | `SERVICE_PATH` | Homebrew、`~/.local/bin` 与系统目录 | 仅 macOS：写进 launchd 代理的 `PATH` |
 | `FS_WEB_DEVICES_DB` | 单元渲染为 `$URSI_HOME/fs-web/devices.db` | 不是 `deploy.env` 键：fs-web 的设备库路径（设备注册表） |
-| `FS_WEB_API` | 单元渲染为 `http://$BACKEND_HOST:$FS_PORT/api/fs-web` | 不是 `deploy.env` 键：tmux-web 去哪里查设备清单与 ssh 参数 |
 | `TMUX_WEB_STATIC_DIR` | 单元渲染为 `apps/tmux-web/web/dist` | 不是 `deploy.env` 键：tmux-web 的静态产物目录 |
 
 渲染产物：Caddy 配置在 `$URSI_HOME/deploy/Caddyfile`，systemd 单元在 `$XDG_CONFIG_HOME/systemd/user/`，launchd 代理在 `~/Library/LaunchAgents/`（各自只从那里加载）。版本记录在 `$URSI_HOME/deploy/releases.log`。仓库目录或 Node 路径变了，重跑脚本即可重新渲染。
@@ -120,7 +119,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | router-web | `BACKEND_HOST:ROUTER_PORT` | `node src/server.ts` | `$URSI_HOME/router-web`（路由工单与预设规则） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 
-后端之间只有一条互相调用的边：tmux-web 向 fs-web 查询设备清单与连接参数，地址由 `FS_WEB_API` 指定，渲染为 `http://BACKEND_HOST:FS_PORT/api/fs-web`。fs-web 没起来时 tmux-web 照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
+后端之间只有一条互相调用的边：tmux-web / agy-web / pi-web 向 fs-web 查询设备清单与连接参数，默认连 `http://127.0.0.1:8199/api/fs-web`（单元内按 `FS_WEB_HOST=BACKEND_HOST`、`FS_WEB_PORT=FS_PORT` 渲染）。fs-web 没起来时各服务照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
 
 ## 入口路由
 

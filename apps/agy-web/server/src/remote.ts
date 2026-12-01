@@ -1,5 +1,5 @@
 import { ResourceEngine } from '@ursi/resource-engine'
-import { AgyError, FS_WEB_API } from './config.ts'
+import { AgyError, FS_WEB_URL } from './config.ts'
 
 const SSH_ARGS_CACHE_MS = 60_000
 const REMOTE_HOME_CACHE_MS = 5 * 60_000
@@ -9,17 +9,10 @@ const sshArgsInflight = new Map<string, Promise<string[]>>()
 const remoteHomeCache = new Map<string, { homePath: string; expiresAt: number }>()
 
 export function isRemoteEnabled(): boolean {
-  return Boolean(FS_WEB_API)
+  return true
 }
 
 export async function fetchDeviceSshArgs(device: string): Promise<string[]> {
-  if (!FS_WEB_API) {
-    throw new AgyError(
-      `未配置 FS_WEB_API，无法解析远程设备 ${device}`,
-      503,
-      'fs_unavailable',
-    )
-  }
   const now = Date.now()
   const cached = sshArgsCache.get(device)
   if (cached && cached.expiresAt > now) {
@@ -31,7 +24,7 @@ export async function fetchDeviceSshArgs(device: string): Promise<string[]> {
   const promise = (async () => {
     try {
       const res = await fetch(
-        `${FS_WEB_API}/devices/${encodeURIComponent(device)}/ssh-args`,
+        `${FS_WEB_URL}/devices/${encodeURIComponent(device)}/ssh-args`,
         { signal: AbortSignal.timeout(5_000) },
       )
       if (res.status === 404) {
@@ -67,9 +60,8 @@ export async function fetchDeviceSshArgs(device: string): Promise<string[]> {
 }
 
 export async function listRegisteredDevices(): Promise<string[]> {
-  if (!FS_WEB_API) return []
   try {
-    const res = await fetch(`${FS_WEB_API}/devices`, {
+    const res = await fetch(`${FS_WEB_URL}/devices`, {
       signal: AbortSignal.timeout(4_000),
     })
     if (!res.ok) return []

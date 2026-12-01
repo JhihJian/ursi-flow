@@ -19,8 +19,10 @@
 		<string>@BACKEND_HOST@</string>
 		<key>AGY_WEB_PORT</key>
 		<string>@AGY_WEB_PORT@</string>
-		<key>FS_WEB_API</key>
-		<string>http://@BACKEND_HOST@:@FS_PORT@/api/fs-web</string>
+		<key>FS_WEB_HOST</key>
+		<string>@BACKEND_HOST@</string>
+		<key>FS_WEB_PORT</key>
+		<string>@FS_PORT@</string>
 		<key>AGY_WEB_STATIC_DIR</key>
 		<string>@ROOT@/apps/agy-web/web/dist</string>
 	</dict>

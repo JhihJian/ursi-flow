@@ -8,7 +8,7 @@ import { PiSidebar } from './pi-sidebar'
 import { PiWorkspace } from './pi-workspace'
 import { PiStatus } from './pi-status'
 import { ManagerProvider } from './views/config/module'
-import { PiHostContext, type PiHost } from './host'
+import { PiHostContext, resolveLocalCwdFromUri, usePiHost, type PiHost } from './host'
 import { SessionsProvider } from './views/sessions/sessions-context'
 import { version } from '../package.json'
 
@@ -54,9 +54,32 @@ export interface PiCommands {
 }
 
 /**
+ * 订阅 fs-web 的当前选中目录，统一作为新对话/新会话的工作目录。
+ */
+function FollowFsLocation() {
+  const host = usePiHost()
+  const { setCwd } = usePiNav()
+  const getSelected = host.getSelectedLocation
+  const subscribe = host.subscribeSelectedLocation
+
+  useEffect(() => {
+    if (!subscribe && !getSelected) return
+    const sync = (uri: string | null) => {
+      setCwd(resolveLocalCwdFromUri(uri).cwd)
+    }
+    if (getSelected) sync(getSelected())
+    if (!subscribe) return
+    return subscribe(sync)
+  }, [getSelected, subscribe, setCwd])
+
+  return null
+}
+
+/**
  * home 一变：当前目录清空（别的 home 下的目录对这里没有意义），页面回到空对话页。
  */
 function FollowHome() {
+  const host = usePiHost()
   const { homePath, sessionsRoot } = usePi()
   const { page, setCwd, toDraft } = usePiNav()
   const lastHome = useRef(homePath)
@@ -64,9 +87,11 @@ function FollowHome() {
   useEffect(() => {
     if (!sessionsRoot || lastHome.current === homePath) return
     lastHome.current = homePath
-    setCwd(null)
+    if (!host.subscribeSelectedLocation && !host.getSelectedLocation) {
+      setCwd(null)
+    }
     if (page.kind === 'chat' && page.id !== null) toDraft()
-  }, [homePath, sessionsRoot, setCwd, page, toDraft])
+  }, [homePath, sessionsRoot, setCwd, page, toDraft, host])
 
   return null
 }
@@ -168,13 +193,14 @@ export function createPiModule(
         } | null
         home = homesJson?.homes?.[0]?.path ?? '~/.pi/agent'
       }
+      const resolvedCwd = promptOpts.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined
       const res = await fetch(`${prefix}/api/session-tasks`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           home,
           instruct: promptOpts.instruct,
-          cwd: promptOpts.cwd,
+          cwd: resolvedCwd,
           subagent: promptOpts.subagent,
           model: promptOpts.model,
           thinkingLevel: promptOpts.thinkingLevel,
@@ -195,12 +221,20 @@ export function createPiModule(
     entityPrompt: (input) =>
       entityFetch('/api/entity/prompt', {
         method: 'POST',
-        body: JSON.stringify({ ...input, home: input.home || activeHomePath || undefined }),
+        body: JSON.stringify({
+          ...input,
+          cwd: input.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
+          home: input.home || activeHomePath || undefined,
+        }),
       }),
     spawn: (input) =>
       entityFetch('/api/entity/spawn', {
         method: 'POST',
-        body: JSON.stringify({ ...input, home: input.home || activeHomePath || undefined }),
+        body: JSON.stringify({
+          ...input,
+          cwd: input.cwd || resolveLocalCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
+          home: input.home || activeHomePath || undefined,
+        }),
       }),
   }
 
@@ -230,6 +264,7 @@ export function createPiModule(
           <ManagerProvider storageKey={`${storageKey}.config`}>
             <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
               <FollowHome />
+              <FollowFsLocation />
               {children}
             </SessionsLayer>
           </ManagerProvider>

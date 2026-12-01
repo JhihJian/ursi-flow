@@ -2,7 +2,8 @@
 //!
 //! 只有两件事实需要问远端：有哪些设备（清单，不缓存），以及某台设备怎么连
 //! （ssh 参数，缓存 60 秒，避免每条 tmux 操作都打一次 fs-web）。
-//! fs-web 未配置或不可达时进程照常启动，涉及设备的操作返回 503 `fs_unavailable`。
+//! fs-web 默认连 `http://127.0.0.1:8199/api/fs-web`（可通过 `FS_WEB_HOST`、`FS_WEB_PORT` 覆盖）；
+//! fs-web 不可达时进程照常启动，涉及设备的操作返回 503 `fs_unavailable`。
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -14,8 +15,8 @@ use tokio::sync::Mutex;
 
 use crate::models::Device;
 
-/// fs-web API 根（含 `/api/fs-web` 前缀）所在的环境变量，如 `http://127.0.0.1:8199/api/fs-web`。
-const BASE_ENV: &str = "FS_WEB_API";
+const DEFAULT_FS_HOST: &str = "127.0.0.1";
+const DEFAULT_FS_PORT: &str = "8199";
 /// ssh 参数缓存有效期：fs-web 里改了连接命令，最迟这么久后在本服务生效。
 const CACHE_TTL: Duration = Duration::from_secs(60);
 /// 单次 fs-web 请求超时。设备操作本身还有 ssh 层面的超时，这里只兜住 HTTP 卡死。
@@ -24,7 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// fs-web 调用失败。两者都能直接映射成一个 HTTP 错误，调用方不需要再区分更细的原因。
 #[derive(Debug)]
 pub enum FsError {
-    /// 未配置 FS_WEB_API、连不上、超时，或非 2xx（404 之外）。
+    /// 连不上、超时，或非 2xx（404 之外）。
     Unavailable(String),
     /// fs-web 明确回 404：没有这台设备。
     DeviceNotFound(String),
@@ -44,8 +45,7 @@ struct DevicesPayload {
 
 /// fs-web 客户端。进程内共享一份，缓存与单飞状态都挂在这里。
 pub struct FsClient {
-    /// None 表示未配置 FS_WEB_API：所有涉及设备的操作直接 503。
-    base: Option<String>,
+    base: String,
     /// 设备名 → (ssh 参数, 写入时刻)。
     cache: Mutex<HashMap<String, (Vec<String>, Instant)>>,
     /// 设备名 → 正在取该设备参数的锁。同一设备的并发请求只有先到者发 HTTP，
@@ -56,30 +56,39 @@ pub struct FsClient {
 }
 
 impl FsClient {
-    /// 从环境变量读 FS_WEB_API。未设置或空串时进入「未配置」状态。
+    /// 从 `FS_WEB_HOST`（默认 `127.0.0.1`）与 `FS_WEB_PORT`（默认 `8199`）构造 fs-web 地址。
     pub fn from_env() -> Self {
-        let base = std::env::var(BASE_ENV)
+        let host = std::env::var("FS_WEB_HOST")
             .ok()
-            .map(|base| base.trim().trim_end_matches('/').to_string())
-            .filter(|base| !base.is_empty());
-        Self::new(base)
+            .map(|h| h.trim().to_string())
+            .filter(|h| !h.is_empty() && h != "0.0.0.0")
+            .unwrap_or_else(|| DEFAULT_FS_HOST.to_string());
+        let port = std::env::var("FS_WEB_PORT")
+            .ok()
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .unwrap_or_else(|| DEFAULT_FS_PORT.to_string());
+        Self::new(format!("http://{host}:{port}/api/fs-web"))
     }
 
-    /// 直接指定 fs-web 地址（测试用）。传 `None` 等价于未配置。
-    pub fn new(base: Option<String>) -> Self {
+    /// 直接指定 fs-web 地址（测试用）。
+    pub fn new(base: String) -> Self {
         Self {
-            base,
+            base: base.trim().trim_end_matches('/').to_string(),
             cache: Mutex::new(HashMap::new()),
             inflight: Mutex::new(HashMap::new()),
             http: reqwest::Client::new(),
         }
     }
 
+    pub fn base_url(&self) -> &str {
+        &self.base
+    }
+
     /// 取一台设备的 ssh 参数（不含首词 `ssh`，已去掉 `-t`/`-tt`）。
     ///
     /// 缓存 60 秒；同一设备的并发请求只发一次 HTTP。
     pub async fn ssh_args(&self, device: &str) -> Result<Vec<String>, FsError> {
-        let base = self.base()?.to_string();
         if let Some(args) = self.cached(device).await {
             return Ok(args);
         }
@@ -96,7 +105,7 @@ impl FsClient {
             match self.cached(device).await {
                 Some(args) => args,
                 None => {
-                    let args = self.fetch_ssh_args(&base, device).await?;
+                    let args = self.fetch_ssh_args(&self.base, device).await?;
                     self.cache
                         .lock()
                         .await
@@ -115,7 +124,7 @@ impl FsClient {
 
     /// 列设备清单，每次请求都问 fs-web（清单会变，缓存只会让前端看到过期的设备）。
     pub async fn list_devices(&self) -> Result<Vec<Device>, FsError> {
-        let url = format!("{}/devices", self.base()?);
+        let url = format!("{}/devices", self.base);
         let response = self.send(&url).await?;
         let status = response.status();
         if !status.is_success() {
@@ -126,12 +135,6 @@ impl FsClient {
             .await
             .map_err(|error| FsError::Unavailable(format!("fs-web 设备清单无法解析：{error}")))?;
         Ok(payload.devices)
-    }
-
-    fn base(&self) -> Result<&str, FsError> {
-        self.base
-            .as_deref()
-            .ok_or_else(|| FsError::Unavailable(format!("未配置 {BASE_ENV}，无法访问 fs-web")))
     }
 
     async fn cached(&self, device: &str) -> Option<Vec<String>> {
@@ -241,7 +244,7 @@ mod tests {
         tokio::spawn(async move {
             let _ = axum::serve(listener, app).await;
         });
-        (FsClient::new(Some(base)), hits)
+        (FsClient::new(base), hits)
     }
 
     #[tokio::test]
@@ -287,8 +290,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unconfigured_base_fails_without_network() {
-        let fs = FsClient::new(None);
+    async fn unreachable_fs_web_maps_to_unavailable() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("绑定随机端口失败");
+        let addr = listener.local_addr().expect("取监听地址失败");
+        drop(listener);
+        let fs = FsClient::new(format!("http://{addr}/api/fs-web"));
         assert!(matches!(
             fs.ssh_args("known").await,
             Err(FsError::Unavailable(_))
