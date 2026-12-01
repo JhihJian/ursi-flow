@@ -5,7 +5,9 @@ import { taskTimeInfo } from '@/lib/format'
 import { copyText } from '@ursi/clipboard'
 import { buildTaskMarkdown } from '@/lib/task-markdown'
 import { cx, errorMessage } from '@/lib/ui'
+import { useTodoHost } from '@/module'
 import { useTodoStore, type DetailState } from '@/store/todo-store'
+import { useOptionalShell } from '@ursi/workspace-shell'
 
 const MarkdownEditor = lazy(() => import('./MarkdownEditor'))
 
@@ -30,8 +32,12 @@ function clampHeight(value: number, panelHeight: number): number {
 
 function TaskDetailEditor({ detail }: { detail: DetailState }) {
   const task = detail.mode === 'view' ? detail.task : null
+  const host = useTodoHost()
+  const shell = useOptionalShell()
+  const projects = useTodoStore((state) => state.projects)
   const saveTask = useTodoStore((state) => state.saveTask)
   const closeDetail = useTodoStore((state) => state.closeDetail)
+  const [routing, setRouting] = useState(false)
 
   const [title, setTitle] = useState(task?.title ?? '')
   const [priority, setPriority] = useState<Priority>(task?.priority ?? 'medium')
@@ -312,6 +318,36 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
           {missingResult ? <span className="detail-hint">Result required to finish</span> : null}
         </div>
         <div className="detail-actions">
+          {task && host.routeTask && (!shell || shell.enabled('router')) ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={routing}
+              onClick={async () => {
+                setRouting(true)
+                try {
+                  const project = task.project_id
+                    ? projects.find((p) => p.id === task.project_id)
+                    : null
+                  await host.routeTask!({
+                    taskId: task.id,
+                    title: task.title,
+                    log: task.log ?? undefined,
+                    tags: task.tags,
+                    priority: task.priority,
+                    projectId: project?.id ?? null,
+                    projectName: project?.name ?? null,
+                    locationUri: project?.path ?? null,
+                  })
+                  shell?.reveal('router')
+                } finally {
+                  setRouting(false)
+                }
+              }}
+            >
+              {routing ? '转交中…' : '转交 Router'}
+            </button>
+          ) : null}
           <button type="button" className="btn" onClick={closeDetail}>
             close
           </button>

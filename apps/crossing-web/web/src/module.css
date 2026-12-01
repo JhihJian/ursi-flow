@@ -313,7 +313,8 @@
   background: var(--cr-bg);
   color: var(--cr-ink);
   font-size: 11px;
-  min-width: 110px;
+  min-width: 88px;
+  max-width: 150px;
 }
 
 .crossing-ws-companion-btns {
@@ -344,10 +345,11 @@
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: repeat(3, minmax(220px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 10px;
   padding: 10px;
-  overflow-x: auto;
+  overflow-y: auto;
+  align-content: start;
 }
 
 .crossing-column {

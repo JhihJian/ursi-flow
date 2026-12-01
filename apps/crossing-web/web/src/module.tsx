@@ -92,7 +92,9 @@ function CrossingSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPro
       </div>
 
       <div className="crossing-scroll">
-        {activeUri && neighborhood ? (
+        {activeUri && !neighborhood && neighborhoodLoading ? (
+          <div className="crossing-empty">正在加载关联…</div>
+        ) : activeUri && neighborhood ? (
           <div className="crossing-hood">
             <section className="crossing-section">
               <div className="crossing-section-head">
@@ -282,35 +284,39 @@ function CrossingWorkspace() {
           </button>
         </div>
 
-        <select
-          className="crossing-select"
-          value={appFilter}
-          aria-label="按应用筛选"
-          onChange={(e) => setAppFilter(e.target.value)}
-        >
-          <option value="all">全部应用</option>
-          {metas.map((m) => (
-            <option key={m.app} value={m.app}>
-              {m.title} ({m.app})
-            </option>
-          ))}
-        </select>
+        {viewMode === 'board' ? (
+          <>
+            <select
+              className="crossing-select"
+              value={appFilter}
+              aria-label="按应用筛选"
+              onChange={(e) => setAppFilter(e.target.value)}
+            >
+              <option value="all">全部应用</option>
+              {metas.map((m) => (
+                <option key={m.app} value={m.app}>
+                  {m.title} ({m.app})
+                </option>
+              ))}
+            </select>
 
-        <input
-          type="search"
-          className="crossing-input"
-          placeholder="位置 URI 筛选…"
-          value={locationFilter}
-          onChange={(e) => setLocationFilter(e.target.value)}
-        />
+            <input
+              type="search"
+              className="crossing-input"
+              placeholder="位置 URI 筛选…"
+              value={locationFilter}
+              onChange={(e) => setLocationFilter(e.target.value)}
+            />
 
-        <input
-          type="search"
-          className="crossing-input"
-          placeholder="关键词筛选…"
-          value={queryFilter}
-          onChange={(e) => setQueryFilter(e.target.value)}
-        />
+            <input
+              type="search"
+              className="crossing-input"
+              placeholder="关键词筛选…"
+              value={queryFilter}
+              onChange={(e) => setQueryFilter(e.target.value)}
+            />
+          </>
+        ) : null}
 
         <button
           type="button"
@@ -323,20 +329,23 @@ function CrossingWorkspace() {
 
         {workspace ? (
           <div className="crossing-ws-companion-btns">
-            <button
-              type="button"
-              className={`crossing-btn ${workspace.companionMode === 'split' ? 'is-primary' : ''}`}
-              onClick={() => workspace.setCompanionMode('split')}
-            >
-              分屏
-            </button>
-            <button
-              type="button"
-              className={`crossing-btn ${workspace.companionMode === 'focus' ? 'is-primary' : ''}`}
-              onClick={() => workspace.setCompanionMode('focus')}
-            >
-              独显
-            </button>
+            {workspace.companionMode === 'focus' ? (
+              <button
+                type="button"
+                className="crossing-btn"
+                onClick={() => workspace.setCompanionMode('split')}
+              >
+                分屏
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="crossing-btn"
+                onClick={() => workspace.setCompanionMode('focus')}
+              >
+                独显
+              </button>
+            )}
             <button
               type="button"
               className="crossing-btn"
@@ -349,8 +358,8 @@ function CrossingWorkspace() {
       </div>
 
       {errors.length > 0 ? (
-        <div className="crossing-errors">
-          部分应用不可用：{errors.map((e) => `${e.app} (${e.message})`).join('；')}
+        <div className="crossing-errors" title={errors.map((e) => `${e.app}: ${e.message}`).join('\n')}>
+          离线应用：{errors.map((e) => e.app).join('、')}
         </div>
       ) : null}
 
@@ -400,14 +409,14 @@ function CrossingWorkspace() {
 }
 
 function CrossingStatus() {
-  const { objects, activeUri } = useCrossing()
+  const { objects, neighborhood } = useCrossing()
   const activeCount = objects.filter(
     (c) => c.entityType === 'object' && c.status === 'in_progress',
   ).length
   return (
     <span>
-      进行中 {activeCount}
-      {activeUri ? ` · ${activeUri}` : ''}
+      交汇 · 进行中 {activeCount}
+      {neighborhood ? ` · ${neighborhood.center.title}` : ''}
     </span>
   )
 }

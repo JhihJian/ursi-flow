@@ -137,10 +137,10 @@ function createFlowEntityHelpers(apiBaseUrl: string): {
   return {
     commands: {
       run: (input) =>
-        entityFetch('/api/entity/run', { method: 'POST', body: JSON.stringify(input) }),
+        entityFetch('/entity/run', { method: 'POST', body: JSON.stringify(input) }),
     },
     entityProvider: {
-      meta: () => entityFetch('/api/entity/meta'),
+      meta: () => entityFetch('/entity/meta'),
       listObjects: (filter) => {
         const qs = new URLSearchParams()
         if (filter?.status) {
@@ -150,10 +150,10 @@ function createFlowEntityHelpers(apiBaseUrl: string): {
         if (filter?.query) qs.set('query', filter.query)
         if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
         const q = qs.toString()
-        return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+        return entityFetch(`/entity/objects${q ? `?${q}` : ''}`)
       },
       resolve: (uris) =>
-        entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
+        entityFetch('/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
     },
   }
 }

@@ -1271,7 +1271,7 @@ export function createRouterModule(
         entity: `entity://${string}/${'object' | 'item'}/${string}/${string}`
         entityType: 'object'
         data: { ticketId: string }
-      }>('/api/entity/submit', {
+      }>('/entity/submit', {
         method: 'POST',
         body: JSON.stringify(input),
       })
@@ -1279,7 +1279,7 @@ export function createRouterModule(
       return receipt
     },
     saveRelation: async (relation) => {
-      await entityFetch('/api/entity/relations', {
+      await entityFetch('/entity/relations', {
         method: 'POST',
         body: JSON.stringify(relation),
       })
@@ -1290,7 +1290,7 @@ export function createRouterModule(
   }
 
   const entityProvider: EntityProvider = {
-    meta: () => entityFetch('/api/entity/meta'),
+    meta: () => entityFetch('/entity/meta'),
     listObjects: (filter) => {
       const qs = new URLSearchParams()
       if (filter?.status) {
@@ -1300,10 +1300,10 @@ export function createRouterModule(
       if (filter?.query) qs.set('query', filter.query)
       if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
       const q = qs.toString()
-      return entityFetch(`/api/entity/objects${q ? `?${q}` : ''}`)
+      return entityFetch(`/entity/objects${q ? `?${q}` : ''}`)
     },
     resolve: (uris) =>
-      entityFetch('/api/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
+      entityFetch('/entity/resolve', { method: 'POST', body: JSON.stringify({ uris }) }),
   }
 
   const actions: WorkspaceAction[] = [

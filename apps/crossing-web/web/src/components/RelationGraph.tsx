@@ -10,10 +10,10 @@ interface GraphNodeLayout {
   y: number
 }
 
-const NODE_W = 200
-const NODE_H = 68
-const COL_GAP = 80
-const ROW_GAP = 20
+const NODE_W = 168
+const NODE_H = 62
+const COL_GAP = 64
+const ROW_GAP = 16
 
 export function RelationGraph({
   neighborhood,
@@ -38,27 +38,26 @@ export function RelationGraph({
 
   const leftCards = upstream.map((u) => u.card)
   const rightCards = [...downstream.map((d) => d.card), ...items.map((it) => it.card)]
+  const activeCols = [leftCards, [center], rightCards].filter((col) => col.length > 0)
 
-  const maxRows = Math.max(1, leftCards.length, rightCards.length)
+  const maxRows = Math.max(1, ...activeCols.map((c) => c.length))
   const totalHeight = maxRows * (NODE_H + ROW_GAP) + 24
 
   const placeColumn = (cards: EntityCard[], col: number) => {
     const colHeight = cards.length * NODE_H + Math.max(0, cards.length - 1) * ROW_GAP
     const startY = Math.max(12, (totalHeight - colHeight) / 2)
     cards.forEach((card, idx) => {
-      const x = 20 + col * (NODE_W + COL_GAP)
+      const x = 16 + col * (NODE_W + COL_GAP)
       const y = startY + idx * (NODE_H + ROW_GAP)
       nodes.push({ card, col, row: idx, x, y })
       posByUri.set(card.uri, { x, y })
     })
   }
 
-  placeColumn(leftCards, 0)
-  placeColumn([center], 1)
-  placeColumn(rightCards, 2)
+  activeCols.forEach((cards, colIdx) => placeColumn(cards, colIdx))
 
-  const svgWidth = 20 * 2 + 3 * NODE_W + 2 * COL_GAP
-  const svgHeight = Math.max(220, totalHeight)
+  const svgWidth = 16 * 2 + activeCols.length * NODE_W + Math.max(0, activeCols.length - 1) * COL_GAP
+  const svgHeight = Math.max(200, totalHeight)
 
   const visibleRelations: EntityRelation[] = relations.filter(
     (rel) => posByUri.has(rel.from) && posByUri.has(rel.to),
