@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
 import { homes } from '../config/registry.ts'
 import { route } from '../http/router.ts'
 import {
@@ -16,7 +15,7 @@ import {
   removeHeartbeatFile,
   tuiInstanceIdOf,
 } from './pty-bridge.ts'
-import { resolvePiCwdUri } from './remote.ts'
+import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
 import { abortSessionTask, startSessionTask } from './session-task.ts'
 
 /**
@@ -47,9 +46,11 @@ function notLocal(id: string): HomeError {
 }
 
 /** 终端能力探测（供前端展示 tmux 持久化状态）。 */
-route('GET', '/api/terminal/status', 'none', async () => ({
-  tmuxAvailable: isTmuxAvailable(),
-}))
+route('GET', '/api/terminal/status', 'none', async ({ url }) => {
+  const rawCwd = url.searchParams.get('cwd')
+  const locationUri = rawCwd?.trim() ? resolvePiCwdUri(rawCwd).locationUri : undefined
+  return { tmuxAvailable: await isTmuxAvailable(locationUri) }
+})
 
 /**
  * 预建一个新的交互式 TUI 会话实体，返回分配的 `sessionId` 供前端连接
@@ -63,8 +64,12 @@ route('POST', '/api/sessions', 'none', async ({ body }) => {
   const home = await resolveHome(payload.home ?? payload.homeId)
   const rawCwd = text(payload.cwd) ?? process.cwd()
   const resolved = resolvePiCwdUri(rawCwd)
-  if (resolved.kind === 'local' && !existsSync(resolved.cwd)) {
-    throw new HomeError(`工作目录不存在：${resolved.cwd}`, 409, 'cwd_missing', { cwd: resolved.cwd })
+  if (resolved.kind === 'local') {
+    try {
+      await getResourceEngine().realize(resolved.locationUri)
+    } catch {
+      throw new HomeError(`工作目录不存在：${resolved.cwd}`, 409, 'cwd_missing', { cwd: resolved.cwd })
+    }
   }
   const cwd = resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd
 
@@ -119,7 +124,7 @@ route('POST', '/api/sessions/:id/abort', 'none', async ({ params }) => {
   }
   const killed = await killManagedTmuxSessionWhere(entity.id, entity.cwd)
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
-  removeHeartbeatFile(homePath, entity.id)
+  void removeHeartbeatFile(homePath, entity.id, entity.cwd)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
   if (!killed && !entity.runtimes.some((r) => r.origin === 'local')) {
     throw notLocal(entity.id)
@@ -137,7 +142,7 @@ route('POST', '/api/sessions/:id/evict', 'none', async ({ params }) => {
   }
   const killedTmux = await killManagedTmuxSessionWhere(entity.id, entity.cwd)
   const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
-  removeHeartbeatFile(homePath, entity.id)
+  void removeHeartbeatFile(homePath, entity.id, entity.cwd)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
   return { ok: true, killedTmux }
 })

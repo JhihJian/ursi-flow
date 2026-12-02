@@ -8,38 +8,74 @@
  * 只接受调用方已经定位好的、位于扫描根目录内的 `.jsonl` 路径：这里不再解释
  * 任何用户输入，也因此不会顺着 `..` 或符号链接删到根目录以外。
  */
-import { rm, stat } from 'node:fs/promises'
-import { sep } from 'node:path'
+import { relative, sep } from 'node:path'
+import { build, parse } from '@ursi/location'
+import { ResourceEngine, ResourceEngineError } from '@ursi/resource-engine'
 
-const isDirectory = async (path) => {
-  const info = await stat(path).catch(() => null)
-  return info?.isDirectory() === true
+let defaultEngine: ResourceEngine | null = null
+function getEngine(): ResourceEngine {
+  if (!defaultEngine) defaultEngine = new ResourceEngine()
+  return defaultEngine
+}
+
+function toRootUri(root: string): { rootUri: string; rootPath: string } {
+  if (root.startsWith('file://') || root.startsWith('ssh://')) {
+    const loc = parse(root)
+    return { rootUri: loc.uri, rootPath: loc.path }
+  }
+  return { rootUri: build('file', root).uri, rootPath: root }
 }
 
 /**
  * 返回 `{ removed }` 与删除掉的路径；路径不在根目录内、不是 `.jsonl` 或文件
  * 已不存在时返回 `{ error: [status, message] }`。
  */
-export async function deleteSessionFile({ path, root }) {
-  const prefix = root.endsWith(sep) ? root : `${root}${sep}`
+export async function deleteSessionFile({
+  path,
+  root,
+  engine = getEngine(),
+}: {
+  path: string
+  root: string
+  engine?: ResourceEngine
+}): Promise<{ removed?: string[]; error?: [number, string] }> {
+  const { rootUri, rootPath } = toRootUri(root)
+  const prefix = rootPath.endsWith(sep) ? rootPath : `${rootPath}${sep}`
   if (typeof path !== 'string' || !path.startsWith(prefix)) {
     return { error: [400, '会话文件不在当前根目录内'] }
   }
   if (!path.endsWith('.jsonl')) {
     return { error: [400, '只能删除 .jsonl 会话文件'] }
   }
-  const info = await stat(path).catch(() => null)
-  if (!info) return { error: [404, '会话文件已不存在'] }
-  if (!info.isFile()) return { error: [400, '不是普通文件'] }
+  const rel = relative(rootPath, path)
+  const segments = rel.split(sep).filter(Boolean)
+  if (segments.length === 0 || segments.some((s) => s === '.' || s === '..')) {
+    return { error: [400, '会话文件不在当前根目录内'] }
+  }
 
-  const removed = []
-  await rm(path)
+  let info
+  try {
+    info = await engine.stat(rootUri, segments)
+  } catch (err) {
+    if (err instanceof ResourceEngineError && err.code === 'not_found') {
+      return { error: [404, '会话文件已不存在'] }
+    }
+    return { error: [404, '会话文件已不存在'] }
+  }
+  if (info.type !== 'file') return { error: [400, '不是普通文件'] }
+
+  const removed: string[] = []
+  await engine.delete(rootUri, segments)
   removed.push(path)
 
   const subagentDir = path.slice(0, -'.jsonl'.length)
-  if (subagentDir.length > prefix.length && (await isDirectory(subagentDir))) {
-    await rm(subagentDir, { recursive: true, force: true })
-    removed.push(subagentDir)
+  if (subagentDir.length > prefix.length) {
+    const subSegments = [...segments.slice(0, -1), segments[segments.length - 1].slice(0, -'.jsonl'.length)]
+    const subInfo = await engine.stat(rootUri, subSegments).catch(() => null)
+    if (subInfo?.type === 'dir') {
+      await engine.delete(rootUri, subSegments)
+      removed.push(subagentDir)
+    }
   }
 
   return { removed }

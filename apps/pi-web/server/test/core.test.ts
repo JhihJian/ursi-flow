@@ -926,7 +926,7 @@ function writeBeat(home: string, beat: Record<string, unknown>): void {
   writeFileSync(join(dir, `${String(beat.sessionId)}.json`), JSON.stringify(beat))
 }
 
-test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程与坏文件计入 stale', () => {
+test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程与坏文件计入 stale', async () => {
   const dir = makeHome()
   const now = Date.now()
   const base = { version: 1, host: hostname(), pid: process.pid, cwd: '/tmp/p', mode: 'tui', model: 'p/m' }
@@ -937,7 +937,7 @@ test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程�
   mkdirSync(join(dir, 'extensions'), { recursive: true })
   writeFileSync(join(dir, 'extensions', 'pi-session-heartbeat.ts'), '')
 
-  const listing = readLiveSessions(dir)
+  const listing = await readLiveSessions(dir)
   assert.equal(listing.pluginDetected, true)
   assert.deepEqual(listing.sessions.map((s) => s.sessionId), ['running', 'idle'])
   assert.equal(listing.stale, 2)
@@ -946,7 +946,7 @@ test('live sessions：只留新鲜心跳，running 排在 idle 前，死进程�
   assert.equal(listing.sessions[1].tmuxPane, '%2')
 })
 
-test('live sessions：跨机条目只按 updatedAt 判活，坏 JSON 不阻塞其余条目', () => {
+test('live sessions：跨机条目只按 updatedAt 判活，坏 JSON 不阻塞其余条目', async () => {
   const dir = makeHome()
   const now = Date.now()
   const base = { version: 1, host: 'other-host', pid: 1, status: 'running', cwd: '/x', mode: 'rpc' }
@@ -954,14 +954,14 @@ test('live sessions：跨机条目只按 updatedAt 判活，坏 JSON 不阻塞�
   writeBeat(dir, { ...base, sessionId: 'remote-stale', updatedAt: now - 120_000 })
   writeFileSync(join(dir, 'state', 'running-sessions', 'broken.json'), '{not json')
 
-  const listing = readLiveSessions(dir)
+  const listing = await readLiveSessions(dir)
   assert.deepEqual(listing.sessions.map((s) => s.sessionId), ['remote-live'])
   assert.equal(listing.sessions[0].sameHost, false)
   assert.equal(listing.stale, 2)
   assert.ok(listing.warnings.length >= 1)
 })
 
-test('live sessions：汇总多份 home，同一个会话只留一条', () => {
+test('live sessions：汇总多份 home，同一个会话只留一条', async () => {
   const first = makeHome()
   const second = makeHome()
   const now = Date.now()
@@ -970,22 +970,22 @@ test('live sessions：汇总多份 home，同一个会话只留一条', () => {
   writeBeat(second, { ...base, sessionId: 'b', status: 'running', updatedAt: now })
   writeBeat(second, { ...base, sessionId: 'a', status: 'running', updatedAt: now })
 
-  const listing = readLiveSessionsAllHomes([first, second])
+  const listing = await readLiveSessionsAllHomes([first, second])
   // running 排前，重复的 sessionId 只保留第一次出现的条目。
   assert.deepEqual(listing.sessions.map((s) => s.sessionId), ['b', 'a'])
   assert.equal(listing.stale, 0)
-  assert.deepEqual(readLiveSessionsAllHomes([]).sessions, [])
+  assert.deepEqual((await readLiveSessionsAllHomes([])).sessions, [])
 })
 
-test('live sessions：没有心跳目录时返回空清单', () => {
+test('live sessions：没有心跳目录时返回空清单', async () => {
   const dir = makeHome()
-  const listing = readLiveSessions(dir)
+  const listing = await readLiveSessions(dir)
   assert.deepEqual(listing.sessions, [])
   assert.equal(listing.stale, 0)
   assert.equal(listing.pluginDetected, false)
 })
 
-test('live sessions：心跳里尚未落盘的 sessionFile 先置空，文件出现后恢复', () => {
+test('live sessions：心跳里尚未落盘的 sessionFile 先置空，文件出现后恢复', async () => {
   const dir = makeHome()
   const now = Date.now()
   const sessionFile = join(dir, 'sessions', 'proj', 'lazy.jsonl')
@@ -1001,13 +1001,13 @@ test('live sessions：心跳里尚未落盘的 sessionFile 先置空，文件出
     updatedAt: now,
   })
 
-  const before = readLiveSessions(dir)
+  const before = await readLiveSessions(dir)
   assert.equal(before.sessions.length, 1)
   assert.equal(before.sessions[0].sessionFile, null)
 
   mkdirSync(join(dir, 'sessions', 'proj'), { recursive: true })
   writeFileSync(sessionFile, '{"type":"session","id":"lazy"}\n')
-  const after = readLiveSessions(dir)
+  const after = await readLiveSessions(dir)
   assert.equal(after.sessions.length, 1)
   assert.equal(after.sessions[0].sessionFile, sessionFile)
 })
@@ -1307,13 +1307,8 @@ test('models-check：只写 name 或 api 的内置覆盖条目合法，自定义
 // 会话根、会话文件归属与对话参数校验
 // ---------------------------------------------------------------------------
 
-test('session runtime：会话根固定在 <home>/sessions', async () => {
-  const { sessionRoot } = await import('../src/runtime/session-runtime.ts')
-  assert.equal(sessionRoot('/tmp/home'), join('/tmp/home', 'sessions'))
-})
-
-test('session runtime：thinkingLevel 与 cwd、模型引用在加载 SDK 前校验', async () => {
-  const { normalizeThinkingLevel, resolveCwd } = await import('../src/runtime/session-runtime.ts')
+test('session task：thinkingLevel 档位校验（含 high）', async () => {
+  const { normalizeThinkingLevel } = await import('../src/runtime/session-task.ts')
   assert.equal(normalizeThinkingLevel('high'), 'high')
   assert.equal(normalizeThinkingLevel(undefined), null)
   assert.throws(() => normalizeThinkingLevel('turbo'), /thinkingLevel 只能是/)
@@ -1321,8 +1316,6 @@ test('session runtime：thinkingLevel 与 cwd、模型引用在加载 SDK 前校
   for (const level of ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']) {
     assert.equal(normalizeThinkingLevel(level), level)
   }
-  assert.equal(resolveCwd(undefined), process.cwd())
-  assert.throws(() => resolveCwd('/definitely/not/here'), /cwd 不存在/)
 })
 
 test('runtime-options：对话可选项只读文件与缓存，不建会话', async () => {

@@ -1,26 +1,20 @@
 import { randomUUID } from 'node:crypto'
-import {
-  THINKING_LEVELS,
-  assembleSession,
-  disposeSession,
-  parseSubagentTools,
-  resolveSubagent,
-  type AgentSession,
-} from './session-runtime.ts'
-import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
-import { HomeError } from '../shared/pi-home.ts'
+import { join } from 'node:path'
+import { ResourceEngineError } from '@ursi/resource-engine'
+import { listAgentProfiles, THINKING_LEVELS as AGENT_THINKING_LEVELS, type AgentProfile } from '../config/agents.ts'
 import { profileRevisionOf } from '../config/registry.ts'
 import { MAX_TASKS as MAX_TASKS_VALUE, TASK_TIMEOUT_MS } from '../config.ts'
 import { detachRuntime, syncRuntime, transition } from '../sessions/registry.ts'
+import { HomeError } from '../shared/pi-home.ts'
+import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome, shellQuote } from './remote.ts'
 
 /**
- * 一次性无头任务：在指定 pi home 下拉起单次运行，跑完即释放。
- *
- * SDK 按需加载：没装 @earendil-works/pi-coding-agent 时管理台仍能正常管理配置，
- * 只有执行接口返回 503。
+ * 一次性无头任务：本机（file://）与远程（ssh://）统一经 `@ursi/resource-engine.spawn`
+ * 以非 PTY 流式管道执行 `pi -p --mode json`，跑完即释放，支持实时进度与主动中止。
  */
 
-export { parseSubagentTools, resolveSubagent }
+export const THINKING_LEVELS = AGENT_THINKING_LEVELS
+export type ThinkingLevel = (typeof THINKING_LEVELS)[number]
 
 export type TaskState = 'running' | 'done' | 'error' | 'cancelled'
 
@@ -40,7 +34,7 @@ export interface SessionTask {
   answer: string | null
   /** 失败时的错误说明。 */
   error: string | null
-  /** 会话文件（相对 home 或绝对路径），由 SDK 的 SessionManager 决定。 */
+  /** 会话文件（相对 home 或绝对路径），由远端/本机 pi 进程决定。 */
   sessionFile: string | null
   /** 运行中累计的助手文本长度，用于观察进度。 */
   textLength: number
@@ -58,14 +52,81 @@ export interface StartOptions {
 
 const MAX_TASKS = MAX_TASKS_VALUE
 const DEFAULT_TIMEOUT_MS = TASK_TIMEOUT_MS
+const piBin = (): string => process.env.PI_BIN?.trim() || 'pi'
 
 /** 运行中的活跃任务表：完成后即从表内摘除，不留内存历史堆积。 */
 const tasks = new Map<string, SessionTask>()
 /** 运行中的会话取消句柄。 */
-const live = new Map<string, { abort: () => Promise<void>; dispose: () => Promise<void> }>()
+const live = new Map<string, { abort: () => void }>()
+
+export function normalizeThinkingLevel(raw: string | null | undefined): ThinkingLevel | null {
+  if (!raw) return null
+  if (!(THINKING_LEVELS as readonly string[]).includes(raw)) {
+    throw new HomeError(
+      `thinkingLevel 只能是 ${THINKING_LEVELS.join(' / ')}，收到 ${raw}`,
+      400,
+      'invalid_request',
+    )
+  }
+  return raw as ThinkingLevel
+}
+
+/** 找一个 subagent 定义：先按文件名，再按 frontmatter 的 name（都不区分大小写）。 */
+export function resolveSubagent(home: string, name: string): AgentProfile {
+  const wanted = name.trim().toLowerCase()
+  const profiles = listAgentProfiles(home)
+  const found = profiles.find(
+    (p) => p.file.replace(/\.md$/i, '').toLowerCase() === wanted || p.name.toLowerCase() === wanted,
+  )
+  if (!found) {
+    const known = profiles.map((p) => p.file.replace(/\.md$/i, ''))
+    throw new HomeError(
+      `该 pi home 里没有这个 subagent：${name}${known.length ? `（可选：${known.join('、')}）` : '（agents/ 目录为空）'}`,
+      404,
+      'subagent_not_found',
+    )
+  }
+  return found
+}
+
+/** 从 subagent 定义的 frontmatter 取一个标量值（extraKeys 是 "key: value" 原样行）。 */
+export function subagentScalar(profile: AgentProfile, key: string): string | null {
+  for (const line of profile.extraKeys) {
+    const m = /^([A-Za-z][A-Za-z0-9_-]*):\s*(.*)$/.exec(line.trim())
+    if (m && m[1].toLowerCase() === key.toLowerCase()) {
+      return m[2].replace(/^["']|["']$/g, '').trim() || null
+    }
+  }
+  return null
+}
+
+/** subagent 的 `tools:` 是逗号分隔的工具名；空值或 "none" 表示不给工具。 */
+export function parseSubagentTools(raw: string | null): string[] {
+  if (!raw) return []
+  return raw
+    .split(',')
+    .map((name) => name.trim())
+    .filter((name) => name && name.toLowerCase() !== 'none')
+}
 
 export function taskCapacity(): { running: number; limit: number } {
   return { running: tasks.size, limit: MAX_TASKS }
+}
+
+function extractTextFromMessage(message: unknown): string | null {
+  if (!message || typeof message !== 'object') return null
+  const msg = message as { role?: unknown; content?: unknown }
+  if (msg.role !== 'assistant') return null
+  if (typeof msg.content === 'string') return msg.content
+  if (!Array.isArray(msg.content)) return null
+  const parts: string[] = []
+  for (const item of msg.content) {
+    if (item && typeof item === 'object' && (item as { type?: unknown }).type === 'text') {
+      const t = (item as { text?: unknown }).text
+      if (typeof t === 'string') parts.push(t)
+    }
+  }
+  return parts.length > 0 ? parts.join('') : null
 }
 
 export async function startSessionTask(options: StartOptions): Promise<SessionTask> {
@@ -81,13 +142,7 @@ export async function startSessionTask(options: StartOptions): Promise<SessionTa
     )
   }
 
-  if (options.thinkingLevel && !(THINKING_LEVELS as readonly string[]).includes(options.thinkingLevel)) {
-    throw new HomeError(
-      `thinkingLevel 只能是 ${THINKING_LEVELS.join(' / ')}，收到 ${options.thinkingLevel}`,
-      400,
-      'invalid_request',
-    )
-  }
+  const thinkingLevel = normalizeThinkingLevel(options.thinkingLevel)
   if (options.model && !/^[^/]+\/.+$/.test(options.model)) {
     throw new HomeError(
       `model 需要写成 provider/modelId（收到 ${options.model}）`,
@@ -95,107 +150,198 @@ export async function startSessionTask(options: StartOptions): Promise<SessionTa
       'invalid_request',
     )
   }
-  if (options.subagent) resolveSubagent(options.home, options.subagent)
 
-  if (options.cwd && options.cwd.trim().startsWith('ssh://')) {
-    const resolved = resolvePiCwdUri(options.cwd)
-    const sessionId = randomUUID()
-    const task: SessionTask = {
-      sessionId,
-      agent: options.agent,
-      home: options.home,
-      subagent: options.subagent ? options.subagent.replace(/\.md$/i, '') : null,
-      instruct,
-      cwd: resolved.locationUri,
-      state: 'running',
-      startedAt: Date.now(),
-      finishedAt: null,
-      answer: null,
-      error: null,
-      sessionFile: null,
-      textLength: 0,
-    }
-    tasks.set(task.sessionId, task)
-    syncTaskEntity(task)
-
-    const piArgs = ['-p', instruct]
-    if (options.model) piArgs.push('--model', options.model)
-    if (options.thinkingLevel) piArgs.push('--thinking', options.thinkingLevel)
-    let cancelled = false
-    live.set(task.sessionId, {
-      abort: async () => {
-        cancelled = true
-      },
-      dispose: async () => {},
-    })
-
-    void getResourceEngine()
-      .exec(resolved.locationUri, process.env.PI_BIN ?? 'pi', piArgs, DEFAULT_TIMEOUT_MS)
-      .then((res) => {
-        if (cancelled) return
-        if (res.timedOut) {
-          finish(task, 'error', `远程一次性任务超过 ${DEFAULT_TIMEOUT_MS}ms 未完成`)
-        } else if (res.exitCode !== 0) {
-          finish(task, 'error', res.stderr.trim() || res.stdout.trim() || `pi 退出码 ${res.exitCode}`)
-        } else {
-          task.textLength = res.stdout.trim().length
-          finish(task, 'done', null, res.stdout.trim())
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) {
-          finish(task, 'error', err instanceof Error ? err.message : String(err))
-        }
-      })
-      .finally(() => {
-        detachRuntime(task.sessionId, `task:${task.sessionId}`)
-      })
-
-    return task
-  }
-
-  const assembled = await assembleSession({
-    home: options.home,
-    cwd: options.cwd,
-    model: options.model,
-    thinkingLevel: options.thinkingLevel,
-    subagent: options.subagent,
-  })
-
+  const profile = options.subagent ? resolveSubagent(options.home, options.subagent) : null
+  const resolved = resolvePiCwdUri(options.cwd)
+  const engine = getResourceEngine()
   try {
-    transition(assembled.sessionId, 'loading')
-  } catch (error) {
-    await disposeSession(assembled.session, options.home)
-    throw error
+    await engine.realize(resolved.locationUri)
+  } catch (err) {
+    if (err instanceof HomeError) throw err
+    if (err instanceof ResourceEngineError && (err.code === 'not_found' || err.code === 'not_dir')) {
+      throw new HomeError(`cwd 不存在：${resolved.cwd}`, 404, 'cwd_not_found')
+    }
+    throw err
   }
+
+  const targetHome =
+    resolved.kind === 'ssh' ? await resolveRemotePiHome(resolved.device!) : options.home
+
+  const sessionId = randomUUID()
+  const sessionFile =
+    resolved.kind === 'local' ? join(targetHome, 'sessions', `${sessionId}.jsonl`) : null
+
+  const effectiveModel =
+    options.model ?? profile?.fields.model ?? (profile ? subagentScalar(profile, 'model') : null)
+  const effectiveThinking =
+    thinkingLevel ?? profile?.fields.thinking ?? (profile ? subagentScalar(profile, 'thinking') : null)
+
+  const piArgs: string[] = [
+    piBin(),
+    '-p',
+    '--mode',
+    'json',
+    '--session-id',
+    sessionId,
+    '--session-dir',
+    join(targetHome, 'sessions'),
+  ]
+  if (effectiveModel) piArgs.push('--model', effectiveModel)
+  if (effectiveThinking) piArgs.push('--thinking', effectiveThinking)
+  if (profile) {
+    if (profile.body.trim()) {
+      piArgs.push('--system-prompt', profile.body.trim())
+    }
+    const toolsList =
+      profile.fields.tools ??
+      (() => {
+        const raw = subagentScalar(profile, 'tools')
+        return raw !== null ? parseSubagentTools(raw) : null
+      })()
+    if (toolsList !== null) {
+      if (toolsList.length === 0) piArgs.push('--no-tools')
+      else piArgs.push('--tools', toolsList.join(','))
+    }
+  }
+  piArgs.push('--', instruct)
+
+  const quotedExec = `exec ${['env', `PI_CODING_AGENT_DIR=${targetHome}`, ...piArgs].map(shellQuote).join(' ')}`
 
   const task: SessionTask = {
-    sessionId: assembled.sessionId,
+    sessionId,
     agent: options.agent,
     home: options.home,
     subagent: options.subagent ? options.subagent.replace(/\.md$/i, '') : null,
     instruct,
-    cwd: assembled.cwd,
+    cwd: resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd,
     state: 'running',
     startedAt: Date.now(),
     finishedAt: null,
     answer: null,
     error: null,
-    sessionFile: assembled.sessionFile,
+    sessionFile,
     textLength: 0,
   }
   tasks.set(task.sessionId, task)
   syncTaskEntity(task)
+  try {
+    transition(task.sessionId, 'loading')
+  } catch {
+    // 若已处于可运行态则忽略
+  }
+
+  let lineBuf = ''
+  const rawStdoutChunks: string[] = []
+  const rawStderrChunks: string[] = []
+  let jsonAnswer: string | null = null
+  let streamedText = ''
+
+  const consumeStdoutLine = (line: string): void => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    try {
+      const ev = JSON.parse(trimmed) as {
+        type?: unknown
+        assistantMessageEvent?: { type?: unknown; delta?: unknown }
+        message?: unknown
+        messages?: unknown[]
+      }
+      if (
+        ev.type === 'message_update' &&
+        ev.assistantMessageEvent?.type === 'text_delta' &&
+        typeof ev.assistantMessageEvent.delta === 'string'
+      ) {
+        streamedText += ev.assistantMessageEvent.delta
+        task.textLength += ev.assistantMessageEvent.delta.length
+      } else if (ev.type === 'message_end') {
+        const text = extractTextFromMessage(ev.message)
+        if (text !== null) jsonAnswer = text
+      } else if (ev.type === 'agent_end' && Array.isArray(ev.messages)) {
+        for (let i = ev.messages.length - 1; i >= 0; i -= 1) {
+          const text = extractTextFromMessage(ev.messages[i])
+          if (text !== null) {
+            jsonAnswer = text
+            break
+          }
+        }
+      }
+    } catch {
+      // 非 JSON 行保留在 rawStdoutChunks 中作为兜底文本
+    }
+  }
+
+  let handleRef: { kill: (signal?: 'SIGTERM' | 'SIGKILL') => void; close: () => void } | null = null
+  let cancelled = false
 
   live.set(task.sessionId, {
-    abort: () => assembled.session.abort(),
-    dispose: () => disposeSession(assembled.session, options.home),
+    abort: () => {
+      cancelled = true
+      handleRef?.kill('SIGTERM')
+    },
   })
 
-  void runTask({ session: assembled.session, task, home: options.home }).catch((error: unknown) => {
-    finish(task, 'error', error instanceof Error ? error.message : String(error))
-    void disposeSession(assembled.session, options.home)
-  })
+  try {
+    const handle = await engine.spawn(
+      resolved.locationUri,
+      {
+        command: 'sh',
+        args: ['-lc', quotedExec],
+        timeoutMs: DEFAULT_TIMEOUT_MS,
+      },
+      (ev) => {
+        if (ev.kind === 'stdout' && ev.data) {
+          const chunk = ev.data.toString('utf8')
+          rawStdoutChunks.push(chunk)
+          lineBuf += chunk
+          const lines = lineBuf.split('\n')
+          lineBuf = lines.pop() ?? ''
+          for (const line of lines) consumeStdoutLine(line)
+          return
+        }
+        if (ev.kind === 'stderr' && ev.data) {
+          rawStderrChunks.push(ev.data.toString('utf8'))
+          return
+        }
+        if (ev.kind === 'error') {
+          if (!cancelled) {
+            finish(task, 'error', ev.error ?? '无头任务执行异常')
+          }
+          detachRuntime(task.sessionId, `task:${task.sessionId}`)
+          handleRef?.close()
+          return
+        }
+        if (ev.kind === 'exit') {
+          if (lineBuf.trim()) consumeStdoutLine(lineBuf)
+          if (!cancelled) {
+            if (ev.timedOut) {
+              finish(task, 'error', `会话超过 ${DEFAULT_TIMEOUT_MS} ms 未结束，已中止`)
+            } else if ((ev.exitCode ?? 0) !== 0) {
+              const errText =
+                rawStderrChunks.join('').trim() ||
+                rawStdoutChunks.join('').trim() ||
+                `pi 退出码 ${ev.exitCode ?? 1}`
+              finish(task, 'error', errText)
+            } else {
+              const answer = jsonAnswer ?? (streamedText || rawStdoutChunks.join('').trim())
+              if (task.textLength === 0 && answer.length > 0) task.textLength = answer.length
+              finish(task, 'done', null, answer)
+            }
+          }
+          detachRuntime(task.sessionId, `task:${task.sessionId}`)
+          handleRef?.close()
+        }
+      },
+    )
+    handleRef = handle
+    if (cancelled) {
+      handle.kill('SIGTERM')
+    }
+  } catch (err) {
+    if (!cancelled) {
+      finish(task, 'error', err instanceof Error ? err.message : String(err))
+    }
+    detachRuntime(task.sessionId, `task:${task.sessionId}`)
+  }
 
   return task
 }
@@ -234,38 +380,6 @@ function finish(task: SessionTask, state: TaskState, error: string | null, answe
   syncTaskEntity(task)
 }
 
-async function runTask(args: { session: AgentSession; task: SessionTask; home: string }): Promise<void> {
-  const { session, task, home } = args
-  const unsubscribe = session.subscribe((event) => {
-    if (event.type === 'message_update' && event.assistantMessageEvent.type === 'text_delta') {
-      task.textLength += event.assistantMessageEvent.delta.length
-    }
-  })
-
-  let timer: NodeJS.Timeout | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(
-      () => reject(new Error(`会话超过 ${DEFAULT_TIMEOUT_MS} ms 未结束，已中止`)),
-      DEFAULT_TIMEOUT_MS,
-    )
-  })
-
-  try {
-    await Promise.race([session.prompt(task.instruct), timeout])
-    const answer = session.getLastAssistantText?.() ?? null
-    finish(task, 'done', null, answer ?? '')
-  } catch (error) {
-    finish(task, 'error', error instanceof Error ? error.message : String(error))
-  } finally {
-    if (timer) clearTimeout(timer)
-    unsubscribe()
-    await disposeSession(session, home)
-    tasks.delete(task.sessionId)
-    live.delete(task.sessionId)
-    detachRuntime(task.sessionId, `task:${task.sessionId}`)
-  }
-}
-
 /**
  * 取消一条正在运行的一次性任务；没有运行中的任务时返回 false。
  */
@@ -274,6 +388,6 @@ export function abortSessionTask(sessionId: string): boolean {
   if (!task || task.state !== 'running') return false
   const handle = live.get(sessionId)
   finish(task, 'cancelled', '调用方取消了会话')
-  void handle?.abort().catch(() => undefined)
+  handle?.abort()
   return true
 }

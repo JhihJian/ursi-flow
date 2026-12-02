@@ -31,7 +31,7 @@ setBeforeDeleteHook((entity) => {
     // 钩子是同步的，远程 tmux 杀不掉也照删登记；PTY 退出时还会再收一次
     void killManagedTmuxSessionWhere(entity.id, entity.cwd).catch(() => false)
     const homePath = entity.origin.kind === 'home' ? entity.origin.homePath : null
-    removeHeartbeatFile(homePath, entity.id)
+    void removeHeartbeatFile(homePath, entity.id, entity.cwd)
     detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
   }
 })
@@ -47,13 +47,15 @@ const server = http.createServer((req, res) => {
   const pathname = url.pathname
 
   if (pathname === '/healthz' || pathname === '/api/health') {
-    sendJson(res, 200, {
-      status: 'ok',
-      defaultHome: defaultHomeIfValid(),
-      writePolicy: 'trusted-lan',
-      stateDir: statePaths().root,
-      homes: homes.list().length,
-      tmuxAvailable: isTmuxAvailable(),
+    void isTmuxAvailable().then((tmuxAvailable) => {
+      sendJson(res, 200, {
+        status: 'ok',
+        defaultHome: defaultHomeIfValid(),
+        writePolicy: 'trusted-lan',
+        stateDir: statePaths().root,
+        homes: homes.list().length,
+        tmuxAvailable,
+      })
     })
     return
   }
@@ -83,8 +85,8 @@ server.listen(PORT, HOST, () => {
   console.log(`pi-web 监听 ${HOST}:${PORT}`)
   console.log(`静态目录: ${STATIC_DIR}`)
   console.log(`状态目录: ${statePaths().root}`)
-  console.log(`tmux 可用: ${isTmuxAvailable()}`)
   console.log(`默认 pi home: ${defaultHomeIfValid() ?? '（默认位置没有找到 pi home）'}`)
+  void isTmuxAvailable().then((ok) => console.log(`tmux 可用: ${ok}`))
 })
 
 let shuttingDown = false

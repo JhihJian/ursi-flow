@@ -1,10 +1,9 @@
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, rmSync } from 'node:fs'
 import type http from 'node:http'
-import { join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
 import type { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+import { build, parse } from '@ursi/location'
 import { homes } from '../config/registry.ts'
 import { defaultHomeIfValid, HomeError } from '../shared/pi-home.ts'
 import {
@@ -33,17 +32,30 @@ const REPO_EXTENSION_PATH = fileURLToPath(
   new URL('../../extension/pi-session-heartbeat.ts', import.meta.url),
 )
 
-let cachedTmuxAvailable: boolean | null = null
+const cachedTmuxAvailable = new Map<string, boolean>()
 
-export function isTmuxAvailable(): boolean {
-  if (cachedTmuxAvailable !== null) return cachedTmuxAvailable
+function tmuxCacheKey(locationUri: string): string {
   try {
-    execFileSync('tmux', ['-V'], { stdio: 'ignore' })
-    cachedTmuxAvailable = true
+    const loc = parse(locationUri)
+    return loc.scheme === 'ssh' && loc.device ? `ssh:${loc.device}` : 'local'
   } catch {
-    cachedTmuxAvailable = false
+    return 'local'
   }
-  return cachedTmuxAvailable
+}
+
+export async function isTmuxAvailable(locationUri = build('file', '/').uri): Promise<boolean> {
+  const key = tmuxCacheKey(locationUri)
+  const cached = cachedTmuxAvailable.get(key)
+  if (cached !== undefined) return cached
+  try {
+    const res = await getResourceEngine().exec(locationUri, 'tmux', ['-V'], 3_000)
+    const ok = res.exitCode === 0
+    cachedTmuxAvailable.set(key, ok)
+    return ok
+  } catch {
+    cachedTmuxAvailable.set(key, false)
+    return false
+  }
 }
 
 export function tmuxSessionNameOf(sessionId: string): string {
@@ -55,44 +67,35 @@ export function tuiInstanceIdOf(sessionId: string): string {
   return `tui:${sessionId}`
 }
 
-/** 若某个活跃 pi 进程运行在 tmux pane（如 `%3`）中，反查它所属的 tmux session 名称。 */
-export function resolveTmuxSessionByPane(paneId: string | null): string | null {
-  if (!paneId || !isTmuxAvailable()) return null
-  try {
-    const out = execFileSync(
-      'tmux',
-      ['list-panes', '-a', '-F', '#{pane_id}|#{session_name}'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
-    )
-    for (const line of out.split('\n')) {
-      const [id, sessionName] = line.trim().split('|')
-      if (id === paneId && sessionName) return sessionName
-    }
-  } catch {
-    // ignore
-  }
-  return null
-}
-
-/** 关闭指定会话对应的受管 tmux 会话（`pi-<shortId>`），绝不误杀用户外部自己的 tmux 窗格。 */
-export function killManagedTmuxSession(sessionId: string): boolean {
-  if (!isTmuxAvailable()) return false
-  const tmuxSession = tmuxSessionNameOf(sessionId)
-  try {
-    execFileSync('tmux', ['kill-session', '-t', tmuxSession], { stdio: 'ignore' })
-    return true
-  } catch {
-    return false
-  }
-}
-
-/** 清理本会话在 pi home 下的心跳残留文件。 */
-export function removeHeartbeatFile(homePath: string | null, sessionId: string): void {
+/** 清理本会话在 pi home 下的心跳残留文件（本机与远程统一走 ResourceEngine）。 */
+export async function removeHeartbeatFile(
+  homePath: string | null,
+  sessionId: string,
+  locationUri?: string | null,
+): Promise<void> {
   if (!homePath) return
   try {
-    rmSync(join(homePath, 'state', 'running-sessions', `${sessionId}.json`), { force: true })
+    let homeUri: string
+    if (homePath.startsWith('file://') || homePath.startsWith('ssh://')) {
+      homeUri = homePath
+    } else if (locationUri?.startsWith('ssh://')) {
+      const loc = parse(locationUri)
+      homeUri = loc.device ? build('ssh', loc.device, homePath).uri : build('file', homePath).uri
+    } else {
+      homeUri = build('file', homePath).uri
+    }
+    await getResourceEngine().delete(homeUri, ['state', 'running-sessions', `${sessionId}.json`])
   } catch {
     // ignore
+  }
+}
+
+async function fileExistsViaEngine(absPath: string): Promise<boolean> {
+  try {
+    const info = await getResourceEngine().stat(build('file', dirname(absPath)).uri, [basename(absPath)])
+    return info.type === 'file'
+  } catch {
+    return false
   }
 }
 
@@ -145,14 +148,23 @@ export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promis
   const entityHome = existing?.origin.kind === 'home' ? existing.origin.homePath : null
   const resolved = resolvePiCwdUri(spec.cwd || existing?.cwd || '')
   const cwd = resolved.cwd
-  if (resolved.kind === 'local' && !existsSync(cwd)) {
-    throw new HomeError(`工作目录不存在：${cwd}`, 409, 'cwd_missing', { cwd })
+  if (resolved.kind === 'local') {
+    try {
+      await getResourceEngine().realize(resolved.locationUri)
+    } catch {
+      throw new HomeError(`工作目录不存在：${cwd}`, 409, 'cwd_missing', { cwd })
+    }
   }
   const homePath =
     resolved.kind === 'ssh' ? await resolveRemotePiHome(resolved.device!) : resolveHomePath(spec.home, entityHome)
 
   const piCmd: string[] = [PI_BIN]
-  if (resolved.kind === 'local' && !spec.isNew && existing?.filePath && existsSync(existing.filePath)) {
+  if (
+    resolved.kind === 'local' &&
+    !spec.isNew &&
+    existing?.filePath &&
+    (await fileExistsViaEngine(existing.filePath))
+  ) {
     piCmd.push('--session', existing.filePath)
   } else {
     piCmd.push('--session-id', spec.sessionId)
@@ -165,7 +177,7 @@ export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promis
     piCmd.push('--thinking', spec.thinkingLevel.trim())
   }
   // 若该 pi home 未安装心跳扩展，则通过 -e 临时注入仓库内置心跳扩展以保证遥测可用（只对本机 home 有效）
-  if (resolved.kind === 'local' && !detectPlugin(homePath) && existsSync(REPO_EXTENSION_PATH)) {
+  if (resolved.kind === 'local' && !detectPlugin(homePath) && (await fileExistsViaEngine(REPO_EXTENSION_PATH))) {
     piCmd.push('-e', REPO_EXTENSION_PATH)
   }
   if (spec.initialPrompt?.trim()) {
@@ -177,34 +189,7 @@ export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promis
   const tmuxSession = tmuxSessionNameOf(spec.sessionId)
   const paneTarget = existing?.telemetry.tmuxPane?.trim()
 
-  if (resolved.kind === 'local') {
-    if (!isTmuxAvailable()) {
-      return {
-        kind: 'local',
-        device: null,
-        locationUri: resolved.locationUri,
-        command: ['env', `PI_CODING_AGENT_DIR=${homePath}`, ...piCmd],
-        tmuxSession: null,
-        cwd,
-        homePath,
-      }
-    }
-    // 本机已有该会话的 tmux pane 就直接 attach 它的实际会话名，不经登录 shell
-    const activePaneSession = resolveTmuxSessionByPane(paneTarget ?? null)
-    if (activePaneSession) {
-      return {
-        kind: 'local',
-        device: null,
-        locationUri: resolved.locationUri,
-        command: ['tmux', 'attach-session', '-t', activePaneSession],
-        tmuxSession: activePaneSession,
-        cwd,
-        homePath,
-      }
-    }
-  }
-
-  // 远程：tmux 已有该会话（外部终端启动）就 attach 到它的实际会话名，否则新建受管会话
+  // 本机与远程同构：tmux 已有该会话（外部终端启动）就 attach 到它的实际会话名，否则新建受管会话
   const script = paneTarget
     ? `if command -v tmux >/dev/null 2>&1; then S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then exec tmux attach-session -t "$S"; fi; exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${quotedCwd} -- ${quotedPi}; else cd ${quotedCwd} && exec ${quotedPi}; fi`
     : `if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${quotedCwd} -- ${quotedPi}; else cd ${quotedCwd} && exec ${quotedPi}; fi`
@@ -220,21 +205,20 @@ export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promis
   }
 }
 
-/** 关掉会话对应的受管 tmux 会话：本机直接杀，远程设备上的经资源引擎执行。 */
+/** 关掉会话对应的受管 tmux 会话：本机与远程统一经资源引擎执行。 */
 export async function killManagedTmuxSessionWhere(
   sessionId: string,
   locationUri: string | null | undefined,
 ): Promise<boolean> {
   const tmuxSession = tmuxSessionNameOf(sessionId)
-  if (locationUri?.startsWith('ssh://')) {
-    try {
-      const res = await getResourceEngine().exec(locationUri, 'tmux', ['kill-session', '-t', tmuxSession], 4_000)
-      return res.exitCode === 0
-    } catch {
-      return false
-    }
+  const targetUri =
+    locationUri && locationUri.trim() ? resolvePiCwdUri(locationUri).locationUri : build('file', '/').uri
+  try {
+    const res = await getResourceEngine().exec(targetUri, 'tmux', ['kill-session', '-t', tmuxSession], 4_000)
+    return res.exitCode === 0
+  } catch {
+    return false
   }
-  return killManagedTmuxSession(sessionId)
 }
 
 // ---------------------------------------------------------------------------
@@ -523,7 +507,7 @@ export async function handleTerminalUpgrade(
           if (!clientDetached) {
             // 用户在 TUI 内退出 pi：收掉受管 tmux 会话、心跳残留与运行时登记
             void killManagedTmuxSessionWhere(sessionId, launch.locationUri)
-            removeHeartbeatFile(launch.homePath, sessionId)
+            void removeHeartbeatFile(launch.homePath, sessionId, launch.locationUri)
             detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
           }
           ws.sendText({

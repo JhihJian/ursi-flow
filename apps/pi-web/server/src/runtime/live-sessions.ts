@@ -1,7 +1,8 @@
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from 'node:fs'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
-import { build } from '@ursi/location'
+import { basename, dirname, join } from 'node:path'
+import { build, parse } from '@ursi/location'
+import { ResourceEngineError } from '@ursi/resource-engine'
+import { detectPlugin } from '../config/builtin-plugins.ts'
 import { homes } from '../config/registry.ts'
 import {
   defaultTelemetry,
@@ -16,6 +17,8 @@ import {
   listRegisteredDevices,
   resolveRemotePiHome,
 } from './remote.ts'
+
+export { detectPlugin }
 
 /**
  * 跨进程会话运行态：读心跳扩展写在 home 里的文件。
@@ -77,17 +80,6 @@ function isProcessAlive(pid: number): boolean {
   }
 }
 
-/** extensions/ 下是否装了心跳扩展（内置插件安装页与 pluginDetected 共用）。 */
-export function detectPlugin(home: string): boolean {
-  const base = join(home, 'extensions', 'pi-session-heartbeat')
-  return [
-    `${base}.ts`,
-    `${base}.js`,
-    join(base, 'index.ts'),
-    join(base, 'index.js'),
-  ].some((path) => existsSync(path))
-}
-
 function asString(value: unknown): string | null {
   return typeof value === 'string' && value ? value : null
 }
@@ -116,27 +108,47 @@ function normalizeHeadText(raw: unknown): string | null {
   return compact ? (compact.length > 120 ? `${compact.slice(0, 120).trimEnd()}…` : compact) : null
 }
 
-/** 旧版心跳文件未写 firstMessage 时，只读会话文件头部少量字节兜底提取可读标题。 */
-function readHeadSummary(sessionFile: string | null): { name: string | null; firstMessage: string | null } {
-  if (!sessionFile) return { name: null, firstMessage: null }
-  let mtimeMs = 0
+const MAX_HEAD_SUMMARY_FILE_BYTES = 512 * 1024
+
+function fileDirTarget(contextUri: string, absFilePath: string): { dirUri: string; name: string } {
+  const ctx = parse(contextUri)
+  const dir = dirname(absFilePath)
+  const dirUri =
+    ctx.scheme === 'ssh' && ctx.device ? build('ssh', ctx.device, dir).uri : build('file', dir).uri
+  return { dirUri, name: basename(absFilePath) }
+}
+
+async function statFileViaEngine(contextUri: string, absFilePath: string) {
   try {
-    mtimeMs = statSync(sessionFile).mtimeMs
+    const { dirUri, name } = fileDirTarget(contextUri, absFilePath)
+    const info = await getResourceEngine().stat(dirUri, [name])
+    return info.type === 'file' ? info : null
   } catch {
+    return null
+  }
+}
+
+/** 旧版心跳文件未写 firstMessage 时，经 ResourceEngine 读会话文件头部少量字节兜底提取可读标题。 */
+async function readHeadSummary(
+  contextUri: string,
+  sessionFile: string | null,
+): Promise<{ name: string | null; firstMessage: string | null }> {
+  if (!sessionFile) return { name: null, firstMessage: null }
+  const info = await statFileViaEngine(contextUri, sessionFile)
+  if (!info || info.size > MAX_HEAD_SUMMARY_FILE_BYTES) {
     return { name: null, firstMessage: null }
   }
+  const mtimeMs = info.mtime
   const cached = headTitleCache.get(sessionFile)
   if (cached && cached.mtimeMs === mtimeMs) {
     return { name: cached.name, firstMessage: cached.firstMessage }
   }
   let name: string | null = null
   let firstMessage: string | null = null
-  let fd: number | null = null
   try {
-    fd = openSync(sessionFile, 'r')
-    const buf = Buffer.allocUnsafe(HEAD_READ_BYTES)
-    const bytes = readSync(fd, buf, 0, HEAD_READ_BYTES, 0)
-    const text = buf.toString('utf8', 0, bytes)
+    const { dirUri, name: fileName } = fileDirTarget(contextUri, sessionFile)
+    const file = await getResourceEngine().read(dirUri, [fileName])
+    const text = file.content.slice(0, HEAD_READ_BYTES)
     for (const line of text.split('\n')) {
       const trimmed = line.trim()
       if (!trimmed) continue
@@ -160,8 +172,6 @@ function readHeadSummary(sessionFile: string | null): { name: string | null; fir
     }
   } catch {
     // 读不到文件不影响心跳主逻辑
-  } finally {
-    if (fd !== null) closeSync(fd)
   }
   if (headTitleCache.size > 200) headTitleCache.clear()
   headTitleCache.set(sessionFile, { mtimeMs, name, firstMessage })
@@ -231,7 +241,7 @@ function parsePhase(raw: unknown, status: 'running' | 'idle', fallbackTime: numb
 }
 
 /** 只接受心跳扩展写出的形状；坏文件计入 stale 警告，不阻塞其余条目。 */
-function parseBeat(home: string, path: string, text: string): LiveSession {
+async function parseBeat(home: string, homeUri: string, path: string, text: string): Promise<LiveSession> {
   const raw = JSON.parse(text) as Record<string, unknown>
   const sessionId = asString(raw.sessionId)
   const updatedAt = asTime(raw.updatedAt)
@@ -244,11 +254,12 @@ function parseBeat(home: string, path: string, text: string): LiveSession {
   const rawSessionFile = asString(raw.sessionFile)
   // pi TUI 延迟落盘：session_start 时 getSessionFile() 已有路径，但发首条消息前文件还不存在。
   // 磁盘上尚未出现时先按未落盘处理，待文件写出后由下一轮心跳合流补回路径。
-  const sessionFile = rawSessionFile && existsSync(rawSessionFile) ? rawSessionFile : null
+  const sessionFile =
+    rawSessionFile && (await statFileViaEngine(homeUri, rawSessionFile)) ? rawSessionFile : null
   let name = asString(raw.name)
   let firstMessage = asString(raw.firstMessage)
   if (!name && !firstMessage && sessionFile) {
-    const head = readHeadSummary(sessionFile)
+    const head = await readHeadSummary(homeUri, sessionFile)
     name = head.name
     firstMessage = head.firstMessage
   }
@@ -420,7 +431,7 @@ export async function syncRemotePiDevice(device: string): Promise<void> {
   for (const entry of homes.list()) {
     if (entry.valid && !paths.includes(entry.path)) paths.push(entry.path)
   }
-  syncLiveSessions(paths)
+  await syncLiveSessions(paths)
 }
 
 export async function syncAllRemotePiDevices(): Promise<void> {
@@ -430,12 +441,19 @@ export async function syncAllRemotePiDevices(): Promise<void> {
 }
 
 export function startHeartbeatSync(intervalMs = HEARTBEAT_SYNC_MS): () => void {
+  let inflight = false
   const run = (): void => {
+    if (inflight) return
+    inflight = true
     const paths: string[] = []
     for (const entry of homes.list()) {
       if (entry.valid && !paths.includes(entry.path)) paths.push(entry.path)
     }
-    syncLiveSessions(paths)
+    void syncLiveSessions(paths)
+      .catch(() => {})
+      .finally(() => {
+        inflight = false
+      })
   }
   run()
   const timer = setInterval(run, intervalMs)
@@ -463,8 +481,8 @@ export function startHeartbeatSync(intervalMs = HEARTBEAT_SYNC_MS): () => void {
  *
  * 心跳每次续写 `updatedAt` 不算语义变化，注册表只在状态迁移时递增集合版本。
  */
-export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
-  const listing = readLiveSessionsAllHomes(homePaths)
+export async function syncLiveSessions(homePaths: string[]): Promise<LiveSessionsListing> {
+  const listing = await readLiveSessionsAllHomes(homePaths)
   const allLive = [...listing.sessions]
   for (const devSessions of remoteSessionsByDevice.values()) {
     allLive.push(...devSessions)
@@ -502,16 +520,16 @@ export function syncLiveSessions(homePaths: string[]): LiveSessionsListing {
   return listing
 }
 
-export function readLiveSessions(home: string): LiveSessionsListing {
-  return readHomes([home])[0]
+export async function readLiveSessions(home: string): Promise<LiveSessionsListing> {
+  return (await readHomes([home]))[0]
 }
 
 /**
  * 汇总多份 home 的心跳：会话模块只认会话文件的绝对路径，不需要知道 home 的概念。
  * 同一个 sessionId 在多份 home 里同时出现时保留第一条（会话文件路径本来就不同）。
  */
-export function readLiveSessionsAllHomes(paths: string[]): LiveSessionsListing {
-  const listings = readHomes(paths)
+export async function readLiveSessionsAllHomes(paths: string[]): Promise<LiveSessionsListing> {
+  const listings = await readHomes(paths)
   const seen = new Set<string>()
   const sessions: LiveSession[] = []
   const warnings: string[] = []
@@ -542,35 +560,41 @@ export function readLiveSessionsAllHomes(paths: string[]): LiveSessionsListing {
   }
 }
 
-function readHomes(paths: string[]): LiveSessionsListing[] {
-  return paths.map((home) => readOneHome(home))
+function readHomes(paths: string[]): Promise<LiveSessionsListing[]> {
+  return Promise.all(paths.map((home) => readOneHome(home)))
 }
 
-function readOneHome(home: string): LiveSessionsListing {
+async function readOneHome(home: string): Promise<LiveSessionsListing> {
+  const homeUri = home.startsWith('file://') || home.startsWith('ssh://') ? home : build('file', home).uri
   const heartbeatDir = join(home, 'state', 'running-sessions')
   const pluginDetected = detectPlugin(home)
   const warnings: string[] = []
   const sessions: LiveSession[] = []
   let stale = 0
 
-  let names: string[]
+  const engine = getResourceEngine()
+  let entries
   try {
-    names = readdirSync(heartbeatDir)
+    entries = await engine.list(homeUri, ['state', 'running-sessions'])
   } catch (error) {
     // 目录不存在等于还没收到过心跳，不是错误。
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+    if (!(error instanceof ResourceEngineError && error.code === 'not_found')) {
       warnings.push(`读取心跳目录失败：${(error as Error).message}`)
     }
     return { sessions, heartbeatDir, pluginDetected, stale, now: Date.now(), warnings }
   }
 
   const now = Date.now()
-  for (const name of names.sort()) {
-    if (!name.endsWith('.json')) continue
-    const path = join(heartbeatDir, name)
+  const jsonEntries = entries
+    .filter((entry) => entry.type === 'file' && entry.name.endsWith('.json'))
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+  for (const entry of jsonEntries) {
+    const path = join(heartbeatDir, entry.name)
     let beat: LiveSession
     try {
-      beat = parseBeat(home, path, readFileSync(path, 'utf8'))
+      const file = await engine.read(homeUri, ['state', 'running-sessions', entry.name])
+      beat = await parseBeat(home, homeUri, path, file.content)
     } catch (error) {
       stale += 1
       if (warnings.length < 20) {

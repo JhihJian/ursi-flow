@@ -3,7 +3,6 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { HomeError } from '../shared/pi-home.ts'
-import { detectPlugin } from '../runtime/live-sessions.ts'
 
 export interface BuiltinExtension { fileName: string; sourceRelative: string; description: string }
 export interface BuiltinExtensionEntry {
@@ -23,6 +22,17 @@ const findExt = (id: string) => {
   const ext = BUILTIN_EXTENSIONS.find((i) => i.fileName === id)
   if (!ext) throw new HomeError(`没有这个内置扩展：${id}`, 404, 'builtin_not_found')
   return ext
+}
+
+/** extensions/ 下是否装了心跳扩展（内置插件安装页与 live-sessions 共用）。 */
+export function detectPlugin(home: string): boolean {
+  const base = join(home, 'extensions', 'pi-session-heartbeat')
+  return [
+    `${base}.ts`,
+    `${base}.js`,
+    join(base, 'index.ts'),
+    join(base, 'index.js'),
+  ].some((path) => existsSync(path))
 }
 
 export const isExtensionInstalled = (home: string, _fileName: string): boolean => detectPlugin(home)
