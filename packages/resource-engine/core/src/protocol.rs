@@ -2,10 +2,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use serde::{Deserialize, Serialize};
 
 use crate::error::{ResourceError, Result};
-use crate::types::{
-    BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
-    GitStatusDto, ReadOutput, SqlValue, SqliteQueryOutput, WriteOptions, WriteOutput,
-};
+use crate::types::{BrowseOutput, DownloadOutput, EntryDto, ExecOutput, ReadOutput, WriteOptions, WriteOutput};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 /// Max single frame size: 32 MiB (covers 5 MiB write payload + headroom).
@@ -140,46 +137,11 @@ pub enum Request {
         root: String,
         segments: Vec<String>,
     },
-    GitStatus {
-        root: String,
-    },
-    GitBranches {
-        root: String,
-    },
-    GitPush {
-        root: String,
-    },
-    GitPull {
-        root: String,
-    },
-    GitDiff {
-        root: String,
-        segments: Vec<String>,
-        staged: bool,
-    },
-    GitStage {
-        root: String,
-        segments: Vec<String>,
-    },
-    GitUnstage {
-        root: String,
-        segments: Vec<String>,
-    },
-    GitCommit {
-        root: String,
-        message: String,
-    },
     Exec {
         cwd: String,
         command: String,
         args: Vec<String>,
         timeout_ms: Option<u64>,
-    },
-    SqliteQuery {
-        root: String,
-        segments: Vec<String>,
-        sql: String,
-        params: Vec<SqlValue>,
     },
     WatchOpen {
         root: String,
@@ -221,11 +183,7 @@ pub enum Response {
     Mkdir(EntryDto),
     Rename(EntryDto),
     Unit,
-    GitStatus(GitStatusDto),
-    GitBranches(GitBranchesDto),
-    GitDiff(GitDiffDto),
     Exec(ExecOutput),
-    SqliteQuery(SqliteQueryOutput),
     StreamOpened,
 }
 
@@ -241,7 +199,7 @@ impl Response {
                 $(if let Self::$variant(v) = self { return Ok(strip_none(serde_json::to_value(v).map_err(json_err)?)); })*
             };
         }
-        dto!(Browse, List, Read, Write, Stat, Mkdir, Rename, GitStatus, GitBranches, GitDiff, Exec, SqliteQuery);
+        dto!(Browse, List, Read, Write, Stat, Mkdir, Rename, Exec);
         Ok(match self {
             Self::Realize(v) | Self::CreateDir(v) => json!(v),
             _ => serde_json::Value::Null,

@@ -9,7 +9,7 @@ use napi::threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFun
 use napi_derive::napi;
 use ursi_resource_core::error::ResourceError;
 use ursi_resource_core::protocol::Request;
-use ursi_resource_core::types::{ResourceTarget, SqlValue, StreamEvent};
+use ursi_resource_core::types::{ResourceTarget, StreamEvent};
 use ursi_resource_core::ResourceEngine;
 
 fn to_napi_err(err: ResourceError) -> Error {
@@ -259,7 +259,6 @@ pub struct JsPingResult {
     pub version: String,
     pub os: String,
     pub arch: String,
-    pub git: bool,
 }
 
 #[napi]
@@ -426,7 +425,6 @@ impl NativeResourceEngine {
             version: hs.version,
             os: hs.os,
             arch: hs.arch,
-            git: hs.git,
         })
     }
 
@@ -458,24 +456,12 @@ fn build_request(t: &ResourceTarget, op: &str, args_json: &str) -> Result<Reques
         "mkdir" => Request::Mkdir { root, segments: segs()? },
         "rename" => Request::Rename { root, segments: segs()?, new_name: field("newName")? },
         "delete" => Request::Delete { root, segments: segs()? },
-        "gitStatus" => Request::GitStatus { root },
-        "gitBranches" => Request::GitBranches { root },
-        "gitPush" => Request::GitPush { root },
-        "gitPull" => Request::GitPull { root },
-        "gitDiff" => Request::GitDiff { root, segments: segs()?, staged: args["staged"].as_bool().unwrap_or(false) },
-        "gitStage" => Request::GitStage { root, segments: segs()? },
-        "gitUnstage" => Request::GitUnstage { root, segments: segs()? },
-        "gitCommit" => Request::GitCommit { root, message: field("message")? },
         "exec" => Request::Exec {
             cwd: root,
             command: field("command")?,
             args: serde_json::from_value(args["args"].clone()).unwrap_or_default(),
             timeout_ms: args["timeoutMs"].as_u64(),
         },
-        "sqliteQuery" => {
-            let params: Vec<SqlValue> = serde_json::from_value(args["params"].clone()).map_err(js_err)?;
-            Request::SqliteQuery { root, segments: segs()?, sql: field("sql")?, params }
-        }
         other => return Err(js_err(format!("unknown op: {other}"))),
     })
 }

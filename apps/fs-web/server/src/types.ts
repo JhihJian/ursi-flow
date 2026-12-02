@@ -5,9 +5,9 @@
 
 import type { Location } from '@ursi/location'
 import type { ExecResult } from '@ursi/resource-engine'
-import type { GitBranchesDto, GitBranchNodeDto, GitChangeDto, GitDiffDto, GitStatusDto } from '@ursi/resource-engine/git'
+import type { GitBranchesDto, GitBranchNodeDto, GitChangeDto, GitDiffDto, GitStatusDto } from '@ursi/git'
 
-// Git 与命令执行的 DTO 以资源引擎为唯一事实源：前端 `import type` 这里，这里 `import type` 引擎。
+// Git 的 DTO 以 `@ursi/git` 为唯一事实源，命令执行的 DTO 以资源引擎为唯一事实源：前端 `import type` 这里。
 export type {
   GitBranchesDto,
   GitBranchNodeDto,

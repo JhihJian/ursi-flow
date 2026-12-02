@@ -124,7 +124,7 @@ export function DevicesDialog({ open, onClose }: DevicesDialogProps) {
       setTestResult({
         name: device.name,
         ok: ping.ok,
-        text: `连接正常 · ursi-agent ${ping.version}（${ping.os}/${ping.arch} · ${ping.rttMs}ms · ${ping.git ? 'git 可用' : '无 git'}）`,
+        text: `连接正常 · ursi-agent ${ping.version}（${ping.os}/${ping.arch} · ${ping.rttMs}ms）`,
       })
     } catch (error) {
       setTestResult({ name: device.name, ok: false, text: messageOf(error) })

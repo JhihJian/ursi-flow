@@ -1,6 +1,6 @@
 /**
  * TS 封装层的契约测试：不依赖远程设备，只用本机位置。
- * 守住三件事：进程能力的 cwd 语义、`~` 展开、Git 子出口的形状。
+ * 守住两件事：进程能力的 cwd 语义、`~` 展开；并确认引擎不再带任何应用层（Git、SQLite）方法。
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
@@ -9,7 +9,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { ResourceEngine, ResourceEngineError } from '../ts/index.ts'
-import type { GitExtension } from '../ts/git.ts'
 
 const engine = new ResourceEngine()
 
@@ -223,37 +222,9 @@ test('ping 收设备名；未配置设备参数解析时报 device_not_found', a
   })
 })
 
-test('git 子出口的形状固定，方法都挂在 engine.git 上', () => {
-  const git: GitExtension = engine.git
-  for (const name of ['status', 'branches', 'push', 'pull', 'diff', 'stage', 'unstage', 'commit'] as const) {
-    assert.equal(typeof git[name], 'function', `engine.git.${name}`)
-  }
-  // 主类上不再散落 gitXxx 方法
-  assert.equal('gitStatus' in engine, false)
-  assert.equal('gitCommit' in engine, false)
-})
-
-test('git.status 在仓库里给出分支与变更', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-git-'))
-  const git = (...args: string[]) =>
-    execFileSync('git', args, { cwd: tmp, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
-  try {
-    git('init', '-b', 'main')
-    git('config', 'user.email', 't@example.com')
-    git('config', 'user.name', 't')
-    fs.writeFileSync(path.join(tmp, 'a.txt'), 'a\n')
-    const st = await engine.git.status(`file://${tmp}`)
-    assert.equal(st.isRepo, true)
-    assert.equal(st.branch, 'main')
-    assert.deepEqual(st.changes.map((c) => c.path.join('/')), ['a.txt'])
-    const ok = await engine.git.stage(`file://${tmp}`, ['a.txt'])
-    assert.deepEqual(ok, { ok: true })
-    await engine.git.commit(`file://${tmp}`, 'c1')
-    const after = await engine.git.status(`file://${tmp}`)
-    assert.equal(after.changes.length, 0)
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true })
-  }
+test('引擎只对接操作系统：没有 git、sqliteQuery 这类应用层方法', () => {
+  assert.equal('git' in engine, false)
+  assert.equal('sqliteQuery' in engine, false)
 })
 
 test('ssh 建连失败丢弃子进程后不会在 Node(libuv) 下残留僵尸进程', { skip: process.platform === 'win32' }, async () => {

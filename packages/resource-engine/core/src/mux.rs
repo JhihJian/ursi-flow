@@ -257,7 +257,6 @@ where
         version: env!("CARGO_PKG_VERSION").to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
-        git: which_git(),
     };
     let ack = Frame::new(0, FrameKind::HelloAck, encode(&handshake).map_err(std::io::Error::other)?);
     write_frame(&mut writer, &ack).await?;
@@ -368,12 +367,3 @@ async fn serve_stream(
     drop(stream);
 }
 
-fn which_git() -> bool {
-    std::process::Command::new("git")
-        .arg("--version")
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}

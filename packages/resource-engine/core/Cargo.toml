@@ -4,13 +4,12 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 publish.workspace = true
-description = "Performance-sensitive local & SSH-multiplexed resource engine (FS, Git, Exec)"
+description = "Performance-sensitive local & SSH-multiplexed resource engine (FS, Exec, Notify)"
 
 [dependencies]
 bincode.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
-rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

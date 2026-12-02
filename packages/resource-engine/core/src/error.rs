@@ -24,7 +24,6 @@ error_codes! {
     Conflict => "conflict",
     TooLarge => "too_large",
     Binary => "binary",
-    GitUnavailable => "git_unavailable",
     SshUnavailable => "ssh_unavailable",
     DeviceNotFound => "device_not_found",
     Io => "io",
@@ -60,7 +59,6 @@ impl ResourceError {
         path_outside_root(PathOutsideRoot, 403),
         too_large(TooLarge, 413),
         binary(Binary, 415),
-        git_unavailable(GitUnavailable, 503),
         ssh_unavailable(SshUnavailable, 503),
     }
 

@@ -3,12 +3,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { childOf, parse, type Location } from '@ursi/location'
 import { ResourceEngine, ResourceEngineError, type FetchSshArgs, type PingResult } from '@ursi/resource-engine'
-import type { GitExtension } from '@ursi/resource-engine/git'
+import { createGitClient, GitError, type GitClient } from '@ursi/git'
 import type { EntryDto, ExecOutput, WorkspaceConfig } from './types.ts'
 
 /**
  * 统一资源抽象接口：fs-web 服务端只持有目录清单、设备注册表与 HTTP 契约，
- * 底层本机与 SSH 远程资源（FS / Git / Exec）全部委托给独立的 Rust 资源引擎 `@ursi/resource-engine`。
+ * 底层本机与 SSH 远程资源（FS / Exec）委托给独立的 Rust 资源引擎 `@ursi/resource-engine`；
+ * Git 是应用层能力，由 `@ursi/git` 经引擎的 `exec` 实现，在这里由组合根接线。
  */
 export interface WorkspaceProvider {
   realize(target: string): Promise<Location>
@@ -33,8 +34,8 @@ export interface WorkspaceProvider {
   mkdir(workspace: WorkspaceConfig, segments: string[]): Promise<EntryDto>
   rename(workspace: WorkspaceConfig, segments: string[], newName: string): Promise<EntryDto>
   delete(workspace: WorkspaceConfig, segments: string[]): Promise<void>
-  /** Git 视图与操作。仓库里只有 fs-web 用，所以只有它 import `@ursi/resource-engine/git`。 */
-  git: GitExtension
+  /** Git 视图与操作：`@ursi/git` 注入引擎的 exec 后的结果。 */
+  git: GitClient
   exec?(
     cwdUri: string,
     command: string,
@@ -57,7 +58,7 @@ export class ProviderError extends Error {
 }
 
 function mapEngineError(error: unknown): never {
-  if (error instanceof ResourceEngineError) {
+  if (error instanceof ResourceEngineError || error instanceof GitError) {
     throw new ProviderError(error.code, error.status, error.message)
   }
   throw error
@@ -85,6 +86,8 @@ export function createResourceProvider(options: ResourceProviderOptions = {}): W
     fetchSshArgs: options.fetchSshArgs,
   })
 
+  const git = createGitClient((cwdUri, command, args, timeoutMs) => engine.exec(cwdUri, command, args, timeoutMs))
+
   return {
     realize: (target) => wrap(() => engine.realize(target)),
     browse: (target) => wrap(() => engine.browse(target)),
@@ -97,8 +100,8 @@ export function createResourceProvider(options: ResourceProviderOptions = {}): W
     mkdir: (workspace, segments) => wrap(() => engine.mkdir(workspace.root, segments)),
     rename: (workspace, segments, newName) => wrap(() => engine.rename(workspace.root, segments, newName)),
     delete: (workspace, segments) => wrap(() => engine.delete(workspace.root, segments)),
-    // Git 的每个方法都要过 wrap，把引擎错误转成 ProviderError，HTTP 层才认得。
-    git: wrapGit(engine.git, wrap),
+    // Git 的每个方法都要过 wrap，把引擎与 Git 的错误转成 ProviderError，HTTP 层才认得。
+    git: wrapGit(git, wrap),
     exec: (cwdUri, command, args, timeoutMs) =>
       wrap(() => engine.exec(cwdUri, command, args, timeoutMs)),
     pingDevice: (device) => wrap(() => engine.ping(device)),
@@ -106,8 +109,8 @@ export function createResourceProvider(options: ResourceProviderOptions = {}): W
   }
 }
 
-/** 把引擎的 Git 扩展整体过一遍错误映射，方法集与 `GitExtension` 一一对应。 */
-function wrapGit(git: GitExtension, wrap: <T>(fn: () => Promise<T>) => Promise<T>): GitExtension {
+/** 把 Git 客户端整体过一遍错误映射，方法集与 `GitClient` 一一对应。 */
+function wrapGit(git: GitClient, wrap: <T>(fn: () => Promise<T>) => Promise<T>): GitClient {
   return {
     status: (repoUri) => wrap(() => git.status(repoUri)),
     branches: (repoUri) => wrap(() => git.branches(repoUri)),

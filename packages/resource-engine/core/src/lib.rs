@@ -107,8 +107,7 @@ mod tests {
     use super::*;
     use crate::error::ErrorCode;
     use crate::mux::{serve_stdio, MuxClient};
-    use crate::types::{SqlValue, StreamEvent, WriteOptions};
-    use std::process::Command;
+    use crate::types::{StreamEvent, WriteOptions};
 
     async fn serve_local() -> (Arc<MuxClient>, tokio::task::JoinHandle<std::io::Result<()>>) {
         let (c, s) = tokio::io::duplex(256 * 1024);
@@ -119,7 +118,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mux_roundtrip_fs_git_and_exec() {
+    async fn mux_roundtrip_fs_and_exec() {
         let dir = std::env::temp_dir().join(format!("ursi-res-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -166,41 +165,6 @@ mod tests {
             _ => panic!("expected read"),
         }
 
-        for args in [
-            &["init", "-b", "main", "."][..],
-            &["config", "user.email", "t@example.com"][..],
-            &["config", "user.name", "t"][..],
-        ] {
-            assert!(Command::new("git").args(args).current_dir(&root).status().unwrap().success());
-        }
-        let status = match client.call(Request::GitStatus { root: root.clone() }).await.unwrap() {
-            protocol::Response::GitStatus(s) => s,
-            _ => panic!("expected git status"),
-        };
-        assert!(status.is_repo);
-        assert_eq!(status.branch.as_deref(), Some("main"));
-        assert_eq!(status.changes.len(), 1);
-        assert_eq!(status.changes[0].path, vec!["hello.txt"]);
-        for req in [
-            Request::GitStage {
-                root: root.clone(),
-                segments: vec!["hello.txt".into()],
-            },
-            Request::GitCommit {
-                root: root.clone(),
-                message: "init".into(),
-            },
-        ] {
-            client.call(req).await.unwrap();
-        }
-        let branches = match client.call(Request::GitBranches { root: root.clone() }).await.unwrap() {
-            protocol::Response::GitBranches(b) => b,
-            _ => panic!("expected branches"),
-        };
-        assert!(branches.is_repo);
-        assert_eq!(branches.locals.len(), 1);
-        assert_eq!(branches.locals[0].name, "main");
-
         let exec_out = match client
             .call(Request::Exec {
                 cwd: root.clone(),
@@ -222,32 +186,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mux_roundtrip_sqlite_watch_and_pty() {
+    async fn mux_roundtrip_watch_and_pty() {
         let dir = std::env::temp_dir().join(format!("ursi-res-stream-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let root = std::fs::canonicalize(&dir).unwrap().to_string_lossy().into_owned();
-        {
-            let conn = rusqlite::Connection::open(dir.join("test.db")).unwrap();
-            conn.execute("CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)", []).unwrap();
-            conn.execute("INSERT INTO items (id, name) VALUES (1, 'alpha')", []).unwrap();
-        }
         let (client, server) = serve_local().await;
-
-        let sql = |sql: &str, params: Vec<SqlValue>| Request::SqliteQuery {
-            root: root.clone(),
-            segments: vec!["test.db".into()],
-            sql: sql.to_string(),
-            params,
-        };
-        let q = match client.call(sql("SELECT id, name FROM items WHERE id = ?1", vec![SqlValue::Int(1)])).await.unwrap() {
-            protocol::Response::SqliteQuery(q) => q,
-            _ => panic!("expected sqlite query"),
-        };
-        assert_eq!(q.columns, vec!["id", "name"]);
-        assert_eq!(q.rows, vec![vec![SqlValue::Int(1), SqlValue::Text("alpha".into())]]);
-        // 只读：写语句必须失败
-        assert!(client.call(sql("INSERT INTO items (id, name) VALUES (2, 'beta')", vec![])).await.is_err());
 
         let (watch_id, mut watch_rx) = client
             .open_stream(Request::WatchOpen {

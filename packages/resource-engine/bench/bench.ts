@@ -7,7 +7,6 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { execFileSync } from 'node:child_process'
 import { ResourceEngine } from '../ts/index.ts'
 
 const engine = new ResourceEngine()
@@ -33,26 +32,14 @@ async function bench(name: string, setup: () => Promise<void>, run: () => Promis
 }
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-bench-'))
-const git = (...args: string[]) =>
-  execFileSync('git', args, { cwd: tmp, stdio: 'ignore', env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' } })
 
 const results: Array<{ name: string; medianMs: number; minMs: number }> = []
 
 // 准备数据
 fs.writeFileSync(path.join(tmp, 'medium.txt'), 'x'.repeat(256 * 1024))
 fs.writeFileSync(path.join(tmp, 'small.txt'), 'hello\n')
-// 大目录放在 git 忽略的路径下，git 指标才反映引擎开销而不是 git 扫描工作树的固有成本
-fs.writeFileSync(path.join(tmp, '.gitignore'), 'dir/\n')
 for (let i = 0; i < 500; i++) fs.mkdirSync(path.join(tmp, 'dir', `d${i}`), { recursive: true })
 for (let i = 0; i < 500; i++) fs.writeFileSync(path.join(tmp, 'dir', `f${i}.txt`), `${i}`)
-git('init', '-b', 'main')
-git('config', 'user.email', 't@example.com')
-git('config', 'user.name', 't')
-fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'a\n')
-git('add', '.')
-git('commit', '-qm', 'init')
-fs.writeFileSync(path.join(tmp, 'tracked.txt'), 'b\n')
-fs.writeFileSync(path.join(tmp, 'untracked.txt'), 'c\n')
 
 const uri = (p: string) => `file://${path.join(tmp, p)}`
 
@@ -74,10 +61,6 @@ results.push(await bench('stat x50 (concurrent)', async () => {}, () => Promise.
 results.push(await bench('list x20 (concurrent)', async () => {}, () => Promise.all(Array.from({ length: 20 }, () => engine.list(uri(''), ['dir'])))))
 results.push(await bench('exec (true)', async () => {}, () => engine.exec(uri(''), 'true')))
 results.push(await bench('exec (echo) x10 concurrent', async () => {}, () => Promise.all(Array.from({ length: 10 }, () => engine.exec(uri(''), 'echo', ['x'])))))
-results.push(await bench('git.status', async () => {}, () => engine.git.status(uri(''))))
-results.push(await bench('git.branches', async () => {}, () => engine.git.branches(uri(''))))
-results.push(await bench('git.diff', async () => {}, () => engine.git.diff(uri(''), [])))
-results.push(await bench('git.status x5 concurrent', async () => {}, () => Promise.all(Array.from({ length: 5 }, () => engine.git.status(uri(''))))))
 // 引擎固定开销：批量串行小操作，每次 round 跑 100 次取总时间
 results.push(await bench('stat x100 serial', async () => {}, async () => { for (let i = 0; i < 100; i++) await engine.stat(uri(''), ['small.txt']) }))
 results.push(await bench('read x100 serial', async () => {}, async () => { for (let i = 0; i < 100; i++) await engine.read(uri(''), ['small.txt']) }))

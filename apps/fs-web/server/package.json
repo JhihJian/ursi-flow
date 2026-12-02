@@ -13,6 +13,7 @@
   "description": "fs-web 服务端：设备与目录清单管理，底层资源访问委托给 @ursi/resource-engine",
   "dependencies": {
     "@ursi/location": "*",
+    "@ursi/git": "*",
     "@ursi/resource-engine": "*"
   }
 }

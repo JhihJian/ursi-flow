@@ -4,8 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./ts/index.ts",
-    "./git": "./ts/git.ts"
+    ".": "./ts/index.ts"
   },
   "engines": {
     "node": ">=24 <25"

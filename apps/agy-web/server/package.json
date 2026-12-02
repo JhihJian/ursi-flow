@@ -15,6 +15,7 @@
   "dependencies": {
     "@ursi/entity": "*",
     "@ursi/location": "*",
-    "@ursi/resource-engine": "*"
+    "@ursi/resource-engine": "*",
+    "@ursi/sqlite-query": "*"
   }
 }

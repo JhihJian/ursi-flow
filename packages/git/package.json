@@ -1,0 +1,22 @@
+{
+  "name": "@ursi/git",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Git 应用层：把「在某个位置执行命令」翻译成 Git 状态、分支、差异、暂存、提交、推送、拉取。只依赖注入的 exec 函数。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

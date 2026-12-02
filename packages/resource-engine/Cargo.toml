@@ -17,4 +17,3 @@ bincode = "1"
 thiserror = "2"
 notify = "8"
 portable-pty = "0.9"
-rusqlite = { version = "0.31", features = ["bundled"] }

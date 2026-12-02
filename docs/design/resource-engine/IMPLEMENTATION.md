@@ -5,7 +5,7 @@
 ## 原则
 
 1. **SPEC 是唯一验收依据。** 全部条款对应的用例通过，就是可交付；任何实现改动只需回答「与 SPEC 还对齐吗」。
-2. **黑盒。** 用例只通过公开入口（`ts/index.ts`、`ts/git.ts` 导出的方法加位置 URI）调用和观察。不 import `core/`、`napi/`，不依赖帧格式、文件布局、`.node` 名称、`ursi-agent` 参数。这样内部随便重构，用例不用改。
+2. **黑盒。** 用例只通过公开入口（`ts/index.ts` 导出的方法加位置 URI）调用和观察。不 import `core/`、`napi/`，不依赖帧格式、文件布局、`.node` 名称、`ursi-agent` 参数。这样内部随便重构，用例不用改。
 3. **一条条款一组用例，一个用例只断言一件事。** 用例名以条款编号开头，如 `L2-read-same-result`，失败时一眼定位到条款。
 4. **本机与远程同一份用例。** 位置透明（L2）靠「同一用例对两种位置各跑一遍」证明，不写两份。
 5. **每条条款至少一个自动化用例。** 无法自动化的条款（如 D1 全新机器）用固定的演练脚本，并在下表标注。
@@ -58,8 +58,6 @@ packages/resource-engine/test/contract/
 | S1 | `S1-bad-segment-*` | 对 `read`、`write`、`delete` 逐个传入 `..`、`/`、`a/b`、`\`、含 NUL、含控制字符、256 字符的段，都得 `bad_request`，且根外无任何变化 |
 | S2 | `S2-symlink-escape` | 根内放一个指向根外的符号链接，对其 `read` 与 `write` 都得 `path_outside_root`，根外文件未被改动 |
 | S3 | `S3-root-swapped` | 先访问一次根；删除根并用指向别处的符号链接替换后再访问，得 `path_outside_root` 或 `not_found`，不得读到别处内容 |
-| S4 | `S4-sqlite-readonly` | 对 `INSERT`、`DROP`、`PRAGMA` 写入语句执行 `sqliteQuery`，都失败，库文件哈希不变 |
-| S5 | `S5-git-write-both`、`S5-git-missing` | 本机与远程各自 `stage`、`commit`、`push`（推到本地裸仓库）、`pull` 都成功；所在机器没有版本管理工具时得 `git_unavailable` |
 | S6 | `S6-exec-cwd-only`、`S6-no-login-shell` | 在存在的目录里 `exec` 成功；cwd 不存在得 `not_found` 或 `not_dir`；命令输出的环境变量与调用方传入一致，不含登录 shell 加载的 profile 变量 |
 
 ### C 正确性
@@ -90,7 +88,7 @@ packages/resource-engine/test/contract/
 
 | 条款 | 用例 | 动作与期望 |
 | ---- | ---- | ---------- |
-| P1 | `P1-main-thread-free` | 对大仓库执行 `git status`、对大目录 `list`、`exec sleep`，同时测事件循环延迟，最大值低于登记阈值 |
+| P1 | `P1-main-thread-free` | 对大目录 `list`、`exec sleep`，同时测事件循环延迟，最大值低于登记阈值 |
 | P2 | `P2-remote-roundtrip` | 已连接后 100 次 `stat` 的中位耗时不超过「同链路 ping 往返加登记余量」 |
 | P3 | `P3-concurrency-speedup` | 50 个各耗时 T 的远程请求并发完成的总时间小于 `0.3 × 50 × T` |
 | P4 | `P4-soak` | 连续 10 分钟持续调用，末段相对首段的内存增量和文件句柄增量低于登记阈值 |
@@ -100,7 +98,7 @@ packages/resource-engine/test/contract/
 | 条款 | 用例 | 动作与期望 |
 | ---- | ---- | ---------- |
 | I1 | `I1-no-bypass` | 静态扫描 `apps/` 与 `packages/`（除本包），不得出现对用户工作目录的 `fs`、`child_process`、`node-pty`、`ssh2` 直接使用；工作台自身配置与各模块 home 的读写通过白名单豁免 |
-| I2 | `I2-git-import-graph` | 扫描 import 图，引用 `@ursi/resource-engine/git` 的只有 `apps/fs-web` |
+| I2 | `I2-no-app-semantics` | 扫描本包源码与依赖：不出现 `git`、`sqlite` 的方法、数据结构与依赖（`Cargo.toml`、`package.json`）；`packages/git`、`packages/sqlite-query` 不 import 本包 |
 | I3 | `I3-stateless` | 本包源码中不出现设备表或目录清单的持久化；`ursi-agent` 两次启动之间不读取上次运行写下的数据 |
 
 ## 执行方式与门禁
@@ -117,3 +115,12 @@ packages/resource-engine/test/contract/
 2. **修改实现。** 不动 SPEC 与用例。用例全绿即对齐。
 3. **用例与实现冲突。** 以 SPEC 为准；若 SPEC 本身有误，需用户声明重构后才允许改 SPEC。
 4. **重构实现时。** 先保留旧实现，用同一批随机输入对拍新旧输出（含错误码），不一致即是语义漂移，需回到 SPEC 判断谁对。
+
+## 应用层包的用例
+
+S4、S5 随应用能力迁出，用例由各包自带（`packages/git/test/`、`packages/sqlite-query/test/`），用注入的本机 `exec` 跑真实 `git` 与 `sqlite3`：
+
+| 原条款 | 现位置 | 用例 |
+| ------ | ------ | ---- |
+| S4 | `packages/sqlite-query` | 读取成功；`INSERT`、`DROP` 失败且库文件字节不变；`.shell` 开头被拒绝；缺少 `sqlite3` 得 `sqlite_unavailable` |
+| S5 | `packages/git` | 暂存、提交、取消暂存往返；子目录工作目录的路径换算；空提交信息与越界路径段得 `bad_request`；无上游时 `push` 得 `git_unavailable` |

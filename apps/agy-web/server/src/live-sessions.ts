@@ -15,6 +15,7 @@ import { basename as pathBasename, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { fileURLToPath } from 'node:url'
 import { basename, build, parse } from '@ursi/location'
+import { createSqliteQuery } from '@ursi/sqlite-query'
 import { AGY_HOME, AgyError } from './config.ts'
 import {
   getResourceEngine,
@@ -1180,23 +1181,21 @@ export function syncAgySessions(agyHome = AGY_HOME, options: { refreshSummaries?
 
 async function fetchRemoteSummaries(device: string, remoteHomeUri: string): Promise<Map<string, SqliteConversationSummary>> {
   const engine = getResourceEngine()
-  const res = await engine
-    .sqliteQuery(
-      remoteHomeUri,
-      ["conversation_summaries.db"],
-      `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, status, project_id, agent_name, parent_conversation_id, not_fully_idle
+  const sqliteQuery = createSqliteQuery((cwdUri, command, args, timeoutMs) => engine.exec(cwdUri, command, args, timeoutMs))
+  const rows = await sqliteQuery(
+    remoteHomeUri,
+    ["conversation_summaries.db"],
+    `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, status, project_id, agent_name, parent_conversation_id, not_fully_idle
        FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30`,
-    )
-    .catch(() => null)
+  ).catch(() => null)
   const summaries = new Map<string, SqliteConversationSummary>()
-  if (!res) return summaries
-  const idx = Object.fromEntries(res.columns.map((c, i) => [c, i]))
+  if (!rows) return summaries
   const strCell = (v: unknown): string => (typeof v === "string" ? v : "")
-  for (const row of res.rows) {
-    const id = strCell(row[idx.conversation_id])
+  for (const row of rows) {
+    const id = strCell(row.conversation_id)
     if (!id) continue
     let workspaceUris: string[] = []
-    const rawWs = row[idx.workspace_uris]
+    const rawWs = row.workspace_uris
     if (typeof rawWs === "string" && rawWs.trim()) {
       try {
         const arr = JSON.parse(rawWs)
@@ -1207,17 +1206,17 @@ async function fetchRemoteSummaries(device: string, remoteHomeUri: string): Prom
     }
     summaries.set(id, {
       conversationId: id,
-      title: strCell(row[idx.title]),
-      preview: strCell(row[idx.preview]),
-      stepCount: Number(row[idx.step_count] ?? 0) || 0,
-      lastModifiedTimeMs: Number(row[idx.last_modified_time] ?? 0) || 0,
-      lastUserInputTimeMs: Number(row[idx.last_user_input_time] ?? 0) || 0,
+      title: strCell(row.title),
+      preview: strCell(row.preview),
+      stepCount: Number(row.step_count ?? 0) || 0,
+      lastModifiedTimeMs: Number(row.last_modified_time ?? 0) || 0,
+      lastUserInputTimeMs: Number(row.last_user_input_time ?? 0) || 0,
       workspaceUris,
-      status: strCell(row[idx.status]),
-      projectId: strCell(row[idx.project_id]),
-      agentName: strCell(row[idx.agent_name]),
-      parentConversationId: strCell(row[idx.parent_conversation_id]),
-      notFullyIdle: Boolean(row[idx.not_fully_idle]),
+      status: strCell(row.status),
+      projectId: strCell(row.project_id),
+      agentName: strCell(row.agent_name),
+      parentConversationId: strCell(row.parent_conversation_id),
+      notFullyIdle: Boolean(row.not_fully_idle),
     })
   }
   return summaries

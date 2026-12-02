@@ -63,7 +63,6 @@ export interface DevicePingResult {
   version: string
   os: string
   arch: string
-  git: boolean
 }
 
 /** 批量导入结果：逐条独立校验，单条失败只记原因。 */

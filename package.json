@@ -28,6 +28,8 @@
     "extensions/agent-web/web",
     "apps/crossing-web/web",
     "packages/clipboard",
+    "packages/git",
+    "packages/sqlite-query",
     "packages/directory-picker",
     "packages/sidebar",
     "packages/location",

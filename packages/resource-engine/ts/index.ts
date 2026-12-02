@@ -4,7 +4,6 @@ import path from 'node:path'
 import { arch, platform } from 'node:process'
 import { fileURLToPath } from 'node:url'
 import { build, parentOf, parse, type Location } from '@ursi/location'
-import { createGitExtension, type GitExtension } from './git.ts'
 
 /**
  * `@ursi/resource-engine` 的 TypeScript 封装。
@@ -12,15 +11,16 @@ import { createGitExtension, type GitExtension } from './git.ts'
  * 所有方法都以位置 URI 为入口：本机 `file:///abs/path`、远程 `ssh://<设备>/abs/path`。
  * 调用方不区分本机与远程，设备名、ssh 参数、复用通道都由引擎解析。
  *
+ * 本模块只对接操作系统：文件、进程、目录监听。Git、SQLite 这类应用语义不在这里，
+ * 由 `@ursi/git`、`@ursi/sqlite-query` 经注入的 `exec` 实现。
+ *
  * 三组能力的约束不同，这是理解本模块的关键：
  *
  * - **文件**（`browse` `list` `read` `write` …）：参数是「根 + 根内段」，每次先 realpath 再校验不越出根。
  *   根是安全边界，调用方必须是已经确定好的目录。
  * - **进程**（`exec` `openPty` `spawn`）：参数是「工作目录」，只要求是已存在的目录。进程的 cwd 是一个位置，
  *   不是「某根下的文件」，所以没有越界校验。`~` 在哪台机器上解析由位置决定。
- * - **观测**（`watch` `watchDirFiles` `sqliteQuery`）：与文件同约束，读的是某个根下的文件。
- *
- * Git 不在这里，见 `@ursi/resource-engine/git`。
+ * - **监听**（`watch` `watchDirFiles`）：与文件同约束，读的是某个根下的文件。
  */
 
 export interface ResourceTargetInput { kind: 'local' | 'ssh'; root: string; device?: string; sshArgs?: string[] }
@@ -32,9 +32,7 @@ export interface WriteOptions { expectMtime?: number; overwrite?: boolean }
 export interface WriteResult { mtime: number }
 export interface ExecResult { exitCode: number; stdout: string; stderr: string; timedOut: boolean }
 export interface FileContentDelta { upserts: Array<{ name: string; content: string }>; removes: string[] }
-export interface PingResult { rttMs: number; version: string; os: string; arch: string; git: boolean }
-export type SqlParam = null | number | string | Uint8Array
-export interface SqliteQueryResult { columns: string[]; rows: (null | number | string | number[])[][] }
+export interface PingResult { rttMs: number; version: string; os: string; arch: string }
 export interface WatchEvent { kind: 'create' | 'modify' | 'remove' | 'other' | 'error'; paths: string[]; error?: string }
 export interface WatchHandle { close(): void }
 export interface PtyOptions { command: string; args?: string[]; cols: number; rows: number; env?: Record<string, string> }
@@ -115,7 +113,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url))
 const NATIVE_DIR = path.resolve(HERE, '..', 'native')
 const ZH = 'zh-Hans-CN'
 /** 需要起子进程或做重活的能力，本机也走异步入口：既保留并发并行度，也不占 JS 主线程。 */
-const ASYNC_OPS = new Set(['exec', 'download', 'list', 'gitStatus', 'gitBranches', 'gitPush', 'gitPull', 'gitDiff', 'gitStage', 'gitUnstage', 'gitCommit'])
+const ASYNC_OPS = new Set(['exec', 'download', 'list'])
 
 let cachedBinding: NativeBinding | null = null
 function loadBinding(): NativeBinding {
@@ -173,14 +171,11 @@ export interface ResolvedTarget {
 export class ResourceEngine {
   private readonly native: InstanceType<NativeBinding['NativeResourceEngine']>
   private readonly fetchSshArgs?: FetchSshArgs
-  /** Git 能力。只有需要 Git 的模块才引用 `@ursi/resource-engine/git` 的类型。 */
-  readonly git: GitExtension
 
   constructor(options: ResourceEngineOptions = {}) {
     const binding = loadBinding()
     this.native = new binding.NativeResourceEngine(options.agentDir ?? NATIVE_DIR)
     this.fetchSshArgs = options.fetchSshArgs
-    this.git = createGitExtension(this)
   }
 
   /** 把位置 URI 解析成引擎目标。本机不需要查任何东西，直接返回；远程要查设备参数。 */
@@ -208,7 +203,7 @@ export class ResourceEngine {
   }
 
   /**
-   * 调一个原生能力，结果按 JSON 解析。所有一次性能力（含 Git）都从这里走。
+   * 调一个原生能力，结果按 JSON 解析。所有一次性能力都从这里走。
    * 本机位置走同步入口：文件操作本身只有几十微秒，异步调度的固定开销比操作还大。
    */
   op<T>(uri: string, op: Op, args: Record<string, unknown> = {}): Promise<T> {
@@ -368,7 +363,7 @@ export class ResourceEngine {
     }
   }
 
-  // ───────────── 观测 ─────────────
+  // ───────────── 监听 ─────────────
 
   async watch(rootUri: string, segments: string[], recursive: boolean, onEvent: (ev: WatchEvent) => void): Promise<WatchHandle> {
     const { input } = await this.resolveTargetInfo(rootUri)
@@ -388,26 +383,6 @@ export class ResourceEngine {
       }),
     )
     return { close: () => handle.close() }
-  }
-
-  async sqliteQuery(rootUri: string, segments: string[], sql: string, params: SqlParam[] = []): Promise<SqliteQueryResult> {
-    const encoded = params.map((p) => {
-      if (p === null) return 'Null'
-      if (typeof p === 'number') return Number.isInteger(p) ? { Int: p } : { Float: p }
-      if (typeof p === 'string') return { Text: p }
-      return { Blob: Array.from(p) }
-    })
-    type Cell = { Int?: number; Float?: number; Text?: string; Blob?: number[] } | 'Null' | null
-    const raw = await this.op<{ columns: string[]; rows: Cell[][] }>(rootUri, 'sqliteQuery', { segments, sql, params: encoded })
-    return {
-      columns: raw.columns,
-      rows: raw.rows.map((row) =>
-        row.map((cell) => {
-          if (cell === 'Null' || cell === null) return null
-          return cell.Int ?? cell.Float ?? cell.Text ?? (cell.Blob as number[] | undefined) ?? null
-        }),
-      ),
-    }
   }
 
   async shutdown(): Promise<void> {

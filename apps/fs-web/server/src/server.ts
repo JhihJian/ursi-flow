@@ -23,7 +23,7 @@ import {
   type Device,
   type DevicePatch,
 } from './devices.ts'
-import type { GitExtension } from '@ursi/resource-engine/git'
+import type { GitClient } from '@ursi/git'
 import type { ApiError, DirListingDto, WorkspaceConfig, WorkspaceInfo } from './types.ts'
 
 /** 内存中的 workspace 记录：配置 + 探活结果 + 规范位置（用于重复检测）。 */
@@ -122,8 +122,8 @@ export async function createServer(
     return providers[workspace.provider]
   }
 
-  /** Git 能力来自同一个资源引擎，file 与 ssh provider 一致；远程写操作由引擎报 `git_unavailable`。 */
-  function gitOf(workspace: WorkspaceRecord): GitExtension {
+  /** Git 能力由 `@ursi/git` 经引擎 exec 实现，file 与 ssh provider 一致；目标机没有 git 时报 `git_unavailable`。 */
+  function gitOf(workspace: WorkspaceRecord): GitClient {
     return providerOf(workspace).git
   }
 

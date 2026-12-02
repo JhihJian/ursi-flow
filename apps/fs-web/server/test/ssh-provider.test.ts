@@ -103,10 +103,9 @@ test(
       assert.equal(await codeOf(() => provider.read(ws, ['nope'])), 'not_found')
       assert.equal(await codeOf(() => provider.realize('ssh://no-such-device/x')), 'device_not_found')
 
-      // ping 与远程目录原生支持 git 与命令执行（通过 ursi-agent --stdio 复用通道）。
+      // ping 与远程目录原生支持命令执行（Git 由 @ursi/git 经 exec 实现）（通过 ursi-agent --stdio 复用通道）。
       const ping = await provider.pingDevice!(device!)
       assert.equal(ping.os, 'macos')
-      assert.equal(ping.git, true)
       const execOut = await provider.exec!(ws.root, 'echo', ['hello-ssh'])
       assert.equal(execOut.exitCode, 0)
       assert.equal(execOut.stdout.trim(), 'hello-ssh')

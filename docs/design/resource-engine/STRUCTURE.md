@@ -26,7 +26,7 @@ flowchart TD
     ENG{"core::ResourceEngine<br/>按 target.device 分流"}
     LOCAL["local/ (mod.rs 分派)"]
     GUARD["path_guard.rs"]
-    SYS["fs / git / pty / sqlite"]
+    SYS["fs / exec / pty / watch"]
     HUB["ssh.rs SshHub"]
     MUX["mux.rs MuxClient"]
     AGENT["ursi-agent<br/>agent/main.rs"]
@@ -51,7 +51,7 @@ flowchart TD
 | `types.rs` | DTO，同时是 bincode 帧与 JS JSON 的形状 |
 | `error.rs` | `ResourceError` 与错误码 |
 | `path_guard.rs` | 路径段校验、realpath、根内约束、根目录缓存 |
-| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`sqlite.rs`（SQLite 只读查询）、`git.rs`（Git）、`process.rs`（`exec`、PTY 与 `spawn`）、`watch.rs`（目录与文件监听） |
+| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`process.rs`（`exec`、PTY 与 `spawn`）、`watch.rs`（目录与文件监听） |
 | `mux.rs` | 帧多路复用：控制端 `MuxClient` 与对端 `serve_stdio` |
 | `ssh.rs` | `SshHub`：起 ssh 进程、探测版本、上传自举、按需下载二进制、按设备缓存连接 |
 | `build.rs` | 构建时生成源码哈希，作为 `AGENT_FINGERPRINT` |
@@ -66,8 +66,7 @@ flowchart TD
 
 ### ts
 
-- `index.ts`：解析 URI，加载 `native/ursi-resource.<平台>.node`，暴露文件、进程、观测等方法。
-- `git.ts`：Git 子出口 `@ursi/resource-engine/git`，让「谁依赖 Git」在 import 图中可见。
+- `index.ts`：解析 URI，加载 `native/ursi-resource.<平台>.node`，暴露文件、进程、监听等方法。
 
 ## 依赖方向
 
@@ -117,7 +116,7 @@ flowchart LR
 这些是实现选择，不属于验收契约，可以随实现调整。
 
 - **一个能力只写一次。** 每个能力在 `protocol.rs`、`local/mod.rs`、`napi/lib.rs` 各出现一行，没有逐层转换。
-- **同步与异步入口。** 本机文件操作走 N-API 同步入口 `callSync`，因为操作只要几微秒，异步调度的开销反而更大。git、exec、目录打包与 `list` 走异步入口，不占 JS 主线程。远程一律异步。
+- **同步与异步入口。** 本机文件操作走 N-API 同步入口 `callSync`，因为操作只要几微秒，异步调度的开销反而更大。exec、目录打包与 `list` 走异步入口，不占 JS 主线程。远程一律异步。
 - **根目录缓存。** 根的 realpath 在进程内缓存，命中时只 `stat` 一次验证 inode，目录被删后重建或换成符号链接，缓存自动失效。
 - **帧格式。** 帧头固定 10 字节：`stream_id:u32 | kind:u8 | flags:u8 | len:u32`；负载为 `bincode`，原始字节直传；单帧上限 32 MiB。
 - **传输。** 系统 `ssh -T -o BatchMode=yes -o LogLevel=ERROR`，每台设备单飞建连并复用长连接，支持乱序响应与 `Cancel` 帧。
@@ -132,6 +131,22 @@ flowchart LR
 - **位置**：`realize(uri)`、`ping(device)`
 - **文件**：`browse` `createDir` `list` `read` `download` `write` `stat` `mkdir` `rename` `delete`，参数是 `root + segments`
 - **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`、`spawn(cwdUri, options, onEvent)`
-- **观测**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`、`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` 加 `query_only = true`）
-- **Git**（子出口 `@ursi/resource-engine/git`）：`engine.git.status / branches / push / pull / diff / stage / unstage / commit`；本机与远程都可写
+- **监听**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`
 - 位置写法：本机 `file:///abs/path`，远程 `ssh://<设备>/abs/path`；`~` 在执行的那台机器上展开
+
+## 应用层（不在引擎内）
+
+引擎只对接操作系统。Git、SQLite 查询是应用能力，拆成两个纯 TS 包，各自只声明需要的 `exec` 函数类型，由组合根（当前是 fs-web 与 agy-web 的服务端）把引擎的 `exec` 注入进去。引擎与它们互不 import。
+
+```mermaid
+flowchart LR
+    G["@ursi/git<br/>packages/git"] -->|"exec(cwd, 'sh', ['-c', …, 'git', …])"| EX
+    Q["@ursi/sqlite-query<br/>packages/sqlite-query"] -->|"exec(root, 'sqlite3', ['-readonly','-json', …])"| EX
+    EX["ResourceEngine.exec"]
+    FS["fs-web server"] -->|注入 exec| G
+    AGY["agy-web server"] -->|注入 exec| Q
+```
+
+- **Git**：每个方法翻译成一组 `git` 命令，经 `sh -c` 固定 `LC_ALL=C`、`GIT_TERMINAL_PROMPT=0`、`ssh -o BatchMode=yes`（引擎的 `exec` 不加环境包装）。解析（porcelain、分支树、numstat）是纯函数。路径参数在这里校验路径段，并用 `--literal-pathspecs`；符号链接越界交给 git 自己拒绝。目标机没有 `git` 返回 `git_unavailable`。
+- **SQLite 查询**：`sqlite3 -readonly -json ./<相对路径> <SQL>`，只读由连接标志保证；以 `.` 开头的 SQL 会被当成 shell 点命令，所以拒绝。目标机没有 `sqlite3` 返回 `sqlite_unavailable`。返回值是行对象数组，不再有 `columns`+`rows` 与绑定参数（唯一调用方不使用）。
+- **代价**：每次调用多一次进程启动；Git 状态四条命令仍并发。没有 `exec` 以外的引擎改动，所以远端代理体积更小、不再依赖 `rusqlite`。
