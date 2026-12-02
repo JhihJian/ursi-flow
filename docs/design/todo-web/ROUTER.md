@@ -21,7 +21,7 @@ references:
 | --- | --- | --- |
 | **Source & Trigger**（外部平台工单接入） | [`trigger-web`](../../../apps/trigger-web/SPEC.md) | 对接 GitHub Issues/PR 适配器，清洗并校准项目位置 URI（`file://` 或 `ssh://`），经组合根注入的 `todo.commands.enqueueTask` 一键加入 `todo-web` 跟踪，或经 `router.commands.ingestTrigger` 直送路由台。 |
 | **Task Tracking**（待办看板与状态机） | [`todo-web`](../../../apps/todo-web/SPEC.md) | 持有本机 SQLite 待办库（`todo.db`）。选中任务点「转交 Router 丰富并执行」调用 `router.commands.ingestTask`；对外导出 `commands.enqueueTask` 与 `commands.updateTaskOutcome` 供上下游闭环回写。 |
-| **Knowledge Base**（只读真知检索） | [`kb-web`](../../../apps/kb-web/SPEC.md) | 持有本机 Git 知识库（`$URSI_HOME/kb`）。与 `router-web` 之间**只保留唯一的一个检索接口抽象** `kb.commands.search({ query, limit })`（对应 `GET /api/search?q=...`，严格只读 `Git HEAD`，不绑定固定三维标签，自动返回原子词条全文或体系长文 `#章节` 切片）。 |
+| **Knowledge Base**（只读真知检索） | [`kb-web`](../../../apps/kb-web/SPEC.md) | 持有本机 Git 知识库（`$URSI_HOME/kb`）。与 `router-web` 之间**只保留唯一的一个检索接口抽象** `kb.commands.search({ query, limit })`（对应 `GET /api/search?q=...`，严格只读 `Git HEAD`，不绑定固定三维标签，返回命中卡片全文及其结构路径与引用脉络）。 |
 | **Eval, Mandate & Plannotator Audit**（意图识别、知识丰富与产出把关） | [`router-web`](../../../apps/router-web/SPEC.md) | 持有路由工单（`RouterTicket`）生命周期：<br>1. **Eval & Mandate（事前丰富与把关）**：调用 `kb.commands.search` 提取关联知识，将简短任务单丰富为上下文清晰的 **Mandate**（背景、知识规程引用、边界约束、验收口径、目标 Executor）。支持在 Mandate 上像 Plannotator Plan Review 一样直接框选划线（Redline）或批注（Comment）重写，或一键 `Approve & Dispatch`。<br>2. **Plannotator Audit（事后产出把关与打回返工）**：Agent 执行返回报告或代码/配置 Diff 后，绝不盲信直用；人在同一张 Ticket 的 Audit 视图上对照 Mandate 框选文字或 Diff 行添加 Redline / Comment，点 `Send Feedback & Revise` 打回给 Agent 返工，满意后点 `Approve & Deliver` 回写 `todo-web` 标为 `done`。 |
 | **Assignment & Executor**（统一派发与实时会话观察） | [`agent-web`](../../../apps/agent-web/SPEC.md) | 汇聚 `agy-web` 与 `pi-web` 的无头 `prompt()` 通道与活跃会话 SSE 流，对外导出统一的 `agentWeb.commands.dispatch(req)` 与 `agentWeb.commands.openSession(target)`。 |
 
@@ -33,7 +33,7 @@ references:
 ## 3. 为什么去掉固定三维标签、与 `kb-web` 只保留单一检索抽象
 
 - 现实中的开发、安全审计与运维任务具有任意维度的上下文（模块名、协议名、主机别名、报错码、CVE 编号等），硬编码 `project / role / device` 固定三维分类器既呆板又容易漏检。
-- `kb-web` 提供单一检索契约 `search({ query, limit })`：接收任意自由查询词，在 `Git HEAD` 中同时匹配标题、`when`、自由标签、章节名与正文，自动对长文按最佳命中 `##` 章节切片、对词条返回全文。`router-web` 只依赖这一个函数形状，解耦了知识库内部存储细节。
+- `kb-web` 提供单一检索契约 `search({ query, limit })`：接收任意自由查询词，在 `Git HEAD` 中按标题、检索钩子词 `cues`、结构挂载原因与正文做 BM25 打分，命中的原子卡片整卡返回（卡片篇幅短，无需切片）。`router-web` 只依赖这一个函数形状，解耦了知识库内部存储细节。
 
 ## 4. 全链路流转图
 
