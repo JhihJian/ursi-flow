@@ -57,7 +57,11 @@ REV=""
 NO_BUILD=0
 while [ $# -gt 0 ]; do
   case "$1" in
-    --rev) REV="$2"; shift 2 ;;
+    --rev)
+      [ $# -ge 2 ] || { echo "缺少参数值：$1" >&2; exit 2; }
+      REV="$2"
+      shift 2
+      ;;
     --no-build) NO_BUILD=1; shift ;;
     --force) shift ;;
     -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
@@ -85,54 +89,31 @@ esac
 
 log() { printf '\n== %s\n' "$*"; }
 fail() { echo "失败：$*" >&2; exit 1; }
+is_systemd() { [ "$SUPERVISOR" = systemd ]; }
 
-# 服务标识：systemd 是单元文件名，launchd 是代理标签。
-service_id() {
-  case "$SUPERVISOR" in
-    systemd) echo "ursi-$1.service" ;;
-    launchd) echo "com.ursi.$1" ;;
-  esac
+# 服务标识与单元/模板路径：systemd 用 *.service，launchd 用 com.ursi.*.plist。
+service_id() { is_systemd && echo "ursi-$1.service" || echo "com.ursi.$1"; }
+service_file() { is_systemd && service_id "$1" || echo "$(service_id "$1").plist"; }
+service_path() { echo "$SERVICE_DIR/$(service_file "$1")"; }
+service_template() { echo "$TEMPLATE_DIR/$(service_file "$1")"; }
+systemd_units() {
+  local name
+  for name in "${SERVICES[@]}"; do service_id "$name"; done
 }
 
-# 单元文件路径：launchd 只加载 ~/Library/LaunchAgents 下的 *.plist。
-service_path() {
-  local id
-  id=$(service_id "$1")
-  case "$SUPERVISOR" in
-    systemd) echo "$SERVICE_DIR/$id" ;;
-    launchd) echo "$SERVICE_DIR/$id.plist" ;;
-  esac
-}
+TEMPLATE_VARS=(
+  ROOT NODE CADDY ENTRY_CONFIG URSI_HOME SERVICE_PATH ENTRY_ADDR BACKEND_HOST
+  TODO_PORT SSH_PORT FLOW_PORT PI_WEB_PORT AGY_WEB_PORT FS_PORT REVIEW_PORT
+  KB_PORT ROUTER_PORT
+)
 
-service_template() {
-  case "$SUPERVISOR" in
-    systemd) echo "$TEMPLATE_DIR/ursi-$1.service" ;;
-    launchd) echo "$TEMPLATE_DIR/com.ursi.$1.plist" ;;
-  esac
-}
-
-# 单元与 Caddyfile 里的 @ROOT@ 渲染成当前仓库根目录。
+# 单元与 Caddyfile 里的 @VAR@ 占位符渲染。
 render() {
-  local src="$1" dst="$2"
-  sed \
-    -e "s|@ROOT@|$ROOT|g" \
-    -e "s|@NODE@|$NODE|g" \
-    -e "s|@CADDY@|$CADDY|g" \
-    -e "s|@ENTRY_CONFIG@|$ENTRY_CONFIG|g" \
-    -e "s|@URSI_HOME@|$URSI_HOME|g" \
-    -e "s|@SERVICE_PATH@|$SERVICE_PATH|g" \
-    -e "s|@ENTRY_ADDR@|$ENTRY_ADDR|g" \
-    -e "s|@BACKEND_HOST@|$BACKEND_HOST|g" \
-    -e "s|@TODO_PORT@|$TODO_PORT|g" \
-    -e "s|@SSH_PORT@|$SSH_PORT|g" \
-    -e "s|@FLOW_PORT@|$FLOW_PORT|g" \
-    -e "s|@PI_WEB_PORT@|$PI_WEB_PORT|g" \
-    -e "s|@AGY_WEB_PORT@|$AGY_WEB_PORT|g" \
-    -e "s|@FS_PORT@|$FS_PORT|g" \
-    -e "s|@REVIEW_PORT@|$REVIEW_PORT|g" \
-    -e "s|@KB_PORT@|$KB_PORT|g" \
-    -e "s|@ROUTER_PORT@|$ROUTER_PORT|g" \
-    "$src" >"$dst"
+  local src="$1" dst="$2" args=() k
+  for k in "${TEMPLATE_VARS[@]}"; do
+    args+=(-e "s|@$k@|${!k}|g")
+  done
+  sed "${args[@]}" "$src" >"$dst"
 }
 
 # 发布锁：两个 deploy.sh 同时跑会互相清空 node_modules。
@@ -168,8 +149,11 @@ preflight() {
   esac
   [ -x "$CADDY" ] || fail "PATH 里没有 caddy"
   command -v cargo >/dev/null 2>&1 || fail "PATH 里没有 cargo"
+  command -v curl >/dev/null 2>&1 || fail "PATH 里没有 curl"
+  command -v git >/dev/null 2>&1 || fail "PATH 里没有 git"
 
   if [ "$SUPERVISOR" = systemd ]; then
+    command -v ss >/dev/null 2>&1 || fail "PATH 里没有 ss"
     systemctl --user show-environment >/dev/null 2>&1 ||
       fail "当前会话没有 systemd 用户实例，本方案按用户级单元部署"
     if command -v loginctl >/dev/null 2>&1 &&
@@ -177,6 +161,7 @@ preflight() {
       echo "警告：linger 未开启，注销后服务会停止；可执行 sudo loginctl enable-linger $(id -un)"
     fi
   else
+    command -v lsof >/dev/null 2>&1 || fail "PATH 里没有 lsof"
     # launchd 的 user/ 域必须可引导；没有图形登录会话时只能装在这个域里。
     launchctl print "$LAUNCHD_DOMAIN" >/dev/null 2>&1 ||
       fail "launchd 用户域 $LAUNCHD_DOMAIN 不可用，无法安装代理"
@@ -209,36 +194,75 @@ checkout_rev() {
 stop_services() {
   log "停止服务"
   local name
-  case "$SUPERVISOR" in
-    systemd)
-      local units=()
-      for name in "${SERVICES[@]}"; do units+=("$(service_id "$name")"); done
-      systemctl --user stop "${units[@]}" 2>/dev/null || true
-      ;;
-    launchd)
-      for name in "${SERVICES[@]}"; do
-        launchctl bootout "$LAUNCHD_DOMAIN/$(service_id "$name")" 2>/dev/null || true
-      done
-      ;;
-  esac
+  if is_systemd; then
+    local units=()
+    mapfile -t units < <(systemd_units)
+    systemctl --user stop "${units[@]}" 2>/dev/null || true
+  else
+    for name in "${SERVICES[@]}"; do
+      launchctl bootout "$LAUNCHD_DOMAIN/$(service_id "$name")" 2>/dev/null || true
+    done
+  fi
 }
 
 start_services() {
   local name
-  case "$SUPERVISOR" in
-    systemd)
-      systemctl --user daemon-reload
-      for name in "${SERVICES[@]}"; do
-        systemctl --user enable --now "$(service_id "$name")"
-      done
-      ;;
-    launchd)
-      for name in "${SERVICES[@]}"; do
-        launchctl bootstrap "$LAUNCHD_DOMAIN" "$(service_path "$name")" ||
-          fail "bootstrap $(service_id "$name") 失败，用 launchctl print 查看原因"
-      done
-      ;;
-  esac
+  if is_systemd; then
+    systemctl --user daemon-reload
+    for name in "${SERVICES[@]}"; do
+      systemctl --user enable --now "$(service_id "$name")"
+    done
+  else
+    for name in "${SERVICES[@]}"; do
+      launchctl bootstrap "$LAUNCHD_DOMAIN" "$(service_path "$name")" ||
+        fail "bootstrap $(service_id "$name") 失败，用 launchctl print 查看原因"
+    done
+  fi
+}
+
+build_ursi_flow() {
+  if [ ! -d "$ROOT/apps/ursi-flow/node_modules" ] ||
+    [ "$ROOT/apps/ursi-flow/package-lock.json" -nt "$ROOT/apps/ursi-flow/node_modules/.package-lock.json" ]; then
+    (cd "$ROOT/apps/ursi-flow" && npm ci)
+  fi
+  (cd "$ROOT/apps/ursi-flow" && npm run build)
+}
+
+build_shell_web() {
+  # shell-web 直接 import 各模块入口；sandbox-web 的样式 exports 指向 dist，先构一次。
+  (cd "$ROOT/apps/ursi-sandbox/web" && npm run build:css)
+  npm --prefix "$ROOT" run build:shell-web
+}
+
+run_parallel_builds() {
+  local log_dir pids=() names=() logs=() rc=0 i
+  log_dir=$(mktemp -d)
+  while [ $# -ge 2 ]; do
+    local name="$1" cmd="$2" logfile
+    shift 2
+    logfile="$log_dir/$name.log"
+    bash -c "$cmd" >"$logfile" 2>&1 &
+    pids+=("$!")
+    names+=("$name")
+    logs+=("$logfile")
+  done
+  for i in "${!pids[@]}"; do
+    if wait "${pids[$i]}"; then
+      cat "${logs[$i]}"
+    else
+      rc=$?
+      echo "并行构建失败：${names[$i]}" >&2
+      cat "${logs[$i]}" >&2
+      break
+    fi
+  done
+  if [ "$rc" -ne 0 ]; then
+    for i in "${!pids[@]}"; do kill "${pids[$i]}" 2>/dev/null || true; done
+    wait 2>/dev/null || true
+    rm -rf "$log_dir"
+    return "$rc"
+  fi
+  rm -rf "$log_dir"
 }
 
 build() {
@@ -248,19 +272,15 @@ build() {
     [ "$ROOT/package-lock.json" -nt "$ROOT/node_modules/.package-lock.json" ]; then
     (cd "$ROOT" && npm ci)
   fi
-  # shell-web 直接 import 各模块入口；sandbox-web 的样式 exports 指向 dist，先构一次。
-  (cd "$ROOT/apps/ursi-sandbox/web" && npm run build:css)
-  npm --prefix "$ROOT" run build:shell-web
-  # 以下前端是独立 vite 应用，服务端托管各自的 web/dist，不构建页面就是旧的。
-  npm --prefix "$ROOT" run build:pi-web
-  npm --prefix "$ROOT" run build -w @ursi/agy-web
-  npm --prefix "$ROOT" run build -w @ursi/kb-web
-  npm --prefix "$ROOT" run build -w @ursi/router-web
-  if [ ! -d "$ROOT/apps/ursi-flow/node_modules" ] ||
-    [ "$ROOT/apps/ursi-flow/package-lock.json" -nt "$ROOT/apps/ursi-flow/node_modules/.package-lock.json" ]; then
-    (cd "$ROOT/apps/ursi-flow" && npm ci)
-  fi
-  (cd "$ROOT/apps/ursi-flow" && npm run build)
+  export ROOT
+  export -f build_shell_web build_ursi_flow
+  run_parallel_builds \
+    shell-web  "build_shell_web" \
+    pi-web     "npm --prefix \"\$ROOT\" run build:pi-web" \
+    agy-web    "npm --prefix \"\$ROOT\" run build -w @ursi/agy-web" \
+    kb-web     "npm --prefix \"\$ROOT\" run build -w @ursi/kb-web" \
+    router-web "npm --prefix \"\$ROOT\" run build -w @ursi/router-web" \
+    ursi-flow  "build_ursi_flow"
   # fs-web 依赖的原生模块，产物不入库，必须在发布树里构建。
   npm --prefix "$ROOT/packages/resource-engine" run build:native
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
@@ -285,13 +305,15 @@ migrate_state() {
 # Agent 调用知识库的入口：~/.local/bin/kb 是一个两行包装，用发布时的 node 跑发布树里的 cli.ts。
 # 不直接链 .ts 文件是因为 shell 里的 node 可能不是 24，而 .ts 需要原生类型剥离。指向发布树所以每次发布重渲染，回滚后也跟当前树一致。
 install_cli() {
-  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
+  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb" tmp
   mkdir -p "$bin_dir"
-  cat >"$link" <<EOF
+  tmp="$link.tmp.$$"
+  cat >"$tmp" <<EOF
 #!/usr/bin/env bash
 exec '$NODE' '$ROOT/apps/kb-web/server/src/cli.ts' "\$@"
 EOF
-  chmod +x "$link"
+  chmod +x "$tmp"
+  mv -f "$tmp" "$link"
   log "CLI"
   echo "$link -> $ROOT/apps/kb-web/server/src/cli.ts ($NODE)"
 }
@@ -323,10 +345,11 @@ wait_http() {
 
 listening_addrs() {
   local port="$1"
-  case "$SUPERVISOR" in
-    systemd) ss -ltnH "sport = :$port" | awk '{print $4}' ;;
-    launchd) lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $9}' ;;
-  esac
+  if is_systemd; then
+    ss -ltnH "sport = :$port" | awk '{print $4}'
+  else
+    lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | awk 'NR>1{print $9}'
+  fi
 }
 
 smoke() {
@@ -361,8 +384,9 @@ smoke() {
   echo "后端端口均只绑 $BACKEND_HOST"
 
   # CLI 与服务读同一份 config.json 与 Git HEAD，冒烟时验一次确认两边看到同一个库。
-  local via_http via_cli
-  via_http=$(curl -fsS "http://127.0.0.1:${KB_PORT}/api/health" | sed -n 's/.*"headSha":\("[0-9a-f]*"\|null\).*/\1/p')
+  local kb_host="$BACKEND_HOST" via_http via_cli
+  [ "$kb_host" = "0.0.0.0" ] && kb_host="127.0.0.1"
+  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${KB_PORT}/api/health" | sed -n 's/.*"headSha":\("[0-9a-f]*"\|null\).*/\1/p')
   via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^基线：//p')
   [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
   echo "ok kb CLI 基线一致"
@@ -370,7 +394,10 @@ smoke() {
 
 normalize_sha() {
   local v="${1//\"/}"
-  echo "${v:-null}"
+  case "$v" in
+    ""|null|（空）) echo "null" ;;
+    *) echo "$v" ;;
+  esac
 }
 
 record_release() {
@@ -388,21 +415,18 @@ previous_rev() {
 }
 
 status() {
-  local name
-  case "$SUPERVISOR" in
-    systemd)
-      local units=()
-      for name in "${SERVICES[@]}"; do units+=("$(service_id "$name")"); done
-      systemctl --user list-units --no-pager "${units[@]}"
-      ;;
-    launchd)
-      for name in "${SERVICES[@]}"; do
-        printf '%s: ' "$(service_id "$name")"
-        launchctl print "$LAUNCHD_DOMAIN/$(service_id "$name")" 2>/dev/null |
-          awk -F'= ' '/^\tstate = /{gsub(/ /, "", $2); print $2; found=1} END{if (!found) print "未加载"}'
-      done
-      ;;
-  esac
+  if is_systemd; then
+    local units=()
+    mapfile -t units < <(systemd_units)
+    systemctl --user list-units --no-pager "${units[@]}"
+  else
+    local name
+    for name in "${SERVICES[@]}"; do
+      printf '%s: ' "$(service_id "$name")"
+      launchctl print "$LAUNCHD_DOMAIN/$(service_id "$name")" 2>/dev/null |
+        awk -F'= ' '/^\tstate = /{gsub(/ /, "", $2); print $2; found=1} END{if (!found) print "未加载"}'
+    done
+  fi
 }
 
 acquire_lock
