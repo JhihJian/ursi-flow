@@ -7,13 +7,15 @@
 三个 Rust crate 加一层 TypeScript。所有逻辑都在 `core`，`agent` 和 `napi` 只是它的两个壳，彼此不依赖。
 
 ```
-packages/resource-engine
-├─ core/    库：协议、本机实现、SSH 复用、路径安全（约 3400 行）
-├─ agent/   二进制 ursi-agent：远端入口（约 20 行）
-├─ napi/    动态库 .node：Node 绑定（约 420 行）
-├─ ts/      对外 API：URI 解析、加载 .node（约 470 行）
-├─ native/  构建产物：.node 与各平台 ursi-agent（不入库）
-├─ scripts/ build.sh    test/ TS 测试    bench/ 性能基准
+packages/resource-engine（共 4344 行源码，不含 build.rs）
+├─ core/    库：协议、本机实现、SSH 复用、路径安全（2928 行）
+├─ agent/   二进制 ursi-agent：远端入口（23 行）
+├─ napi/    动态库 .node：Node 绑定（467 行）
+├─ ts/      对外 API：URI 解析、加载 .node（391 行）
+├─ test/    TS 封装层契约测试（269 行）
+├─ bench/   本机性能基准脚本（76 行）
+├─ scripts/ 原生与跨平台构建脚本 build.sh（90 行）
+└─ native/  构建产物：.node 与各平台 ursi-agent（不入库）
 ```
 
 ## 调用链
@@ -42,31 +44,40 @@ flowchart TD
 
 ## 各部分职责
 
-### core
+### core（2928 行）
 
-| 文件 | 职责 |
-| ---- | ---- |
-| `lib.rs` | `ResourceEngine`：唯一的本机与远程分流点 `endpoint()`，提供 `dispatch_sync`、`dispatch`、`stream`、`ping`、`shutdown` 四类入口 |
-| `protocol.rs` | 帧格式（10 字节帧头、`FrameKind`）与 `Request` / `Response` 枚举 |
-| `types.rs` | DTO，同时是 bincode 帧与 JS JSON 的形状 |
-| `error.rs` | `ResourceError` 与错误码 |
-| `path_guard.rs` | 路径段校验、realpath、根内约束、根目录缓存 |
-| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`process.rs`（`exec`、PTY 与 `spawn`）、`watch.rs`（目录与文件监听） |
-| `mux.rs` | 帧多路复用：控制端 `MuxClient` 与对端 `serve_stdio` |
-| `ssh.rs` | `SshHub`：起 ssh 进程、探测版本、上传自举、按需下载二进制、按设备缓存连接 |
-| `build.rs` | 构建时生成源码哈希，作为 `AGENT_FINGERPRINT` |
+| 文件 | 行数 | 职责 |
+| ---- | ---: | ---- |
+| `lib.rs` | 298 | `ResourceEngine`：本机与远程分流点 `endpoint()`（`dispatch_sync` / `dispatch` / `stream` / `ping` / `shutdown`），以及核心 roundtrip 测试 |
+| `ssh.rs` | 486 | `SshHub`：起 ssh 进程、探测版本、上传自举、按需下载二进制、按设备缓存连接 |
+| `mux.rs` | 369 | 帧多路复用：控制端 `MuxClient` 与对端 `serve_stdio`，支持乱序响应与取消 |
+| `protocol.rs` | 231 | 帧格式（10 字节帧头、`FrameKind`）与 `Request` / `Response` 枚举、JSON 转换 |
+| `path_guard.rs` | 187 | 路径段校验、realpath、根内约束、根目录缓存、`~` 展开 |
+| `types.rs` | 183 | DTO、流事件/句柄、握手信息与 `ResourceTarget`，同时是 bincode 帧与 JS JSON 的形状 |
+| `error.rs` | 70 | `ResourceError` 与错误码 |
+| `local/mod.rs` | 125 | 本机/agent 统一分派（`dispatch_sync` / `dispatch` / `open_stream` 与 `LocalStream`） |
+| `local/files.rs` | 282 | 文件与目录操作（含并发写冲突校验与目录打包下载） |
+| `local/process.rs` | 590 | 一次性命令 `exec`、交互式 PTY（`open_pty`）与管道流式进程（`open_spawn`） |
+| `local/watch.rs` | 207 | 目录变更监听与按后缀名增量文件内容监听 |
+| `build.rs` | — | 构建时生成源码哈希，作为 `AGENT_FINGERPRINT` |
 
-### agent
+### agent（23 行）
 
-只处理 `--version`（输出 `ursi-agent <指纹>`）与 `--stdio`（调用 `serve_stdio`）。
+`agent/src/main.rs`：只处理 `--version`（输出 `ursi-agent <指纹>`）与 `--stdio`（调用 `serve_stdio`）。
 
-### napi
+### napi（467 行）
 
-每个方法只做三件事：JS 对象转 `ResourceTarget`，构造 `Request`，`Response` 序列化成 JSON。错误以 `URSI_RES_ERR:<code>:<status>:<message>` 抛出，由 TS 层还原。
+`napi/src/lib.rs`：每个方法只做三件事——JS 对象转 `ResourceTarget`、构造 `Request`、`Response` 序列化成 JSON（本机读文件 `readSync` 走 Buffer 直传；流式能力通过回调桥接）。错误以 `URSI_RES_ERR:<code>:<status>:<message>` 抛出，由 TS 层还原。
 
-### ts
+### ts（391 行）
 
-- `index.ts`：解析 URI，加载 `native/ursi-resource.<平台>.node`，暴露文件、进程、监听等方法。
+`ts/index.ts`：解析位置 URI（`@ursi/location`），加载 `native/ursi-resource.<平台>.node`，暴露 `ResourceEngine`（文件、进程、监听、位置与生命周期方法）。
+
+### 测试、基准与构建（435 行）
+
+- `test/wrapper.test.ts`（269 行）：TS 封装层契约测试（cwd 语义、`~` 展开、无应用语义、SSH 建连失败无僵尸进程）。
+- `bench/bench.ts`（76 行）：本机操作与并发基准测试。
+- `scripts/build.sh`（90 行）：编译本地 `.node` 与跨平台 `ursi-agent` 二进制。
 
 ## 依赖方向
 
@@ -126,13 +137,20 @@ flowchart LR
 
 ## 接口清单（精确名称）
 
-[SPEC.md](../../../packages/resource-engine/SPEC.md) 用抽象语言描述能力，这里给出对应的真实方法名。
+[SPEC.md](../../../packages/resource-engine/SPEC.md) 用抽象语言描述能力，这里给出 `ts/index.ts` 对外暴露的真实方法名（统一接收位置 URI：`file:///abs/path` 或 `ssh://<设备>/abs/path`，`~` 在执行的那台机器上展开）：
 
-- **位置**：`realize(uri)`、`ping(device)`
-- **文件**：`browse` `createDir` `list` `read` `download` `write` `stat` `mkdir` `rename` `delete`，参数是 `root + segments`
-- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`、`spawn(cwdUri, options, onEvent)`
-- **监听**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`
-- 位置写法：本机 `file:///abs/path`，远程 `ssh://<设备>/abs/path`；`~` 在执行的那台机器上展开
+- **位置与生命周期**：`resolveTargetInfo(rawOrUri)`、`realize(rawOrUri)`、`ping(device)`、`shutdown()`
+- **文件与目录**（受 `path_guard` 根内安全约束，参数为 `rootUri + segments`）：
+  - 导航：`browse(rawOrUri)`、`createDir(rawOrUri, name)`
+  - 读写：`list(rootUri, segments)`、`read(rootUri, segments)`、`download(rootUri, segments)`、`write(rootUri, segments, content, options?)`（支持 `expectMtime` 并发冲突校验与 `overwrite`）
+  - 变更：`stat(rootUri, segments)`、`mkdir(rootUri, segments)`、`rename(rootUri, segments, newName)`、`delete(rootUri, segments)`
+- **进程与终端**（以已存在的 `cwdUri` 为工作目录，不加登录 shell 包装）：
+  - `exec(cwdUri, command, args?, timeoutMs?)`：一次性命令执行
+  - `openPty(cwdUri, options, onEvent)`：交互式终端流，支持写入、`resize` 与关闭
+  - `spawn(cwdUri, options, onEvent)`：非终端管道流式命令，分离 stdout/stderr，支持写入/关闭 stdin、`kill` 进程组与超时清理
+- **监听**：
+  - `watch(rootUri, segments, recursive, onEvent)`：目录增删改事件监听
+  - `watchDirFiles(rootUri, segments, suffix, onDelta)`：指定后缀文件的增量内容变更推送（`upserts` / `removes`）
 
 ## 应用层（不在引擎内）
 
