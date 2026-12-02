@@ -24,8 +24,6 @@ import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
 import '@ursi/kb-web/module.css'
 import '@ursi/router-web/module.css'
-// 轨迹组件库的样式是全局前缀类（dsw- / trajectory-*），在这里引一次即可。
-import 'pi-agent-trajectory-viewer/style.css'
 
 /**
  * 组合根：整个应用唯一允许出现宿主胶水代码的地方。

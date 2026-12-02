@@ -10,7 +10,7 @@
 		<string>src/main.ts</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@ROOT@/apps/flow-web/server</string>
+	<string>@ROOT@/extensions/flow-web/server</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>

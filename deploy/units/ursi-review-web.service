@@ -4,11 +4,11 @@ After=network.target
 
 [Service]
 Type=simple
-WorkingDirectory=@ROOT@/apps/review-web
+WorkingDirectory=@ROOT@/extensions/review-web
 Environment=PORT=@REVIEW_PORT@
 Environment=HOST=@BACKEND_HOST@
-Environment=REVIEW_WEB_STATIC_DIR=@ROOT@/apps/review-web/web/dist
-ExecStart=@ROOT@/apps/review-web/target/release/review-web-server
+Environment=REVIEW_WEB_STATIC_DIR=@ROOT@/extensions/review-web/web/dist
+ExecStart=@ROOT@/extensions/review-web/target/release/review-web-server
 Restart=always
 RestartSec=2
 

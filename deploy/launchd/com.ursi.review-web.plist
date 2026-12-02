@@ -6,10 +6,10 @@
 	<string>com.ursi.review-web</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@ROOT@/apps/review-web/target/release/review-web-server</string>
+		<string>@ROOT@/extensions/review-web/target/release/review-web-server</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@ROOT@/apps/review-web</string>
+	<string>@ROOT@/extensions/review-web</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -19,7 +19,7 @@
 		<key>PORT</key>
 		<string>@REVIEW_PORT@</string>
 		<key>REVIEW_WEB_STATIC_DIR</key>
-		<string>@ROOT@/apps/review-web/web/dist</string>
+		<string>@ROOT@/extensions/review-web/web/dist</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

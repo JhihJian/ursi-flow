@@ -221,16 +221,16 @@ start_services() {
 }
 
 build_ursi_flow() {
-  if [ ! -d "$ROOT/apps/ursi-flow/node_modules" ] ||
-    [ "$ROOT/apps/ursi-flow/package-lock.json" -nt "$ROOT/apps/ursi-flow/node_modules/.package-lock.json" ]; then
-    (cd "$ROOT/apps/ursi-flow" && npm ci)
+  if [ ! -d "$ROOT/extensions/ursi-flow/node_modules" ] ||
+    [ "$ROOT/extensions/ursi-flow/package-lock.json" -nt "$ROOT/extensions/ursi-flow/node_modules/.package-lock.json" ]; then
+    (cd "$ROOT/extensions/ursi-flow" && npm ci)
   fi
-  (cd "$ROOT/apps/ursi-flow" && npm run build)
+  (cd "$ROOT/extensions/ursi-flow" && npm run build)
 }
 
 build_shell_web() {
   # shell-web 直接 import 各模块入口；sandbox-web 的样式 exports 指向 dist，先构一次。
-  (cd "$ROOT/apps/ursi-sandbox/web" && npm run build:css)
+  (cd "$ROOT/extensions/ursi-sandbox/web" && npm run build:css)
   npm --prefix "$ROOT" run build:shell-web
 }
 
@@ -285,7 +285,8 @@ build() {
   npm --prefix "$ROOT/packages/resource-engine" run build:native
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/apps/review-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/extensions/review-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
 }
 
