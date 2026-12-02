@@ -684,4 +684,189 @@ describe('kb-web module', () => {
       expect(JSON.parse(String(putCall![1]?.body))).toEqual({ locationUri: 'file:///data/new-kb' })
     })
   })
+
+  it('creates a new card from UI via POST /commit, refreshes list, and navigates to the created card', async () => {
+    const cardsList = [...CARD_LIST_FIXTURE.cards]
+    const detailsMap: Record<string, CardDetailResponse> = { ...CARD_DETAILS }
+
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.endsWith('/cards') && method === 'GET') {
+        return jsonResponse({
+          locationUri: 'file:///tmp/kb',
+          initialized: true,
+          headSha: 'a1b2c3d4e5f6',
+          cards: cardsList,
+          issueCounts: { error: 0, warn: 1 },
+        })
+      }
+      if (url.includes('/cards/') && method === 'GET') {
+        const id = decodeURIComponent(url.split('/cards/')[1] ?? '')
+        const detail = detailsMap[id]
+        if (!detail) {
+          return jsonResponse({ error: { code: 'E_CARD_NOT_FOUND', message: 'not found' } }, 404)
+        }
+        return jsonResponse(detail)
+      }
+      if (url.endsWith('/commit') && method === 'POST') {
+        const payload = JSON.parse(String(init?.body ?? '{}')) as {
+          ops: Array<{
+            tempId?: string
+            relation?: { kind: string; target: string }
+            card: { title: string; body: string; cues: string[]; refs: string[] }
+          }>
+        }
+        const op = payload.ops[0]
+        cardsList.push({
+          id: '46',
+          root: 46,
+          stem: '46',
+          title: op.card.title,
+          cues: op.card.cues,
+          refs: op.card.refs,
+          created: '2026-12-02',
+          supersededBy: null,
+        })
+        detailsMap['46'] = {
+          headSha: 'feedbeef0046',
+          card: {
+            id: '46',
+            title: op.card.title,
+            body: op.card.body,
+            cues: op.card.cues,
+            refs: op.card.refs,
+            created: '2026-12-02',
+            supersededBy: null,
+          },
+          congeners: [],
+          adjacents: [],
+          links: { refs: [], mentions: [], citedBy: [], supersededBy: null, supersedes: [] },
+          issues: [],
+        }
+        return jsonResponse({
+          status: 'committed',
+          dryRun: false,
+          headSha: 'feedbeef0046',
+          assignedIds: { [op.tempId ?? '$c1']: '46' },
+          issues: [],
+        })
+      }
+      return jsonResponse({ error: { code: 'E_NOT_FOUND', message: `unexpected ${method} ${url}` } }, 404)
+    })
+
+    const mod = createKbModule({ apiBaseUrl: '/api/kb-web' })
+    renderModule(mod)
+
+    const sidebar = screen.getByRole('region', { name: '知识卡邻域列表' })
+    await within(sidebar).findByText('虚拟地址映射反查')
+
+    fireEvent.click(screen.getAllByRole('button', { name: '新建卡片' })[0])
+    const dialog = await screen.findByRole('dialog', { name: '新建知识卡片' })
+
+    fireEvent.change(within(dialog).getByLabelText('卡片标题'), {
+      target: { value: '本地缓存失效判定' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('检索线索'), {
+      target: { value: '缓存, TTL，失效' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('前序引用'), {
+      target: { value: '32, 19' },
+    })
+    fireEvent.change(within(dialog).getByLabelText('卡片正文'), {
+      target: { value: '当 TTL 归零且无刷新锁时直接触发回源校验。' },
+    })
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建卡片' }))
+
+    await waitFor(() => {
+      const commitCall = fetchMock.mock.calls.find(
+        ([u, init]) => String(u) === '/api/kb-web/commit' && init?.method === 'POST',
+      )
+      expect(commitCall).toBeDefined()
+      expect(JSON.parse(String(commitCall![1]?.body))).toEqual({
+        baseSha: 'a1b2c3d4e5f6',
+        author: 'user:web',
+        rationale: '新建卡片：本地缓存失效判定',
+        ops: [
+          {
+            op: 'create_card',
+            tempId: '$c1',
+            card: {
+              title: '本地缓存失效判定',
+              cues: ['缓存', 'TTL', '失效'],
+              refs: ['32', '19'],
+              body: '当 TTL 归零且无刷新锁时直接触发回源校验。',
+            },
+          },
+        ],
+      })
+    })
+
+    await screen.findByRole('article', { name: '知识卡 46' })
+    await within(sidebar).findByText('本地缓存失效判定')
+  })
+
+  it('defaults relation to selected card and displays commit validation issues on 409', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      if (url.endsWith('/cards') && method === 'GET') {
+        return jsonResponse({
+          locationUri: 'file:///tmp/kb',
+          initialized: true,
+          headSha: 'a1b2c3d4e5f6',
+          cards: CARD_LIST_FIXTURE.cards,
+          issueCounts: { error: 0, warn: 1 },
+        })
+      }
+      if (url.includes('/cards/') && method === 'GET') {
+        const id = decodeURIComponent(url.split('/cards/')[1] ?? '')
+        return jsonResponse(CARD_DETAILS[id])
+      }
+      if (url.endsWith('/commit') && method === 'POST') {
+        return jsonResponse(
+          {
+            error: {
+              code: 'E_VALIDATION_FAILED',
+              message: '校验未通过',
+              issues: [
+                {
+                  level: 'error',
+                  code: 'E_BODY_TOO_SHORT',
+                  target: '$c1',
+                  message: '正文过短',
+                  hint: '补充上下文边界条件',
+                },
+              ],
+            },
+          },
+          409,
+        )
+      }
+      return jsonResponse({ error: { code: 'E_NOT_FOUND', message: 'not found' } }, 404)
+    })
+
+    const mod = createKbModule({ apiBaseUrl: '/api/kb-web' })
+    renderModule(mod)
+
+    const sidebar = screen.getByRole('region', { name: '知识卡邻域列表' })
+    await within(sidebar).findByText('虚拟地址映射反查')
+    fireEvent.click(within(sidebar).getByText('虚拟地址映射反查'))
+    await screen.findByRole('article', { name: '知识卡 32' })
+
+    fireEvent.click(screen.getAllByRole('button', { name: '新建卡片' })[0])
+    const dialog = await screen.findByRole('dialog', { name: '新建知识卡片' })
+
+    expect((within(dialog).getByLabelText('归属位置') as HTMLSelectElement).value).toBe('adjacent')
+    expect((within(dialog).getByLabelText('关联目标卡片') as HTMLSelectElement).value).toBe('32')
+
+    fireEvent.change(within(dialog).getByLabelText('卡片标题'), { target: { value: '短卡测试' } })
+    fireEvent.change(within(dialog).getByLabelText('卡片正文'), { target: { value: '太短了' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建卡片' }))
+
+    await within(dialog).findByText('校验未通过')
+    await within(dialog).findByText('正文过短')
+    expect((within(dialog).getByLabelText('卡片标题') as HTMLInputElement).value).toBe('短卡测试')
+  })
 })

@@ -1,7 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { SidebarGroup, SidebarRow } from '@ursi/sidebar'
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
-import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, RefreshCw, Search } from 'lucide-react'
+import { AlertTriangle, CheckCircle2, ExternalLink, FolderOpen, Plus, RefreshCw, Search } from 'lucide-react'
 import { clusterCardsByRoot, filterCards, isSuperseded, type ClusteredCardItem } from '../cluster'
 import { useKb } from '../context'
 import { formatLocationLabel } from '../location'
@@ -74,6 +74,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
     selectCard,
     runSearch,
     runCheck,
+    openCreateDialog,
   } = useKb()
 
   const [collapsedRoots, setCollapsedRoots] = useState<Set<number>>(() => new Set())
@@ -146,6 +147,16 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
                 <ExternalLink size={13} />
               </button>
             ) : null}
+            <button
+              type="button"
+              className="kb-icon-btn"
+              title="新建卡片"
+              aria-label="新建卡片"
+              disabled={!initialized || loadingList}
+              onClick={() => openCreateDialog(selectedCardId)}
+            >
+              <Plus size={13} />
+            </button>
             <button
               type="button"
               className="kb-icon-btn"
@@ -282,7 +293,19 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
           <div className="kb-sb-empty">加载卡片索引…</div>
         ) : clusters.length === 0 ? (
           <div className="kb-sb-empty">
-            {cards.length === 0 ? (initialized ? '知识库暂无卡片' : '请先初始化知识库') : '没有匹配的卡片'}
+            <div>
+              {cards.length === 0 ? (initialized ? '知识库暂无卡片' : '请先初始化知识库') : '没有匹配的卡片'}
+            </div>
+            {cards.length === 0 && initialized ? (
+              <button
+                type="button"
+                className="kb-btn kb-btn--primary kb-sb-empty-create"
+                onClick={() => openCreateDialog()}
+              >
+                <Plus size={13} />
+                <span>新建第一张卡片</span>
+              </button>
+            ) : null}
           </div>
         ) : (
           clusters.map((cluster) => {

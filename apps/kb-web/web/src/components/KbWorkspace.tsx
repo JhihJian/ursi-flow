@@ -9,6 +9,7 @@ import {
   Copy,
   GitBranch,
   Link2,
+  Plus,
   Search,
   Sparkles,
 } from 'lucide-react'
@@ -18,6 +19,7 @@ import { localPathFromUri } from '../location'
 import { formatCardAsMarkdown, resolveSupersededBy } from '../markdown'
 import type { CardRefPreview } from '../types'
 import { CardBody } from './CardBody'
+import { CreateCardDialog } from './CreateCardDialog'
 
 function RefLinkList({
   title,
@@ -89,6 +91,7 @@ export function KbWorkspace() {
     selectCard,
     runSearch,
     runCheck,
+    openCreateDialog,
   } = useKb()
 
   const [searchLimit, setSearchLimit] = useState(10)
@@ -210,6 +213,16 @@ export function KbWorkspace() {
             <span>{searching ? '检索中…' : '检索'}</span>
           </button>
         </form>
+
+        <button
+          type="button"
+          className="kb-btn"
+          disabled={!initialized}
+          onClick={() => openCreateDialog(selectedCardId)}
+        >
+          <Plus size={13} />
+          <span>新建卡片</span>
+        </button>
 
         {headSha ? (
           <span className="kb-head-sha" title={`Git 基线 ${headSha}`}>
@@ -435,7 +448,16 @@ export function KbWorkspace() {
                   </button>
                 ))}
               </div>
-            ) : null}
+            ) : (
+              <button
+                type="button"
+                className="kb-btn kb-btn--primary"
+                onClick={() => openCreateDialog()}
+              >
+                <Plus size={13} />
+                <span>新建卡片</span>
+              </button>
+            )}
           </div>
         ) : loadingCard && cardDetail?.card.id !== selectedCardId ? (
           <div className="kb-empty-state">加载卡片 [[{selectedCardId}]]…</div>
@@ -732,6 +754,7 @@ export function KbWorkspace() {
           </article>
         ) : null}
       </div>
+      <CreateCardDialog />
     </div>
   )
 }

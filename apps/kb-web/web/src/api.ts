@@ -2,6 +2,8 @@ import type {
   CardDetailResponse,
   CardsListResponse,
   CheckResponse,
+  CommitRequest,
+  CommitResponse,
   ConfigResponse,
   KbIssue,
   SearchResponse,
@@ -48,6 +50,7 @@ export interface KbClient {
   getCard: (id: string) => Promise<CardDetailResponse>
   search: (query: string, limit?: number) => Promise<SearchResponse>
   check: () => Promise<CheckResponse>
+  commit: (payload: CommitRequest) => Promise<CommitResponse>
 }
 
 export function createKbClient(apiBaseUrl?: string): KbClient {
@@ -110,5 +113,10 @@ export function createKbClient(apiBaseUrl?: string): KbClient {
       return request<SearchResponse>(`/search?${params.toString()}`)
     },
     check: () => request<CheckResponse>('/check'),
+    commit: (payload: CommitRequest) =>
+      request<CommitResponse>('/commit', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }),
   }
 }

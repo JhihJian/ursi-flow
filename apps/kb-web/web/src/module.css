@@ -1052,3 +1052,111 @@
   font-size: 11px;
   color: var(--ws-dim, #666666);
 }
+
+.kb-sb-empty-create {
+  margin-top: 10px;
+}
+
+/* ===== 新建卡片弹窗 ===== */
+
+.kb-create-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kb-create-form .kb-input,
+.kb-create-form .kb-select,
+.kb-create-form .kb-textarea {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--ws-line-strong, #cfcfcf);
+  background: var(--ws-surface, #ffffff);
+  color: var(--ws-ink, #1a1a1a);
+  font-family: inherit;
+  font-size: 12px;
+  outline: none;
+}
+
+.kb-create-form .kb-input,
+.kb-create-form .kb-select {
+  height: 30px;
+  padding: 0 8px;
+}
+
+.kb-create-form .kb-textarea {
+  padding: 8px;
+  line-height: 1.55;
+  resize: vertical;
+  min-height: 120px;
+}
+
+.kb-create-form .kb-input:focus,
+.kb-create-form .kb-select:focus,
+.kb-create-form .kb-textarea:focus {
+  border-color: var(--ws-ink, #1a1a1a);
+}
+
+.kb-create-form .kb-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  border: 1px solid var(--ws-line-strong, #cfcfcf);
+  background: var(--ws-surface, #ffffff);
+  color: var(--ws-ink, #1a1a1a);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kb-create-form .kb-btn--primary {
+  border-color: var(--ws-ink, #1a1a1a);
+  background: var(--ws-ink, #1a1a1a);
+  color: var(--ws-surface, #ffffff);
+}
+
+.kb-create-form .kb-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.kb-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.kb-field-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.kb-field-label {
+  font-size: 11px;
+  color: var(--ws-dim, #666666);
+  font-weight: 500;
+}
+
+.kb-relation-row {
+  display: flex;
+  gap: 8px;
+}
+
+.kb-relation-row > .kb-select {
+  flex: 1;
+}
+
+.kb-relation-row > .kb-relation-target {
+  flex: 1.4;
+}
+
+.kb-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding-top: 4px;
+}

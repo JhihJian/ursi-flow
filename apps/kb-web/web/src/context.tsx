@@ -15,12 +15,22 @@ import type {
   CardDetailResponse,
   CardSummary,
   CheckResponse,
+  ImplicitRelation,
   IssueCounts,
   KbModuleHost,
   SearchResponse,
 } from './types'
 
 export type KbViewMode = 'card' | 'search' | 'check'
+
+export interface CreateCardInput {
+  title: string
+  body: string
+  cues?: string[]
+  refs?: string[]
+  relation?: ImplicitRelation | null
+  rationale?: string
+}
 
 export interface KbContextValue {
   client: KbClient
@@ -56,6 +66,12 @@ export interface KbContextValue {
   checkResult: CheckResponse | null
   checking: boolean
   checkError: string | null
+
+  createDialogOpen: boolean
+  createDialogTargetId: string | null
+  openCreateDialog: (defaultTargetId?: string | null) => void
+  closeCreateDialog: () => void
+  createCard: (input: CreateCardInput) => Promise<string>
 
   refreshCards: () => Promise<void>
   switchLocation: (input: string) => Promise<string>
@@ -108,6 +124,9 @@ export function KbProvider({ client, host, storageKey = 'ursi.kb', children }: K
   const [checkResult, setCheckResult] = useState<CheckResponse | null>(null)
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
+
+  const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  const [createDialogTargetId, setCreateDialogTargetId] = useState<string | null>(null)
 
   const listGenRef = useRef(0)
   const cardGenRef = useRef(0)
@@ -292,6 +311,53 @@ export function KbProvider({ client, host, storageKey = 'ursi.kb', children }: K
     }
   }, [client])
 
+  const openCreateDialog = useCallback((defaultTargetId?: string | null) => {
+    const trimmed = defaultTargetId?.trim() || null
+    setCreateDialogTargetId(trimmed)
+    setCreateDialogOpen(true)
+  }, [])
+
+  const closeCreateDialog = useCallback(() => {
+    setCreateDialogOpen(false)
+  }, [])
+
+  const createCard = useCallback(
+    async (input: CreateCardInput) => {
+      const title = input.title.trim()
+      const body = input.body.trim()
+      const res = await client.commit({
+        baseSha: headSha,
+        author: 'user:web',
+        rationale: input.rationale?.trim() || `新建卡片：${title}`,
+        ops: [
+          {
+            op: 'create_card',
+            tempId: '$c1',
+            ...(input.relation ? { relation: input.relation } : {}),
+            card: {
+              title,
+              body,
+              cues: input.cues ?? [],
+              refs: input.refs ?? [],
+            },
+          },
+        ],
+      })
+
+      if (res.headSha !== undefined) {
+        setHeadSha(res.headSha ?? null)
+      }
+      setCreateDialogOpen(false)
+      const assignedId = res.assignedIds?.$c1 ?? Object.values(res.assignedIds ?? {})[0] ?? ''
+      await refreshCards()
+      if (assignedId) {
+        await selectCard(assignedId)
+      }
+      return assignedId
+    },
+    [client, headSha, refreshCards, selectCard],
+  )
+
   const value = useMemo<KbContextValue>(
     () => ({
       client,
@@ -321,6 +387,11 @@ export function KbProvider({ client, host, storageKey = 'ursi.kb', children }: K
       checkResult,
       checking,
       checkError,
+      createDialogOpen,
+      createDialogTargetId,
+      openCreateDialog,
+      closeCreateDialog,
+      createCard,
       refreshCards,
       switchLocation,
       initializeKb,
@@ -353,6 +424,11 @@ export function KbProvider({ client, host, storageKey = 'ursi.kb', children }: K
       checkResult,
       checking,
       checkError,
+      createDialogOpen,
+      createDialogTargetId,
+      openCreateDialog,
+      closeCreateDialog,
+      createCard,
       refreshCards,
       switchLocation,
       initializeKb,

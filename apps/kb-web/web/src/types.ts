@@ -99,6 +99,44 @@ export interface CheckResponse {
   issues: KbIssue[]
 }
 
+export interface ImplicitRelation {
+  kind: 'adjacent' | 'congener'
+  target: string
+}
+
+export interface NewCardDraft {
+  title: string
+  cues?: string[]
+  refs?: string[]
+  body: string
+  created?: string
+  aliases?: string[]
+}
+
+export interface CommitCreateCardOp {
+  op: 'create_card'
+  tempId?: string
+  relation?: ImplicitRelation | null
+  card: NewCardDraft
+}
+
+export interface CommitRequest {
+  baseSha?: string | null
+  author: string
+  rationale: string
+  idempotencyKey?: string
+  dryRun?: boolean
+  ops: CommitCreateCardOp[]
+}
+
+export interface CommitResponse {
+  status: string
+  dryRun: boolean
+  headSha?: string | null
+  assignedIds: Record<string, string>
+  issues: KbIssue[]
+}
+
 export interface KbAgentDispatchOptions {
   target?: 'pi' | 'agy'
   instruct: string
