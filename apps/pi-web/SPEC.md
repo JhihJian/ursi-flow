@@ -64,7 +64,7 @@ references:
 
 - **活跃会话流接口**：`GET /api/sessions` 返回当前活跃会话集合，`GET /api/sessions/events`（SSE）连接即推全量 `snapshot`（带 `epoch` 与 `revision`），集合变化时实时推送 `upserted` / `removed` 事件（含细粒度阶段、I/O 速率与 Token 遥测）。
 - **无头一次性任务契约**：调用 `POST /api/session-tasks` 或模块导出的 `commands.prompt(options)`，按给定指令与可选 `home` / `cwd` / `model` / `thinkingLevel` / `subagent`（支持本机与远程 `ssh://` 目录）独立跑完单次任务并返回 `{ sessionId, answer }`，受并发上限与超时管控，支持通过 `POST /api/sessions/:id/abort` 中止。
-- **模块导航与标准实体契约**：`createPiModule` 导出 `commands.openSession({ sessionId, cwd? })` 定位并打开指定会话；导出符合 [`@ursi/entity`](../../packages/entity/SPEC.md) 规范的 `entityProvider`（`meta` / `listObjects` / `resolve`）以及契约化动作 `commands.entityPrompt`、`commands.spawn`（对应 `/api/entity/*` 路由），支持将 `session`（`object`）与单次问答 `prompt`（`item`）构造并解析为标准 `EntityCard`。
+- **模块导航与标准实体契约**：`createPiModule` 导出 `commands.openSession({ sessionId, cwd? })` 定位并打开指定会话；导出符合 [`@ursi/entity`](../../packages/entity/SPEC.md) 规范的 `entityProvider`（`meta` / `listObjects` / `resolve`）以及契约化单次问答动作 `commands.entityPrompt`（对应 `/api/entity/*` 路由），支持将 `session`（`object`）与单次问答 `prompt`（`item`）构造并解析为标准 `EntityCard`。
 
 ## 模块结构
 
@@ -77,6 +77,6 @@ references:
 - `server/src/runtime/`：PTY + `tmux` 终端桥接（`pty-bridge.ts`）、远程位置与资源引擎适配（`remote.ts`）、无头一次性任务（`session-task.ts`）、跨进程心跳读取与合流（`live-sessions.ts`）、标准实体路由（`entity-routes.ts`）与运行时路由（`routes.ts`）。
 - `extension/pi-session-heartbeat.ts`：内置 pi 会话心跳扩展，将会话阶段、Token 与宿主进程信息原子写入 `<home>/state/running-sessions/<sessionId>.json`。
 - `web/src/module.tsx`、`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：模块工厂（导出 `commands` 与 `entityProvider`）、唯一侧栏、常驻双页面容器与状态栏。
-- `web/src/pi-store.ts`、`pi-context.tsx`、`pi-nav.tsx`、`host.ts`：当前 home 真源、页面与工作目录状态、宿主注入能力。
+- `web/src/pi-store.ts`、`pi-nav.tsx`、`host.ts`：全局唯一 Home 状态真源、页面与工作目录状态、宿主注入能力。
 - `web/src/views/tui/`、`terminal-bridge.ts`：原生 `pi` TUI 工作区（`PiTuiWorkspace.tsx`）、外部会话只读观察面板与 xterm WebSocket 桥。
 - `web/src/config-page.tsx`、`views/config/`、`views/sessions/`：配置页六个分区与侧栏活跃会话列表。

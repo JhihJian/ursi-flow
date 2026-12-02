@@ -12,11 +12,9 @@ const {
   collectionCursor,
   capabilitiesOf,
   detachRuntime,
-  externalOrigin,
   getEntity,
   homeOrigin,
   listEntities,
-  originOfRoot,
   syncProcessRuntimes,
   syncRuntime,
   transition,
@@ -27,36 +25,6 @@ const { ConflictError } = await import('../src/shared/rw.ts')
 function tick(ms = 5): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
-
-test('root 正好是某个已登记 home 的 sessions/ 时归属按 home 算，其它一律 external', async () => {
-  const dir = mkdtempSync(join(tmpdir(), 'pi-origin-home-'))
-  writeFileSync(join(dir, 'settings.json'), '{}')
-  mkdirSync(join(dir, 'sessions'), { recursive: true })
-  const home = await homes.add({ mode: 'adopt', path: dir, name: '归属测试' })
-  try {
-    const sessionsRoot = join(dir, 'sessions')
-    assert.deepEqual(originOfRoot(sessionsRoot), homeOrigin(dir))
-    assert.deepEqual(originOfRoot(sessionsRoot).kind, 'home')
-    assert.deepEqual(originOfRoot(dir), externalOrigin(dir))
-    assert.deepEqual(originOfRoot(join(dir, 'elsewhere')), externalOrigin(join(dir, 'elsewhere')))
-
-    const entity = syncRuntime({
-      sessionId: 'origin-root-matches-home',
-      kind: 'chat',
-      homePath: dir,
-      filePath: join(sessionsRoot, 'origin-root-matches-home.jsonl'),
-      cwd: '/demo/alpha',
-      toState: 'ready',
-      instanceId: 'inst-origin',
-    })
-    const origin = originOfRoot(sessionsRoot)
-    assert.ok(listEntities({ origin }).some((item) => item.id === entity.id))
-    detachRuntime(entity.id, 'inst-origin')
-  } finally {
-    await homes.remove(home.id)
-    rmSync(dir, { recursive: true, force: true })
-  }
-})
 
 test('心跳合流：按 home 归属，携带名称、路径、模型与时间戳', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'pi-origin-home-'))
@@ -245,7 +213,6 @@ test('同机异进程心跳：仍可续接，但 occupied 为真，续接接口�
     ])
     const entity = getEntity(id)!
     const after = capabilitiesOf(entity)
-    assert.equal(after.canContinue, true)
     assert.equal(after.occupied, true)
 
     syncProcessRuntimes([

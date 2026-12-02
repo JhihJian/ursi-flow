@@ -19,9 +19,9 @@ interface LoadOptions {
 }
 
 /** 流拿到的集合变成一份 Listing：列表的排序与筛选在下游做，这里只保证引用稳定。 */
-function listingOf(root: string, collection: Collection, source: 'stream' | 'poll'): SessionsListing {
+function listingOf(home: string, collection: Collection, source: 'stream' | 'poll'): SessionsListing {
   return {
-    root,
+    home,
     sessions: [...collection.byId.values()],
     revision: collection.revision,
     heartbeatDetected: collection.heartbeatDetected,

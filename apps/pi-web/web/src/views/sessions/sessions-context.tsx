@@ -10,13 +10,10 @@ import {
 } from 'react'
 import {
   createSessionsApi,
-  NO_ROWS,
   type SessionsApi,
   type SessionRow,
-  type SessionRuntime,
 } from './api'
 import { useSessions } from './hooks/useSessions'
-import { indexRuntimesByFile } from './live'
 
 export type NoticeKind = 'info' | 'error'
 
@@ -27,8 +24,7 @@ export interface Notice {
 
 export interface SessionsControllerOptions {
   apiBaseUrl?: string
-  storageKey?: string
-  initialRoot?: string
+  home?: string | null
   onNotice?: (notice: Notice) => void
   onDeleted?: (sessionId: string) => void
   onEvict?: (sessionId: string) => Promise<void>
@@ -36,7 +32,7 @@ export interface SessionsControllerOptions {
 
 export interface SessionsController {
   api: SessionsApi
-  root: string | null
+  home: string | null
   query: string
   setQuery: (query: string) => void
   deleteSession: (row: SessionRow) => void
@@ -48,7 +44,6 @@ export interface SessionsController {
   loading: boolean
   error: string | null
   reload: () => void
-  runtimeByPath: Map<string, SessionRuntime[]>
   heartbeatDetected: boolean
 }
 
@@ -60,16 +55,16 @@ export function SessionsProvider({
   children: ReactNode
 }) {
   const api = useMemo(() => createSessionsApi(options.apiBaseUrl ?? '/api'), [options.apiBaseUrl])
-  const root = options.initialRoot ?? null
+  const home = options.home ?? null
   const [query, setQuery] = useState('')
   const [notice, setNotice] = useState<Notice | null>(null)
 
-  const lastRoot = useRef(root)
+  const lastHome = useRef(home)
   useEffect(() => {
-    if (lastRoot.current === root) return
-    lastRoot.current = root
+    if (lastHome.current === home) return
+    lastHome.current = home
     setQuery('')
-  }, [root])
+  }, [home])
 
   const notify = useCallback(
     (next: Notice) => {
@@ -79,14 +74,12 @@ export function SessionsProvider({
     [options.onNotice],
   )
 
-  const { listing, loading, error, reload } = useSessions(root, api)
-  const runtimeByPath = useMemo(() => indexRuntimesByFile(listing?.sessions ?? NO_ROWS), [listing])
+  const { listing, loading, error, reload } = useSessions(home, api)
 
   const deleteSession = useCallback(
     (row: SessionRow) => {
-      if (!root) return
       void api
-        .deleteSession(root, row.id)
+        .deleteSession(row.id)
         .then(() => {
           options.onDeleted?.(row.id)
           reload()
@@ -95,7 +88,7 @@ export function SessionsProvider({
           notify({ kind: 'error', message: `删除失败：${errorText(failure)}` }),
         )
     },
-    [api, root, reload, notify, options.onDeleted],
+    [api, reload, notify, options.onDeleted],
   )
 
   const evictSession = useCallback(
@@ -111,7 +104,7 @@ export function SessionsProvider({
 
   const value: SessionsController = {
     api,
-    root,
+    home,
     query,
     setQuery,
     deleteSession,
@@ -123,7 +116,6 @@ export function SessionsProvider({
     loading,
     error,
     reload,
-    runtimeByPath,
     heartbeatDetected: listing?.heartbeatDetected ?? false,
   }
 

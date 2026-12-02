@@ -95,9 +95,6 @@ async function setup(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), 'pi-web-stream-'))
   process.env.PI_WEB_STATE = dir
   writeFileSync(join(dir, 'homes.json'), JSON.stringify({ homes: [] }))
-  const { createSessionService } = await import('../src/sessions/service.ts')
-  const { setSessionService } = await import('../src/sessions/routes.ts')
-  setSessionService(await createSessionService())
   const server = await startServer()
   t.after(async () => {
     await server.close()

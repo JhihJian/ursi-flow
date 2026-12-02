@@ -80,17 +80,6 @@ export function readModels(home: string): ModelsListing {
   return { path, exists: true, revision: snap.revision, providers, hadComments }
 }
 
-export async function writeModels(
-  home: string,
-  expectedRevision: string,
-  providers: Record<string, unknown>,
-): Promise<string> {
-  const path = modelsConfigPath(home)
-  await writeSnapshot(path, expectedRevision, () => `${JSON.stringify(providers, null, 2)}\n`)
-  const fresh = readModels(home)
-  return fresh.revision
-}
-
 /** 深比较（对象/数组按内容）。 */
 function deepEqual(a: unknown, b: unknown): boolean {
   if (a === b) return true

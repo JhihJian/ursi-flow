@@ -52,7 +52,7 @@ class EventSourceStub {
 }
 
 const listing = (revision: number): Listing => ({
-  root: '/sessions',
+  home: '/pi',
   sessions: [],
   revision,
   heartbeatDetected: false,
@@ -70,7 +70,7 @@ beforeEach(() => {
   ;(globalThis as { EventSource?: unknown }).EventSource = EventSourceStub
   api = {
     baseUrl: '',
-    collectionStreamUrl: (root) => `/api/sessions/events?root=${encodeURIComponent(root)}`,
+    collectionStreamUrl: (home) => `/api/sessions/events?home=${encodeURIComponent(home)}`,
     fetchSessions: (_root, since) => {
       calls.push({ since })
       try {
@@ -155,26 +155,6 @@ describe('useSessions', () => {
 })
 
 describe('useSessions 的集合流', () => {
-  const row = (id: string) => ({
-    id,
-    kind: 'cli',
-    path: `/s/${id}.jsonl`,
-    projectDir: 'p',
-    projectKey: '/demo/p',
-    projectName: 'p',
-    cwd: '/demo/p',
-    parentFile: null,
-    firstMessage: '你好',
-    created: 1,
-    modified: 1,
-    size: 1,
-    format: 'pi' as const,
-    runtimes: [],
-    model: null,
-    state: 'discovered' as const,
-    capabilities: { canLoad: true, canTurn: false, canEvict: false, canDelete: true, canContinue: true, occupied: false },
-    activity: null,
-  })
   /** 服务端的帧带的是实体，不是行：这里按实体给，让 toRow 真正跑一遍。 */
   const entityFrame = (revision: number, ids: string[]) => ({
     type: 'snapshot',
@@ -182,7 +162,21 @@ describe('useSessions 的集合流', () => {
     revision,
     reason: 'connected',
     heartbeatDetected: true,
-    sessions: ids.map((id) => ({ id, state: 'discovered', kind: 'cli', filePath: `/s/${id}.jsonl`, cwd: '/demo/p', title: null, parentFile: null, persistence: 'file', error: null, capabilities: row(id).capabilities, model: null, seenAt: 1, origin: { kind: 'home', homeId: 'h', homePath: '/pi' }, disk: null, runtimes: [] })),
+    sessions: ids.map((id) => ({
+      id,
+      state: 'discovered',
+      kind: 'cli',
+      filePath: `/s/${id}.jsonl`,
+      cwd: '/demo/p',
+      title: null,
+      parentFile: null,
+      error: null,
+      capabilities: { occupied: false },
+      model: null,
+      seenAt: 1,
+      origin: { kind: 'home', homeId: 'h', homePath: '/pi' },
+      runtimes: [],
+    })),
   })
   const upserted = (revision: number, ids: string[]) => ({
     type: 'upserted',

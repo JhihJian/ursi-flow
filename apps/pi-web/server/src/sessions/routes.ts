@@ -3,16 +3,17 @@ import type http from 'node:http'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { homes } from '../config/registry.ts'
+import { deleteSessionFile } from './delete.ts'
+import { forgetWebOriginated } from './origins.ts'
 import {
   collectionCursor,
   onChange,
-  originOfRoot,
   getEntity,
   heartbeatPluginFound,
   homeOrigin,
   listEntities,
-  project,
   projectRow,
+  removeEntity,
   type SessionRowProjection,
   scopeKeyOf,
   type PiSession,
@@ -20,44 +21,20 @@ import {
   type SessionOrigin,
   type SessionState,
 } from './registry.ts'
-import type { SessionService } from './service.ts'
 
 /**
- * 会话域路由：所有读写都以实体 id 为准，路径里的 `:id` 就是 `sessionId`。
- * 作用域由 `home`（home 路径或 id）或 `root`（会话目录）给出。
+ * 会话域路由：活跃会话集合查询、SSE 集合流与落盘会话删除。
+ * 作用域统一按 `home`（home 路径或 id）筛选，不传则返回全量活跃会话。
  */
 
-let service: SessionService | null = null
-
-export function setSessionService(next: SessionService): void {
-  service = next
-}
-
-function requireService(): SessionService {
-  if (!service) throw new HomeError('会话服务未初始化', 500, 'service_missing')
-  return service
-}
-
 async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
-  const root = url.searchParams.get('root')
-  if (root && root.trim()) {
-    const svc = requireService()
-    const path = await svc.resolveRoot(root)
-    return originOfRoot(path)
-  }
   const home = url.searchParams.get('home')
-  if (home && home.trim()) {
-    const trimmed = home.trim()
-    const byId = homes.list().find((entry) => entry.id === trimmed)
-    const path = byId ? byId.path : await resolveRequestedHome(trimmed)
-    return homeOrigin(path)
-  }
-  return null
+  if (!home || !home.trim()) return null
+  const trimmed = home.trim()
+  const byId = homes.list().find((entry) => entry.id === trimmed || entry.path === trimmed)
+  const path = byId ? byId.path : await resolveRequestedHome(trimmed)
+  return homeOrigin(path)
 }
-
-// ---------------------------------------------------------------------------
-// 集合流：会话集合的进展持续推给浏览器，侧栏不再轮询
-// ---------------------------------------------------------------------------
 
 export type CollectionFrame =
   | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; sessions: SessionRowProjection[] }
@@ -183,17 +160,8 @@ route('GET', '/api/sessions', 'none', async ({ url }) => {
     sessions: entities,
     heartbeatDetected: heartbeatPluginFound(),
     ...(origin?.kind === 'home' ? { homeId: origin.homeId } : {}),
-    ...(origin?.kind === 'external' ? { root: origin.rootPath } : {}),
   }
 })
-
-function requireEntity(id: string) {
-  const entity = getEntity(id)
-  if (!entity) throw new HomeError(`没有这个会话：${id}`, 404, 'session_absent')
-  return entity
-}
-
-route('GET', '/api/sessions/:id', 'none', async ({ params }) => project(requireEntity(params.id)))
 
 let onBeforeDeleteHook: ((entity: PiSession) => void) | null = null
 
@@ -202,7 +170,8 @@ export function setBeforeDeleteHook(next: (entity: PiSession) => void): void {
 }
 
 route('DELETE', '/api/sessions/:id', 'none', async ({ params }) => {
-  const entity = requireEntity(params.id)
+  const entity = getEntity(params.id)
+  if (!entity) throw new HomeError(`没有这个会话：${params.id}`, 404, 'session_absent')
   if (entity.originated !== 'web' && entity.state === 'running') {
     throw new HomeError('外部会话正在运行，请在原终端操作', 409, 'session_busy')
   }
@@ -210,12 +179,18 @@ route('DELETE', '/api/sessions/:id', 'none', async ({ params }) => {
   onBeforeDeleteHook?.(entity)
   if (!entity.filePath) {
     if (entity.originated === 'web') {
-      return { id: entity.id, removed: true }
+      return { id: entity.id, removed: [] }
     }
     throw new HomeError('会话还没有落盘文件', 409, 'session_memory_only')
   }
   const root =
     entity.origin.kind === 'home' ? join(entity.origin.homePath, 'sessions') : entity.origin.rootPath
-  const removed = await requireService().remove(entity, root)
-  return { id: entity.id, removed }
+  const result = (await deleteSessionFile({ path: entity.filePath, root })) as {
+    removed?: string[]
+    error?: [number, string]
+  }
+  if (result.error) throw new HomeError(result.error[1], result.error[0], 'delete_failed')
+  removeEntity(entity.id)
+  forgetWebOriginated(entity.id)
+  return { id: entity.id, removed: result.removed ?? [] }
 })

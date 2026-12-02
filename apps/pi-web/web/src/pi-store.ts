@@ -1,20 +1,30 @@
+import { useMemo } from 'react'
 import { create } from 'zustand'
 import { ApiError, api } from './views/config/api/client'
 import type { HomeCreateInput, HomeSummary } from './views/config/api/types'
 
 /**
- * 全局唯一 store：home 选择 + 主题 + 页脚消息。
- * 分区数据由各 Section 组件自行拉取（写后回读），不进 store。
+ * 全局唯一 Home 状态真源：home 清单、当前选中的 home 与写操作状态条。
+ * 配置页、侧栏、状态栏与 TUI 工作区统一从这里读取，不再包双层 Context。
  */
 
-const HOME_KEY = 'pi-manager.home'
+const LEGACY_HOME_KEY = 'pi-manager.home'
+let homeStorageKey = LEGACY_HOME_KEY
 
-/** 当前 home 记在 localStorage：它是"我用哪个 home"的偏好，不是清单本身。 */
-function loadHome(): string {
+function loadHome(key = homeStorageKey): string {
   try {
-    return localStorage.getItem(HOME_KEY) ?? ''
+    return localStorage.getItem(key) ?? localStorage.getItem(LEGACY_HOME_KEY) ?? ''
   } catch {
     return ''
+  }
+}
+
+export function configureHomeStorageKey(key: string): void {
+  if (homeStorageKey === key) return
+  homeStorageKey = key
+  const saved = loadHome(key)
+  if (saved && !useAppStore.getState().homePath) {
+    useAppStore.setState({ homePath: saved })
   }
 }
 
@@ -26,7 +36,6 @@ interface AppState {
   homeChecking: boolean
   homeError: string | null
   footer: { kind: FooterKind; message: string }
-  /** pi home 清单：服务端注册表 + 自动发现。 */
   homes: HomeSummary[]
   homesLoading: boolean
 
@@ -34,15 +43,11 @@ interface AppState {
   setHomePath: (path: string) => void
   confirmHome: (path: string) => Promise<boolean>
   refreshHomes: () => Promise<void>
-  /** 新增 pi home（登记 / 初始化 / 复制）并切换过去：成功返回 null，失败返回错误文本。 */
   createHome: (input: HomeCreateInput) => Promise<string | null>
-  /** 改名 / 编辑说明；只动清单元数据。 */
   updateHome: (id: string, patch: { name?: string; description?: string }) => Promise<string | null>
-  /** 从清单移除（不删目录）；移除当前 home 时自动切到第一个可用项。 */
   removeHome: (id: string) => Promise<string | null>
   setFooter: (kind: FooterKind, message: string) => void
   clearFooter: () => void
-  /** 包装写操作：footer 显示忙碌/成功/失败，返回是否成功。 */
   runWrite: (label: string, fn: () => Promise<void>) => Promise<boolean>
 }
 
@@ -57,7 +62,7 @@ export const useAppStore = create<AppState>((set, get) => ({
 
   async initHome() {
     void get().refreshHomes()
-    const current = get().homePath
+    const current = get().homePath || loadHome()
     if (current) {
       await get().confirmHome(current)
       return
@@ -107,7 +112,6 @@ export const useAppStore = create<AppState>((set, get) => ({
       const removed = get().homes.find((h) => h.id === id)
       await api.removeHome(id)
       await get().refreshHomes()
-      // 移除的正是当前 home 时切到第一个可用项，避免停在失效条目上。
       if (removed && removed.path === get().homePath) {
         const next = get().homes.find((h) => h.valid)
         if (next) await get().confirmHome(next.path)
@@ -128,10 +132,9 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ homeChecking: true, homeError: null })
     try {
       const check = await api.homeCheck(trimmed)
-      // 服务端展开 ~ 后回传真实路径，统一存绝对路径。
       const resolved = check.home || trimmed
       try {
-        localStorage.setItem(HOME_KEY, resolved)
+        localStorage.setItem(homeStorageKey, resolved)
       } catch {
         /* ignore */
       }
@@ -164,6 +167,20 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
 }))
+
+/** 供侧栏、状态栏与 TUI 工作区读取当前 Home 概要的轻量选择器。 */
+export function usePi() {
+  const homes = useAppStore((s) => s.homes)
+  const homesLoading = useAppStore((s) => s.homesLoading)
+  const homePath = useAppStore((s) => s.homePath)
+  const homeValid = useAppStore((s) => s.homeValid)
+  const homeError = useAppStore((s) => s.homeError)
+
+  const home = useMemo(() => homes.find((item) => item.path === homePath) ?? null, [homes, homePath])
+  const loading = homesLoading && homes.length === 0
+  const error = homeValid === false && homeError ? homeError : null
+  return { home, homePath, loading, error }
+}
 
 export function describeError(error: unknown): string {
   if (error instanceof ApiError) return error.message

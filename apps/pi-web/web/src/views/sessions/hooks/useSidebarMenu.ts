@@ -3,7 +3,7 @@ import { copyText } from '@ursi/clipboard'
 import type { MenuItem, MenuState } from '@ursi/sidebar'
 import type { SessionRow } from '../api'
 import { sessionTitle } from '../lib/format'
-import { errorMessage } from '../lib/ui'
+import { errorText } from '../sessions-context'
 
 interface MenuActions {
   deleteSession: (row: SessionRow) => void
@@ -40,7 +40,7 @@ export function useSidebarMenu({
     (text: string, subject: string) => {
       void copyText(text)
         .then(() => notify({ kind: 'info', message: `已复制${subject}` }))
-        .catch((error: unknown) => notify({ kind: 'error', message: `复制失败：${errorMessage(error)}` }))
+        .catch((error: unknown) => notify({ kind: 'error', message: `复制失败：${errorText(error)}` }))
     },
     [notify],
   )

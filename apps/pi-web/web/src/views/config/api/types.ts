@@ -323,15 +323,7 @@ export interface ApiErrorBody {
   error: { code: string; message: string }
 }
 
-export interface RunningToolInfo {
-  id: string
-  name: string
-  detail: string | null
-  startedAt: number
-}
-
 export interface ChatInfo {
-  tools: RunningToolInfo[]
   sessionId: string
   home: string
   cwd: string
@@ -341,14 +333,9 @@ export interface ChatInfo {
   name: string | null
   state: 'idle' | 'running' | 'error'
   isStreaming: boolean
-  partial: string
-  partialThinking: string
-  streamMessageKey?: string | null
-  pendingCount: number
   error: string | null
   startedAt: number
   updatedAt: number
-  fallbackMessage?: string | null
 }
 
 export interface ChatModelOption {

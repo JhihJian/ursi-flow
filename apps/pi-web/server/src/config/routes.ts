@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { HomeError, defaultHomeIfValid, looksLikePiHome, resolveRequestedHome } from '../shared/pi-home.ts'
-import { homes, homeViewOf, requireHome } from './registry.ts'
+import { homes, requireHome } from './registry.ts'
 import { readSettings, mutateSettings } from './settings-file.ts'
 import {
   SETTINGS_BUILTIN_TOOLS,
@@ -532,19 +532,13 @@ route('POST', '/api/config/plugins/builtin/uninstall', 'required', async ({ home
 // home 实体与运行时快照
 // ---------------------------------------------------------------------------
 
-route('GET', '/api/homes/:id', 'none', async ({ params }) => homeViewOf(requireHome(params.id)))
-
 /**
  * RuntimeProfile：候选模型与 subagent 由服务端解析好，前端不重算 enabledModels。
- *
- * `:id` 形式只接受 homeId；home 路径带斜杠，走 `?home=` 的等价路由。
  */
 route('GET', '/api/homes/runtime-profile', 'none', async ({ url }) => {
   const summary = requireHome(url.searchParams.get('home') ?? '')
   return runtimeProfileOf(summary)
 })
-
-route('GET', '/api/homes/:id/runtime-profile', 'none', async ({ params }) => runtimeProfileOf(requireHome(params.id)))
 
 async function runtimeProfileOf(summary: ReturnType<typeof requireHome>) {
   if (!summary.valid) throw new HomeError(`该 pi home 不可用：${summary.path}`, 400, 'home_invalid')

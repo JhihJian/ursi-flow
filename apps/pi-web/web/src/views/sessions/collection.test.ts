@@ -66,30 +66,16 @@ describe('applyFrame', () => {
   })
 })
 
-describe('toRow 的进展字段', () => {
-  test('只看本进程运行时：心跳进程给了 activity 也不算', async () => {
-    const { toRow } = await import('./api')
-    expect(
-      toRow(
-        entity({
-          runtimes: [
-            { origin: 'process', status: 'running', host: 'h', pid: 1, updatedAt: 1, activity: { tool: 'Bash', compacting: false } },
-          ],
-        }),
-      ).activity,
-    ).toBeNull()
-  })
-
-  test('本进程运行时的 activity 投到行上；省略的字段补成空值', async () => {
+describe('toRow 投影', () => {
+  test('运行态与占用标记原样投到侧栏行上，缺失 capabilities 时默认未占用', async () => {
     const { toRow } = await import('./api')
     const r = toRow(
       entity({
-        runtimes: [
-          { origin: 'local', status: 'running', host: 'h', pid: 2, updatedAt: 1, activity: { tool: 'Bash', retry: { attempt: 2, maxAttempts: 3 }, compacting: true } },
-        ],
+        runtimes: [{ origin: 'local', status: 'running', host: 'h', pid: 2, updatedAt: 1 }],
+        capabilities: undefined,
       }),
     )
-    expect(r.activity).toEqual({ tool: 'Bash', retry: { attempt: 2, maxAttempts: 3 }, compacting: true })
+    expect(r.runtimes).toHaveLength(1)
     expect(r.state).toBe('discovered')
     expect(r.capabilities.occupied).toBe(false)
   })

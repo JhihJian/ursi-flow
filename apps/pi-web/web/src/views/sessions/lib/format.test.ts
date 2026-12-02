@@ -1,16 +1,11 @@
 import { describe, expect, test } from 'vitest'
 import { row } from '../test-fixtures'
 import {
-  defaultFoldedGroups,
   formatAge,
-  formatBytes,
-  formatWhen,
   commonDirPrefix,
   groupSessions,
   matchesQuery,
-  sessionMeta,
   sessionTitle,
-  shortRoot,
 } from './format'
 
 describe('sessionTitle', () => {
@@ -28,17 +23,6 @@ describe('sessionTitle', () => {
   })
 })
 
-describe('formatBytes', () => {
-  test('按 B / KB / MB 分档', () => {
-    expect(formatBytes(0)).toBe('—')
-    expect(formatBytes(1023)).toBe('1023 B')
-    expect(formatBytes(2048)).toBe('2.0 KB')
-    expect(formatBytes(128 * 1024)).toBe('128 KB')
-    expect(formatBytes(3 * 1024 * 1024)).toBe('3.0 MB')
-    expect(formatBytes(Number.NaN)).toBe('—')
-  })
-})
-
 describe('formatAge', () => {
   const now = Date.parse('2026-01-10T12:00:00.000Z')
   test('一分钟内算刚刚，之后按分钟、小时、天', () => {
@@ -51,13 +35,6 @@ describe('formatAge', () => {
   test('超过一周给日期，跨年带上年份', () => {
     expect(formatAge(Date.parse('2026-01-01T00:00:00.000Z'), now)).toMatch(/^01-0[12]$/)
     expect(formatAge(Date.parse('2025-06-01T00:00:00.000Z'), now)).toBe('2025-06-01')
-  })
-})
-
-describe('sessionMeta', () => {
-  test('有体积时显示体积，体积为 0 时为空', () => {
-    expect(sessionMeta(row())).toBe('2.0 KB')
-    expect(sessionMeta(row({ size: 0 }))).toBe('')
   })
 })
 
@@ -92,33 +69,6 @@ describe('groupSessions', () => {
     expect(groups).toHaveLength(1)
     expect(groups[0].name).toBe('beta')
     expect(groupSessions([older, other], '不存在')).toEqual([])
-  })
-})
-
-describe('formatWhen', () => {
-  test('固定成 YYYY-MM-DD HH:mm，个位补零', () => {
-    const stamp = new Date(2026, 0, 5, 9, 7).getTime()
-    expect(formatWhen(stamp)).toBe('2026-01-05 09:07')
-    expect(formatWhen(Number.NaN)).toBe('—')
-  })
-})
-
-describe('defaultFoldedGroups', () => {
-  const groups = groupSessions([
-    row({ id: 'a', path: '/r/a.jsonl', projectKey: '/p1', projectName: 'p1', modified: 300 }),
-    row({ id: 'b', path: '/r/b.jsonl', projectKey: '/p2', projectName: 'p2', modified: 200 }),
-  ])
-
-  test('活跃会话列表默认全部展开', () => {
-    expect([...defaultFoldedGroups(groups, null)]).toEqual([])
-    expect([...defaultFoldedGroups(groups, 'a')]).toEqual([])
-  })
-})
-
-describe('shortRoot', () => {
-  test('保留末两段，短路径原样返回', () => {
-    expect(shortRoot('/home/me/.pi/agent/sessions')).toBe('…/agent/sessions')
-    expect(shortRoot('/data/dev')).toBe('/data/dev')
   })
 })
 

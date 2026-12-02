@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
@@ -12,11 +11,9 @@ import {
 } from '@ursi/entity'
 import { homes } from '../config/registry.ts'
 import { route } from '../http/router.ts'
-import { getEntity, listEntities, markWebOriginated, syncRuntime } from '../sessions/registry.ts'
+import { getEntity, listEntities } from '../sessions/registry.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { statePaths } from '../state.ts'
-import { tuiInstanceIdOf } from './pty-bridge.ts'
-import { resolvePiCwdUri } from './remote.ts'
 import { startSessionTask } from './session-task.ts'
 
 function mapStateToObjectStatus(state: string, hasPrompt: boolean): ObjectStatus {
@@ -57,7 +54,7 @@ route('GET', '/api/entity/objects', 'none', async ({ url }) => {
     const title = s.title || s.firstMessage || `Pi ${s.id.slice(0, 8)}`
     if (queryParam && !title.toLowerCase().includes(queryParam)) continue
     const startedAt = s.telemetry.startedAt
-    const updatedAt = s.disk?.updatedAt ?? s.telemetry.startedAt
+    const updatedAt = s.seenAt || startedAt
     cards.push({
       uri: buildEntityUri({ app: 'pi', entityType: 'object', kind: 'session', localId: s.id }),
       app: 'pi',
@@ -108,7 +105,7 @@ route('POST', '/api/entity/resolve', 'none', async ({ body }) => {
         locationUri: s.cwd.startsWith('file://') || s.cwd.startsWith('ssh://') ? s.cwd : `file://${s.cwd}`,
         badges: [{ label: s.state, tone: 'neutral' }],
         createdAt: new Date(s.telemetry.startedAt).toISOString(),
-        updatedAt: new Date(s.disk?.updatedAt ?? s.telemetry.startedAt).toISOString(),
+        updatedAt: new Date(s.seenAt || s.telemetry.startedAt).toISOString(),
       })
       continue
     }
@@ -139,9 +136,9 @@ route('POST', '/api/entity/prompt', 'none', async ({ body }) => {
   parseEntityUri(payload.caller)
   const home = await resolveDefaultHome(payload.home ?? payload.homeId)
   const instruct = typeof payload.instruct === 'string' ? payload.instruct : ''
-  const cwd = typeof payload.cwd === 'string' ? payload.cwd : null
-  const model = typeof payload.model === 'string' ? payload.model : null
-  const thinkingLevel = typeof payload.thinkingLevel === 'string' ? payload.thinkingLevel : null
+  const cwd = typeof payload.cwd === 'string' ? payload.cwd : undefined
+  const model = typeof payload.model === 'string' ? payload.model : undefined
+  const thinkingLevel = typeof payload.thinkingLevel === 'string' ? payload.thinkingLevel : undefined
   const subagent = typeof payload.subagent === 'string' ? payload.subagent : null
 
   const task = await startSessionTask({
@@ -179,39 +176,4 @@ route('POST', '/api/entity/prompt', 'none', async ({ body }) => {
     entityType: 'item',
     data: { sessionId: task.sessionId, answer },
   }
-})
-
-route('POST', '/api/entity/spawn', 'none', async ({ body }) => {
-  const payload = await body<Record<string, unknown>>()
-  if (typeof payload.caller !== 'string' || !payload.caller) {
-    throw new HomeError('缺少 caller 实体 URI', 400, 'invalid_caller')
-  }
-  parseEntityUri(payload.caller)
-  const home = await resolveDefaultHome(payload.home ?? payload.homeId)
-  const rawCwd = typeof payload.cwd === 'string' && payload.cwd.trim() ? payload.cwd.trim() : process.cwd()
-  const resolved = resolvePiCwdUri(rawCwd)
-  const cwd = resolved.kind === 'ssh' ? resolved.locationUri : resolved.cwd
-  const sessionId = randomUUID()
-  const model = typeof payload.model === 'string' && payload.model.trim() ? payload.model.trim() : null
-  const title = typeof payload.title === 'string' && payload.title.trim() ? payload.title.trim() : null
-  const initialPrompt =
-    typeof payload.initialPrompt === 'string' && payload.initialPrompt.trim()
-      ? payload.initialPrompt.trim()
-      : null
-
-  markWebOriginated(sessionId)
-  syncRuntime({
-    sessionId,
-    instanceId: tuiInstanceIdOf(sessionId),
-    homePath: home,
-    kind: 'chat',
-    filePath: null,
-    cwd,
-    title,
-    firstMessage: initialPrompt,
-    toState: 'ready',
-    ...(model ? { model: { provider: '', modelId: model, thinkingLevel: '' } } : {}),
-  })
-  const uri = buildEntityUri({ app: 'pi', entityType: 'object', kind: 'session', localId: sessionId })
-  return { entity: uri, entityType: 'object', data: { sessionId } }
 })

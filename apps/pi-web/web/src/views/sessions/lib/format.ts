@@ -19,13 +19,6 @@ export function sessionTitle(row: SessionRow): string {
   return row.id.slice(0, 12)
 }
 
-export function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—'
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes < 10240 ? 1 : 0)} KB`
-  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
 const DAY = 24 * HOUR
@@ -44,33 +37,10 @@ export function formatAge(modified: number, now: number = Date.now()): string {
   return sameYear ? `${month}-${day}` : `${date.getFullYear()}-${month}-${day}`
 }
 
-export function formatWhen(ms: number): string {
-  if (!Number.isFinite(ms)) return '—'
-  const date = new Date(ms)
-  const pad = (value: number) => `${value}`.padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
-}
-
-export function isAlive(row: SessionRow): boolean {
-  return row.runtimes.length > 0
-}
-
-/** 侧栏只有活会话（心跳与本地运行时），默认全部展开立即可见。 */
-export function defaultFoldedGroups(
-  _groups: readonly SessionGroup[],
-  _activeId: string | null,
-): Set<string> {
-  return new Set<string>()
-}
-
-export function sessionMeta(row: SessionRow): string {
-  return row.size > 0 ? formatBytes(row.size) : ''
-}
-
 export function matchesQuery(row: SessionRow, query: string): boolean {
   const words = query.trim().toLowerCase().split(/\s+/).filter(Boolean)
   if (words.length === 0) return true
-  const haystack = [sessionTitle(row), row.firstMessage, row.projectName, row.cwd, row.projectDir, row.id, row.name ?? '']
+  const haystack = [sessionTitle(row), row.firstMessage, row.projectName, row.cwd, row.id, row.name ?? '']
     .join(' ')
     .toLowerCase()
   return words.every((word) => haystack.includes(word))
@@ -123,16 +93,4 @@ function pathSegments(path: string): string[] {
 function relativeLabel(key: string, prefix: string): string {
   if (!prefix || prefix === '/' || !key.startsWith(prefix)) return key
   return key.slice(prefix.length).replace(/^[\\/]+/, '') || key
-}
-
-export function groupOfKey(groups: readonly SessionGroup[], key: string | null): SessionGroup | null {
-  if (!key) return null
-  return groups.find((group) => group.key === key) ?? null
-}
-
-export function shortRoot(root: string): string {
-  const trimmed = root.replace(/[\\/]+$/, '')
-  const parts = trimmed.split(/[\\/]/).filter(Boolean)
-  if (parts.length <= 2) return trimmed || root
-  return `…/${parts.slice(-2).join('/')}`
 }

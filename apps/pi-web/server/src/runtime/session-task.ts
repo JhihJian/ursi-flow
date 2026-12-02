@@ -211,8 +211,6 @@ function syncTaskEntity(task: SessionTask): void {
     firstMessage: task.instruct.replace(/\s+/g, ' ').slice(0, 120).trim(),
     toState: running ? 'running' : task.state === 'error' ? 'failed' : 'ready',
     model: null,
-    queue: 0,
-    interactions: 0,
     error: task.error ? { message: task.error, phase: 'turn' } : null,
     profileRevision: profileRevisionOf(task.home),
     execution: {

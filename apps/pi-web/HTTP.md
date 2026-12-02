@@ -17,8 +17,7 @@
 | `GET /api/health`（及 `/healthz`） | none | 状态、写策略、状态目录、home 数量、`tmuxAvailable`；不触发 SDK 加载 |
 | `GET /api/homes/defaults`、`/api/homes/check` | none | 默认位置、路径有效性 |
 | `GET/POST/PATCH/DELETE /api/homes` | none | home 清单与增删改 |
-| `GET /api/homes/:id` | none | home 实体（`sessionsRoot`、`capabilities`、`profileRevision`） |
-| `GET /api/homes/:id/runtime-profile`（及 `/api/homes/runtime-profile?home=`） | none | 运行时配置快照（模型候选、subagent、默认 cwd、目录采集时间） |
+| `GET /api/homes/runtime-profile?home=` | none | 运行时配置快照（模型候选、subagent、默认 cwd、目录采集时间） |
 
 ### config 域（文件级配置）
 
@@ -31,13 +30,12 @@
 
 ### sessions 域（活会话清单）
 
-会话列表仅依据本进程运行时与跨进程心跳合流（不再扫描 `sessions/` 目录），不 import runtime；预建与任务执行在 runtime 域。
+会话列表仅依据本进程运行时与跨进程心跳合流（不扫描 `sessions/` 历史目录），不 import runtime；预建与任务执行在 runtime 域。
 
 | 方法与路径 | 策略 | 说明 |
 | --- | --- | --- |
-| `GET /api/sessions` | none | 活跃会话集合（瘦投影），只读注册表；`home=` 或 `root=` 定作用域，`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳）与 `capabilities.occupied`。响应带 `heartbeatDetected` |
-| `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（瘦投影）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 或 `root=` 只收该作用域。每次重连必推快照，客户端整份替换 |
-| `GET /api/sessions/:id` | none | 单个实体（状态、运行态、能力、模型、队列、执行信息） |
+| `GET /api/sessions` | none | 活跃会话集合（瘦投影），只读注册表；`home=`（路径或 id）定作用域，`since=` 做未变更快路径；每条实体带 `runtimes`（本进程 + 其它进程心跳）与 `capabilities.occupied`。响应带 `heartbeatDetected` |
+| `GET /api/sessions/events` | none | 集合流（SSE）。连接即推 `snapshot`（整份，带 `epoch` 与 `revision`）；之后推 `upserted`（瘦投影）、`removed`（id 列表）、`meta`（`heartbeatDetected` 变化）、`heartbeat`（15 秒保活）。`home=` 只收该作用域。每次重连必推快照，客户端整份替换 |
 | `DELETE /api/sessions/:id` | none | 删除会话文件与实体 |
 
 ### runtime 域（TUI 终端桥接与一次性任务）
@@ -63,18 +61,17 @@
 | `GET /api/entity/objects` | none | 按 `status`、`locationUri`、`query`、`limit` 筛选活跃会话实体卡片 |
 | `POST /api/entity/resolve` | none | 批量将 `entity://pi/...` URI 解析为 `EntityCard` |
 | `POST /api/entity/prompt` | none | 契约化单次问答动作（要求 `caller` 实体 URI），执行任务并持久化 `item` 卡片快照 |
-| `POST /api/entity/spawn` | none | 契约化新建会话动作（要求 `caller` 实体 URI），预建会话并返回 `object` 实体 URI |
 
 ## 会话实体
 
-单实体接口（`GET /api/sessions/:id` 与运行时域各接口的 `session`）给完整实体：
+列表与运行时域返回的会话实体形状：
 
 ```ts
 {
-  id, identitySource: 'minted' | 'header',
+  id,
   origin: { kind: 'home', homeId, homePath } | { kind: 'external', rootPath },
   kind: 'chat' | 'task' | 'cli' | 'subagent',
-  persistence: 'memory' | 'file', filePath, cwd, title, firstMessage, latestMessage,
+  filePath, cwd, title, firstMessage, latestMessage,
   telemetry: {
     startedAt, completedTurns, tmuxPane,
     tokens: { input, output, cacheRead, cacheWrite, total, contextTokens },
@@ -83,13 +80,14 @@
       | { category: 'wait', substate: 'wait_tool' | 'wait_user' | 'wait_llm', since, toolName?, toolDetail?, interactionKind? }
   },
   parentFile,
-  disk: { size, mtime, format: 'pi', firstMessage, createdAt, updatedAt, projectKey, projectName, projectDir } | null,
-  state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted',
+  state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed',
   stateSince, error: { message, phase } | null,
-  runtimes: [{ instanceId, origin: 'local' | 'process', host, pid, status, updatedAt, activity?: { tool?, toolDetail?, toolStartedAt?, retry?, compacting } }],
-  model, queue, interactions, profileRevision,
+  runtimes: [{ instanceId, origin: 'local' | 'process', host, pid, status, updatedAt }],
+  model, profileRevision,
+  originated: 'web' | null,
+  seenAt,
   execution: { timeoutMs, outcome, outputLength, lastText } | null,
-  capabilities: { canLoad, canTurn, canEvict, canDelete, canContinue, occupied, reason? },
+  capabilities: { occupied },
 }
 ```
 

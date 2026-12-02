@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, type ReactNode } from 'react'
-import type { EntityProvider, ItemAction, ObjectAction } from '@ursi/entity'
+import type { EntityProvider, ItemAction } from '@ursi/entity'
 import type { WorkspaceModule } from '@ursi/workspace-shell'
-import { PiProvider, usePi } from './pi-context'
+import { configureHomeStorageKey, useAppStore, usePi } from './pi-store'
 import { PiNavProvider, usePiNav } from './pi-nav'
 import { configureApiBase, createApiClient } from './views/config/api/client'
 import { PiSidebar } from './pi-sidebar'
@@ -14,8 +14,6 @@ import { version } from '../package.json'
 
 /**
  * Pi Web：一个模块、一个侧栏、两种页面（TUI 对话、配置）。
- *
- * home 在 PiProvider，页面与目录在 PiNav；sessions 与 TUI 工作区读它们，不各存一份。
  */
 
 export interface PiModuleOptions {
@@ -46,16 +44,21 @@ export interface PiCommands {
   }>
   /** 契约化获取结果型动作：发起无头问答并留存 item 快照 */
   entityPrompt: ItemAction<PiPromptOptions, { sessionId: string; answer: string }>
-  /** 契约化派发工作型动作：创建新的 Pi 会话 object */
-  spawn: ObjectAction<
-    { cwd?: string; home?: string; title?: string; model?: string; initialPrompt?: string },
-    { sessionId: string }
-  >
 }
 
-/**
- * 订阅 fs-web 的当前选中目录，统一作为新对话/新会话的工作目录。
- */
+function ModuleBootstrap({ apiBaseUrl, storageKey }: { apiBaseUrl: string; storageKey: string }) {
+  const started = useRef(false)
+  useEffect(() => {
+    configureApiBase(apiBaseUrl.replace(/\/+$/, ''))
+    configureHomeStorageKey(`${storageKey}.home`)
+    if (!started.current) {
+      started.current = true
+      void useAppStore.getState().initHome()
+    }
+  }, [apiBaseUrl, storageKey])
+  return null
+}
+
 function FollowFsLocation() {
   const host = usePiHost()
   const { setCwd } = usePiNav()
@@ -75,48 +78,39 @@ function FollowFsLocation() {
   return null
 }
 
-/**
- * home 一变：当前目录清空（别的 home 下的目录对这里没有意义），页面回到空对话页。
- */
 function FollowHome() {
   const host = usePiHost()
-  const { homePath, sessionsRoot } = usePi()
+  const { homePath } = usePi()
   const { page, setCwd, toDraft } = usePiNav()
   const lastHome = useRef(homePath)
 
   useEffect(() => {
-    if (!sessionsRoot || lastHome.current === homePath) return
+    if (!homePath || lastHome.current === homePath) return
     lastHome.current = homePath
     if (!host.subscribeSelectedLocation && !host.getSelectedLocation) {
       setCwd(null)
     }
     if (page.kind === 'chat' && page.id !== null) toDraft()
-  }, [homePath, sessionsRoot, setCwd, page, toDraft, host])
+  }, [homePath, setCwd, page, toDraft, host])
 
   return null
 }
 
-/**
- * 活跃会话列表的 Provider。删除或释放当前会话后回到空对话页。
- */
 function SessionsLayer({
   apiBaseUrl,
-  storageKey,
   children,
 }: {
   apiBaseUrl: string
-  storageKey: string
   children: ReactNode
 }) {
-  const { sessionsRoot } = usePi()
+  const { homePath } = usePi()
   const { page, toDraft } = usePiNav()
   const chatApi = useMemo(() => createApiClient(apiBaseUrl), [apiBaseUrl])
   return (
     <SessionsProvider
       options={{
         apiBaseUrl,
-        storageKey: `${storageKey}.sessions`,
-        initialRoot: sessionsRoot,
+        home: homePath || null,
         onDeleted: (sessionId) => {
           if (page.kind === 'chat' && page.id === sessionId) toDraft()
         },
@@ -151,14 +145,9 @@ export function createPiModule(
 
   let pendingOpen: { sessionId: string; cwd?: string } | null = null
   let navBridge: { toChat: (id: string) => void; setCwd: (cwd: string | null) => void } | null = null
-  let activeHomePath = ''
 
   function CommandBridge() {
-    const { homePath } = usePi()
     const { toChat, setCwd } = usePiNav()
-    useEffect(() => {
-      activeHomePath = homePath
-    }, [homePath])
     useEffect(() => {
       navBridge = { toChat, setCwd }
       if (pendingOpen) {
@@ -184,8 +173,7 @@ export function createPiModule(
       }
     },
     prompt: async (promptOpts) => {
-      const prefix = apiBaseUrl.replace(/\/+$/, '')
-      let home = promptOpts.home || activeHomePath
+      let home = promptOpts.home || useAppStore.getState().homePath
       if (!home) {
         const homesRes = await fetch(`${prefix}/api/homes`)
         const homesJson = (await homesRes.json().catch(() => null)) as {
@@ -224,16 +212,7 @@ export function createPiModule(
         body: JSON.stringify({
           ...input,
           cwd: input.cwd || resolvePiCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
-          home: input.home || activeHomePath || undefined,
-        }),
-      }),
-    spawn: (input) =>
-      entityFetch('/api/entity/spawn', {
-        method: 'POST',
-        body: JSON.stringify({
-          ...input,
-          cwd: input.cwd || resolvePiCwdFromUri(host.getSelectedLocation?.()).cwd || undefined,
-          home: input.home || activeHomePath || undefined,
+          home: input.home || useAppStore.getState().homePath || undefined,
         }),
       }),
   }
@@ -257,20 +236,19 @@ export function createPiModule(
   }
 
   const Provider = ({ children }: { children: ReactNode }) => (
-    <PiProvider apiBaseUrl={apiBaseUrl} onApiBase={configureApiBase}>
-      <PiNavProvider>
-        <CommandBridge />
-        <PiHostContext.Provider value={host}>
-          <ManagerProvider storageKey={`${storageKey}.config`}>
-            <SessionsLayer apiBaseUrl={apiBaseUrl} storageKey={storageKey}>
-              <FollowHome />
-              <FollowFsLocation />
-              {children}
-            </SessionsLayer>
-          </ManagerProvider>
-        </PiHostContext.Provider>
-      </PiNavProvider>
-    </PiProvider>
+    <PiNavProvider>
+      <ModuleBootstrap apiBaseUrl={apiBaseUrl} storageKey={storageKey} />
+      <CommandBridge />
+      <PiHostContext.Provider value={host}>
+        <ManagerProvider storageKey={`${storageKey}.config`}>
+          <SessionsLayer apiBaseUrl={apiBaseUrl}>
+            <FollowHome />
+            <FollowFsLocation />
+            {children}
+          </SessionsLayer>
+        </ManagerProvider>
+      </PiHostContext.Provider>
+    </PiNavProvider>
   )
 
   return {

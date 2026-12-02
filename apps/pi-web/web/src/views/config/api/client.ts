@@ -22,7 +22,6 @@ import type {
   SkillContent,
   SkillsListing,
   ChatInfo,
-  RunningToolInfo,
   ChatOptions,
   ChatModelOption,
   ChatCreateInput,
@@ -113,24 +112,12 @@ async function requestNoHome<T >(base: string | (() => string), method: string, 
 export interface SessionEntity {
   id: string
   kind: 'chat' | 'task' | 'cli' | 'subagent'
-  state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed' | 'evicted'
-  persistence: 'memory' | 'file'
+  state: 'discovered' | 'loading' | 'ready' | 'running' | 'failed'
   filePath: string | null
   cwd: string
   title: string | null
   parentFile: string | null
   origin: { kind: 'home'; homeId: string; homePath: string } | { kind: 'external'; rootPath: string }
-  disk: {
-    size: number
-    mtime: number
-    format: 'pi'
-    firstMessage: string
-    createdAt: number
-    updatedAt: number
-    projectKey: string
-    projectName: string
-    projectDir: string
-  } | null
   runtimes: Array<{
     instanceId: string
     origin: 'local' | 'process'
@@ -138,21 +125,13 @@ export interface SessionEntity {
     pid: number
     status: 'idle' | 'running'
     updatedAt: number
-    activity?: { tool?: string; toolDetail?: string | null; toolStartedAt?: number; retry?: { attempt: number; maxAttempts: number }; compacting: boolean }
   }>
   model: { provider: string; modelId: string; thinkingLevel: string } | null
-  queue: number
-  interactions: number
   error: { message: string; phase: 'assemble' | 'turn' } | null
   stateSince: number
   seenAt: number
   capabilities?: {
-    canLoad: boolean
-    canTurn: boolean
-    canEvict: boolean
-    canDelete: boolean
-    canContinue: boolean
-    reason?: string
+    occupied: boolean
   }
 }
 
@@ -308,13 +287,7 @@ export function createApiClient(base: string | (() => string) = '') {
     if (!entity) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
     const local = entity.runtimes.find((fact) => fact.origin === 'local')
     const model = entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null
-    const activity = local?.activity
-    const tools: RunningToolInfo[] =
-      activity?.tool && local
-        ? [{ id: activity.tool, name: activity.tool, detail: activity.toolDetail ?? null, startedAt: activity.toolStartedAt ?? local.updatedAt }]
-        : []
     return {
-      tools,
       sessionId: entity.id,
       home: entity.origin.kind === 'home' ? entity.origin.homePath : '',
       cwd: entity.cwd,
@@ -324,12 +297,9 @@ export function createApiClient(base: string | (() => string) = '') {
       name: entity.title,
       state: entity.state === 'running' ? 'running' : entity.state === 'failed' ? 'error' : 'idle',
       isStreaming: local?.status === 'running',
-      partial: '',
-      partialThinking: '',
-      pendingCount: entity.queue,
       error: entity.error?.message ?? null,
       startedAt: entity.stateSince,
-      updatedAt: Math.max(entity.seenAt, entity.disk?.updatedAt ?? 0),
+      updatedAt: entity.seenAt,
     }
   },
   closeChat: (sessionId: string) =>

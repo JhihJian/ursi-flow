@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { build } from '@ursi/location'
 import { usePiHost } from '../../host'
-import { usePi } from '../../pi-context'
+import { usePi } from '../../pi-store'
 import { usePiNav } from '../../pi-nav'
 import { useSessionsController } from '../sessions/sessions-context'
 import type { SessionPhase, SessionRow } from '../sessions/api'

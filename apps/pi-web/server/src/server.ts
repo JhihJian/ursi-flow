@@ -6,9 +6,8 @@ import { createStaticHandler } from './http/static.ts'
 import { sendJson } from './http/respond.ts'
 import { defaultHomeIfValid } from './shared/pi-home.ts'
 import { homes } from './config/registry.ts'
-import { createSessionService } from './sessions/service.ts'
 import { detachRuntime } from './sessions/registry.ts'
-import { setBeforeDeleteHook, setSessionService } from './sessions/routes.ts'
+import { setBeforeDeleteHook } from './sessions/routes.ts'
 import {
   handleTerminalUpgrade,
   isTmuxAvailable,
@@ -27,8 +26,6 @@ import './runtime/entity-routes.ts'
  */
 
 ensureStateDir()
-const service = await createSessionService()
-setSessionService(service)
 setBeforeDeleteHook((entity) => {
   if (entity.originated === 'web') {
     // 钩子是同步的，远程 tmux 杀不掉也照删登记；PTY 退出时还会再收一次

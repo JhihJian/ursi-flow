@@ -1,6 +1,6 @@
 import { SidebarFrame, type ModuleSidebarProps } from '@ursi/workspace-shell'
 import { useMemo, useState } from 'react'
-import { usePi } from './pi-context'
+import { usePi } from './pi-store'
 import { usePiNav } from './pi-nav'
 import type { SessionRow } from './views/sessions/api'
 import { useSessionsController } from './views/sessions/sessions-context'

@@ -17,7 +17,7 @@ import { statePaths } from '../state.ts'
  * 清单里出现的条目才带用户自定义的 name / description。
  */
 
-export type HomeSource = 'default' | 'env' | 'user' | 'manual'
+export type HomeSource = 'default' | 'env' | 'manual'
 
 export interface HomeEntry {
   id: string
@@ -60,8 +60,6 @@ export function homeIdOf(path: string): string {
 // ---------------------------------------------------------------------------
 // 摘要
 // ---------------------------------------------------------------------------
-
-const HOME_OWNER_ROOTS = ['/home', '/Users', '/root']
 
 function countSkills(dir: string): number {
   let total = 0
@@ -162,22 +160,13 @@ function isDirectory(path: string): boolean {
   }
 }
 
-/** pi 的默认位置、env 位置与同机其他用户位置。 */
+/** pi 的默认位置与 env 位置。 */
 function discoveredPaths(): Array<{ path: string; source: HomeSource }> {
   const home = homedir()
   const out: Array<{ path: string; source: HomeSource }> = [{ path: join(home, '.pi', 'agent'), source: 'default' }]
   const fromEnv = process.env.PI_CODING_AGENT_DIR?.trim()
   if (fromEnv) {
     out.push({ path: fromEnv.startsWith('~') ? join(home, fromEnv.slice(1)) : fromEnv, source: 'env' })
-  }
-  for (const root of HOME_OWNER_ROOTS) {
-    try {
-      for (const entry of readdirSync(root, { withFileTypes: true })) {
-        if (entry.isDirectory()) out.push({ path: join(root, entry.name, '.pi', 'agent'), source: 'user' })
-      }
-    } catch {
-      /* 目录不存在或不可读 */
-    }
   }
   return out
 }
@@ -236,8 +225,8 @@ export class HomeRegistry {
 
   /** 首次启动：把自动发现的有效 home 固化成清单。 */
   private seedFromDiscovery(): void {
-    for (const { path, source } of discoveredPaths()) {
-      if (source === 'user' || !isDirectory(path)) continue
+    for (const { path } of discoveredPaths()) {
+      if (!isDirectory(path)) continue
       const id = homeIdOf(path)
       if (this.entries.has(id)) continue
       this.entries.set(id, { id, name: displayLabel(path), path })

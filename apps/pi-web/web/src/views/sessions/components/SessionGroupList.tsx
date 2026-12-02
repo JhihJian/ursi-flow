@@ -2,14 +2,18 @@ import type { MouseEvent as ReactMouseEvent } from 'react'
 import { SidebarGroup, SidebarRow } from '@ursi/sidebar'
 import type { SessionRow, SessionRuntime } from '../api'
 import { GROUP_VISIBLE, SHOW_MORE_STEP, type useGroupFold } from '../hooks/useGroupFold'
-import { formatAge, sessionMeta, sessionTitle, type SessionGroup } from '../lib/format'
+import { formatAge, sessionTitle, type SessionGroup } from '../lib/format'
 import { WebOriginBadge } from '../../origin-badge'
+
+function primaryRuntime(list: readonly SessionRuntime[]): SessionRuntime | null {
+  if (list.length === 0) return null
+  return list.find((item) => item.status === 'running') ?? list[0]
+}
 
 interface SessionGroupListProps {
   groups: readonly SessionGroup[]
   activeId: string | null
   activeGroupKey: string | null
-  liveForRow: (row: SessionRow) => SessionRuntime | null
   fold: ReturnType<typeof useGroupFold>
   onSelect: (row: SessionRow) => void
   onPickGroup: (group: SessionGroup) => void
@@ -23,7 +27,6 @@ export function SessionGroupList({
   groups,
   activeId,
   activeGroupKey,
-  liveForRow,
   fold,
   onSelect,
   onPickGroup,
@@ -51,7 +54,6 @@ export function SessionGroupList({
                 key={row.id}
                 row={row}
                 active={row.id === activeId}
-                live={liveForRow(row)}
                 onSelect={() => onSelect(row)}
                 onMenu={onSessionMenu}
               />
@@ -76,14 +78,13 @@ export function SessionGroupList({
 interface SessionRowItemProps {
   row: SessionRow
   active: boolean
-  live: SessionRuntime | null
   onSelect: () => void
   onMenu: (event: ReactMouseEvent, row: SessionRow) => void
 }
 
-function SessionRowItem({ row, active, live, onSelect, onMenu }: SessionRowItemProps) {
+function SessionRowItem({ row, active, onSelect, onMenu }: SessionRowItemProps) {
+  const live = primaryRuntime(row.runtimes)
   const running = live?.status === 'running'
-  const meta = sessionMeta(row)
   const readable = Boolean(row.name?.trim() || row.firstMessage.trim())
   const titleText = readable ? sessionTitle(row) : '新会话'
   return (
@@ -104,12 +105,7 @@ function SessionRowItem({ row, active, live, onSelect, onMenu }: SessionRowItemP
           {titleText}
         </>
       }
-      meta={
-        <>
-          <span>{live && row.model ? row.model : formatAge(row.modified)}</span>
-          {meta ? <span>{meta}</span> : null}
-        </>
-      }
+      meta={<span>{live && row.model ? row.model : formatAge(row.modified)}</span>}
       trailing={row.originated === 'web' ? <WebOriginBadge /> : undefined}
     />
   )

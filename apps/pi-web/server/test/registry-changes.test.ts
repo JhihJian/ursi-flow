@@ -185,23 +185,6 @@ test('心跳合流逐实体通知：新建、变更推送 upserted，心跳消�
   assert.equal(getEntity('beat-existing'), null)
 })
 
-test('运行态的 activity 变化算实质变化：会通知并刷 seenAt', () => {
-  const entity = syncRuntime(snap('activity-track'))
-  const born = entity.seenAt
-  const frames = collect(
-    (list) => list.some((frame) => frame.upserted.includes('activity-track')),
-    () => {
-      syncRuntime(
-        snap('activity-track', { activity: { compacting: false, tool: 'bash' } }),
-      )
-    },
-  )
-  assert.ok(frames.length >= 1)
-  assert.equal(entity.runtimes[0].activity?.tool, 'bash')
-  assert.ok(entity.seenAt >= born)
-  detachRuntime('activity-track', 'inst-activity-track')
-})
-
 test('心跳 hint.firstMessage 写入实体并在更新时同步推送 upserted', () => {
   const frames1 = collect(
     (list) => list.length > 0,

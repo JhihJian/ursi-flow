@@ -1,11 +1,7 @@
 import { useMemo, useState } from 'react'
 import { region } from '@demand/react'
 import { NO_ROWS, type Listing, type SessionRow } from '../api'
-import { primaryRuntime } from '../live'
-import {
-  groupSessions,
-  type SessionGroup,
-} from '../lib/format'
+import { groupSessions, type SessionGroup } from '../lib/format'
 import { useGroupFold } from '../hooks/useGroupFold'
 import { useSidebarMenu } from '../hooks/useSidebarMenu'
 import { useSessionsController } from '../sessions-context'
@@ -24,8 +20,7 @@ export interface SessionsPanelProps {
 }
 
 /**
- * 侧栏的活跃会话面板：单纯基于跨进程心跳与本进程运行态展示会话，
- * 不扫描历史 sessions/ 目录（历史回看由 review-web 承担）。
+ * 侧栏的活跃会话面板：单纯基于跨进程心跳与本进程运行态展示会话。
  */
 export function SessionsPanel({
   activeId,
@@ -37,7 +32,7 @@ export function SessionsPanel({
   menuContainer,
 }: SessionsPanelProps) {
   const {
-    root,
+    home,
     listing,
     loading,
     error,
@@ -48,7 +43,6 @@ export function SessionsPanel({
     notice,
     clearNotice,
     notify,
-    runtimeByPath,
     heartbeatDetected,
   } = useSessionsController()
   const [searchOpen, setSearchOpen] = useState(false)
@@ -56,7 +50,7 @@ export function SessionsPanel({
   const allRows = listing?.sessions ?? NO_ROWS
   const groups = useMemo(() => groupSessions(allRows, query), [allRows, query])
 
-  const fold = useGroupFold(groups, activeId, root, { searching: query.trim().length > 0 })
+  const fold = useGroupFold(home)
   const pickGroup = (group: SessionGroup) => onPickDir(group.key)
   const menu = useSidebarMenu({
     deleteSession,
@@ -66,8 +60,6 @@ export function SessionsPanel({
     menuContainer,
   })
 
-  const liveForRow = (row: SessionRow) => primaryRuntime(runtimeByPath.get(row.path))
-
   const toggleSearch = () => {
     const next = !searchOpen
     setSearchOpen(next)
@@ -75,16 +67,6 @@ export function SessionsPanel({
   }
 
   const emptyText = emptyMessage({ error, loading, query, listing, groups })
-
-  const listProps = {
-    activeId,
-    activeGroupKey: cwd,
-    liveForRow,
-    fold,
-    onSelect: onOpen,
-    onPickGroup: pickGroup,
-    onSessionMenu: menu.sessionMenu,
-  }
 
   return (
     <div className="pisess pisess-sidebar-host" {...region('session-list')}>
@@ -105,7 +87,7 @@ export function SessionsPanel({
             title="刷新活跃会话"
             aria-label="刷新活跃会话"
             onClick={reload}
-            disabled={loading || !root}
+            disabled={loading || !home}
           >
             <RefreshIcon />
           </button>
@@ -152,7 +134,15 @@ export function SessionsPanel({
             </p>
           )}
 
-          <SessionGroupList groups={groups} {...listProps} />
+          <SessionGroupList
+            groups={groups}
+            activeId={activeId}
+            activeGroupKey={cwd}
+            fold={fold}
+            onSelect={onOpen}
+            onPickGroup={pickGroup}
+            onSessionMenu={menu.sessionMenu}
+          />
         </div>
       </div>
       <ContextMenu state={menu.menu} onClose={menu.close} container={menuContainer} />
