@@ -209,3 +209,17 @@
 - Notification 请求返回 `202 Accepted`；普通请求返回 `200 OK` 与 JSON-RPC 响应。
 - 未传 `repo` 参数时直接复用当前 Web 服务绑定的 `KbEngine`（随界面目录切换实时同步）。
 - `GET /api/mcp`、`DELETE /api/mcp` 返回 `405 Method Not Allowed`。
+
+---
+
+## 5. Agent 自动记忆回路 Hook 端点
+
+### `POST /api/hooks/turn-start`
+接收来自外部 Hook（如 `PreInvocation`）的回合锚定请求，按 `conversationId` 对 `stepIndex` 去重、登记 `activeTurn` 并判断是否需要注入首轮（或 `/compact` 后）检索提醒：
+- 请求体：`{ "conversationId": "...", "transcriptPath": "...", "stepIndex": 1, "promptDigest": "...", "isCompact": false, "cwd": "..." }`
+- 成功响应（`200`）：`{ "recorded": true, "injectReminder": true, "turnId": "1:..." }`
+
+### `POST /api/hooks/turn-stop`
+接收回合完结信号（`Stop`），校验与 `activeTurn` 匹配后投入后台串行提炼队列并立即返回：
+- 请求体：`{ "conversationId": "...", "transcriptPath": "...", "cwd": "...", "lastUserInputDigest": "..." }`
+- 成功响应（`202 Accepted`）：`{ "ok": true, "queued": true, "turnId": "1:..." }`

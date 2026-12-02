@@ -334,3 +334,241 @@ async fn test_http_contract_routes_and_static_spa_fallback() {
         .unwrap();
     assert_eq!(mcp_get.status(), StatusCode::METHOD_NOT_ALLOWED);
 }
+
+#[tokio::test]
+async fn test_hook_memory_loop_and_robustness() {
+    use kb_engine::{CommitInput, CommitOp, KbEngine, NewCardDraft};
+    use kb_server::hooks::{HookExtractor, TurnTranscriptSlice};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::time::{sleep, Duration};
+
+    struct MockExtractor {
+        calls: AtomicUsize,
+    }
+
+    impl HookExtractor for MockExtractor {
+        fn extract(&self, engine: &KbEngine, slice: &TurnTranscriptSlice) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let input = CommitInput {
+                base_sha: None,
+                author: "agent:hook".to_string(),
+                rationale: format!("沉淀回合 {}", slice.turn_id),
+                idempotency_key: Some(format!("hook-{}-{}", slice.conversation_id, slice.turn_id)),
+                ops: vec![CommitOp::CreateCard {
+                    temp_id: Some("$c1".to_string()),
+                    relation: None,
+                    card: NewCardDraft {
+                        title: "Hook 异步沉淀的排障结论".to_string(),
+                        cues: vec!["Hook".to_string(), "Transcript".to_string()],
+                        refs: vec![],
+                        body: "通过 turn-start 锚定 stepIndex 并在 Stop 异步入队，可在不阻塞前台交互的前提下完成知识卡片的查重、校验与入盒。".to_string(),
+                        created: None,
+                        aliases: vec![],
+                    },
+                }],
+            };
+            let res = engine
+                .commit(input, false)
+                .map_err(|e| format!("{}: {}", e.code, e.message))?;
+            Ok(format!("committed:{}", res.assigned_ids.get("$c1").cloned().unwrap_or_default()))
+        }
+    }
+
+    let dir = TempDir::new().unwrap();
+    let uri = path_to_file_uri(dir.path()).unwrap();
+    let engine = create_kb_engine(KbEngineOptions::new(uri)).unwrap();
+    engine.init_repo().unwrap();
+
+    let extractor = Arc::new(MockExtractor {
+        calls: AtomicUsize::new(0),
+    });
+    let state = AppState::from_engine_with_extractor(engine, false, extractor.clone());
+    let app = build_router(state, None);
+
+    let transcript_path = dir.path().join("transcript.jsonl");
+    std::fs::write(
+        &transcript_path,
+        concat!(
+            "{\"step_index\":1,\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"status\":\"DONE\",\"content\":\"你好\"}\n",
+            "{\"step_index\":2,\"type\":\"PLANNER_RESPONSE\",\"source\":\"MODEL\",\"status\":\"DONE\",\"content\":\"你好！\"}\n",
+            "{\"step_index\":3,\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"status\":\"DONE\",\"content\":\"排查端口冲突\"}\n",
+            "{\"step_index\":4,\"type\":\"RUN_COMMAND\",\"source\":\"TOOL\",\"status\":\"DONE\",\"content\":\"lsof -i :8098\"}\n",
+            "{\"step_index\":5,\"type\":\"PLANNER_RESPONSE\",\"source\":\"MODEL\",\"status\":\"DONE\",\"content\":\"已定位端口占用原因\"}\n"
+        ),
+    )
+    .unwrap();
+    let t_str = transcript_path.to_str().unwrap();
+
+    // 1. 首次有效回合（噪音回合 step 1）：注入提醒 injectReminder: true
+    let start1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "stepIndex": 1,
+                        "promptDigest": "digest-1",
+                        "cwd": "/tmp/ws"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start1.status(), StatusCode::OK);
+    let start1_json = body_json(start1).await;
+    assert_eq!(start1_json["recorded"], true);
+    assert_eq!(start1_json["injectReminder"], true);
+
+    // 同一 stepIndex 重复 PreInvocation 去重
+    let start1_dup = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "stepIndex": 1,
+                        "promptDigest": "digest-1",
+                        "cwd": "/tmp/ws"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let start1_dup_json = body_json(start1_dup).await;
+    assert_eq!(start1_dup_json["recorded"], false);
+    assert_eq!(start1_dup_json["injectReminder"], false);
+
+    // promptDigest 不匹配时 Stop 拒绝入队
+    let stop_mismatch = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-stop")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "cwd": "/tmp/ws",
+                        "lastUserInputDigest": "wrong-digest"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop_mismatch.status(), StatusCode::ACCEPTED);
+    let stop_mismatch_json = body_json(stop_mismatch).await;
+    assert_eq!(stop_mismatch_json["queued"], false);
+    assert_eq!(stop_mismatch_json["reason"], "prompt_digest_mismatch");
+
+    // 2. /compact 重置后，下一次有效回合重新注入提醒
+    let compact_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "stepIndex": 2,
+                        "promptDigest": "compact",
+                        "isCompact": true,
+                        "cwd": "/tmp/ws"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(compact_res.status(), StatusCode::OK);
+
+    // 3. 实质回合 step 3：注入提醒并触发异步提炼落卡
+    let start3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "stepIndex": 3,
+                        "promptDigest": "digest-3",
+                        "cwd": "/tmp/ws"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let start3_json = body_json(start3).await;
+    assert_eq!(start3_json["recorded"], true);
+    assert_eq!(start3_json["injectReminder"], true);
+
+    let stop3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-stop")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-1",
+                        "transcriptPath": t_str,
+                        "cwd": "/tmp/ws",
+                        "lastUserInputDigest": "digest-3"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop3.status(), StatusCode::ACCEPTED);
+    let stop3_json = body_json(stop3).await;
+    assert_eq!(stop3_json["queued"], true);
+
+    // 等待后台串行 Worker 执行完成
+    for _ in 0..40 {
+        if extractor.calls.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
+
+    let cards_res = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/cards").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    let cards_json = body_json(cards_res).await;
+    assert_eq!(cards_json["cards"].as_array().unwrap().len(), 1);
+    assert_eq!(cards_json["cards"][0]["title"], "Hook 异步沉淀的排障结论");
+}

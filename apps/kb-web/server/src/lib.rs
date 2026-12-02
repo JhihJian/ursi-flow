@@ -1,3 +1,5 @@
+pub mod hooks;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,6 +9,10 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use hooks::{
+    EnvCommandExtractor, HookExtractor, HookManager, TurnStartRequest, TurnStartResponse,
+    TurnStopRequest, TurnStopResponse,
+};
 use kb_engine::{
     create_kb_engine, load_persisted_location_uri, parse_file_uri, path_to_file_uri,
     save_persisted_location_uri, ursi_home_dir, CardDetail, CardListSnapshot, CheckResult,
@@ -21,13 +27,25 @@ use tower_http::services::{ServeDir, ServeFile};
 pub struct AppState {
     engine: Arc<RwLock<Arc<KbEngine>>>,
     persist_config: bool,
+    hooks: Arc<HookManager>,
 }
 
 impl AppState {
     pub fn from_engine(engine: KbEngine, persist_config: bool) -> Self {
+        Self::from_engine_with_extractor(engine, persist_config, Arc::new(EnvCommandExtractor))
+    }
+
+    pub fn from_engine_with_extractor(
+        engine: KbEngine,
+        persist_config: bool,
+        extractor: Arc<dyn HookExtractor>,
+    ) -> Self {
+        let engine_lock = Arc::new(RwLock::new(Arc::new(engine)));
+        let hooks = HookManager::new(engine_lock.clone(), extractor);
         Self {
-            engine: Arc::new(RwLock::new(Arc::new(engine))),
+            engine: engine_lock,
             persist_config,
+            hooks,
         }
     }
 
@@ -74,6 +92,8 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
                 .get(mcp_method_not_allowed)
                 .delete(mcp_method_not_allowed),
         )
+        .route("/api/hooks/turn-start", post(hook_turn_start_handler))
+        .route("/api/hooks/turn-stop", post(hook_turn_stop_handler))
         .with_state(state);
 
     if let Some(dir) = static_dir {
@@ -314,6 +334,23 @@ async fn commit_handler(
 
 async fn mcp_method_not_allowed() -> StatusCode {
     StatusCode::METHOD_NOT_ALLOWED
+}
+
+async fn hook_turn_start_handler(
+    State(state): State<AppState>,
+    payload: Result<Json<TurnStartRequest>, JsonRejection>,
+) -> Result<Json<TurnStartResponse>, ApiError> {
+    let Json(req) = payload?;
+    Ok(Json(state.hooks.handle_turn_start(req)))
+}
+
+async fn hook_turn_stop_handler(
+    State(state): State<AppState>,
+    payload: Result<Json<TurnStopRequest>, JsonRejection>,
+) -> Result<(StatusCode, Json<TurnStopResponse>), ApiError> {
+    let Json(req) = payload?;
+    let resp = state.hooks.handle_turn_stop(req);
+    Ok((StatusCode::ACCEPTED, Json(resp)))
 }
 
 async fn mcp_post_handler(
