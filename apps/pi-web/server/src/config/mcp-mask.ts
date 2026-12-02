@@ -1,98 +1,58 @@
-/**
- * mcp.json 条目的敏感值遮蔽（对齐 pi-web 的 mcp-secrets，取常用子集）。
- *
- * 原则：只遮蔽「字面量密钥」，`${VAR}` 引用与 `!command` 动态值原样保留；
- * 遮蔽结果必须可逆——写回时若提交值与「原文的遮蔽形式」一致就还原原文，
- * 否则视为用户输入的新值。因此 URL/命令/参数里的局部遮蔽也能安全往返。
- */
-
 const SECRET_WORDS = new Set([
   'key', 'apikey', 'token', 'secret', 'password', 'passwd', 'passphrase', 'pwd',
-  'pass', 'credential', 'credentials', 'authorization', 'bearer', 'jwt',
-  'cookie', 'signature', 'pat',
+  'pass', 'credential', 'credentials', 'authorization', 'bearer', 'jwt', 'cookie', 'signature', 'pat',
 ])
 const SECRET_SUFFIXES = ['token', 'secret', 'password', 'passwd', 'apikey']
 const QUALIFIER_WORDS = new Set([
   'file', 'path', 'dir', 'url', 'uri', 'endpoint', 'id', 'name', 'type',
   'header', 'env', 'var', 'cmd', 'command', 'script', 'prompt', 'range',
 ])
+const VAR_REF_G = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])/g
 const VAR_REF_RE = /\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])/
-const ANY_VAR_REF = new RegExp(VAR_REF_RE.source)
 const CREDENTIAL_PHRASE_RE = /^(?:bearer|basic|token)\s+\S/i
 const MASK = '•••'
 
-export function maskSecret(value: string): string {
-  const tail = value.length > 8 ? value.slice(-4) : ''
-  return `${MASK}${tail ? `（末4位 ${tail}）` : ''}`
-}
+export const maskSecret = (v: string): string => `${MASK}${v.length > 8 ? `（末4位 ${v.slice(-4)}）` : ''}`
 
-function nameWords(name: string): string[] {
-  return name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .toLowerCase()
-    .split(/[^a-z0-9]+/)
-    .filter(Boolean)
-}
+const nameWords = (name: string) =>
+  name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)
 
 export function isSecretName(name: string): boolean {
   const parts = nameWords(name)
   if (parts.length > 1 && QUALIFIER_WORDS.has(parts[parts.length - 1])) return false
-  return parts.some(
-    (word) => SECRET_WORDS.has(word) || SECRET_SUFFIXES.some((s) => word.length > s.length && word.endsWith(s)),
-  )
+  return parts.some((w) => SECRET_WORDS.has(w) || SECRET_SUFFIXES.some((s) => w.length > s.length && w.endsWith(s)))
 }
 
-function hasVarRef(value: string): boolean {
-  return ANY_VAR_REF.test(value)
-}
+const isRefOnly = (v: string) => VAR_REF_RE.test(v) && v.replace(VAR_REF_G, '').trim() === ''
 
-/** `${VAR}` 引用本身不是密钥；整值只是引用时保留原样。 */
-function isReferenceOnly(value: string): boolean {
-  const rest = value.replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])/g, '')
-  return hasVarRef(value) && rest.trim() === ''
-}
-
-/** 看起来像字面量令牌：常见前缀，或长且字母数字混合的高熵串。 */
-export function looksLikeSecretValue(value: string): boolean {
-  if (value.length < 8 || /\s/.test(value)) return false
-  if (/^(?:sk-|sk_|pk-|pk_|ghp_|gho_|ghu_|ghs_|xox[abp]-|AKIA|AIza|eyJ)/.test(value)) return true
-  if (CREDENTIAL_PHRASE_RE.test(value)) return true
-  return value.length >= 24 && /[A-Za-z]/.test(value) && /\d/.test(value) && /^[A-Za-z0-9._~+/=-]+$/.test(value)
+export function looksLikeSecretValue(v: string): boolean {
+  if (v.length < 8 || /\s/.test(v)) return false
+  if (/^(?:sk-|sk_|pk-|pk_|ghp_|gho_|ghu_|ghs_|xox[abp]-|AKIA|AIza|eyJ)/.test(v) || CREDENTIAL_PHRASE_RE.test(v)) return true
+  return v.length >= 24 && /[A-Za-z]/.test(v) && /\d/.test(v) && /^[A-Za-z0-9._~+/=-]+$/.test(v)
 }
 
 function maskUrl(value: string): string {
   try {
     const url = new URL(value)
     let changed = false
-    if (url.username) {
-      url.username = MASK
-      changed = true
-    }
-    if (url.password) {
-      url.password = MASK
-      changed = true
-    }
-    for (const [name, paramValue] of [...url.searchParams.entries()]) {
-      if (!paramValue || isReferenceOnly(paramValue)) continue
-      if (isSecretName(name) || looksLikeSecretValue(paramValue)) {
-        url.searchParams.set(name, MASK)
-        changed = true
+    if (url.username) { url.username = MASK; changed = true }
+    if (url.password) { url.password = MASK; changed = true }
+    const maskParams = (params: URLSearchParams) => {
+      for (const [k, v] of [...params.entries()]) {
+        if (v && !isRefOnly(v) && (isSecretName(k) || looksLikeSecretValue(v))) { params.set(k, MASK); changed = true }
       }
     }
-    if (changed) {
-      // hash 参数单独重建，避免 URLSearchParams 改写 # 的其它内容。
-      const hashParams = new URLSearchParams(url.hash.slice(1))
-      for (const [name, paramValue] of [...hashParams.entries()]) {
-        if (!paramValue || isReferenceOnly(paramValue)) continue
-        if (isSecretName(name) || looksLikeSecretValue(paramValue)) hashParams.set(name, MASK)
-      }
-      if (url.hash) url.hash = `#${hashParams.toString()}`
-      return url.toString().replace(/%E2%80%A2/g, MASK)
+    maskParams(url.searchParams)
+    if (!changed) return value
+    if (url.hash) {
+      const hp = new URLSearchParams(url.hash.slice(1))
+      maskParams(hp)
+      url.hash = `#${hp.toString()}`
     }
-    return value
+    return url.toString().replace(/%E2%80%A2/g, MASK)
   } catch {
-    return looksLikeSecretValue(value) && !isReferenceOnly(value) ? MASK : value
+    return looksLikeSecretValue(value) && !isRefOnly(value) ? MASK : value
   }
 }
 
@@ -103,86 +63,44 @@ function flagTakesSecret(flag: string): boolean {
 }
 
 function maskWord(word: string): string {
-  if (!word || isReferenceOnly(word)) return word
+  if (!word || isRefOnly(word)) return word
   const pair = /^([A-Za-z_][A-Za-z0-9_]*)=([\s\S]*)$/.exec(word)
-  if (pair && pair[2] && isSecretName(pair[1]) && !isReferenceOnly(pair[2])) {
-    return `${pair[1]}=${MASK}`
-  }
-  const header = /^([A-Za-z0-9_-]+):(\s*)([\s\S]*)$/.exec(word)
-  if (header && header[3] && isSecretName(header[1]) && !isReferenceOnly(header[3])) {
-    return `${header[1]}:${header[2]}${MASK}`
-  }
+  if (pair?.[2] && isSecretName(pair[1]) && !isRefOnly(pair[2])) return `${pair[1]}=${MASK}`
+  const hdr = /^([A-Za-z0-9_-]+):(\s*)([\s\S]*)$/.exec(word)
+  if (hdr?.[3] && isSecretName(hdr[1]) && !isRefOnly(hdr[3])) return `${hdr[1]}:${hdr[2]}${MASK}`
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(word)) return maskUrl(word)
-  if (looksLikeSecretValue(word)) return MASK
-  return word
+  return looksLikeSecretValue(word) ? MASK : word
 }
 
-/** 词序列：保留选项名，只替换选项值、header 值与像令牌的词。 */
 function maskTokens(tokens: readonly string[]): string[] {
   let secretNext = false
-  return tokens.map((token) => {
-    if (secretNext && !/^-/.test(token)) {
-      secretNext = false
-      return isReferenceOnly(token) ? token : MASK
-    }
-    const flagValue = /^(--?[A-Za-z][A-Za-z0-9_.-]*)=([\s\S]*)$/.exec(token)
-    if (flagValue) {
-      const [, flag, value] = flagValue
-      if (value && flagTakesSecret(flag) && !isReferenceOnly(value)) return `${flag}=${MASK}`
-      return `${flag}=${maskWord(value)}`
-    }
-    if (/^--?[A-Za-z][A-Za-z0-9_.-]*$/.test(token)) {
-      secretNext = flagTakesSecret(token)
-      return token
-    }
-    if (/^(?:bearer|basic|token)$/i.test(token)) {
-      secretNext = true
-      return token
-    }
-    const header = /^([A-Za-z0-9_-]+):$/.exec(token)
-    if (header && isSecretName(header[1])) {
-      secretNext = true
-      return token
-    }
-    return maskWord(token)
+  return tokens.map((tok) => {
+    if (secretNext && !/^-/.test(tok)) { secretNext = false; return isRefOnly(tok) ? tok : MASK }
+    const fv = /^(--?[A-Za-z][A-Za-z0-9_.-]*)=([\s\S]*)$/.exec(tok)
+    if (fv) return fv[2] && flagTakesSecret(fv[1]) && !isRefOnly(fv[2]) ? `${fv[1]}=${MASK}` : `${fv[1]}=${maskWord(fv[2])}`
+    if (/^--?[A-Za-z][A-Za-z0-9_.-]*$/.test(tok)) { secretNext = flagTakesSecret(tok); return tok }
+    if (/^(?:bearer|basic|token)$/i.test(tok)) { secretNext = true; return tok }
+    const hdr = /^([A-Za-z0-9_-]+):$/.exec(tok)
+    if (hdr && isSecretName(hdr[1])) { secretNext = true; return tok }
+    return maskWord(tok)
   })
 }
 
-/** 一条命令行：保留空白与选项名，只替换选项值与像令牌的词。 */
 export function maskCommand(value: string): string {
   const parts = value.split(/(\s+)/)
-  const tokens = parts.filter((_, index) => index % 2 === 0)
-  const masked = maskTokens(tokens)
-  return parts.map((part, index) => (index % 2 === 0 ? masked[index / 2] : part)).join('')
+  const masked = maskTokens(parts.filter((_, i) => i % 2 === 0))
+  return parts.map((p, i) => (i % 2 === 0 ? masked[i / 2] : p)).join('')
 }
 
-/** 参数数组：作为一整个序列遮蔽，`--token <值>` 的关联不会因逐项处理而丢失。 */
-export function maskArgs(args: readonly string[]): string[] {
-  return maskTokens(args)
-}
+export const maskArgs = (args: readonly string[]): string[] => maskTokens(args)
+export const maskArg = (value: string): string => maskTokens([value])[0]
 
-export function maskArg(value: string): string {
-  return maskTokens([value])[0]
-}
-
-/**
- * 一个字符串字段的遮蔽形式。`key` 是字段名（env/header 名也走这里）。
- * 不可逆的输入（引用、!command）原样返回。
- */
 export function maskStringField(key: string, value: string): string {
-  if (value === '' || value.startsWith('!') || isReferenceOnly(value)) return value
-  // `Bearer ${TOKEN}`：凭据本身是引用，只有 scheme 是字面量，保留原样。
-  if (hasVarRef(value)) {
-    const withoutRefs = value
-      .replace(/\$\{[A-Za-z_][A-Za-z0-9_]*\}|\$[A-Z_][A-Z0-9_]*(?![A-Za-z0-9_])/g, '')
-      .trim()
-      .toLowerCase()
-    if (/^(?:bearer|basic|token)?[\s:]*$/.test(withoutRefs)) return value
-  }
+  if (!value || value.startsWith('!') || isRefOnly(value)) return value
+  if (VAR_REF_RE.test(value) && /^(?:bearer|basic|token)?[\s:]*$/.test(value.replace(VAR_REF_G, '').trim().toLowerCase())) return value
   if (key === 'url') return maskUrl(value)
   if (key === 'command') return maskCommand(value)
   if (isSecretName(key) || CREDENTIAL_PHRASE_RE.test(value)) return maskSecret(value)
   if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(value)) return maskUrl(value)
-  if (looksLikeSecretValue(value)) return maskSecret(value)
-  return value
+  return looksLikeSecretValue(value) ? maskSecret(value) : value
 }

@@ -1,24 +1,31 @@
-import type { ReactNode } from 'react'
-import { useAppStore } from '../../../pi-store'
+import { useCallback, useEffect, useState, type ReactNode } from 'react'
+import { describeError, useAppStore } from '../../../pi-store'
 
-/**
- * 分区布局骨架：左列表 + 右详情 + 底部状态行，对齐开源 pi-web 设置页的
- * split view 结构（只取骨架职责，按钮/开关等皮肤仍用本仓 .btn/.switch）。
- *
- * 高度链约定见 module.css 头注释：本组组件是「滚动层」的直接宿主，
- * panel-list 与 panel-detail 各自内滚，panel-footer 固定在底部不滚。
- */
+/** 各配置分区共用的数据加载与选中态同步 Hook。 */
+export function useSectionData<T>(fetcher: () => Promise<T>) {
+  const [data, setData] = useState<T | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-/** 一个分区页：左列表、右详情、底部状态行由调用方按需组合。 */
-export function SectionSplit({
-  list,
-  detail,
-  footer,
-}: {
-  list: ReactNode
-  detail: ReactNode
-  footer?: ReactNode
-}) {
+  const reload = useCallback(async (): Promise<T | undefined> => {
+    try {
+      const next = await fetcher()
+      setData(next)
+      setError(null)
+      return next
+    } catch (err) {
+      setError(describeError(err))
+      return undefined
+    }
+  }, [fetcher])
+
+  useEffect(() => {
+    void reload()
+  }, [reload])
+
+  return { data, setData, error, reload }
+}
+
+export function SectionSplit({ list, detail, footer }: { list: ReactNode; detail: ReactNode; footer?: ReactNode }) {
   return (
     <div className="panel-split">
       <div className="panel-body">
@@ -33,7 +40,6 @@ export function SectionSplit({
   )
 }
 
-/** 左列表列头：标题 + 右侧动作区（过滤框、新增按钮）。 */
 export function SectionListHead({ title, actions }: { title: string; actions?: ReactNode }) {
   return (
     <div className="panel-list-head">
@@ -43,7 +49,6 @@ export function SectionListHead({ title, actions }: { title: string; actions?: R
   )
 }
 
-/** 左列表行：主标题 + 副行 + 右侧徽标；选中态走 aria-current，mark 驱动行首状态点。 */
 export function SectionListItem({
   active,
   title,
@@ -58,19 +63,11 @@ export function SectionListItem({
   sub?: ReactNode
   badges?: ReactNode
   disabled?: boolean
-  /** 行首状态点：ok 绿 / off 灭 / warn 黄；不传保持默认灰。 */
   mark?: 'ok' | 'off' | 'warn'
   onClick: () => void
 }) {
   return (
-    <button
-      type="button"
-      className="list-item"
-      aria-current={active || undefined}
-      data-mark={mark}
-      disabled={disabled}
-      onClick={onClick}
-    >
+    <button type="button" className="list-item" aria-current={active || undefined} data-mark={mark} disabled={disabled} onClick={onClick}>
       <span className="list-item-mark" aria-hidden />
       <span className="list-item-main">
         <span className="list-item-title">{title}</span>
@@ -81,7 +78,6 @@ export function SectionListItem({
   )
 }
 
-/** 左列表底部固定动作（如「新增」），视觉上贴住列表末尾。 */
 export function SectionListAction({ children, onClick }: { children: ReactNode; onClick: () => void }) {
   return (
     <button type="button" className="list-item list-item-action" onClick={onClick}>
@@ -91,16 +87,7 @@ export function SectionListAction({ children, onClick }: { children: ReactNode; 
   )
 }
 
-/** 右详情列头：标题 + 元信息 + 动作区。 */
-export function SectionDetailHead({
-  title,
-  meta,
-  actions,
-}: {
-  title: ReactNode
-  meta?: ReactNode
-  actions?: ReactNode
-}) {
+export function SectionDetailHead({ title, meta, actions }: { title: ReactNode; meta?: ReactNode; actions?: ReactNode }) {
   return (
     <div className="panel-detail-head">
       <div className="panel-detail-head-main">
@@ -112,20 +99,12 @@ export function SectionDetailHead({
   )
 }
 
-/**
- * 底部状态行：左侧提示文字 + 当前写操作状态，右侧动作或说明。
- *
- * 写操作状态（runWrite 写入 store 的 busy/ok/error）在这里统一渲染：
- * 独立入口的全局 footer 随旧 App.tsx 移除后，这里是唯一显示位置。
- */
 export function SectionFooterNote({ note, aside }: { note?: ReactNode; aside?: ReactNode }) {
   const footer = useAppStore((s) => s.footer)
   return (
     <>
       {footer.message ? (
-        <span className={`footer-msg ${footer.kind === 'ok' ? 'ok' : footer.kind === 'error' ? 'error' : ''}`}>
-          {footer.message}
-        </span>
+        <span className={`footer-msg ${footer.kind === 'ok' ? 'ok' : footer.kind === 'error' ? 'error' : ''}`}>{footer.message}</span>
       ) : note ? (
         <span className="footer-msg">{note}</span>
       ) : null}
