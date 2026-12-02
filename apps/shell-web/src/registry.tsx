@@ -2,17 +2,12 @@ import type { WorkspaceModule, WorkspaceProfile, WorkspaceView } from '@ursi/wor
 import { ProfilesEditor, createProfilesStore, useProfiles, useWorkspace } from '@ursi/workspace-shell'
 import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
-import { createFlowModule } from '@ursi/flow-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
 import { createTmuxModule } from '@ursi/tmux-web/module'
-import { createSandboxModule } from '@ursi/sandbox-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
 import { createAgyModule } from '@ursi/agy-web/module'
 import { createKbModule } from '@ursi/kb-web/module'
-import { createReviewModule } from '@ursi/review-web/module'
 import { createRouterModule } from '@ursi/router-web/module'
-import { createTriggerModule } from '@ursi/trigger-web/module'
-import { createAgentModule } from '@ursi/agent-web/module'
 import { createCrossingModule } from '@ursi/crossing-web/module'
 import {
   buildEntityUri,
@@ -25,15 +20,10 @@ import '@ursi/sidebar/style.css'
 import '@ursi/crossing-web/module.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
-import '@ursi/sandbox-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
 import '@ursi/kb-web/module.css'
 import '@ursi/router-web/module.css'
-import '@ursi/trigger-web/module.css'
-import '@ursi/review-web/module.css'
-import '@ursi/agent-web/module.css'
-import '@ursi/flow-web/styles.css'
 // 轨迹组件库的样式是全局前缀类（dsw- / trajectory-*），在这里引一次即可。
 import 'pi-agent-trajectory-viewer/style.css'
 
@@ -67,15 +57,10 @@ const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
   'tmux-web': '@ursi/tmux-web/module',
-  'sandbox': '@ursi/sandbox-web/module',
-  'flow': '@ursi/flow-web/module',
   'pi': '@ursi/pi-web/module',
   'agy': '@ursi/agy-web/module',
   'kb': '@ursi/kb-web/module',
   'router': '@ursi/router-web/module',
-  'trigger': '@ursi/trigger-web/module',
-  'review-web': '@ursi/review-web/module',
-  'agent-web': '@ursi/agent-web/module',
   'crossing-web': '@ursi/crossing-web/module',
 }
 
@@ -286,19 +271,6 @@ const agyModule = createAgyModule({
   },
 })
 
-const agentModule = createAgentModule({
-  piApiBaseUrl: '/api/pi',
-  agyApiBaseUrl: '/api/agy',
-  host: {
-    openPiSession: piModule.commands.openSession,
-    openAgySession: agyModule.commands.openSession,
-    promptAgy: agyModule.commands.prompt,
-    promptPi: piModule.commands.prompt,
-    openInFiles: files.commands.openLocation,
-    openTerminal: tmux.commands.openTerminal,
-  },
-})
-
 const kbModule = createKbModule({
   apiBaseUrl: '/api/kb-web',
   storageKey: 'ursi.kb',
@@ -306,7 +278,14 @@ const kbModule = createKbModule({
     listDir: files.commands.browse,
     createDir: files.commands.createDir,
     openInFiles: files.commands.openLocation,
-    dispatchAgent: agentModule.commands.dispatch,
+    dispatchAgent: async (opts) => {
+      const target = opts.target === 'agy' ? 'agy' : 'pi'
+      const res =
+        target === 'agy'
+          ? await agyModule.commands.prompt({ instruct: opts.instruct, cwd: opts.cwd, wait: opts.wait })
+          : await piModule.commands.prompt({ instruct: opts.instruct, cwd: opts.cwd })
+      return { target, sessionId: res.sessionId, answer: res.answer }
+    },
   },
 })
 
@@ -380,13 +359,12 @@ const routerModule = createRouterModule({
           output: receipt.data.answer ?? '',
         }
       }
-      const res = await agentModule.commands.dispatch({
-        target,
-        instruct: req.instruction,
-        wait: true,
-      })
+      const res =
+        target === 'pi'
+          ? await piModule.commands.prompt({ instruct: req.instruction })
+          : await agyModule.commands.prompt({ instruct: req.instruction, wait: true })
       return {
-        runId: `${res.target}:${res.sessionId}`,
+        runId: `${target}:${res.sessionId}`,
         output: res.answer ?? '',
       }
     },
@@ -441,80 +419,25 @@ routeTaskFromTodo = async (target) => {
   return { ticketId: receipt.data?.ticketId ?? '' }
 }
 
-const triggerModule = createTriggerModule({
-  storageKey: 'ursi.trigger',
-  host: {
-    enqueueTodoTask: todoModule.commands.enqueueTask,
-    openTodoTask: todoModule.commands.openTaskById,
-    routeTrigger: async (input) => {
-      if (input.todoTaskId) {
-        const caller = buildEntityUri({
-          app: 'todo',
-          entityType: 'object',
-          kind: 'task',
-          localId: input.todoTaskId,
-        })
-        const receipt = await invokeObjectAction({
-          action: routerModule.commands.entitySubmit,
-          input: {
-            caller,
-            title: input.title,
-            brief: input.rawBody || input.title,
-            tags: input.tags,
-            source: 'trigger',
-          },
-          verb: 'submit',
-          saveRelation: todoModule.commands.saveRelation,
-        })
-        return { ticketId: receipt.data?.ticketId ?? '' }
-      }
-      return routerModule.commands.submit({
-        title: input.title,
-        brief: input.rawBody || input.title,
-        tags: input.tags,
-        source: 'trigger',
-      })
-    },
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
-    devices: files.commands.listDevices,
-    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
-  },
-})
-
-const flowModule = createFlowModule({
-  apiBaseUrl: '/api/flow-web',
-  openRootInFiles: files.commands.openRoot,
-  host: { listDir: files.commands.browse, createDir: files.commands.createDir },
-})
-
 const crossingModule = createCrossingModule({
   storageKey: 'ursi.crossing',
   providers: {
     todo: todoModule.entityProvider,
-    trigger: triggerModule.entityProvider,
     router: routerModule.entityProvider,
     kb: kbModule.entityProvider,
     agy: agyModule.entityProvider,
     pi: piModule.entityProvider,
-    flow: flowModule.entityProvider,
   },
   resolveSelectionUri: (sel): EntityUri | null => {
     if (!sel) return null
     if (sel.kind === 'todo.task') {
       return buildEntityUri({ app: 'todo', entityType: 'object', kind: 'task', localId: sel.id })
     }
-    if (sel.kind === 'trigger.item') {
-      return buildEntityUri({ app: 'trigger', entityType: 'object', kind: 'issue', localId: sel.id })
-    }
     if (sel.kind === 'router.ticket') {
       return buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: sel.id })
     }
     if (sel.kind === 'agy.session') {
       return buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: sel.id })
-    }
-    if (sel.kind === 'flow.run') {
-      return buildEntityUri({ app: 'flow', entityType: 'object', kind: 'run', localId: sel.id })
     }
     if (sel.kind === 'kb.entry' && sel.id.startsWith('draft:')) {
       return buildEntityUri({
@@ -532,9 +455,6 @@ const crossingModule = createCrossingModule({
     if (parsed.app === 'todo' && parsed.kind === 'task') {
       if (shell?.enabled('todo')) shell.reveal('todo')
       await todoModule.commands.openTaskById({ taskId: parsed.localId })
-    } else if (parsed.app === 'trigger' && parsed.kind === 'issue') {
-      if (shell?.enabled('trigger')) shell.reveal('trigger')
-      triggerModule.commands.openItem({ id: parsed.localId })
     } else if (parsed.app === 'router' && parsed.kind === 'ticket') {
       if (shell?.enabled('router')) shell.reveal('router')
       routerModule.commands.openTicket({ ticketId: parsed.localId })
@@ -547,8 +467,6 @@ const crossingModule = createCrossingModule({
     } else if (parsed.app === 'kb' && parsed.kind === 'proposal') {
       if (shell?.enabled('kb')) shell.reveal('kb')
       kbModule.commands.openCard({ id: `draft:${parsed.localId}` })
-    } else if (parsed.app === 'flow' && parsed.kind === 'run') {
-      if (shell?.enabled('flow')) shell.reveal('flow')
     }
   },
   onOpenLocation: async (locationUri, shell) => {
@@ -559,19 +477,12 @@ const crossingModule = createCrossingModule({
 
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
-  triggerModule,
   todoModule,
   routerModule,
   kbModule,
-  // flow 在工作台本机执行，flow home 只能是本机目录：只接浏览与新建，不接设备清单。
-  flowModule,
   tmux,
-  createSandboxModule({ apiBase: '/sbx' }),
   piModule,
   agyModule,
-  agentModule,
-  // 只读回看：数据全部经 /api/review 转发到 review-web 服务，shell 不持有任何会话状态。
-  createReviewModule({ apiBaseUrl: '/api/review' }),
 ]
 
 /** fs-web 与 crossing-web 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
@@ -588,28 +499,10 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   { from: 'todo', to: 'tmux-web', capability: 'host.openTerminal → tmux.commands.openTerminal' },
   {
-    from: 'flow',
-    to: 'fs-web',
-    capability:
-      'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir',
-  },
-  {
     from: 'tmux-web',
     to: 'fs-web',
     capability:
       '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation → fs.commands.getSelectedLocation；服务端：向 fs-web 查设备清单与 ssh 参数',
-  },
-  {
-    from: 'agent-web',
-    to: 'pi',
-    capability:
-      'host.openPiSession → pi.commands.openSession；实时消费 /api/pi/api/sessions 与 /api/pi/api/sessions/events 活跃会话流',
-  },
-  {
-    from: 'agent-web',
-    to: 'agy',
-    capability:
-      'host.openAgySession → agy.commands.openSession；实时消费 /api/agy/api/sessions 与 /api/agy/api/sessions/events 活跃会话流',
   },
   {
     from: 'agy',
@@ -624,16 +517,6 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
       'host.listDir / createDir / devices → fs.commands（Pi home 选择）；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation / subscribeSelectedLocation → fs.commands.getSelectedLocation / subscribeSelectedLocation',
   },
   {
-    from: 'agent-web',
-    to: 'fs-web',
-    capability: 'host.openInFiles → fs.commands.openLocation',
-  },
-  {
-    from: 'agent-web',
-    to: 'tmux-web',
-    capability: 'host.openTerminal → tmux.commands.openTerminal',
-  },
-  {
     from: 'kb',
     to: 'fs-web',
     capability:
@@ -641,19 +524,9 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   {
     from: 'kb',
-    to: 'agent-web',
+    to: 'pi / agy',
     capability:
-      'host.dispatchAgent → agent-web.commands.dispatch（支持选择 pi / agy 辅助起草与润色卡片草稿）',
-  },
-  {
-    from: 'trigger',
-    to: 'todo',
-    capability: 'host.enqueueTodoTask → todo.commands.enqueueTask；host.openTodoTask → todo.commands.openTaskById',
-  },
-  {
-    from: 'trigger',
-    to: 'router',
-    capability: 'host.routeTrigger → router.commands.submit',
+      'host.dispatchAgent → pi.commands.prompt / agy.commands.prompt（支持选择 pi / agy 辅助起草与润色卡片草稿）',
   },
   {
     from: 'todo',
@@ -667,33 +540,25 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   {
     from: 'router',
-    to: 'agent-web',
-    capability: 'host.executor → agentWeb.commands.dispatch（抽象执行器派发）',
+    to: 'pi / agy',
+    capability: 'host.executor → pi.commands.prompt / agy.commands.prompt（或 entityPrompt）',
   },
   {
     from: 'router',
     to: 'todo',
     capability: 'host.onTicketClosed → todo.commands.updateTaskOutcome（组合根订阅终态回写）',
   },
-  {
-    from: 'agent-web',
-    to: 'agy / pi',
-    capability: 'host.promptAgy → agy.commands.prompt；host.promptPi → pi.commands.prompt（统一 Assignment & Executor）',
-  },
 ]
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、router、kb、tmux-web、pi、agy、agent-web；
- * 其余模块（知识库、沙箱、Flow、Review）各留独立 profile。
+ * 工作 profile 是日常入口，装 todo、router、kb、tmux-web、pi、agy；
+ * 其余模块（知识库、Agents）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'agent-web'] },
+  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
-  { id: 'agents', title: 'Agents', modules: ['agent-web', 'pi', 'agy'] },
-  { id: 'sandbox', title: '沙箱', modules: ['sandbox'] },
-  { id: 'flow', title: 'Flow', modules: ['flow'] },
-  { id: 'review', title: 'Review', modules: ['review-web'] },
+  { id: 'agents', title: 'Agents', modules: ['pi', 'agy'] },
 ]
 
 /** profile 配置存在这里；编辑页与外壳读同一份快照，改配置不会重建编辑组件本身。 */

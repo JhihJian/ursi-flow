@@ -1,6 +1,6 @@
 # 工作区入口
 
-把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。当前接入 todo、flow、fs、tmux、沙箱、pi 与 review 七个模块（pi 内含配置、对话与会话浏览三块）。
+把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。当前接入 todo、router、kb、tmux、pi、agy、fs 与 crossing 八个模块（fs 与 crossing 停靠在右侧常驻辅助栏；pi 内含配置、对话与会话浏览三块）。
 
 ## 页面结构
 
@@ -31,10 +31,9 @@ profile 只声明启用哪些模块与顺序，不再描述区域布局：
 
 | profile | 模块 |
 | --- | --- |
-| 工作（`work`） | todo、tmux-web、pi |
-| 沙箱（`sandbox`） | 沙箱 |
-| Flow（`flow`） | flow |
-| Review（`review`） | review-web |
+| 工作（`work`） | todo、router、kb、tmux-web、pi、agy |
+| 知识库（`kb`） | kb |
+| Agents（`agents`） | pi、agy |
 
 上表是 `registry.tsx` 里的默认值：工作 profile 装日常主模块，`fs-web` 停靠在右侧常驻辅助栏（跨全部 profile 默认折叠、按需展开）。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些左侧模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v4:profiles`（v4 是将 `fs-web` 迁至右侧栏后的新键，旧键 `ursi.workspace.v3` 里的配置作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
 
@@ -49,15 +48,13 @@ npm install
 npm run dev:shell-web        # http://localhost:5191
 ```
 
-`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（默认 `http://127.0.0.1:8199`，可用 `FS_WEB_HOST` / `FS_WEB_PORT` 覆盖）、`/api/tmux-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`），把 `/api/flow-web` 代理到 flow-web 服务并重写回 `/api`（`FLOW_WEB_API`，默认 `http://127.0.0.1:8094`），把 `/sbx` 代理到沙箱控制台服务（`SBX_WEB_API`），把 `/api/review` 代理到 review-web 服务并重写回 `/api`（`REVIEW_WEB_API`，默认 `http://127.0.0.1:8097`）。先启动对应后端：
+`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/fs-web` 代理到 fs-web（默认 `http://127.0.0.1:8199`，可用 `FS_WEB_HOST` / `FS_WEB_PORT` 覆盖）、`/api/kb-web` 代理到 kb-web（`KB_WEB_API`，默认 `http://127.0.0.1:8098`）、`/api/router-web` 代理到 router-web（`ROUTER_WEB_API`，默认 `http://127.0.0.1:8099`）、`/api/tmux-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`）、`/api/agy` 代理到 agy-web 服务并切掉模块前缀（`AGY_WEB_API`，默认 `http://127.0.0.1:8096`）。先启动对应后端：
 
 ```sh
 cd apps/todo-web/server && cargo run        # 或已有实例
 cd apps/fs-web/server && ...                # 8199
 cd apps/tmux-web/server && ...               # 8091（tmux-web）
 cd apps/pi-web/server && npm start  # 8093（配置、对话、会话浏览）
-cd apps/flow-web/server && npm start        # 8094（先构建 apps/ursi-flow）
-cd apps/review-web && cargo run -p review-web-server --release   # 8097（只读回看）
 ```
 
 ## 模块怎么加
@@ -80,7 +77,7 @@ cd apps/review-web && cargo run -p review-web-server --release   # 8097（只读
 2. 发送方只声明它需要的函数形状，例如 `createTodoModule({ openRootInFiles })`，不认识文件模块的任何代码。
 3. 组合根 `registry.tsx` 把两者接起来，并在注册表页列出这条依赖边。
 
-当前有两条真实的边：任务模块的「在文件模块打开项目目录」与 Flow 模块的「在文件模块打开 Flow 目录」都调用文件模块的 `openRoot`，登记并激活该目录，然后 `shell.reveal('fs-web')` 展开文件模块。目标模块不在当前 profile 时，该操作显示禁用原因而不是消失。
+例如任务模块的「在文件模块打开项目目录」调用文件模块的 `openRoot`，登记并激活该目录，然后 `shell.reveal('fs-web')` 展开文件模块。目标模块不在当前 profile 时，该操作显示禁用原因而不是消失。
 
 会改变接收方持久状态的操作必须带 `confirm`，确认文案里带出实际路径，避免一次误点就把任意目录登记成可浏览的文件根。
 
