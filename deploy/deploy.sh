@@ -266,6 +266,7 @@ build() {
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/review-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
 }
 
 # 一次性状态迁移：旧的两个状态目录并进 pi-web，已在目标位置的不覆盖。
@@ -282,18 +283,13 @@ migrate_state() {
   fi
 }
 
-# Agent 调用知识库的入口：~/.local/bin/kb 是一个两行包装，用发布时的 node 跑发布树里的 cli.ts。
-# 不直接链 .ts 文件是因为 shell 里的 node 可能不是 24，而 .ts 需要原生类型剥离。指向发布树所以每次发布重渲染，回滚后也跟当前树一致。
+# Agent 调用知识库的入口：~/.local/bin/kb 直接软链到发布树里的 Rust release 产物，回滚后也与当前树一致。
 install_cli() {
   local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
   mkdir -p "$bin_dir"
-  cat >"$link" <<EOF
-#!/usr/bin/env bash
-exec '$NODE' '$ROOT/apps/kb-web/server/src/cli.ts' "\$@"
-EOF
-  chmod +x "$link"
+  ln -sfn "$ROOT/apps/kb-web/target/release/kb" "$link"
   log "CLI"
-  echo "$link -> $ROOT/apps/kb-web/server/src/cli.ts ($NODE)"
+  echo "$link -> $ROOT/apps/kb-web/target/release/kb"
 }
 
 render_config() {

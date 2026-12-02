@@ -1,85 +1,200 @@
-# kb-web HTTP 接口契约
+# kb-server HTTP 接口契约
 
-服务端默认监听 `0.0.0.0:8098`（环境变量 `KB_WEB_HOST`、`KB_WEB_PORT`）。独立访问时路径前缀为 `/api/*`；在 `shell-web` 与统一代理下挂载为 `/api/kb-web/*`（转发时重写为 `/api/*`）。
+服务监听 `${KB_WEB_HOST:-127.0.0.1}:${KB_WEB_PORT:-8098}`。当设置了 `KB_WEB_STATIC_DIR` 时，非 `/api/*` 请求托管前端静态构建产物并回退至 `index.html`。所有 `/api/*` 路由均返回 `application/json; charset=utf-8`。
 
-所有响应均为 `application/json; charset=utf-8`。错误统一返回：
-
+错误响应统一结构：
 ```json
 {
   "error": {
-    "code": "bad_request | not_found | conflict | lint_failed | internal",
-    "message": "可读错误原因",
+    "code": "E_INVALID_LOCATION",
+    "message": "可读错误说明",
     "issues": []
   }
 }
 ```
-
-Agent 与人在 shell 里用的是 `kb` 命令行而不是这些接口，见 [SPEC.md 的 Agent 命令行入口](./SPEC.md#agent-命令行入口)。CLI 直接调仓储实现，不经 HTTP，也不要求服务在线。
+状态码约定：`200` 成功；`400` 参数非法或位置 URI 不符合 `file:///abs/path`；`404` 指定卡片不存在；`409` 校验含阻断性 `error` 或基线冲突（`E_VALIDATION_FAILED` / `E_STALE_BASE`）；`500` 内部或写锁超时错误。
 
 ---
 
-## 1. 健康与目录配置
+## 1. 健康检查与目录绑定配置
 
 ### `GET /api/health`
-返回服务健康状态、当前知识库位置 URI 与 `Git HEAD` 提交哈希（空仓时为 `null`）：
-
+返回服务存活与当前绑定仓库概览：
 ```json
 {
   "ok": true,
-  "kbHome": "file:///home/user/.ursi/kb",
+  "locationUri": "file:///home/user/.ursi/kb",
+  "initialized": true,
   "headSha": "a1b2c3d4..."
 }
 ```
 
-### `GET /api/config` / `PUT /api/config`
-- `GET` 返回 `{ kbHome, rootDir, headSha }`。
-- `PUT` 接收 `{ "kbHome": "file:///abs/path | /abs/path | ~/kb", "bootstrapBaseline"?: true }`：
-  - 拒绝 `ssh://` 与相对路径；
-  - 默认自动初始化 Git 仓库、`AGENTS.md` 与冷启动兜底结构卡 `S0-未分化前沿苗圃.md`。
+### `GET /api/config`
+返回当前绑定的本机知识库位置 URI 及初始化状态：
+```json
+{
+  "locationUri": "file:///home/user/.ursi/kb",
+  "initialized": true,
+  "headSha": "a1b2c3d4..."
+}
+```
+
+### `PUT /api/config`
+切换绑定的本机知识库位置 URI（仅接受 `file:///abs/path`，目录需存在或允许初始化）：
+- 请求体：`{ "locationUri": "file:///abs/path" }`
+- 响应：同 `GET /api/config`。
+
+### `POST /api/init`
+在当前绑定的目录上初始化知识库版本仓（生成默认 `kb.config.json` 与同源 `AGENTS.md` 并完成首次提交，不创建假占位卡；已初始化时幂等返回当前状态）：
+- 响应：同 `GET /api/config`。
 
 ---
 
-## 2. 只读基线检索与结构森林导航（严格只读 `Git HEAD`）
+## 2. 只读查询接口（映射 `kb-engine` 4 个只读根接口）
 
-### `GET /api/search?q=<query>&limit=<n>`
-多域加权 Okapi BM25 检索（按 `title`、`cues`、结构入港思考原因与正文打分，剥离 SVG 标签语法噪音并保留图内文本标签）：
-- 返回 `{ headSha, query, total, snippets }`；
-- 每条 `snippet` 附带命中卡片全文、同组孪生续卡（`twins`）、所属结构卡路径及单行入港原因（`placements`）、前序有效参考（`refs`）与后继被引（`citedBy`）。
+### `GET /api/cards` → `engine.list_cards()` + 问题计数概览
+```json
+{
+  "locationUri": "file:///home/user/.ursi/kb",
+  "initialized": true,
+  "headSha": "a1b2c3d4...",
+  "cards": [
+    {
+      "id": "32",
+      "root": 32,
+      "stem": "32",
+      "title": "虚拟地址映射反查",
+      "cues": ["FakeIP", "198.18.0.0/15"],
+      "refs": ["19"],
+      "created": "2026-12-01",
+      "supersededBy": null
+    }
+  ],
+  "issueCounts": { "error": 0, "warn": 1 }
+}
+```
 
-### `GET /api/forest`
-返回 `{ headSha, roots, nursery }`：
-- `roots`：常规根结构卡森林树（每个节点含 `2~4` 个差异分叉端口、独立逻辑单元数 `unitCount` 与各挂载项的 `{ id, kind, title, twinIds, reason, childNode? }`）；
-- `nursery`：`S0-未分化前沿苗圃` 结构节点。
+### `GET /api/cards/{id}` → `engine.get_card(id)`
+支持按正式 `id` 或兼容 `aliases` 查询；不存在返回 `404`（`E_CARD_NOT_FOUND`）：
+```json
+{
+  "headSha": "a1b2c3d4...",
+  "card": {
+    "id": "32",
+    "title": "虚拟地址映射反查",
+    "body": "正文 Markdown（可含内嵌 <svg>...</svg>）",
+    "cues": ["FakeIP"],
+    "refs": ["19"],
+    "created": "2026-12-01",
+    "supersededBy": null
+  },
+  "raw": "---\nid: 32\n...",
+  "congeners": [
+    { "id": "32a", "title": "移动端FakeIP缓存特例", "supersededBy": null }
+  ],
+  "adjacents": [
+    { "id": "31", "title": "透明网关路由分流", "supersededBy": null },
+    { "id": "32A", "title": "客户端TTL缓存污染", "supersededBy": null },
+    { "id": "33", "title": "QUIC握手嗅探盲区", "supersededBy": null }
+  ],
+  "links": {
+    "refs": [{ "id": "19", "title": "DNS报文拦截时序", "supersededBy": null }],
+    "mentions": [],
+    "citedBy": [{ "id": "45", "title": "双栈代理回退策略", "supersededBy": null }],
+    "supersededBy": null,
+    "supersedes": []
+  },
+  "issues": [],
+  "facets": {}
+}
+```
 
-### `GET /api/cards`
-查询已确认基线卡片列表，可选参数：
-- `kind=knowledge|structure`
-- `q=<关键词>`
-- `sort=id|cited`（默认按编号序，`cited` 按反向被引频次排序）
+### `GET /api/search?q={query}&limit={limit}` → `engine.search()`
+`limit` 缺省为 `10`（上限 `50`）：
+```json
+{
+  "headSha": "a1b2c3d4...",
+  "query": "FakeIP TTL",
+  "hits": [
+    {
+      "card": {
+        "id": "32A",
+        "title": "客户端TTL缓存污染",
+        "body": "完整卡片正文...",
+        "cues": ["FakeIP", "TTL"],
+        "refs": ["19"],
+        "created": "2026-12-01",
+        "supersededBy": null
+      },
+      "score": 6.42,
+      "snippet": "命中摘要片段...",
+      "congeners": [],
+      "adjacents": [{ "id": "32", "title": "虚拟地址映射反查", "supersededBy": null }],
+      "links": {
+        "refs": [{ "id": "19", "title": "DNS报文拦截时序", "supersededBy": null }],
+        "mentions": [],
+        "citedBy": [],
+        "supersededBy": null,
+        "supersedes": []
+      },
+      "facets": {}
+    }
+  ]
+}
+```
 
-### `GET /api/cards/:id`
-读取单张已确认基线卡片详情（`42`、`42a`、`S0`、`S3` 等），含完整 Markdown 原文、同组孪生卡、结构归属路径、`refs`、`citedBy` 或结构分叉端口列表。
+### `GET /api/check` → `engine.check()`
+```json
+{
+  "headSha": "a1b2c3d4...",
+  "issues": [
+    {
+      "level": "warn",
+      "code": "W_BODY_TOO_SHORT",
+      "target": "32A",
+      "message": "正文字数 112 低于建议下限 150",
+      "hint": "补充前提条件与因果边界使论述自包含"
+    }
+  ]
+}
+```
 
 ---
 
-## 3. 工作台概览与单轨延迟赋号入盒接口
+## 3. 原子写事务接口（映射 `engine.commit()`）
 
-### `GET /api/overview`
-返回 `{ kbHome, rootDir, headSha, cards, forest, drafts, stats }`。
-
-### `POST /api/drafts` / `GET /api/drafts/:draftId` / `PUT /api/drafts/:draftId` / `DELETE /api/drafts/:draftId`
-管理待入盒草稿队列，支持四类动作（`action`）：
-- `create_knowledge`：新建主知识卡（无需预填编号，声明 `title`、`content`、`cues`、`refs` 与至少一条 `placements: [{ structureId, portName, reason }]`）；
-- `create_twin`：新建同源孪生续卡（指定 `mainId`，复用主卡结构槽位，不触发结构重平衡）；
-- `update_card`：修订既有知识卡或结构卡（修改 `title` 时自动同步重命名 `{id}-{title}.md`，不破坏引用）；
-- `evolve_structure`：原子执行单张或多张结构卡的新建、分叉抽枝分裂、苗圃收编、合并或旋转换根。
-
-每次创建或更新草稿都会在内存基线副本上模拟并立即返回 `lintIssues` 与 `previewFiles`。
-
-### `POST /api/drafts/:draftId/approve`
-- 基于最新 `Git HEAD` 执行全库五项门禁校验；
-- 若存在任何 `lintIssues` 则返回 `422 lint_failed` 且不产生 Git 提交；
-- 校验通过则原子分配正式编号（如 `42`、`42a`、`S1`），写入/重命名对应 `.md` 文件并生成 `git commit`。
-
-### `DELETE /api/cards/:id`
-- 安全删除已入盒卡片：若仍被其他卡片 `refs` 引用、被父结构卡挂载，或删除结构卡会导致下属主知识卡失联，则返回 `422 lint_failed` 并列出受影响方。
+### `POST /api/commit`
+- 请求体：
+```json
+{
+  "baseSha": null,
+  "author": "agent:agy",
+  "rationale": "新增客户端 TTL 污染分析",
+  "idempotencyKey": "optional-key",
+  "dryRun": false,
+  "ops": [
+    {
+      "op": "create_card",
+      "tempId": "$c1",
+      "relation": { "kind": "adjacent", "target": "32" },
+      "card": {
+        "title": "客户端TTL缓存污染",
+        "cues": ["FakeIP", "TTL"],
+        "refs": ["19"],
+        "body": "150–350 字自包含原子论述..."
+      }
+    }
+  ]
+}
+```
+- 成功响应（`200`）：
+```json
+{
+  "status": "committed",
+  "dryRun": false,
+  "headSha": "e5f6g7h8...",
+  "assignedIds": { "$c1": "32A" },
+  "issues": []
+}
+```
+（当 `dryRun: true` 时，`status` 为 `"dry_run"`，不改变基线；若存在 `level == "error"` 的问题则返回 `409` 并在 `error.issues` 中携带完整问题列表。）

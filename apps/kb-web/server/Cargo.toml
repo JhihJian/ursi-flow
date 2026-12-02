@@ -1,0 +1,21 @@
+[package]
+name = "kb-server"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "kb-web-server"
+path = "src/main.rs"
+
+[dependencies]
+kb-core = { path = "../core" }
+kb-engine = { path = "../engine" }
+axum = "0.8"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+tempfile = "3"

@@ -1,0 +1,257 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 1250" width="1440" height="1250" role="img" aria-labelledby="t d">
+  <title id="t">kb-core 实体结构与两段式 ID 策略</title>
+  <desc id="d">kb-core 的四个设计：最小正交的 Card 实体、D[A-Z]*[a-z]? 两段式 ID、一位差距相邻检索、三条有向图公理。</desc>
+
+  <defs>
+    <style>
+      text { font-family: "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", "Source Han Sans SC", "DejaVu Sans", sans-serif; fill: #1f2328; }
+      .mono { font-family: "Noto Sans Mono CJK SC", "JetBrains Mono", "SF Mono", Menlo, Consolas, "DejaVu Sans Mono", "Noto Sans CJK SC", monospace; }
+      .h1 { font-size: 36px; font-weight: 700; }
+      .sub { font-size: 16px; fill: #59636e; }
+      .sec { font-size: 12px; font-weight: 700; letter-spacing: 2px; fill: #8c959f; }
+      .lab { font-size: 14px; fill: #59636e; }
+      .tiny { font-size: 12px; fill: #8c959f; }
+      .c { text-anchor: middle; }
+      .w { fill: #fff; }
+      .dim { fill: #b6bec6; }
+      .blue { fill: #0b6bcb; }
+      .green { fill: #1a7f37; }
+      .orange { fill: #9a3412; }
+      .red { fill: #cf222e; }
+      .panel { fill: #fff; stroke: #d1d9e0; }
+      .ghost { fill: none; stroke: #d1d9e0; stroke-dasharray: 4 3; }
+    </style>
+    <marker id="g" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#1a7f37"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#0b6bcb"/></marker>
+    <marker id="o" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#9a3412"/></marker>
+    <marker id="r" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#cf222e"/></marker>
+  </defs>
+
+  <rect width="1440" height="1250" fill="#f6f8fa"/>
+
+  <!-- ======== 页眉 ======== -->
+  <text x="80" y="72" class="h1">kb-core：编号即邻域</text>
+  <text x="80" y="104" class="sub">不可变原子卡 · <tspan class="mono">D[A-Z]*[a-z]?</tspan> · 严格 O(1)</text>
+  <line x1="80" y1="128" x2="1360" y2="128" stroke="#d1d9e0" stroke-width="1.5"/>
+
+  <!-- ======== 01 实体 ======== -->
+  <text x="80" y="172" class="sec">01　实体</text>
+
+  <rect x="80" y="192" width="520" height="256" rx="12" class="panel"/>
+  <g font-size="14">
+    <rect x="96" y="212" width="4" height="24" rx="2" fill="#0b6bcb"/>
+    <text x="112" y="230" class="mono blue" font-weight="700">id</text>
+    <text x="280" y="230" class="mono blue" font-weight="700">32</text>
+
+    <rect x="96" y="244" width="4" height="24" rx="2" fill="#d1d9e0"/>
+    <text x="112" y="262" class="mono">title</text>
+
+    <rect x="96" y="276" width="4" height="24" rx="2" fill="#d1d9e0"/>
+    <text x="112" y="294" class="mono">body</text>
+    <text x="280" y="294" class="mono lab">… [[33]] …</text>
+
+    <rect x="96" y="308" width="4" height="24" rx="2" fill="#d1d9e0"/>
+    <text x="112" y="326" class="mono">cues</text>
+
+    <rect x="96" y="340" width="4" height="24" rx="2" fill="#1a7f37"/>
+    <text x="112" y="358" class="mono green" font-weight="700">refs</text>
+    <text x="280" y="358" class="mono green">→ 31　→ 33</text>
+
+    <rect x="96" y="372" width="4" height="24" rx="2" fill="#d1d9e0"/>
+    <text x="112" y="390" class="mono">created</text>
+    <text x="280" y="390" class="mono lab">2026-12-02</text>
+
+    <rect x="96" y="404" width="4" height="24" rx="2" fill="#9a3412"/>
+    <text x="112" y="422" class="mono orange" font-weight="700">supersededBy?</text>
+    <line x1="280" y1="417" x2="320" y2="417" stroke="#9a3412" stroke-width="1.5" stroke-dasharray="3 3" marker-end="url(#o)"/>
+  </g>
+
+  <!-- 取代状态 -->
+  <text x="934" y="276" class="lab c orange">supersededBy 存在</text>
+  <text x="1148" y="276" class="lab c">缺省</text>
+
+  <rect x="836" y="294" width="72" height="44" rx="8" fill="#fff1e6" stroke="#9a3412" stroke-width="1.5"/>
+  <text x="872" y="322" class="mono c orange" font-weight="700">32</text>
+  <line x1="912" y1="316" x2="952" y2="316" stroke="#9a3412" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#o)"/>
+  <rect x="960" y="294" width="72" height="44" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="996" y="322" class="mono c green" font-weight="700">36</text>
+
+  <text x="872" y="358" class="tiny c orange">已取代</text>
+  <text x="996" y="358" class="tiny c green">现行</text>
+
+  <rect x="1112" y="294" width="72" height="44" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="1148" y="322" class="mono c green" font-weight="700">33</text>
+  <text x="1148" y="358" class="tiny c green">现行</text>
+
+  <!-- ======== 02 编号空间 ======== -->
+  <line x1="80" y1="480" x2="1360" y2="480" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="80" y="520" class="sec">02　编号空间</text>
+  <text x="80" y="548" class="mono lab">neighbors(existingIds, "32F")</text>
+
+  <!-- 行标签 -->
+  <g class="mono tiny" text-anchor="end">
+    <text x="166" y="603">D</text>
+    <text x="166" y="647">+A</text>
+    <text x="166" y="691">+a</text>
+    <text x="166" y="735">+F</text>
+    <text x="166" y="779">+F+A</text>
+    <text x="166" y="823">+F+a</text>
+  </g>
+
+  <!-- 行 D -->
+  <rect x="180" y="580" width="96" height="36" rx="6" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="228" y="603" class="mono c blue" font-weight="700">31</text>
+  <rect x="290" y="580" width="96" height="36" rx="6" fill="#fff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="338" y="603" class="mono c green" font-weight="700">32</text>
+  <rect x="400" y="580" width="96" height="36" rx="6" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="448" y="603" class="mono c blue" font-weight="700">33</text>
+  <rect x="510" y="580" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="603" class="mono c dim">34</text>
+
+  <!-- 行 +A -->
+  <rect x="180" y="624" width="96" height="36" rx="6" class="ghost"/>
+  <text x="228" y="647" class="mono c dim">31A</text>
+  <rect x="290" y="624" width="96" height="36" rx="6" fill="#fff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="338" y="647" class="mono c green" font-weight="700">32A</text>
+  <rect x="400" y="624" width="96" height="36" rx="6" class="ghost"/>
+  <text x="448" y="647" class="mono c dim">33A</text>
+  <rect x="510" y="624" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="647" class="mono c dim">34A</text>
+
+  <!-- 行 +a -->
+  <rect x="180" y="668" width="96" height="36" rx="6" class="ghost"/>
+  <text x="228" y="691" class="mono c dim">31a</text>
+  <rect x="290" y="668" width="96" height="36" rx="6" fill="#fff" stroke="#d1d9e0"/>
+  <text x="338" y="691" class="mono c">32a</text>
+  <rect x="400" y="668" width="96" height="36" rx="6" class="ghost"/>
+  <text x="448" y="691" class="mono c dim">33a</text>
+  <rect x="510" y="668" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="691" class="mono c dim">34a</text>
+
+  <!-- 行 +F -->
+  <rect x="180" y="712" width="96" height="36" rx="6" class="ghost"/>
+  <text x="228" y="735" class="mono c dim">31F</text>
+  <rect x="290" y="712" width="96" height="36" rx="6" fill="#1a7f37"/>
+  <text x="338" y="735" class="mono c w" font-weight="700">32F</text>
+  <rect x="400" y="712" width="96" height="36" rx="6" class="ghost"/>
+  <text x="448" y="735" class="mono c dim">33F</text>
+  <rect x="510" y="712" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="735" class="mono c dim">34F</text>
+
+  <!-- 行 +F+A -->
+  <rect x="180" y="756" width="96" height="36" rx="6" class="ghost"/>
+  <text x="228" y="779" class="mono c dim">31FA</text>
+  <rect x="290" y="756" width="96" height="36" rx="6" fill="#fff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="338" y="779" class="mono c green" font-weight="700">32FA</text>
+  <rect x="400" y="756" width="96" height="36" rx="6" class="ghost"/>
+  <text x="448" y="779" class="mono c dim">33FA</text>
+  <rect x="510" y="756" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="779" class="mono c dim">34FA</text>
+
+  <!-- 行 +F+a -->
+  <rect x="180" y="800" width="96" height="36" rx="6" class="ghost"/>
+  <text x="228" y="823" class="mono c dim">31Fa</text>
+  <rect x="290" y="800" width="96" height="36" rx="6" fill="#fff" stroke="#9a3412" stroke-width="1.5"/>
+  <text x="338" y="823" class="mono c orange" font-weight="700">32Fa</text>
+  <rect x="400" y="800" width="96" height="36" rx="6" class="ghost"/>
+  <text x="448" y="823" class="mono c dim">33Fa</text>
+  <rect x="510" y="800" width="96" height="36" rx="6" class="ghost"/>
+  <text x="558" y="823" class="mono c dim">34Fa</text>
+
+  <!-- 图例 -->
+  <rect x="180" y="868" width="28" height="18" rx="4" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="216" y="882" class="tiny">根 D±1</text>
+  <rect x="290" y="868" width="28" height="18" rx="4" fill="#fff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="326" y="882" class="tiny">字母增删·互换</text>
+  <rect x="480" y="868" width="28" height="18" rx="4" fill="#fff" stroke="#9a3412" stroke-width="1.5"/>
+  <text x="516" y="882" class="tiny">同主干小写</text>
+  <rect x="624" y="868" width="28" height="18" rx="4" fill="#1a7f37"/>
+  <text x="660" y="882" class="tiny">查询目标</text>
+
+  <!-- 分配树 -->
+  <text x="720" y="603" class="lab" font-weight="700">allocateId</text>
+
+  <rect x="720" y="698" width="72" height="36" rx="6" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="756" y="721" class="mono c blue" font-weight="700">32</text>
+  <line x1="792" y1="716" x2="812" y2="716" stroke="#d1d9e0" stroke-width="1.5"/>
+  <line x1="812" y1="638" x2="812" y2="794" stroke="#d1d9e0" stroke-width="1.5"/>
+
+  <line x1="812" y1="638" x2="898" y2="638" stroke="#0b6bcb" stroke-width="1.5" marker-end="url(#b)"/>
+  <text x="856" y="630" class="tiny c blue">默认</text>
+  <rect x="904" y="620" width="72" height="36" rx="6" fill="#0b6bcb"/>
+  <text x="940" y="643" class="mono c w" font-weight="700">33</text>
+
+  <line x1="812" y1="690" x2="898" y2="690" stroke="#9a3412" stroke-width="1.5" marker-end="url(#o)"/>
+  <text x="856" y="682" class="tiny c orange">同类</text>
+  <rect x="904" y="672" width="72" height="36" rx="6" fill="#9a3412"/>
+  <text x="940" y="695" class="mono c w" font-weight="700">32a</text>
+
+  <line x1="812" y1="742" x2="898" y2="742" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="856" y="734" class="tiny c green">相邻</text>
+  <rect x="904" y="724" width="72" height="36" rx="6" fill="#1a7f37"/>
+  <text x="940" y="747" class="mono c w" font-weight="700">33</text>
+  <text x="990" y="747" class="tiny">33 空闲</text>
+
+  <line x1="812" y1="794" x2="898" y2="794" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="856" y="786" class="tiny c green">相邻</text>
+  <rect x="904" y="776" width="72" height="36" rx="6" fill="#1a7f37"/>
+  <text x="940" y="799" class="mono c w" font-weight="700">32A</text>
+  <text x="990" y="799" class="tiny">33 已占</text>
+
+  <rect x="720" y="846" width="72" height="36" rx="6" fill="#fff" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="756" y="869" class="mono c green" font-weight="700">32F</text>
+  <line x1="792" y1="864" x2="898" y2="864" stroke="#1a7f37" stroke-width="1.5" marker-end="url(#g)"/>
+  <text x="845" y="856" class="tiny c green">相邻</text>
+  <rect x="904" y="846" width="72" height="36" rx="6" fill="#1a7f37"/>
+  <text x="940" y="869" class="mono c w" font-weight="700">32FA</text>
+
+  <!-- ======== 03 三条公理 ======== -->
+  <line x1="80" y1="920" x2="1360" y2="920" stroke="#d1d9e0" stroke-width="1.5"/>
+  <text x="80" y="960" class="sec">03　三条公理</text>
+  <text x="80" y="988" class="mono lab">checkGraph(graph, mutation)</text>
+
+  <!-- ① 唯一 -->
+  <rect x="80" y="1010" width="408" height="180" rx="12" class="panel"/>
+  <text x="104" y="1040" class="lab" font-weight="700">①　编号唯一</text>
+  <rect x="120" y="1070" width="72" height="44" rx="8" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="156" y="1098" class="mono c blue" font-weight="700">32</text>
+  <text x="216" y="1098" class="lab c">+</text>
+  <rect x="248" y="1070" width="72" height="44" rx="8" fill="#fff" stroke="#cf222e" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="284" y="1098" class="mono c red" font-weight="700">32</text>
+  <text x="344" y="1104" class="red" font-size="24" font-weight="700">✗</text>
+  <text x="120" y="1160" class="mono lab">!cards.has(id)</text>
+
+  <!-- ② 引用 -->
+  <rect x="516" y="1010" width="408" height="180" rx="12" class="panel"/>
+  <text x="540" y="1040" class="lab" font-weight="700">②　引用存在且不自引</text>
+  <rect x="540" y="1060" width="56" height="40" rx="8" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="568" y="1086" class="mono c blue" font-weight="700">32</text>
+  <line x1="600" y1="1080" x2="640" y2="1080" stroke="#cf222e" stroke-width="1.5" marker-end="url(#r)"/>
+  <rect x="644" y="1060" width="56" height="40" rx="8" fill="#fff" stroke="#cf222e" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="672" y="1086" class="mono c red" font-weight="700">32</text>
+  <text x="716" y="1092" class="red" font-size="22" font-weight="700">✗</text>
+  <text x="752" y="1086" class="tiny">自引</text>
+  <rect x="540" y="1116" width="56" height="40" rx="8" fill="#fff" stroke="#0b6bcb" stroke-width="1.5"/>
+  <text x="568" y="1142" class="mono c blue" font-weight="700">32</text>
+  <line x1="600" y1="1136" x2="640" y2="1136" stroke="#cf222e" stroke-width="1.5" marker-end="url(#r)"/>
+  <rect x="644" y="1116" width="56" height="40" rx="8" class="ghost"/>
+  <text x="716" y="1148" class="red" font-size="22" font-weight="700">✗</text>
+  <text x="752" y="1142" class="tiny">不存在</text>
+  <text x="540" y="1176" class="mono lab">cards.has(t) &amp;&amp; t ≠ id</text>
+
+  <!-- ③ 无环 -->
+  <rect x="952" y="1010" width="408" height="180" rx="12" class="panel"/>
+  <text x="976" y="1040" class="lab" font-weight="700">③　取代链无环</text>
+  <rect x="976" y="1070" width="64" height="44" rx="8" fill="#fff1e6" stroke="#9a3412" stroke-width="1.5"/>
+  <text x="1008" y="1098" class="mono c orange" font-weight="700">32</text>
+  <line x1="1044" y1="1092" x2="1076" y2="1092" stroke="#9a3412" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#o)"/>
+  <rect x="1080" y="1070" width="64" height="44" rx="8" fill="#fff1e6" stroke="#9a3412" stroke-width="1.5"/>
+  <text x="1112" y="1098" class="mono c orange" font-weight="700">33</text>
+  <line x1="1148" y1="1092" x2="1180" y2="1092" stroke="#9a3412" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#o)"/>
+  <rect x="1184" y="1070" width="64" height="44" rx="8" fill="#dafbe1" stroke="#1a7f37" stroke-width="1.5"/>
+  <text x="1216" y="1098" class="mono c green" font-weight="700">36</text>
+  <text x="1272" y="1102" class="green" font-size="22" font-weight="700">✓</text>
+  <path d="M1216 1114 V1144 H1008 V1118" fill="none" stroke="#cf222e" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#r)"/>
+  <text x="1272" y="1152" class="red" font-size="22" font-weight="700">✗</text>
+  <text x="976" y="1176" class="mono lab">findTerminal(by) ≠ id</text>
+</svg>
