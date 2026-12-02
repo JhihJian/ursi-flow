@@ -225,15 +225,16 @@ impl SshHub {
         let auto_download = std::env::var("URSI_AGENT_AUTO_DOWNLOAD")
             .map(|v| v != "0" && !v.eq_ignore_ascii_case("false"))
             .unwrap_or(true);
+        let fingerprint = crate::AGENT_FINGERPRINT;
         let stale = |path: &PathBuf| {
             ResourceError::ssh_unavailable(format!(
-                "本地缓存的代理二进制已过期（{}，期望版本 {AGENT_VERSION}），请重新构建或发布对应平台代理",
+                "本地缓存的代理二进制已过期（{}，期望指纹 {fingerprint}），请重新构建或发布对应平台代理",
                 path.display()
             ))
         };
         if let Ok(bytes) = std::fs::read(&candidate) {
-            // 产物里嵌着版本串，没嵌就是旧版
-            if bytes.windows(AGENT_VERSION.len()).any(|w| w == AGENT_VERSION.as_bytes()) {
+            // 产物里嵌着完整源码指纹，不匹配就是旧版或协议不一致
+            if bytes.windows(fingerprint.len()).any(|w| w == fingerprint.as_bytes()) {
                 return Ok(bytes);
             }
             if !auto_download {
@@ -470,7 +471,7 @@ mod tests {
             std::env::set_var("URSI_AGENT_AUTO_DOWNLOAD", "0");
         }
         assert!(hub.load_agent("linux-arm64").await.unwrap_err().message.contains("已过期"));
-        let fresh = format!("fresh-ursi-agent-{AGENT_VERSION}").into_bytes();
+        let fresh = format!("fresh-ursi-agent-{}", crate::AGENT_FINGERPRINT).into_bytes();
         std::fs::write(&release, &fresh).unwrap();
         unsafe {
             std::env::remove_var("URSI_AGENT_AUTO_DOWNLOAD");

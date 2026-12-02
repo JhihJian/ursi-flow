@@ -391,6 +391,35 @@ smoke() {
   via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^headSha: //p')
   [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
   echo "ok kb CLI 基线一致"
+
+  # 对已配置的 ssh 工作区做轻量 exec 探活，防止本机与远端 ursi-agent 指纹或协议不匹配。
+  "$NODE" -e '
+    const base = `http://${process.argv[1]}:${process.argv[2]}/api/fs-web`;
+    (async () => {
+      const wsRes = await fetch(`${base}/workspaces`);
+      if (!wsRes.ok) throw new Error(`workspaces HTTP ${wsRes.status}`);
+      const list = await wsRes.json();
+      for (const ws of list) {
+        if (ws.provider !== "ssh") continue;
+        const r = await fetch(`${base}/exec`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ workspaceId: ws.id, command: "true", timeoutMs: 5000 }),
+        });
+        const body = await r.json().catch(() => ({}));
+        if (!r.ok || body.exitCode !== 0) {
+          const msg = body.message || `HTTP ${r.status}`;
+          if (/指纹|版本|握手|decode error|已过期/.test(msg)) {
+            console.error(`ssh 代理校验失败 ${ws.label} (${ws.root}): ${msg}`);
+            process.exit(1);
+          }
+          console.warn(`warn ssh ${ws.label} (${ws.root}) 暂不可达（已跳过）: ${msg}`);
+        } else {
+          console.log(`ok ssh ${ws.label} (${ws.root})`);
+        }
+      }
+    })().catch((e) => { console.error(e.message || e); process.exit(1); });
+  ' "$kb_host" "$FS_PORT" || fail "ssh 工作区探活失败"
 }
 
 normalize_sha() {

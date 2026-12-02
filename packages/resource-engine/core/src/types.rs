@@ -82,6 +82,7 @@ pub struct ExecOutput {
 #[serde(rename_all = "camelCase")]
 pub struct AgentHandshake {
     pub version: String,
+    pub fingerprint: String,
     pub os: String,
     pub arch: String,
 }

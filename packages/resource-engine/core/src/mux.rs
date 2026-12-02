@@ -62,10 +62,21 @@ impl MuxClient {
         if ack.kind != FrameKind::HelloAck {
             return Err(ssh_err(format!("无效握手帧：{:?}", ack.kind)));
         }
-        let handshake: AgentHandshake = decode(&ack.payload)?;
-        let expected = env!("CARGO_PKG_VERSION");
-        if handshake.version != expected {
-            return Err(ssh_err(format!("远端代理版本不匹配：远端为 {}，当前需要 {expected}", handshake.version)));
+        let handshake: AgentHandshake = decode(&ack.payload)
+            .map_err(|e| ssh_err(format!("远端代理握手失败（可能是协议或版本不匹配）：{e}")))?;
+        let expected_version = env!("CARGO_PKG_VERSION");
+        if handshake.version != expected_version {
+            return Err(ssh_err(format!(
+                "远端代理版本不匹配：远端为 {}，当前需要 {expected_version}",
+                handshake.version
+            )));
+        }
+        let expected_fp = crate::AGENT_FINGERPRINT;
+        if handshake.fingerprint != expected_fp {
+            return Err(ssh_err(format!(
+                "远端代理源码指纹不匹配：远端为 {}，当前需要 {expected_fp}",
+                handshake.fingerprint
+            )));
         }
 
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
@@ -255,6 +266,7 @@ where
     let _ = hello;
     let handshake = AgentHandshake {
         version: env!("CARGO_PKG_VERSION").to_string(),
+        fingerprint: crate::AGENT_FINGERPRINT.to_string(),
         os: std::env::consts::OS.to_string(),
         arch: std::env::consts::ARCH.to_string(),
     };
