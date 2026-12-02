@@ -1311,7 +1311,12 @@ export function stopRemoteDevice(device: string): void {
 /** 连接一台远端设备：摘要、心跳流、锁扫描三件事，失败按指数退避重连。 */
 export async function syncRemoteAgyDevice(device: string): Promise<void> {
   if (!isRemoteEnabled()) return
-  if (streamHandles.has(device) || remoteScanTimers.has(device) || streamConnecting.has(device)) return
+  if (
+    streamHandles.has(device) ||
+    remoteScanTimers.has(device) ||
+    remoteRetryTimers.has(device) ||
+    streamConnecting.has(device)
+  ) return
   streamConnecting.add(device)
   const stat = ensureRemoteStat(device)
   try {

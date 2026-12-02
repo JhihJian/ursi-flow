@@ -1,5 +1,5 @@
 import { hostname } from 'node:os'
-import { ResourceEngine } from '@ursi/resource-engine'
+import { ResourceEngine, ResourceEngineError } from '@ursi/resource-engine'
 import { AgyError, FS_WEB_URL } from './config.ts'
 
 const HOSTNAME = hostname()
@@ -95,6 +95,13 @@ export async function shutdownResourceEngine(): Promise<void> {
   }
 }
 
+function isUnreachableDeviceError(err: unknown): boolean {
+  return (
+    err instanceof ResourceEngineError &&
+    (err.code === 'ssh_unavailable' || err.code === 'device_not_found')
+  )
+}
+
 export async function resolveRemoteAgyHome(device: string): Promise<string> {
   const now = Date.now()
   const cached = remoteHomeCache.get(device)
@@ -109,7 +116,8 @@ export async function resolveRemoteAgyHome(device: string): Promise<string> {
       expiresAt: Date.now() + REMOTE_HOME_CACHE_MS,
     })
     return loc.path
-  } catch {
+  } catch (err) {
+    if (isUnreachableDeviceError(err)) throw err
     const out = await engine.exec(`ssh://${device}/`, 'sh', [
       '-lc',
       'printf %s "${AGY_HOME:-$HOME/.gemini/antigravity-cli}"',
@@ -135,7 +143,8 @@ export async function isSelfDevice(device: string): Promise<boolean> {
   try {
     const out = await engine.exec(`ssh://${device}/`, 'hostname', [], 8_000)
     return out.stdout.trim() === HOSTNAME
-  } catch {
+  } catch (err) {
+    if (isUnreachableDeviceError(err)) throw err
     return false
   }
 }

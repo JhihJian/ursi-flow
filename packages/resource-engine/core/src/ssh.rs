@@ -22,10 +22,59 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60);
 const READY: &str = "__URSI_AGENT_READY__";
 const NEED_AGENT: &str = "__URSI_NEED_AGENT__:";
 
+struct ReapedChild(Option<Child>);
+
+impl ReapedChild {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn as_mut(&mut self) -> Option<&mut Child> {
+        self.0.as_mut()
+    }
+}
+
+impl Drop for ReapedChild {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        let _ = child.start_kill();
+        if matches!(child.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                reap_child(child).await;
+            });
+        } else {
+            for _ in 0..20 {
+                if matches!(child.try_wait(), Ok(Some(_))) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+async fn reap_child(mut child: Child) {
+    // Node/libuv 会接管 SIGCHLD，导致 tokio 孤儿队列收不到信号；主动短轮询 try_wait 回收。
+    let mut delay = Duration::from_millis(5);
+    for _ in 0..20 {
+        tokio::time::sleep(delay).await;
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => delay = (delay * 2).min(Duration::from_millis(200)),
+        }
+    }
+    let _ = child.wait().await;
+}
+
 struct Session {
     ssh_args: Vec<String>,
     client: Arc<MuxClient>,
-    _child: Child,
+    _child: ReapedChild,
 }
 
 /// 每台设备一个会话，`client_for` 单飞建连，连接健康且 ssh 参数未变时复用。
@@ -102,12 +151,14 @@ impl SshHub {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| ResourceError::ssh_unavailable(format!("启动 ssh 失败：{e}")))?;
-        let mut stdin = child.stdin.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdout"))?;
-        let mut stderr = child.stderr.take();
+        let mut child = ReapedChild::new(
+            cmd.spawn()
+                .map_err(|e| ResourceError::ssh_unavailable(format!("启动 ssh 失败：{e}")))?,
+        );
+        let c = child.as_mut().expect("child just created");
+        let mut stdin = c.stdin.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdin"))?;
+        let stdout = c.stdout.take().ok_or_else(|| ResourceError::ssh_unavailable("无法获取 ssh stdout"))?;
+        let mut stderr = c.stderr.take();
         let mut reader = BufReader::new(stdout);
 
         // 第一行要么是 READY（对端 agent 可用），要么是 __URSI_NEED_AGENT__:<平台>（需要上传）
@@ -232,20 +283,35 @@ async fn download(url: &str, dest: &std::path::Path) -> Result<()> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let output = match timeout(DOWNLOAD_TIMEOUT, cmd.output()).await {
-        Ok(Ok(o)) => o,
+    let mut child = ReapedChild::new(
+        cmd.spawn()
+            .map_err(|e| ResourceError::ssh_unavailable(format!("启动 curl 下载代理失败（{url}）：{e}")))?,
+    );
+    let stderr = child.as_mut().and_then(|c| c.stderr.take());
+    let stderr_task = tokio::spawn(async move {
+        let mut buf = Vec::new();
+        if let Some(mut s) = stderr {
+            let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut buf).await;
+        }
+        buf
+    });
+    let status = match timeout(DOWNLOAD_TIMEOUT, child.as_mut().unwrap().wait()).await {
+        Ok(Ok(s)) => s,
         Ok(Err(e)) => {
+            stderr_task.abort();
             cleanup(&tmp);
             return Err(ResourceError::ssh_unavailable(format!("启动 curl 下载代理失败（{url}）：{e}")));
         }
         Err(_) => {
+            stderr_task.abort();
             cleanup(&tmp);
             return Err(ResourceError::ssh_unavailable(format!("下载远端代理超时：{url}")));
         }
     };
-    if !output.status.success() {
+    let stderr_bytes = stderr_task.await.unwrap_or_default();
+    if !status.success() {
         cleanup(&tmp);
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stderr = String::from_utf8_lossy(&stderr_bytes).trim().to_string();
         return Err(ResourceError::ssh_unavailable(format!(
             "未找到目标平台代理二进制（{}），且从 {url} 下载失败{}",
             dest.display(),

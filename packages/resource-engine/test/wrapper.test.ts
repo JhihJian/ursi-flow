@@ -4,7 +4,7 @@
  */
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -100,6 +100,45 @@ test('git.status 在仓库里给出分支与变更', async () => {
     const after = await engine.git.status(`file://${tmp}`)
     assert.equal(after.changes.length, 0)
   } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('ssh 建连失败丢弃子进程后不会在 Node(libuv) 下残留僵尸进程', { skip: process.platform === 'win32' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-ssh-zombie-'))
+  const fakeSsh = path.join(tmp, 'fake-ssh-repro.sh')
+  fs.writeFileSync(fakeSsh, '#!/bin/sh\necho "__URSI_NEED_AGENT__:bogus-arch"\nsleep 30\n')
+  fs.chmodSync(fakeSsh, 0o755)
+  const prevBin = process.env.URSI_SSH_BIN
+  const prevDownload = process.env.URSI_AGENT_AUTO_DOWNLOAD
+  process.env.URSI_SSH_BIN = fakeSsh
+  process.env.URSI_AGENT_AUTO_DOWNLOAD = '0'
+  const sshEngine = new ResourceEngine({ fetchSshArgs: async (d) => [d] })
+  try {
+    // 触发 libuv 接管 SIGCHLD，模拟实际 Node 服务环境
+    await new Promise<void>((resolve) => {
+      spawn('true').on('exit', () => resolve())
+    })
+    for (let i = 0; i < 3; i += 1) {
+      await assert.rejects(sshEngine.ping(`fake-dev-${i}`), (err: unknown) => {
+        assert.ok(err instanceof ResourceEngineError)
+        assert.equal(err.code, 'ssh_unavailable')
+        return true
+      })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    const psOut = execFileSync('ps', ['-eo', 'ppid,stat,comm'], { encoding: 'utf8' })
+    const zombies = psOut
+      .split('\n')
+      .map((line) => line.trim().split(/\s+/))
+      .filter(([ppid, stat, comm]) => ppid === String(process.pid) && stat?.startsWith('Z') && comm?.includes('fake-ssh'))
+    assert.deepEqual(zombies, [])
+  } finally {
+    await sshEngine.shutdown()
+    if (prevBin === undefined) delete process.env.URSI_SSH_BIN
+    else process.env.URSI_SSH_BIN = prevBin
+    if (prevDownload === undefined) delete process.env.URSI_AGENT_AUTO_DOWNLOAD
+    else process.env.URSI_AGENT_AUTO_DOWNLOAD = prevDownload
     fs.rmSync(tmp, { recursive: true, force: true })
   }
 })
