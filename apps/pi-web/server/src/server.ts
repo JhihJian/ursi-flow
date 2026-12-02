@@ -97,7 +97,6 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true
     void (async () => {
       stopHeartbeatSync()
-      service.flush()
       server.close(() => process.exit(0))
       setTimeout(() => process.exit(0), 1500).unref()
     })()

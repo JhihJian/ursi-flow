@@ -299,10 +299,7 @@ export interface SessionsApi {
   fetchSessions: (root: string, since?: number) => Promise<Listing | null>
   /** 集合流地址：带 `root` 只收该作用域。 */
   collectionStreamUrl: (root: string) => string
-  fetchDetail: (root: string, id: string) => Promise<SessionDetail>
-  sessionTextUrl: (root: string, id: string) => string
   deleteSession: (root: string, id: string) => Promise<{ id: string; removed: string[] }>
-  fetchSessionText: (root: string, id: string) => Promise<string>
 }
 
 /**
@@ -329,9 +326,6 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
     return (await response.json()) as T
   }
 
-  const sessionTextUrl = (root: string, id: string) =>
-    `${base}${withRoot(`/api/sessions/${encodeURIComponent(id)}/trajectory`, root)}`
-
   return {
     baseUrl: base,
     fetchSessions: async (root, since) => {
@@ -349,12 +343,6 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
         heartbeatDetected: payload.heartbeatDetected === true,
       }
     },
-    fetchDetail: async (root, id) => {
-      const entity = await readJson<SessionEntity>(withRoot(`/api/sessions/${encodeURIComponent(id)}`, root))
-      return { ...toRow(entity), tooLarge: (entity.disk?.size ?? 0) > 64 * 1024 * 1024 }
-    },
-    sessionTextUrl,
-    // 给 EventSource 的裸地址，fetch 里那种「发请求时才拼 base」在这里不适用，得自己拼。
     collectionStreamUrl: (root) => `${base}${withRoot('/api/sessions/events', root)}`,
     deleteSession: (root, id) =>
       send<{ id: string; removed: string[] }>(
@@ -363,15 +351,5 @@ export function createSessionsApi(apiBaseUrl = '/api'): SessionsApi {
           method: 'DELETE',
         },
       ),
-    fetchSessionText: async (root, id) => {
-      const response = await fetch(sessionTextUrl(root, id))
-      if (!response.ok) throw new RequestError(await errorMessage(response), response.status)
-      // 有运行时的会话返回 JSON 包裹（带 revision 等元信息），正文在 text 字段。
-      if (response.headers.get('content-type')?.includes('application/json')) {
-        const payload = (await response.json()) as { text?: unknown }
-        return typeof payload.text === 'string' ? payload.text : ''
-      }
-      return response.text()
-    },
   }
 }

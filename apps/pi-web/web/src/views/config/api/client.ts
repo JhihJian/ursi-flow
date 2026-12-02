@@ -21,13 +21,11 @@ import type {
   DiscoveryResult,
   SkillContent,
   SkillsListing,
-  SessionDisk,
   ChatInfo,
   RunningToolInfo,
   ChatOptions,
   ChatModelOption,
   ChatCreateInput,
-  ChatResumeResult,
 } from './types'
 
 /**
@@ -52,14 +50,6 @@ let defaultBase = ''
 
 export function configureApiBase(base: string): void {
   defaultBase = base
-}
-
-/**
- * 当前前缀下的完整地址。给自带路由、不经过 createApiClient 的请求（例如会话运行事实）
- * 用：独立站点同源，工作台模块由宿主代理，前缀只有一份。
- */
-export function apiUrlOf(path: string): string {
-  return apiUrl(() => defaultBase, path)
 }
 
 export class ApiError extends Error {
@@ -183,84 +173,9 @@ export interface RuntimeProfileView {
   catalog: { fetchedAt: number | null }
 }
 
-export interface SessionsListing {
-  epoch: string
-  revision: number
-  sessions: SessionEntity[]
-  notModified?: boolean
-}
-
-function toChatOptions(profile: RuntimeProfileView): ChatOptions {
-  return {
-    models: profile.models.candidates,
-    isScoped: profile.models.isScoped,
-    scopeWarnings: profile.models.scopeWarnings,
-    defaultModel: profile.models.default,
-    defaultThinkingLevel: profile.models.defaultThinkingLevel,
-    thinkingLevelPins: profile.models.thinkingLevelPins,
-    sessionRoot: profile.sessionsRoot,
-    sessionRootExists: true,
-    defaultCwd: profile.cwdDefault,
-    catalogFetchedAt: profile.catalog.fetchedAt,
-  }
-}
-
-export function toChatInfo(entity: SessionEntity): ChatInfo {
-  const local = entity.runtimes.find((fact) => fact.origin === 'local')
-  const model = entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null
-  // 实体回退没有逐工具事件，最多还原出活动里那一个工具；id 用名字占位。
-  const activity = local?.activity
-  const tools: RunningToolInfo[] = activity?.tool && local
-    ? [{ id: activity.tool, name: activity.tool, detail: activity.toolDetail ?? null, startedAt: activity.toolStartedAt ?? local.updatedAt }]
-    : []
-  return {
-    tools,
-    sessionId: entity.id,
-    home: entity.origin.kind === 'home' ? entity.origin.homePath : '',
-    cwd: entity.cwd,
-    model,
-    thinkingLevel: entity.model?.thinkingLevel || null,
-    sessionFile: entity.filePath,
-    name: entity.title,
-    state: entity.state === 'running' ? 'running' : entity.state === 'failed' ? 'error' : 'idle',
-    isStreaming: local?.status === 'running',
-    partial: '',
-    partialThinking: '',
-    pendingCount: entity.queue,
-    error: entity.error?.message ?? null,
-    startedAt: entity.stateSince,
-    updatedAt: Math.max(entity.seenAt, entity.disk?.updatedAt ?? 0),
-  }
-}
-
-async function listSessionEntities(
-  base: string | (() => string),
-  query: { home?: string; root?: string; state?: string; kind?: string },
-): Promise<SessionEntity[]> {
-  const url = new URL(apiUrl(base, '/api/sessions'), window.location.origin)
-  if (query.home) url.searchParams.set('home', query.home)
-  if (query.root) url.searchParams.set('root', query.root)
-  if (query.state) url.searchParams.set('state', query.state)
-  if (query.kind) url.searchParams.set('kind', query.kind)
-  const res = await fetch(url)
-  const json = (await res.json().catch(() => null)) as SessionsListing | null
-  if (!res.ok) throw new ApiError(res.status, 'session_list_failed', `HTTP ${res.status}`)
-  return json?.sessions ?? []
-}
-
-async function getSessionEntity(base: string | (() => string), sessionId: string): Promise<SessionEntity> {
-  const res = await fetch(new URL(apiUrl(base, `/api/sessions/${encodeURIComponent(sessionId)}`), window.location.origin))
-  const json = (await res.json().catch(() => null)) as SessionEntity | { error?: { message?: string } } | null
-  if (!res.ok) {
-    const message = (json as { error?: { message?: string } } | null)?.error?.message ?? `HTTP ${res.status}`
-    throw new ApiError(res.status, 'session_absent', message)
-  }
-  return json as SessionEntity
-}
-
 export type * from './types'
 
-/** 建一个指向某前缀的客户端：独立站点不传 base，工作台模块传 `/api/pi-manager`。 */
+/** 建一个指向某前缀的客户端：独立站点不传 base，工作台模块传 `/api/pi`。 */
 export function createApiClient(base: string | (() => string) = '') {
   return {
   homeDefaults: () => {
@@ -365,90 +280,60 @@ export function createApiClient(base: string | (() => string) = '') {
   uninstallBuiltinExtension: (home: string, id: string) =>
     request<BuiltinUninstallResult>(base, 'POST', '/api/config/plugins/builtin/uninstall', home, { id }),
 
-  // ---- 会话与任务（给会话模块和任务分区用） ----
-  getSessionDisk: async (home: string): Promise<SessionDisk> => {
-    const result = await requestNoHome<{ root: string; exists: boolean }>(
-      base,
-      'GET',
-      `/api/sessions/roots?home=${encodeURIComponent(home)}`,
-    )
-    return { root: result.root, exists: result.exists }
-  },
-  cancelSessionTask: (sessionId: string) =>
-    requestNoHome<{ ok: true }>(base, 'POST', `/api/sessions/${encodeURIComponent(sessionId)}/abort`),
+  // ---- 运行时选项与受管 TUI 会话操作 ----
 
-  // ---- 会话实体：对话就是这个实体在运行，不再有独立的 chat 资源 ----
-
-  getChatOptions: async (home: string) => {
+  getChatOptions: async (home: string): Promise<ChatOptions> => {
     const profile = await requestNoHome<RuntimeProfileView>(
       base,
       'GET',
       `/api/homes/runtime-profile?home=${encodeURIComponent(home)}`,
     )
-    return toChatOptions(profile)
+    return {
+      models: profile.models.candidates,
+      isScoped: profile.models.isScoped,
+      scopeWarnings: profile.models.scopeWarnings,
+      defaultModel: profile.models.default,
+      defaultThinkingLevel: profile.models.defaultThinkingLevel,
+      thinkingLevelPins: profile.models.thinkingLevelPins,
+      sessionRoot: profile.sessionsRoot,
+      sessionRootExists: true,
+      defaultCwd: profile.cwdDefault,
+      catalogFetchedAt: profile.catalog.fetchedAt,
+    }
   },
-  listChats: async (home?: string) => {
-    const entities = await listSessionEntities(base, { home, state: 'live', kind: 'chat' })
-    const chats = entities.map(toChatInfo)
-    return { chats, capacity: { open: chats.length, limit: 0 } }
-  },
-  createChat: async (input: ChatCreateInput) => {
+  createChat: async (input: ChatCreateInput): Promise<ChatInfo> => {
     const created = await requestNoHome<{ session: SessionEntity | null; chat?: ChatInfo }>(base, 'POST', '/api/sessions', input)
     if (created.chat) return created.chat
-    if (!created.session) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
-    return toChatInfo(created.session)
+    const entity = created.session
+    if (!entity) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
+    const local = entity.runtimes.find((fact) => fact.origin === 'local')
+    const model = entity.model ? `${entity.model.provider}/${entity.model.modelId}` : null
+    const activity = local?.activity
+    const tools: RunningToolInfo[] =
+      activity?.tool && local
+        ? [{ id: activity.tool, name: activity.tool, detail: activity.toolDetail ?? null, startedAt: activity.toolStartedAt ?? local.updatedAt }]
+        : []
+    return {
+      tools,
+      sessionId: entity.id,
+      home: entity.origin.kind === 'home' ? entity.origin.homePath : '',
+      cwd: entity.cwd,
+      model,
+      thinkingLevel: entity.model?.thinkingLevel || null,
+      sessionFile: entity.filePath,
+      name: entity.title,
+      state: entity.state === 'running' ? 'running' : entity.state === 'failed' ? 'error' : 'idle',
+      isStreaming: local?.status === 'running',
+      partial: '',
+      partialThinking: '',
+      pendingCount: entity.queue,
+      error: entity.error?.message ?? null,
+      startedAt: entity.stateSince,
+      updatedAt: Math.max(entity.seenAt, entity.disk?.updatedAt ?? 0),
+    }
   },
-  /**
-   * 续接：幂等，并发调用只装配一次。原 cwd 不存在时抛 409 `cwd_missing`（`details.cwd` 带原路径），
-   * 用户重选目录后带 `cwd` 重试。
-   */
-  resumeChat: async (sessionId: string, cwd?: string): Promise<ChatResumeResult> => {
-    const result = await requestNoHome<{ session: SessionEntity | null; forked: boolean }>(
-      base,
-      'POST',
-      `/api/sessions/${encodeURIComponent(sessionId)}/runtime`,
-      cwd ? { cwd } : {},
-    )
-    if (!result.session) throw new ApiError(500, 'session_missing', '服务端没有返回会话实体')
-    return { chat: toChatInfo(result.session), forked: result.forked }
-  },
-  getChat: async (sessionId: string) => toChatInfo(await getSessionEntity(base, sessionId)),
-  promptChat: async (sessionId: string, text: string, mode?: 'steer' | 'followUp') => {
-    const result = await requestNoHome<{ disposition: 'started' | 'queued' | 'handled' }>(
-      base,
-      'POST',
-      `/api/sessions/${encodeURIComponent(sessionId)}/turn`,
-      { text, mode },
-    )
-    return { disposition: result.disposition }
-  },
-  abortChat: (sessionId: string) =>
-    requestNoHome<{ steering: string[]; followUp: string[] }>(
-      base,
-      'POST',
-      `/api/sessions/${encodeURIComponent(sessionId)}/abort`,
-    ),
-  setChatModel: async (sessionId: string, provider: string, modelId?: string, thinkingLevel?: string) => {
-    await requestNoHome<unknown>(base, 'POST', `/api/sessions/${encodeURIComponent(sessionId)}/model`, {
-      provider,
-      modelId,
-      thinkingLevel,
-    })
-    return toChatInfo(await getSessionEntity(base, sessionId))
-  },
-  answerChat: (sessionId: string, requestId: string, value: unknown) =>
-    requestNoHome<{ ok: true }>(base, 'POST', `/api/sessions/${encodeURIComponent(sessionId)}/interaction`, {
-      interactionId: requestId,
-      value,
-    }),
   closeChat: (sessionId: string) =>
     requestNoHome<{ ok: true }>(base, 'POST', `/api/sessions/${encodeURIComponent(sessionId)}/evict`),
-  /** SSE 地址；EventSource 不能带自定义头，因此鉴权只能由部署侧负责。 */
-  chatStreamUrl: (sessionId: string, opts?: { omitTranscript?: boolean }) =>
-    apiUrl(
-      base,
-      `/api/sessions/${encodeURIComponent(sessionId)}/events${opts?.omitTranscript ? '?omitTranscript=1' : ''}`,
-    ),
   }
 }
 

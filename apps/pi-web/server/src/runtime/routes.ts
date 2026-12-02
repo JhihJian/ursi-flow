@@ -1,9 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
 import { homes } from '../config/registry.ts'
-import { replay } from '../facts/replay.ts'
-import { HANDLED, route } from '../http/router.ts'
+import { route } from '../http/router.ts'
 import {
   detachRuntime,
   getEntity,
@@ -11,7 +9,6 @@ import {
   project,
   syncRuntime,
 } from '../sessions/registry.ts'
-import { localPathOf } from '../shared/locate.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import {
   isTmuxAvailable,
@@ -19,14 +16,11 @@ import {
   removeHeartbeatFile,
   tuiInstanceIdOf,
 } from './pty-bridge.ts'
-import { getResourceEngine, resolvePiCwdUri } from './remote.ts'
+import { resolvePiCwdUri } from './remote.ts'
 import { abortSessionTask, startSessionTask } from './session-task.ts'
 
 /**
- * 运行时域路由：TUI 会话预建、受管终端中止/释放、一次性无头任务与运行事实重放。
- *
- * 多轮交互对话已直接复用原生 `pi` CLI TUI（通过 `WS /api/sessions/:id/terminal`），
- * 不再在 Node 进程内装配 SDK 对话运行时。
+ * 运行时域路由：TUI 会话预建、受管终端中止/释放与一次性无头任务。
  */
 
 function requireEntity(id: string) {
@@ -96,7 +90,7 @@ route('POST', '/api/sessions', 'none', async ({ body }) => {
 })
 
 /**
- * 一次性任务：不进对话列表的会话，跑完即止。
+ * 一次性无头任务：跑完即止。
  */
 route('POST', '/api/session-tasks', 'none', async ({ body }) => {
   const payload = await body<Record<string, unknown>>()
@@ -146,24 +140,4 @@ route('POST', '/api/sessions/:id/evict', 'none', async ({ params }) => {
   removeHeartbeatFile(homePath, entity.id)
   detachRuntime(entity.id, tuiInstanceIdOf(entity.id))
   return { ok: true, killedTmux }
-})
-
-/**
- * 运行事实：从会话文件重放。
- */
-route('GET', '/api/sessions/:id/facts', 'none', async ({ params }) => {
-  const entity = requireEntity(params.id)
-  if (entity.filePath) {
-    let content: string
-    try {
-      content = await readFile(entity.filePath, 'utf8')
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        throw new HomeError(`会话文件不存在：${entity.filePath}`, 404, 'session_absent')
-      }
-      throw error
-    }
-    return replay(content)
-  }
-  throw notLocal(entity.id)
 })

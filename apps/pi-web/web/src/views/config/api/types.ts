@@ -313,36 +313,6 @@ export interface BuiltinUninstallResult {
   fileName: string
 }
 
-/** 心跳文件里的一个活会话。 */
-export interface LiveSession {
-  sessionId: string
-  sessionFile: string | null
-  /** subagent 子会话指向父会话文件。 */
-  parentSessionFile: string | null
-  cwd: string
-  name: string | null
-  mode: string
-  model: string | null
-  status: 'running' | 'idle'
-  startedAt: number
-  updatedAt: number
-  host: string
-  pid: number
-  /** 心跳来自本机时为 true。 */
-  sameHost: boolean
-}
-
-export interface LiveSessionsListing {
-  sessions: LiveSession[]
-  heartbeatDir: string
-  /** extensions/ 下是否检测到心跳扩展。 */
-  pluginDetected: boolean
-  /** 已超时或进程已退出的心跳数。 */
-  stale: number
-  now: number
-  warnings: string[]
-}
-
 export interface MutationResult {
   ok: true
   revision: string
@@ -353,47 +323,14 @@ export interface ApiErrorBody {
   error: { code: string; message: string }
 }
 
-/** 一次性会话任务（服务端进程内任务表）。 */
-export interface SessionTask {
-  sessionId: string
-  agent: string
-  home: string
-  subagent: string | null
-  instruct: string
-  cwd: string
-  state: 'running' | 'done' | 'error' | 'cancelled'
-  startedAt: number
-  finishedAt: number | null
-  answer: string | null
-  error: string | null
-  sessionFile: string | null
-  textLength: number
-}
-
-export interface SessionTaskListing {
-  tasks: SessionTask[]
-  capacity: { running: number; limit: number }
-}
-
-/** 该 home 的会话根（跨模块跳转用，前端不自己拼路径）。 */
-export interface SessionDisk {
-  root: string
-  exists: boolean
-}
-
-/** 运行中的对话（服务端进程内状态）。 */
-/** 一次正在执行的工具调用：详情与开始时刻由服务端给出，前端只渲染与计秒。 */
 export interface RunningToolInfo {
   id: string
   name: string
-  /** 参数摘要（首个类路径/命令参数）；提不出来为 null。 */
   detail: string | null
-  /** 服务端收到工具开始事件的时刻（epoch 毫秒）。 */
   startedAt: number
 }
 
 export interface ChatInfo {
-  /** 正在执行的工具调用；state 帧带给当前流，实体回退带零或一个。 */
   tools: RunningToolInfo[]
   sessionId: string
   home: string
@@ -405,20 +342,13 @@ export interface ChatInfo {
   state: 'idle' | 'running' | 'error'
   isStreaming: boolean
   partial: string
-  /** 当前流式中的思考文本。 */
   partialThinking: string
-  /** 当前流式助手消息的唯一标识。 */
   streamMessageKey?: string | null
   pendingCount: number
   error: string | null
   startedAt: number
   updatedAt: number
   fallbackMessage?: string | null
-}
-
-export interface ChatListing {
-  chats: ChatInfo[]
-  capacity: { open: number; limit: number }
 }
 
 export interface ChatModelOption {
@@ -428,21 +358,16 @@ export interface ChatModelOption {
   name: string
   reasoning: boolean
   images: boolean
-  /** 该模型接受的思考档位。 */
   thinkingLevels: string[]
-  /** 档位到供应商真实值的映射。 */
   thinkingLevelMap: Record<string, string | null> | null
 }
 
-/** 对话可选项：模型范围、默认值与会话根。 */
 export interface ChatOptions {
-  /** 只含 `enabledModels` 范围内的模型；未采集目录时为空。 */
   models: ChatModelOption[]
   isScoped: boolean
   scopeWarnings: string[]
   defaultModel: string | null
   defaultThinkingLevel: string | null
-  /** `enabledModels` 里用 `:level` 钉住的档位，按 `provider/modelId` 索引。 */
   thinkingLevelPins: Record<string, string>
   sessionRoot: string
   sessionRootExists: boolean
@@ -450,17 +375,9 @@ export interface ChatOptions {
   catalogFetchedAt: number | null
 }
 
-/** 建会话：传 home 与 cwd 是新建，只传 sessionId 是在已有实体上装配运行时（续聊）。 */
-/** 新建对话：只在当前 home 下建一条新会话。续接走 `resumeChat`。 */
 export interface ChatCreateInput {
   home?: string
   cwd?: string
   model?: string
   thinkingLevel?: string
-}
-
-/** 续接结果：`forked` 为真表示原会话正被别的进程开着，实际接上的是它的分叉。 */
-export interface ChatResumeResult {
-  chat: ChatInfo
-  forked: boolean
 }

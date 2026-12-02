@@ -647,18 +647,12 @@ test('session-task：参数校验在加载 SDK 之前完成', async () => {
   )
 })
 
-test('session-task：任务表按 home 过滤并倒序', async () => {
-  const { getTask, listTasks, taskCapacity } = await import('../src/runtime/session-task.ts')
-  assert.equal(getTask('missing-id'), null)
-  assert.ok(Array.isArray(listTasks()))
+test('session-task：并发容量查询', async () => {
+  const { abortSessionTask, taskCapacity } = await import('../src/runtime/session-task.ts')
+  assert.equal(abortSessionTask('nope'), false)
   const capacity = taskCapacity()
   assert.ok(capacity.limit >= 1)
   assert.ok(capacity.running >= 0)
-})
-
-test('session-task：取消不存在的任务报 404 语义', async () => {
-  const { cancelSessionTask } = await import('../src/runtime/session-task.ts')
-  await assert.rejects(cancelSessionTask('nope'), /没有这个会话任务/)
 })
 
 test('homes：name 唯一，findByName 精确优先再忽略大小写', async () => {
@@ -1318,20 +1312,6 @@ test('session runtime：会话根固定在 <home>/sessions', async () => {
   assert.equal(sessionRoot('/tmp/home'), join('/tmp/home', 'sessions'))
 })
 
-test('session runtime：续聊的会话文件必须落在该 home 的 sessions 下', async () => {
-  const { assertSessionFileIn } = await import('../src/runtime/session-runtime.ts')
-  const home = makeHome()
-  const root = join(home, 'sessions', '--proj--')
-  mkdirSync(root, { recursive: true })
-  const file = join(root, 'a.jsonl')
-  writeFileSync(file, '{}\n')
-
-  assert.equal(assertSessionFileIn(home, file), file)
-  assert.throws(() => assertSessionFileIn(home, join(home, 'settings.json')), /不在该 pi home 的 sessions/)
-  assert.throws(() => assertSessionFileIn(home, join(home, 'sessions', 'missing.jsonl')), /不存在/)
-  assert.throws(() => assertSessionFileIn(home, 'relative.jsonl'), /不存在|必须/)
-})
-
 test('session runtime：thinkingLevel 与 cwd、模型引用在加载 SDK 前校验', async () => {
   const { normalizeThinkingLevel, resolveCwd } = await import('../src/runtime/session-runtime.ts')
   assert.equal(normalizeThinkingLevel('high'), 'high')
@@ -1345,8 +1325,8 @@ test('session runtime：thinkingLevel 与 cwd、模型引用在加载 SDK 前校
   assert.throws(() => resolveCwd('/definitely/not/here'), /cwd 不存在/)
 })
 
-test('chat：对话可选项只读文件与缓存，不建会话', async () => {
-  const { chatOptions } = await import('../src/runtime/chat.ts')
+test('runtime-options：对话可选项只读文件与缓存，不建会话', async () => {
+  const { chatOptions } = await import('../src/config/runtime-options.ts')
   const home = makeHome()
   writeFileSync(
     join(home, 'settings.json'),

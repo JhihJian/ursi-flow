@@ -536,7 +536,9 @@ function telemetryFromHint(
     ? base.phase.category === 'wait' && base.phase.substate === 'wait_user' && base.phase.interactionKind === 'idle'
       ? { category: 'wait', substate: 'wait_llm', since: hint?.updatedAt ?? Date.now() }
       : base.phase
-    : { category: 'wait', substate: 'wait_user', since: hint?.updatedAt ?? Date.now(), interactionKind: 'idle' }
+    : base.phase.category === 'wait' && base.phase.substate === 'wait_user' && base.phase.interactionKind === 'idle'
+      ? base.phase
+      : { category: 'wait', substate: 'wait_user', since: hint?.updatedAt ?? Date.now(), interactionKind: 'idle' }
   return {
     startedAt,
     completedTurns: hint?.completedTurns ?? base.completedTurns,

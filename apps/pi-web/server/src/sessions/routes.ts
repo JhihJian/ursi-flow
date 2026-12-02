@@ -1,5 +1,3 @@
-import { existsSync } from 'node:fs'
-import { stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import type http from 'node:http'
 import { HANDLED, route } from '../http/router.ts'
@@ -26,10 +24,7 @@ import type { SessionService } from './service.ts'
 
 /**
  * 会话域路由：所有读写都以实体 id 为准，路径里的 `:id` 就是 `sessionId`。
- * 作用域由 `home`（home 路径或 id）或 `root`（任意目录）给出。
- *
- * 本域只持有磁盘事实。装配运行时、跑一轮消息属于 runtime 域（`runtime/routes.ts`），
- * 两边共用 `sessions/registry.ts` 的实体表，互相不 import。
+ * 作用域由 `home`（home 路径或 id）或 `root`（会话目录）给出。
  */
 
 let service: SessionService | null = null
@@ -43,27 +38,6 @@ function requireService(): SessionService {
   return service
 }
 
-/**
- * 会话域唯一需要的运行时能力：本地运行时的权威行文本。
- * 轨迹接口在有本地运行时时以它为准，没有就读文件。装配、发消息都在 runtime 域，
- * 这里不 import 它，由组合根把这个函数接上。
- */
-let chatTranscriptOf: ((sessionId: string) => string | null) | null = null
-
-/** 没有本地运行时时轨迹走文件，这个函数可以为空。 */
-export function setChatTranscript(next: (sessionId: string) => string | null): void {
-  chatTranscriptOf = next
-}
-
-/** 所有已登记 / 已发现的有效 home 路径：会话根清单用。 */
-function homePaths(): string[] {
-  const paths: string[] = []
-  for (const entry of homes.list()) {
-    if (entry.valid && !paths.includes(entry.path)) paths.push(entry.path)
-  }
-  return paths
-}
-
 async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
   const root = url.searchParams.get('root')
   if (root && root.trim()) {
@@ -74,7 +48,6 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
   const home = url.searchParams.get('home')
   if (home && home.trim()) {
     const trimmed = home.trim()
-    // 既接受路径，也接受 homeId：前端手里通常只有实体。
     const byId = homes.list().find((entry) => entry.id === trimmed)
     const path = byId ? byId.path : await resolveRequestedHome(trimmed)
     return homeOrigin(path)
@@ -86,30 +59,21 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
 // 集合流：会话集合的进展持续推给浏览器，侧栏不再轮询
 // ---------------------------------------------------------------------------
 
-/**
- * 帧的形状。`snapshot` 整份替换，`upserted` 与 `removed` 按 id 合并。
- * 重连不做增量补发：注册表只存当前值，断线期间的帧补不回来，所以每次连接必推快照。
- */
 export type CollectionFrame =
   | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; sessions: SessionRowProjection[] }
   | { type: 'upserted'; revision: number; sessions: SessionRowProjection[] }
   | { type: 'removed'; revision: number; ids: string[] }
   | { type: 'meta'; revision: number; heartbeatDetected: boolean }
-  /** 保活：EventSource 看不到 SSE 注释，半开连接要靠它检测。 */
   | { type: 'heartbeat'; revision: number }
 
 interface Subscriber {
   res: http.ServerResponse
-  /** 订阅作用域：只收这个作用域里实体的 `upserted`。`null` 收全部。 */
   scope: string | null
 }
 
 const subscribers = new Set<Subscriber>()
-
-/** 实体被摘掉前它属于哪个作用域：`removed` 帧到来时实体已经查不到了。 */
 const scopes = new Map<string, string | null>()
 
-/** 写一帧；连接已断就摘掉，不抛。 */
 function writeFrame(sub: Subscriber, frame: CollectionFrame): boolean {
   if (sub.res.writableEnded || sub.res.destroyed) {
     subscribers.delete(sub)
@@ -126,14 +90,11 @@ function writeFrame(sub: Subscriber, frame: CollectionFrame): boolean {
 
 let streamBound = false
 
-/** 订阅注册表的变化并分发给所有连接；模块加载后只绑一次。 */
 function bindStream(): void {
   if (streamBound) return
   streamBound = true
   onChange((change: RegistryChange) => {
     if (subscribers.size === 0) return
-    // 同一轮既有删除又有更新：先腾位置再填。
-    // 被删的实体已经取不到归属，按连接自己看到的 id 过滤：它没收过就不会收到。
     if (change.removed.length > 0) {
       const removals = change.removed.map((id) => ({ id, scope: scopes.get(id) ?? null }))
       scopes.clear()
@@ -166,10 +127,6 @@ function bindStream(): void {
   })
 }
 
-/**
- * 集合流。顺序固定：先把连接登记进表，再取当前 revision 与实体发 `snapshot`。
- * 监听器是同步调用的，登记到发出快照之间没有 await，所以不存在漏帧的窗口。
- */
 route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
   const origin = await originFromQuery(url)
   bindStream()
@@ -191,10 +148,8 @@ route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
   }
   subscribers.add(sub)
   writeFrame(sub, frame)
-  // 首帧要立刻上线：chunked 小帧不显式刷会被攒着，浏览器半天等不到快照。
   res.flushHeaders()
 
-  // 用数据帧而不是 SSE 注释做心跳：EventSource 看不到注释，半开连接就检测不到。
   const ping = setInterval(() => writeFrame(sub, { type: 'heartbeat', revision: collectionCursor().revision }), 15_000)
   ping.unref?.()
   const cleanup = () => {
@@ -206,7 +161,6 @@ route('GET', '/api/sessions/events', 'none', async ({ url, req, res }) => {
   return HANDLED
 })
 
-/** 只读注册表：扫描由组合根按节拍做，读请求不再触发。流断开时它是兜底。 */
 route('GET', '/api/sessions', 'none', async ({ url }) => {
   const origin = await originFromQuery(url)
   const state = url.searchParams.get('state') as SessionState | 'live' | null
@@ -227,7 +181,6 @@ route('GET', '/api/sessions', 'none', async ({ url }) => {
   return {
     ...cursor,
     sessions: entities,
-    /** 心跳插件是否装在任一 home：会话视图的运行态功能以此为开关。心跳合流由运行时域定时做。 */
     heartbeatDetected: heartbeatPluginFound(),
     ...(origin?.kind === 'home' ? { homeId: origin.homeId } : {}),
     ...(origin?.kind === 'external' ? { root: origin.rootPath } : {}),
@@ -241,37 +194,6 @@ function requireEntity(id: string) {
 }
 
 route('GET', '/api/sessions/:id', 'none', async ({ params }) => project(requireEntity(params.id)))
-
-/** 轨迹：有本地运行时用它的权威行文本，否则读文件（供惰性分叉预览）。 */
-route('GET', '/api/sessions/:id/trajectory', 'none', async ({ params, req, res }) => {
-  const entity = requireEntity(params.id)
-  const local = entity.runtimes.some((fact) => fact.origin === 'local')
-  if (local) {
-    const jsonl = chatTranscriptOf?.(entity.id) ?? null
-    if (jsonl !== null) {
-      const info = entity.filePath ? await stat(entity.filePath).catch(() => null) : null
-      res.writeHead(200, {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      })
-      res.end(
-        JSON.stringify({
-          sessionId: entity.id,
-          revision: `${info?.mtimeMs ?? 0}.${info?.size ?? 0}`,
-          source: 'runtime',
-          format: entity.disk?.format ?? 'pi',
-          text: jsonl,
-          complete: true,
-          reset: true,
-        }),
-      )
-      return HANDLED
-    }
-  }
-  // 文件形态：逐行转换成组件库认的形状后流式输出，可 gzip。
-  await requireService().streamText(entity, res, String(req.headers['accept-encoding'] ?? ''))
-  return HANDLED
-})
 
 let onBeforeDeleteHook: ((entity: PiSession) => void) | null = null
 
@@ -296,15 +218,4 @@ route('DELETE', '/api/sessions/:id', 'none', async ({ params }) => {
     entity.origin.kind === 'home' ? join(entity.origin.homePath, 'sessions') : entity.origin.rootPath
   const removed = await requireService().remove(entity, root)
   return { id: entity.id, removed }
-})
-
-/** 会话根的只读查询：外部目录与 home 都走同一套校验。 */
-route('GET', '/api/sessions/roots', 'none', async ({ url }) => {
-  const target = url.searchParams.get('home') ?? ''
-  if (!target.trim()) {
-    return { homes: homePaths().map((path) => ({ path, root: join(path, 'sessions'), exists: existsSync(join(path, 'sessions')) })) }
-  }
-  const path = await resolveRequestedHome(target)
-  const root = join(path, 'sessions')
-  return { path, root, exists: existsSync(root) }
 })

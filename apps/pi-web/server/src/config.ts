@@ -26,21 +26,12 @@ export const STATIC_DIR = resolve(
   process.env.PI_WEB_STATIC_DIR ?? join(HERE, '..', '..', 'web', 'dist'),
 )
 
-
-/** 请求体上限：只有配置与对话提示走 POST，512KB 足够。 */
+/** 请求体上限：只有配置与无头任务指令走 POST，512KB 足够。 */
 export const BODY_LIMIT = 512 * 1024
 
-/** 对话运行时上限与空闲回收。 */
-export const MAX_CHATS = num(process.env.PI_WEB_MAX_CHATS, 8)
-export const CHAT_IDLE_MS = num(process.env.PI_WEB_CHAT_IDLE_MS, 30 * 60_000)
-export const CHAT_UI_TIMEOUT_MS = num(process.env.PI_WEB_CHAT_UI_TIMEOUT_MS, 120_000)
-
-/** 一次性任务上限、超时与并发。 */
+/** 一次性任务并发上限与超时。 */
 export const MAX_TASKS = num(process.env.PI_WEB_MAX_TASKS, 4)
 export const TASK_TIMEOUT_MS = num(process.env.PI_WEB_TASK_TIMEOUT_MS, 600_000)
-
-/** 正文上限。 */
-export const MAX_TEXT_BYTES = num(process.env.PI_WEB_MAX_TEXT_BYTES, 64 * 1024 * 1024)
 
 /** fs-web 设备服务地址（默认 http://127.0.0.1:8199/api/fs-web，可用 FS_WEB_HOST / FS_WEB_PORT 覆盖）。 */
 const fsHostRaw = (process.env.FS_WEB_HOST ?? '').trim()

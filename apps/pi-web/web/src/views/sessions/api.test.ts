@@ -66,7 +66,4 @@ test('给 EventSource 的流地址要带 api 前缀：fetch 是发请求时才�
   expect(api.collectionStreamUrl('/home/u/.pi/agent/sessions')).toBe(
     '/api/pi/api/sessions/events?root=%2Fhome%2Fu%2F.pi%2Fagent%2Fsessions',
   )
-  expect(api.sessionTextUrl('/home/u/.pi/agent/sessions', 'abc')).toBe(
-    '/api/pi/api/sessions/abc/trajectory?root=%2Fhome%2Fu%2F.pi%2Fagent%2Fsessions',
-  )
 })

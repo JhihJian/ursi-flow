@@ -79,10 +79,7 @@ beforeEach(() => {
         return Promise.reject(failure)
       }
     },
-    fetchDetail: () => Promise.reject(new Error('不用')),
-    sessionTextUrl: () => '',
     deleteSession: () => Promise.reject(new Error('不用')),
-    fetchSessionText: () => Promise.reject(new Error('不用')),
   }
 })
 
