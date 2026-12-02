@@ -21,7 +21,20 @@ references:
 | `kb check` | `engine.check` | 输出全库健康与规则检查问题清单 |
 | `kb submit [--dry-run]` | `engine.commit` | 从参数或标准输入读取事务操作试运行或正式提交，按结果映射退出码 |
 
-## 验收
+## 关键功能与验收
 
+### 1. 命令行闭环
+
+四条子命令覆盖 Agent 添加知识的完整路径：`search` 找相近卡，`show` 读邻域，`submit --dry-run` 预览拟分配编号与问题清单，`submit` 正式入库。库位置由命令行自行解析，Agent 不需要知道知识库在哪个目录。
+
+#### 验收
 - 除参数解析与纯文本格式化外不持有独立业务状态；同一知识库目录下通过 `kb-cli` 与 `kb-server` 读写的结果完全一致。
-- Agent 仅凭根目录 `AGENTS.md` 与上述四条命令即可独立完成“线索检索 → 邻域点读 → 试运行预览 → 立卡或取代入库”的完整闭环。
+- Agent 仅凭根目录 `AGENTS.md` 与四条命令即可独立完成“线索检索 → 邻域点读 → 试运行预览 → 立卡或取代入库”的完整闭环。
+
+### 2. Agent skill
+
+交付物包含一份 skill（`skill/kb/SKILL.md`），指导 Agent 用上述命令完成添加知识。skill 只写流程与 ops JSON 写法，不复述规范条文，写卡规范的事实源始终是知识库根目录自动生成的 `AGENTS.md`，两者不形成两份事实。发布时软链到 Agent 的 skills 目录，与命令行一起跟随发布树。
+
+#### 验收
+- skill 中的 ops JSON 样例可原样通过 `kb submit --dry-run`。
+- skill 对 `relation.kind` 取值与退出码的说明和命令行实际行为一致。
