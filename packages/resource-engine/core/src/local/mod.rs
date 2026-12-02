@@ -25,7 +25,10 @@ use sqlite::sqlite_query;
 use watch::*;
 
 pub fn is_stream(req: &Request) -> bool {
-    matches!(req, Request::WatchOpen { .. } | Request::WatchDirFiles { .. } | Request::PtyOpen { .. })
+    matches!(
+        req,
+        Request::WatchOpen { .. } | Request::WatchDirFiles { .. } | Request::PtyOpen { .. } | Request::Spawn { .. }
+    )
 }
 
 /// 需要异步运行时的那几类请求：git、exec、目录打包下载。
@@ -78,7 +81,7 @@ pub async fn dispatch(req: Request) -> Result<Response> {
         GitUnstage { root, segments } => unit(git_unstage(&root, &segments).await)?,
         GitCommit { root, message } => unit(git_commit(&root, &message).await)?,
         Exec { cwd, command, args, timeout_ms } => Response::Exec(exec(&cwd, &command, &args, timeout_ms).await?),
-        WatchOpen { .. } | WatchDirFiles { .. } | PtyOpen { .. } => {
+        WatchOpen { .. } | WatchDirFiles { .. } | PtyOpen { .. } | Spawn { .. } => {
             return Err(ResourceError::bad_request("流式请求必须通过 open_stream 调用"))
         }
         _ => unreachable!("dispatch_sync 已处理"),
@@ -96,6 +99,10 @@ pub fn open_stream(req: Request) -> Result<LocalStream> {
         }
         PtyOpen { cwd, command, args, cols, rows, env } => {
             let (input, task) = open_pty(&cwd, &command, &args, cols, rows, &env, tx)?;
+            (Some(input), task)
+        }
+        Spawn { cwd, command, args, env, timeout_ms } => {
+            let (input, task) = open_spawn(&cwd, &command, &args, &env, timeout_ms, tx)?;
             (Some(input), task)
         }
         _ => return Err(ResourceError::bad_request("不是流式请求")),

@@ -20,6 +20,7 @@ pub struct MuxClient {
     next_id: AtomicU32,
     tx: mpsc::Sender<Frame>,
     shared: Arc<Shared>,
+    close_tx: tokio::sync::watch::Sender<bool>,
     pub handshake: AgentHandshake,
 }
 
@@ -68,14 +69,25 @@ impl MuxClient {
         }
 
         let (tx, mut rx) = mpsc::channel::<Frame>(256);
+        let (close_tx, mut close_rx) = tokio::sync::watch::channel(false);
         let shared = Arc::new(Shared::default());
 
-        // 写循环：所有发往对端的帧都经 `tx` 串行化。`MuxClient` 被 drop 时 `tx` 关闭，循环结束。
+        // 写循环：所有发往对端的帧都经 `tx` 串行化。`MuxClient` 关闭或被 drop 时循环结束。
         let shared_w = Arc::clone(&shared);
         tokio::spawn(async move {
-            while let Some(frame) = rx.recv().await {
-                if write_frame(&mut writer, &frame).await.is_err() {
-                    break;
+            loop {
+                tokio::select! {
+                    frame = rx.recv() => {
+                        let Some(frame) = frame else { break };
+                        if write_frame(&mut writer, &frame).await.is_err() {
+                            break;
+                        }
+                    }
+                    _ = close_rx.changed() => {
+                        if *close_rx.borrow() {
+                            break;
+                        }
+                    }
                 }
             }
             let _ = writer.shutdown().await;
@@ -115,7 +127,7 @@ impl MuxClient {
                     }
                     FrameKind::StreamEvent => {
                         if let Ok(ev) = decode::<StreamEvent>(&frame.payload) {
-                            let is_exit = matches!(ev, StreamEvent::PtyExit(_));
+                            let is_exit = matches!(ev, StreamEvent::PtyExit(_) | StreamEvent::SpawnExit { .. });
                             let mut streams = shared_r.streams.lock().unwrap();
                             if let Some(tx) = streams.get(&id) {
                                 let _ = tx.send(ev);
@@ -135,8 +147,14 @@ impl MuxClient {
             next_id: AtomicU32::new(1),
             tx,
             shared,
+            close_tx,
             handshake,
         }))
+    }
+
+    pub fn close(&self) {
+        self.shared.fail_all("远端连接已关闭");
+        let _ = self.close_tx.send(true);
     }
 
     pub fn is_closed(&self) -> bool {
@@ -337,7 +355,7 @@ async fn serve_stream(
         return;
     }
     while let Some(ev) = stream.events.recv().await {
-        let is_exit = matches!(ev, StreamEvent::PtyExit(_));
+        let is_exit = matches!(ev, StreamEvent::PtyExit(_) | StreamEvent::SpawnExit { .. });
         let Ok(payload) = encode(&ev) else {
             continue;
         };

@@ -63,6 +63,158 @@ test('openPty 在指定目录里起终端，通过 resize 与 write 控制它', 
   }
 })
 
+test('spawn 分离 stdout/stderr、支持 writeStdin/closeStdin 与 env', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-spawn-io-'))
+  try {
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    let exitEv: { exitCode?: number; timedOut?: boolean } | null = null
+    const done = new Promise<void>((resolve) => {
+      void engine
+        .spawn(
+          `file://${tmp}`,
+          {
+            command: 'sh',
+            args: [
+              '-c',
+              'pwd; echo "ENV:$URSI_SPAWN_VAR"; while IFS= read -r line; do echo "OUT:$line"; echo "ERR:$line" >&2; done',
+            ],
+            env: { URSI_SPAWN_VAR: 'ok' },
+          },
+          (ev) => {
+            if (ev.kind === 'stdout' && ev.data) stdout.push(ev.data)
+            else if (ev.kind === 'stderr' && ev.data) stderr.push(ev.data)
+            else if (ev.kind === 'exit') {
+              exitEv = { exitCode: ev.exitCode, timedOut: ev.timedOut }
+              resolve()
+            }
+          },
+        )
+        .then((handle) => {
+          handle.writeStdin('one\ntwo\n')
+          handle.closeStdin()
+        })
+    })
+    await done
+    const outText = Buffer.concat(stdout).toString('utf8')
+    const errText = Buffer.concat(stderr).toString('utf8')
+    assert.match(outText, new RegExp(`^${fs.realpathSync(tmp).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`))
+    assert.match(outText, /ENV:ok\nOUT:one\nOUT:two\n/)
+    assert.equal(errText, 'ERR:one\nERR:two\n')
+    assert.deepEqual(exitEv, { exitCode: 0, timedOut: false })
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('spawn 支持 kill 与 timeoutMs，且 cwd 不存在时返回 not_found', async () => {
+  const missing = `file://${os.tmpdir()}/ursi-spawn-missing-${process.pid}`
+  await assert.rejects(
+    engine.spawn(missing, { command: 'true' }, () => {}),
+    (err: unknown) => {
+      assert.ok(err instanceof ResourceEngineError)
+      assert.equal(err.code, 'not_found')
+      return true
+    },
+  )
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-spawn-ctl-'))
+  try {
+    // 1. kill() 触发 exit 且 timedOut 为 false
+    let killExit: { exitCode?: number; timedOut?: boolean } | null = null
+    await new Promise<void>((resolve) => {
+      void engine
+        .spawn(`file://${tmp}`, { command: 'sh', args: ['-c', 'sleep 30'] }, (ev) => {
+          if (ev.kind === 'exit') {
+            killExit = { exitCode: ev.exitCode, timedOut: ev.timedOut }
+            resolve()
+          }
+        })
+        .then((handle) => {
+          setTimeout(() => handle.kill('SIGTERM'), 50)
+        })
+    })
+    assert.deepEqual(killExit, { exitCode: undefined, timedOut: false })
+
+    // 2. timeoutMs 触发 exit 且 timedOut 为 true
+    let timeoutExit: { exitCode?: number; timedOut?: boolean } | null = null
+    await new Promise<void>((resolve) => {
+      void engine.spawn(`file://${tmp}`, { command: 'sh', args: ['-c', 'sleep 30'], timeoutMs: 120 }, (ev) => {
+        if (ev.kind === 'exit') {
+          timeoutExit = { exitCode: ev.exitCode, timedOut: ev.timedOut }
+          resolve()
+        }
+      })
+    })
+    assert.deepEqual(timeoutExit, { exitCode: undefined, timedOut: true })
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
+test('spawn 在远程 ssh:// 下行为与本机一致，shutdown 后无残留进程', { skip: process.platform === 'win32' }, async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-spawn-ssh-'))
+  const fakeSsh = path.join(tmp, 'fake-ssh-loopback.sh')
+  // 取最后一个参数作为远端命令在本机执行，端到端走真实 ursi-agent --stdio 协议（不 exec 替换，模拟 ssh 转发进程）
+  fs.writeFileSync(fakeSsh, '#!/bin/sh\nfor last; do :; done\nsh -c "$last"\n')
+  fs.chmodSync(fakeSsh, 0o755)
+  const prevBin = process.env.URSI_SSH_BIN
+  process.env.URSI_SSH_BIN = fakeSsh
+  const sshEngine = new ResourceEngine({ fetchSshArgs: async (d) => [d] })
+  try {
+    const pidFile = path.join(tmp, 'remote-child.pid')
+    const stdout: Buffer[] = []
+    const stderr: Buffer[] = []
+    let exitEv: { exitCode?: number; timedOut?: boolean } | null = null
+    await new Promise<void>((resolve) => {
+      void sshEngine
+        .spawn(
+          `ssh://loopback-dev${tmp}`,
+          {
+            command: 'sh',
+            args: ['-c', 'read line; echo "RO:$line"; echo "RE:$line" >&2'],
+          },
+          (ev) => {
+            if (ev.kind === 'stdout' && ev.data) stdout.push(ev.data)
+            else if (ev.kind === 'stderr' && ev.data) stderr.push(ev.data)
+            else if (ev.kind === 'exit') {
+              exitEv = { exitCode: ev.exitCode, timedOut: ev.timedOut }
+              resolve()
+            }
+          },
+        )
+        .then((handle) => {
+          handle.writeStdin('remote-msg\n')
+          handle.closeStdin()
+        })
+    })
+    assert.equal(Buffer.concat(stdout).toString('utf8'), 'RO:remote-msg\n')
+    assert.equal(Buffer.concat(stderr).toString('utf8'), 'RE:remote-msg\n')
+    assert.deepEqual(exitEv, { exitCode: 0, timedOut: false })
+
+    // 再起一个长进程，然后直接 shutdown()，验证远端进程组被清理
+    await sshEngine.spawn(
+      `ssh://loopback-dev${tmp}`,
+      { command: 'sh', args: ['-c', `sleep 30 & echo $! > "${pidFile}"; wait`] },
+      () => {},
+    )
+    for (let i = 0; i < 40 && !fs.existsSync(pidFile); i += 1) {
+      await new Promise((r) => setTimeout(r, 25))
+    }
+    await sshEngine.shutdown()
+    await new Promise((r) => setTimeout(r, 150))
+    if (fs.existsSync(pidFile)) {
+      const pid = fs.readFileSync(pidFile, 'utf8').trim()
+      if (pid) assert.equal(fs.existsSync(`/proc/${pid}`), false, `process ${pid} should be killed on shutdown`)
+    }
+  } finally {
+    await sshEngine.shutdown()
+    if (prevBin === undefined) delete process.env.URSI_SSH_BIN
+    else process.env.URSI_SSH_BIN = prevBin
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+})
+
 test('ping 收设备名；未配置设备参数解析时报 device_not_found', async () => {
   await assert.rejects(engine.ping('no-such-device'), (err: unknown) => {
     assert.ok(err instanceof ResourceEngineError)

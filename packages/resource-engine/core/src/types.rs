@@ -192,13 +192,25 @@ pub enum StreamEvent {
     FileChange(FileContentDelta),
     PtyData(Vec<u8>),
     PtyExit(Option<i32>),
+    SpawnStdout(Vec<u8>),
+    SpawnStderr(Vec<u8>),
+    SpawnExit { exit_code: Option<i32>, timed_out: bool },
     Error(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SpawnSignal {
+    Term,
+    Kill,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum StreamInput {
     PtyWrite(Vec<u8>),
     PtyResize { cols: u16, rows: u16 },
+    SpawnStdin(Vec<u8>),
+    SpawnCloseStdin,
+    SpawnKill(SpawnSignal),
 }
 
 /// 一条流的生命周期句柄：事件接收端、写回端与取消动作。

@@ -51,7 +51,7 @@ flowchart TD
 | `types.rs` | DTO，同时是 bincode 帧与 JS JSON 的形状 |
 | `error.rs` | `ResourceError` 与错误码 |
 | `path_guard.rs` | 路径段校验、realpath、根内约束、根目录缓存 |
-| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`sqlite.rs`（SQLite 只读查询）、`git.rs`（Git）、`process.rs`（`exec` 与 PTY）、`watch.rs`（目录与文件监听） |
+| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`sqlite.rs`（SQLite 只读查询）、`git.rs`（Git）、`process.rs`（`exec`、PTY 与 `spawn`）、`watch.rs`（目录与文件监听） |
 | `mux.rs` | 帧多路复用：控制端 `MuxClient` 与对端 `serve_stdio` |
 | `ssh.rs` | `SshHub`：起 ssh 进程、探测版本、上传自举、按需下载二进制、按设备缓存连接 |
 | `build.rs` | 构建时生成源码哈希，作为 `AGENT_FINGERPRINT` |
@@ -99,7 +99,7 @@ flowchart LR
 
 - **远端复用本机代码。** `serve_stdio` 读一帧 `Request` 后直接调 `local::dispatch` 或 `local::open_stream`，远端没有独立实现，所以两边行为一致。
 - **`ssh.rs` 与 `mux.rs` 分工。** `ssh.rs` 管怎么建管道，`mux.rs` 管管道建好后怎么跑请求。`mux.rs` 不关心管道来源，所以 `core` 与 `agent` 都能用它。
-- **三类入口。** `dispatch_sync` 用于本机纯同步文件操作；`dispatch` 是一次请求一次响应；`stream` 用于 PTY 与 watch，返回事件接收端、写回端与取消函数。远程一律异步。
+- **三类入口。** `dispatch_sync` 用于本机纯同步文件操作；`dispatch` 是一次请求一次响应；`stream` 用于 PTY、`spawn` 与 watch，返回事件接收端、写回端与取消函数。远程一律异步。
 - **协议定义只有一处。** DTO 与 `Request` 是本机路径、远程路径和 JS 之间唯一的数据形状，没有逐层转换。
 
 ## 新增一个能力
@@ -131,7 +131,7 @@ flowchart LR
 
 - **位置**：`realize(uri)`、`ping(device)`
 - **文件**：`browse` `createDir` `list` `read` `download` `write` `stat` `mkdir` `rename` `delete`，参数是 `root + segments`
-- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`
+- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`、`spawn(cwdUri, options, onEvent)`
 - **观测**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`、`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` 加 `query_only = true`）
 - **Git**（子出口 `@ursi/resource-engine/git`）：`engine.git.status / branches / push / pull / diff / stage / unstage / commit`；本机与远程都可写
 - 位置写法：本机 `file:///abs/path`，远程 `ssh://<设备>/abs/path`；`~` 在执行的那台机器上展开

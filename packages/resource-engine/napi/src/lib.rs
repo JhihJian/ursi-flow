@@ -72,12 +72,21 @@ pub struct JsPtyEnvVar {
     pub value: String,
 }
 
-/// 流事件的统一 JS 形状。三种流共用一个结构，TS 层按 `kind` 还原成各自原来的形状。
+#[napi(object)]
+pub struct JsSpawnOptions {
+    pub command: String,
+    pub args: Option<Vec<String>>,
+    pub env: Option<Vec<JsPtyEnvVar>>,
+    pub timeout_ms: Option<f64>,
+}
+
+/// 流事件的统一 JS 形状。流式能力共用一个结构，TS 层按 `kind` 还原成各自原来的形状。
 #[napi(object)]
 pub struct JsStreamEvent {
     /// watch: create | modify | remove | other | error
     /// watchDirFiles: fileChange
     /// openPty: data | exit | error
+    /// spawn: stdout | stderr | exit | error
     pub kind: String,
     pub paths: Vec<String>,
     pub error: Option<String>,
@@ -85,6 +94,7 @@ pub struct JsStreamEvent {
     pub removes: Vec<String>,
     pub data: Option<Buffer>,
     pub exit_code: Option<i32>,
+    pub timed_out: Option<bool>,
 }
 
 #[napi(object)]
@@ -102,6 +112,7 @@ fn to_js_event(ev: StreamEvent) -> JsStreamEvent {
         removes: Vec::new(),
         data: None,
         exit_code: None,
+        timed_out: None,
     };
     match ev {
         StreamEvent::Watch(w) => {
@@ -120,6 +131,19 @@ fn to_js_event(ev: StreamEvent) -> JsStreamEvent {
         StreamEvent::PtyExit(code) => {
             e.kind = "exit".into();
             e.exit_code = code;
+        }
+        StreamEvent::SpawnStdout(data) => {
+            e.kind = "stdout".into();
+            e.data = Some(Buffer::from(data));
+        }
+        StreamEvent::SpawnStderr(data) => {
+            e.kind = "stderr".into();
+            e.data = Some(Buffer::from(data));
+        }
+        StreamEvent::SpawnExit { exit_code, timed_out } => {
+            e.kind = "exit".into();
+            e.exit_code = exit_code;
+            e.timed_out = Some(timed_out);
         }
         StreamEvent::Error(msg) => {
             e.kind = "error".into();
@@ -168,6 +192,26 @@ impl JsStreamHandle {
             cols: cols.clamp(2, u16::MAX as u32) as u16,
             rows: rows.clamp(2, u16::MAX as u32) as u16,
         })
+    }
+
+    #[napi]
+    pub fn write_stdin(&self, data: Buffer) -> Result<()> {
+        self.send_input(ursi_resource_core::types::StreamInput::SpawnStdin(data.to_vec()))
+    }
+
+    #[napi]
+    pub fn close_stdin(&self) -> Result<()> {
+        self.send_input(ursi_resource_core::types::StreamInput::SpawnCloseStdin)
+    }
+
+    #[napi]
+    pub fn kill(&self, signal: Option<String>) -> Result<()> {
+        let sig = match signal.as_deref() {
+            None | Some("SIGTERM") => ursi_resource_core::types::SpawnSignal::Term,
+            Some("SIGKILL") => ursi_resource_core::types::SpawnSignal::Kill,
+            Some(other) => return Err(js_err(format!("unknown signal: {other}"))),
+        };
+        self.send_input(ursi_resource_core::types::StreamInput::SpawnKill(sig))
     }
 
     fn send_input(&self, input: ursi_resource_core::types::StreamInput) -> Result<()> {
@@ -353,6 +397,23 @@ impl NativeResourceEngine {
             cols: options.cols.clamp(2, u16::MAX as u32) as u16,
             rows: options.rows.clamp(2, u16::MAX as u32) as u16,
             env: options.env.unwrap_or_default().into_iter().map(|e| (e.key, e.value)).collect(),
+        };
+        self.open_stream(target, req, on_event).await
+    }
+
+    #[napi]
+    pub async fn spawn(
+        &self,
+        target: JsTarget,
+        options: JsSpawnOptions,
+        on_event: ThreadsafeFunction<JsStreamEvent, ErrorStrategy::Fatal>,
+    ) -> Result<JsStreamHandle> {
+        let req = Request::Spawn {
+            cwd: target.root.clone(),
+            command: options.command,
+            args: options.args.unwrap_or_default(),
+            env: options.env.unwrap_or_default().into_iter().map(|e| (e.key, e.value)).collect(),
+            timeout_ms: options.timeout_ms.filter(|ms| *ms >= 0.0).map(|ms| ms as u64),
         };
         self.open_stream(target, req, on_event).await
     }

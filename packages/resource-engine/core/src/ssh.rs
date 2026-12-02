@@ -95,7 +95,9 @@ impl SshHub {
     }
 
     pub async fn shutdown(&self) {
-        self.sessions.lock().await.clear();
+        for (_, session) in self.sessions.lock().await.drain() {
+            session.client.close();
+        }
     }
 
     pub async fn ping(&self, device: &str, ssh_args: &[String]) -> Result<(u64, AgentHandshake)> {

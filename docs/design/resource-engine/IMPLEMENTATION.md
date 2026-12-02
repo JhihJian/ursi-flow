@@ -73,6 +73,7 @@ packages/resource-engine/test/contract/
 | C5 | `C5-pty` | 开 PTY，写入 `echo hi\n` 收到 `hi`；`resize` 后 `stty size` 反映新尺寸；输入 `exit` 后收到 `exit` 事件 |
 | C6 | `C6-watch-events`、`C6-watch-cancel` | 创建、修改、删除文件，各自在 2 秒内收到对应事件；取消后再改文件，3 秒内无事件 |
 | C7 | `C7-error-table` | 触发表中每个错误码，断言 `code` 与 `status` 对应关系与 SPEC 一致，且错误对象只含 `code`、`status`、`message` |
+| C8 | `C8-spawn-io`、`C8-spawn-kill-timeout` | `spawn` 实时分离输出 stdout 与 stderr，支持 `writeStdin` / `closeStdin` 与 `env` 透传；`kill()` 立即终止进程组并触发 `exit`；超时触发 `exit` 且 `timedOut: true`，无残留进程 |
 
 ### R 可靠性
 

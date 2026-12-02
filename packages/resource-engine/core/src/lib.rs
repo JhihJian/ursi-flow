@@ -297,6 +297,56 @@ mod tests {
         let text = String::from_utf8_lossy(&output);
         assert!(text.contains("GOT:hello-pty"), "unexpected pty output: {text}");
         assert_eq!(exit_code, Some(0));
+
+        // Spawn: stdin + stdout/stderr 分离 + env + 并发流取消隔离
+        let (bg_id, _bg_rx) = client
+            .open_stream(Request::Spawn {
+                cwd: root.clone(),
+                command: "sleep".into(),
+                args: vec!["30".into()],
+                env: vec![],
+                timeout_ms: None,
+            })
+            .await
+            .unwrap();
+        let (sp_id, mut sp_rx) = client
+            .open_stream(Request::Spawn {
+                cwd: root.clone(),
+                command: "sh".into(),
+                args: vec![
+                    "-c".into(),
+                    "read line; echo \"O:$line:$URSI_TEST_ENV\"; echo \"E:$line\" >&2".into(),
+                ],
+                env: vec![("URSI_TEST_ENV".into(), "42".into())],
+                timeout_ms: Some(5000),
+            })
+            .await
+            .unwrap();
+        client.cancel(bg_id).await;
+        client
+            .send_stream_input(sp_id, types::StreamInput::SpawnStdin(b"hi\n".to_vec()))
+            .await
+            .unwrap();
+        client
+            .send_stream_input(sp_id, types::StreamInput::SpawnCloseStdin)
+            .await
+            .unwrap();
+        let (mut sp_out, mut sp_err, mut sp_exit) = (Vec::new(), Vec::new(), None);
+        while let Ok(Some(ev)) = tokio::time::timeout(std::time::Duration::from_secs(3), sp_rx.recv()).await {
+            match ev {
+                StreamEvent::SpawnStdout(b) => sp_out.extend_from_slice(&b),
+                StreamEvent::SpawnStderr(b) => sp_err.extend_from_slice(&b),
+                StreamEvent::SpawnExit { exit_code, timed_out } => {
+                    sp_exit = Some((exit_code, timed_out));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(String::from_utf8_lossy(&sp_out), "O:hi:42\n");
+        assert_eq!(String::from_utf8_lossy(&sp_err), "E:hi\n");
+        assert_eq!(sp_exit, Some((Some(0), false)));
+
         drop(client);
         let _ = server.await;
         let _ = std::fs::remove_dir_all(&dir);

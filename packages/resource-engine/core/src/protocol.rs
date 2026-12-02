@@ -199,6 +199,13 @@ pub enum Request {
         rows: u16,
         env: Vec<(String, String)>,
     },
+    Spawn {
+        cwd: String,
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, String)>,
+        timeout_ms: Option<u64>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

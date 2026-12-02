@@ -16,7 +16,7 @@ import { createGitExtension, type GitExtension } from './git.ts'
  *
  * - **文件**（`browse` `list` `read` `write` …）：参数是「根 + 根内段」，每次先 realpath 再校验不越出根。
  *   根是安全边界，调用方必须是已经确定好的目录。
- * - **进程**（`exec` `openPty`）：参数是「工作目录」，只要求是已存在的目录。进程的 cwd 是一个位置，
+ * - **进程**（`exec` `openPty` `spawn`）：参数是「工作目录」，只要求是已存在的目录。进程的 cwd 是一个位置，
  *   不是「某根下的文件」，所以没有越界校验。`~` 在哪台机器上解析由位置决定。
  * - **观测**（`watch` `watchDirFiles` `sqliteQuery`）：与文件同约束，读的是某个根下的文件。
  *
@@ -40,6 +40,9 @@ export interface WatchHandle { close(): void }
 export interface PtyOptions { command: string; args?: string[]; cols: number; rows: number; env?: Record<string, string> }
 export interface PtyEvent { kind: 'data' | 'exit' | 'error'; data?: Buffer; exitCode?: number; error?: string }
 export interface PtyHandle { write(data: Buffer | string): void; resize(cols: number, rows: number): void; close(): void }
+export interface SpawnOptions { command: string; args?: string[]; env?: Record<string, string>; timeoutMs?: number }
+export interface SpawnEvent { kind: 'stdout' | 'stderr' | 'exit' | 'error'; data?: Buffer; exitCode?: number; timedOut?: boolean; error?: string }
+export interface SpawnHandle { writeStdin(data: Buffer | string): void; closeStdin(): void; kill(signal?: 'SIGTERM' | 'SIGKILL'): void; close(): void }
 
 export class ResourceEngineError extends Error {
   code: string
@@ -51,7 +54,7 @@ export class ResourceEngineError extends Error {
   }
 }
 
-/** 原生层统一的流事件，三种流共用。TS 层按 `kind` 还原成各自原来的形状。 */
+/** 原生层统一的流事件，流式能力共用。TS 层按 `kind` 还原成各自原来的形状。 */
 interface NativeStreamEvent {
   kind: string
   paths: string[]
@@ -60,12 +63,16 @@ interface NativeStreamEvent {
   removes: string[]
   data?: Buffer
   exitCode?: number | null
+  timedOut?: boolean | null
 }
 
 interface NativeStreamHandle {
   close(): void
   write?(data: Buffer): void
   resize?(cols: number, rows: number): void
+  writeStdin?(data: Buffer): void
+  closeStdin?(): void
+  kill?(signal?: string): void
 }
 
 /** 原生层每个一次性能力的形状：`op` 对应 `protocol::Request` 的变体，`args` 是其余字段。 */
@@ -84,6 +91,11 @@ interface NativeBinding {
     openPty(
       target: ResourceTargetInput,
       options: { command: string; args?: string[]; cols: number; rows: number; env?: { key: string; value: string }[] },
+      onEvent: (ev: NativeStreamEvent) => void,
+    ): Promise<NativeStreamHandle>
+    spawn(
+      target: ResourceTargetInput,
+      options: { command: string; args?: string[]; env?: { key: string; value: string }[]; timeoutMs?: number },
       onEvent: (ev: NativeStreamEvent) => void,
     ): Promise<NativeStreamHandle>
     ping(device: string, sshArgs: string[]): Promise<PingResult>
@@ -330,6 +342,28 @@ export class ResourceEngine {
     return {
       write: (data) => handle.write!(typeof data === 'string' ? Buffer.from(data, 'utf8') : data),
       resize: (cols, rows) => handle.resize!(cols, rows),
+      close: () => handle.close(),
+    }
+  }
+
+  /**
+   * 在 `cwdUri` 里以非 PTY 管道模式流式执行一条命令。
+   * 与 `exec` / `openPty` 同约束：cwd 是已存在的目录，不做越界校验；不加登录 shell 包装。
+   */
+  async spawn(cwdUri: string, options: SpawnOptions, onEvent: (ev: SpawnEvent) => void): Promise<SpawnHandle> {
+    const { input } = await this.resolveTargetInfo(cwdUri)
+    const env = options.env ? Object.entries(options.env).map(([key, value]) => ({ key, value })) : undefined
+    const handle = await this.call(() =>
+      this.native.spawn(input, { command: options.command, args: options.args, env, timeoutMs: options.timeoutMs }, (ev) => {
+        if (ev.kind === 'stdout' || ev.kind === 'stderr') onEvent({ kind: ev.kind, data: ev.data })
+        else if (ev.kind === 'exit') onEvent({ kind: 'exit', exitCode: ev.exitCode ?? undefined, timedOut: ev.timedOut ?? false })
+        else if (ev.kind === 'error') onEvent({ kind: 'error', error: ev.error })
+      }),
+    )
+    return {
+      writeStdin: (data) => handle.writeStdin!(typeof data === 'string' ? Buffer.from(data, 'utf8') : data),
+      closeStdin: () => handle.closeStdin!(),
+      kill: (signal) => handle.kill!(signal),
       close: () => handle.close(),
     }
   }
