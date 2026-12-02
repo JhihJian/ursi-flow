@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, promises as fs, readFileSync, writeFileSync } from 'node:fs'
 import type http from 'node:http'
 import path from 'node:path'
 import {
@@ -30,7 +29,7 @@ import {
   resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
-import { getResourceEngine, isRemoteEnabled } from './remote.ts'
+import { ensureLocalDir, getResourceEngine, isRemoteEnabled } from './remote.ts'
 import { isTmuxAvailable, killManagedTmuxSession } from './pty-bridge.ts'
 import {
   abortAgySessionTask,
@@ -157,13 +156,19 @@ export async function handleApiRequest(
 ): Promise<boolean> {
   if (pathname === '/healthz' || pathname === '/api/health') {
     const cap = taskCapacity()
-    const plugin = detectHeartbeatPlugin()
+    const [plugin, agyHomeExists, tmuxAvailable] = await Promise.all([
+      detectHeartbeatPlugin(),
+      getResourceEngine()
+        .stat(`file://${AGY_HOME}`, [])
+        .then(() => true, () => false),
+      isTmuxAvailable(),
+    ])
     sendJson(res, 200, {
       status: 'ok',
       agyHome: AGY_HOME,
-      agyHomeExists: existsSync(AGY_HOME),
+      agyHomeExists,
       agyBin: AGY_BIN,
-      tmuxAvailable: isTmuxAvailable(),
+      tmuxAvailable,
       fsWebApi: FS_WEB_URL,
       remoteEnabled: isRemoteEnabled(),
       remoteSync: getRemoteSyncStats(),
@@ -276,17 +281,17 @@ export async function handleApiRequest(
     const sessionMatch = pathname.match(/^\/api\/sessions\/([^/]+)$/)
     if (method === 'GET' && sessionMatch) {
       const id = decodeURIComponent(sessionMatch[1])
-      syncAgySessions(AGY_HOME, { refreshSummaries: true })
+      await syncAgySessions(AGY_HOME, { refreshSummaries: true })
       const session = getAgySession(id)
       if (!session) {
         throw new AgyError(`找不到会话：${id}`, 404, 'session_not_found')
       }
-      let artifacts: ReturnType<typeof listBrainArtifacts>
+      let artifacts: Awaited<ReturnType<typeof listBrainArtifacts>>
       if (session.locationUri.startsWith('ssh://')) {
         const device = session.locationUri.slice('ssh://'.length).split('/')[0] ?? ''
         artifacts = device ? await listBrainArtifactsRemote(device, id) : []
       } else {
-        artifacts = listBrainArtifacts(AGY_HOME, id)
+        artifacts = await listBrainArtifacts(AGY_HOME, id)
       }
       sendJson(res, 200, {
         session,
@@ -309,7 +314,7 @@ export async function handleApiRequest(
         return true
       }
       abortAgySessionTask(id)
-      let killedTmux = killManagedTmuxSession(id)
+      let killedTmux = await killManagedTmuxSession(id)
       if (!killedTmux && existing?.locationUri.startsWith('ssh://')) {
         try {
           const res = await getResourceEngine().exec(
@@ -323,7 +328,7 @@ export async function handleApiRequest(
           // ignore
         }
       }
-      removeHeartbeatFile(id)
+      await removeHeartbeatFile(id)
       removeLocalSession(id)
       sendJson(res, 200, { id, killedTmux, removed: true })
       return true
@@ -334,7 +339,7 @@ export async function handleApiRequest(
     if (method === 'POST' && abortMatch) {
       const id = decodeURIComponent(abortMatch[1])
       const taskAborted = abortAgySessionTask(id)
-      const tmuxKilled = !taskAborted ? killManagedTmuxSession(id) : false
+      const tmuxKilled = !taskAborted ? await killManagedTmuxSession(id) : false
       if (!taskAborted && !tmuxKilled) {
         throw new AgyError(`会话 ${id} 没有正在运行的本机任务或受管终端`, 409, 'session_not_local')
       }
@@ -391,11 +396,11 @@ export async function handleApiRequest(
 
     // 12. GET /api/plugin & POST /api/plugin/install (查询或安装 agy-session-heartbeat 插件)
     if (method === 'GET' && pathname === '/api/plugin') {
-      sendJson(res, 200, detectHeartbeatPlugin())
+      sendJson(res, 200, await detectHeartbeatPlugin())
       return true
     }
     if (method === 'POST' && pathname === '/api/plugin/install') {
-      const result = installHeartbeatPlugin()
+      const result = await installHeartbeatPlugin()
       sendJson(res, 200, result)
       return true
     }
@@ -493,14 +498,12 @@ export async function handleApiRequest(
           continue
         }
         if (parsed.entityType === 'item' && parsed.kind === 'prompt') {
-          const itemFile = path.join(ITEMS_DIR, `${parsed.localId}.json`)
-          if (existsSync(itemFile)) {
-            try {
-              cards.push(JSON.parse(readFileSync(itemFile, 'utf8')) as EntityCard)
-              continue
-            } catch {
-              // ignore
-            }
+          try {
+            const { content } = await getResourceEngine().read(`file://${ITEMS_DIR}`, [`${parsed.localId}.json`])
+            cards.push(JSON.parse(content) as EntityCard)
+            continue
+          } catch {
+            // ignore
           }
           missing.push(rawUri)
           continue
@@ -536,8 +539,14 @@ export async function handleApiRequest(
         createdAt: now,
         updatedAt: now,
       }
-      mkdirSync(ITEMS_DIR, { recursive: true })
-      writeFileSync(path.join(ITEMS_DIR, `${localId}.json`), `${JSON.stringify(card, null, 2)}\n`, 'utf8')
+      const engine = getResourceEngine()
+      await ensureLocalDir(ITEMS_DIR)
+      await engine.write(
+        `file://${ITEMS_DIR}`,
+        [`${localId}.json`],
+        `${JSON.stringify(card, null, 2)}\n`,
+        { overwrite: true },
+      )
       sendJson(res, 200, {
         entity: uri,
         entityType: 'item',
@@ -609,6 +618,7 @@ const MIME: Record<string, string> = {
 }
 
 export function createStaticHandler(staticDir: string) {
+  const staticRootUri = `file://${staticDir}`
   return async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
     const url = new URL(req.url ?? '/', 'http://localhost')
     let pathname = '/'
@@ -618,21 +628,22 @@ export function createStaticHandler(staticDir: string) {
       res.writeHead(400).end('bad request')
       return
     }
-    const target = path.resolve(staticDir, `.${pathname}`)
-    if (target !== staticDir && !target.startsWith(`${staticDir}${path.sep}`)) {
+    const rawSegments = pathname.split('/').filter((s) => s.length > 0 && s !== '.')
+    if (rawSegments.some((s) => s === '..')) {
       res.writeHead(403).end('forbidden')
       return
     }
-    let file = target
+    const engine = getResourceEngine()
+    let segments = rawSegments.length > 0 ? rawSegments : ['index.html']
     try {
-      const info = await fs.stat(file)
-      if (info.isDirectory()) file = path.join(file, 'index.html')
+      const info = await engine.stat(staticRootUri, segments)
+      if (info.type === 'dir') segments = [...segments, 'index.html']
     } catch {
-      file = path.join(staticDir, 'index.html')
+      segments = ['index.html']
     }
     try {
-      const content = await fs.readFile(file)
-      const ext = path.extname(file)
+      const { data: content } = await engine.download(staticRootUri, segments)
+      const ext = path.extname(segments[segments.length - 1] ?? '')
       res.writeHead(200, {
         'Content-Type': MIME[ext] ?? 'application/octet-stream',
         'Content-Length': content.length,

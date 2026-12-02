@@ -37,10 +37,10 @@ if (import.meta.url === `file://${process.argv[1]}`) {
   const stopSync = startLiveSessionSync()
   const server = createAgyServer()
 
-  server.listen(PORT, HOST, () => {
+  server.listen(PORT, HOST, async () => {
     console.log(`agy-web 监听 ${HOST}:${PORT}`)
     console.log(`AGY_HOME: ${AGY_HOME}`)
-    console.log(`tmux 可用: ${isTmuxAvailable()}`)
+    console.log(`tmux 可用: ${await isTmuxAvailable()}`)
     console.log(`静态目录: ${STATIC_DIR}`)
   })
 

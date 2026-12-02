@@ -152,3 +152,22 @@ export async function isSelfDevice(device: string): Promise<boolean> {
 export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
 }
+
+/** 经 `@ursi/resource-engine` 递归确保本机目录存在。 */
+export async function ensureLocalDir(dirPath: string): Promise<void> {
+  const engine = getResourceEngine()
+  const parts = dirPath.split('/').filter(Boolean)
+  let existingIdx = parts.length
+  while (existingIdx > 0) {
+    const candidate = `/${parts.slice(0, existingIdx).join('/')}`
+    const exists = await engine.stat(`file://${candidate}`, []).then(() => true, () => false)
+    if (exists) break
+    existingIdx -= 1
+  }
+  for (let i = existingIdx; i < parts.length; i += 1) {
+    const parent = i === 0 ? '/' : `/${parts.slice(0, i).join('/')}`
+    await engine.mkdir(`file://${parent}`, [parts[i]]).catch((err) => {
+      if ((err as { code?: string })?.code !== 'already_exists') throw err
+    })
+  }
+}

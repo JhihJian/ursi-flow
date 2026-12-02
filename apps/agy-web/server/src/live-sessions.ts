@@ -1,23 +1,11 @@
-import {
-  copyFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from 'node:fs'
-import { execFileSync } from 'node:child_process'
-import { homedir, hostname, platform, tmpdir } from 'node:os'
-import { basename as pathBasename, join, resolve } from 'node:path'
-import { DatabaseSync } from 'node:sqlite'
+import { homedir, hostname } from 'node:os'
+import { basename as pathBasename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { basename, build, parse } from '@ursi/location'
 import { createSqliteQuery } from '@ursi/sqlite-query'
 import { AGY_HOME, AgyError } from './config.ts'
 import {
+  ensureLocalDir,
   getResourceEngine,
   isRemoteEnabled,
   isSelfDevice,
@@ -72,37 +60,41 @@ function isProcessAlive(pid: number): boolean {
 }
 
 /** 检测全局 `~/.gemini/config/plugins/agy-session-heartbeat` 或当前工作区是否已安装心跳插件。 */
-export function detectHeartbeatPlugin(
+async function dirHasPluginFiles(rootUri: string, segments: string[]): Promise<boolean> {
+  const engine = getResourceEngine()
+  try {
+    const entries = await engine.list(rootUri, segments)
+    const names = new Set(entries.filter((e) => e.type === 'file').map((e) => e.name))
+    return names.has('plugin.json') && names.has('hooks.json') && names.has('heartbeat.mjs')
+  } catch {
+    return false
+  }
+}
+
+export async function detectHeartbeatPlugin(
   configRoot = join(homedir(), '.gemini', 'config'),
   workspaceRoot = process.cwd(),
-): { installed: boolean; installedPath: string | null; sourcePath: string; sourceAvailable: boolean } {
+): Promise<{ installed: boolean; installedPath: string | null; sourcePath: string; sourceAvailable: boolean }> {
   const sourcePath = join(REPO_APP_ROOT, 'plugin', HEARTBEAT_PLUGIN_ID)
-  const sourceAvailable =
-    existsSync(join(sourcePath, 'plugin.json')) &&
-    existsSync(join(sourcePath, 'hooks.json')) &&
-    existsSync(join(sourcePath, 'heartbeat.mjs'))
+  const sourceAvailable = await dirHasPluginFiles(`file://${sourcePath}`, [])
 
   const candidates = [
-    join(configRoot, 'plugins', HEARTBEAT_PLUGIN_ID),
-    join(workspaceRoot, '.agents', 'plugins', HEARTBEAT_PLUGIN_ID),
+    { root: configRoot, segs: ['plugins', HEARTBEAT_PLUGIN_ID], full: join(configRoot, 'plugins', HEARTBEAT_PLUGIN_ID) },
+    { root: workspaceRoot, segs: ['.agents', 'plugins', HEARTBEAT_PLUGIN_ID], full: join(workspaceRoot, '.agents', 'plugins', HEARTBEAT_PLUGIN_ID) },
   ]
-  for (const dir of candidates) {
-    if (
-      existsSync(join(dir, 'plugin.json')) &&
-      existsSync(join(dir, 'hooks.json')) &&
-      existsSync(join(dir, 'heartbeat.mjs'))
-    ) {
-      return { installed: true, installedPath: dir, sourcePath, sourceAvailable }
+  for (const c of candidates) {
+    if (await dirHasPluginFiles(`file://${c.root}`, c.segs)) {
+      return { installed: true, installedPath: c.full, sourcePath, sourceAvailable }
     }
   }
   return { installed: false, installedPath: null, sourcePath, sourceAvailable }
 }
 
 /** 安装（或重装）内置的 `agy-session-heartbeat` 插件到 `~/.gemini/config/plugins/`。 */
-export function installHeartbeatPlugin(
+export async function installHeartbeatPlugin(
   configRoot = join(homedir(), '.gemini', 'config'),
-): { ok: true; pluginId: string; replaced: boolean; installedPath: string } {
-  const info = detectHeartbeatPlugin(configRoot)
+): Promise<{ ok: true; pluginId: string; replaced: boolean; installedPath: string }> {
+  const info = await detectHeartbeatPlugin(configRoot)
   if (!info.sourceAvailable) {
     throw new AgyError(
       `内置心跳插件源文件缺失：${info.sourcePath}`,
@@ -110,20 +102,25 @@ export function installHeartbeatPlugin(
       'plugin_source_missing',
     )
   }
+  const engine = getResourceEngine()
   const targetDir = join(configRoot, 'plugins', HEARTBEAT_PLUGIN_ID)
-  const replaced = existsSync(targetDir)
-  mkdirSync(targetDir, { recursive: true })
+  const replaced = await engine
+    .stat(`file://${configRoot}`, ['plugins', HEARTBEAT_PLUGIN_ID])
+    .then(() => true, () => false)
+
+  await ensureLocalDir(targetDir)
 
   for (const fileName of ['plugin.json', 'hooks.json', 'heartbeat.mjs', 'README.md']) {
-    const src = join(info.sourcePath, fileName)
-    if (!existsSync(src)) continue
-    const dst = join(targetDir, fileName)
-    const tmp = join(tmpdir(), `${fileName}.${process.pid}.${Date.now()}.tmp`)
+    let content: string
     try {
-      copyFileSync(src, tmp)
-      renameSync(tmp, dst)
+      const readRes = await engine.read(`file://${info.sourcePath}`, [fileName])
+      content = readRes.content
+    } catch {
+      continue
+    }
+    try {
+      await engine.write(`file://${targetDir}`, [fileName], content, { overwrite: true })
     } catch (cause) {
-      rmSync(tmp, { force: true })
       throw new AgyError(
         `安装插件文件 ${fileName} 失败：${cause instanceof Error ? cause.message : String(cause)}`,
         500,
@@ -242,25 +239,25 @@ export function parseHeartbeatRecord(
 }
 
 /** 读取 `<agyHome>/state/running-sessions/<sessionId>.json` 下的所有有效心跳文件。 */
-export function readHeartbeatFiles(agyHome = AGY_HOME): Map<string, HeartbeatFileRecord> {
-  const dir = join(agyHome, 'state', 'running-sessions')
+export async function readHeartbeatFiles(agyHome = AGY_HOME): Promise<Map<string, HeartbeatFileRecord>> {
+  const engine = getResourceEngine()
+  const homeUri = `file://${agyHome}`
   const map = new Map<string, HeartbeatFileRecord>()
-  if (!existsSync(dir)) return map
 
-  let names: string[]
+  let entries: Array<{ name: string; type: string }>
   try {
-    names = readdirSync(dir)
+    entries = await engine.list(homeUri, ['state', 'running-sessions'])
   } catch {
     return map
   }
 
   const now = Date.now()
-  for (const name of names) {
-    if (!name.endsWith('.json')) continue
-    const filePath = join(dir, name)
+  for (const entry of entries) {
+    if (entry.type !== 'file' || !entry.name.endsWith('.json')) continue
     let raw: Record<string, unknown>
     try {
-      raw = JSON.parse(readFileSync(filePath, 'utf8')) as Record<string, unknown>
+      const { content } = await engine.read(homeUri, ['state', 'running-sessions', entry.name])
+      raw = JSON.parse(content) as Record<string, unknown>
     } catch {
       continue
     }
@@ -270,11 +267,7 @@ export function readHeartbeatFiles(agyHome = AGY_HOME): Map<string, HeartbeatFil
     const alive = sameHost ? isProcessAlive(beat.pid) : now - beat.updatedAt <= HEARTBEAT_STALE_MS
     if (!alive) {
       if (sameHost) {
-        try {
-          rmSync(filePath, { force: true })
-        } catch {
-          // ignore
-        }
+        await engine.delete(homeUri, ['state', 'running-sessions', entry.name]).catch(() => undefined)
       }
       continue
     }
@@ -291,92 +284,23 @@ export interface PresenceLockInfo {
 }
 
 /**
- * 本机扫 `presence/*.lock` 的持有进程。Linux 直接走 /proc（约 30ms，不派生进程），
- * macOS 没有 /proc，用 `lsof +D` 列目录下被打开的锁文件（约 100ms）。
+ * 本机扫 `presence/*.lock` 的持有进程（经 `@ursi/resource-engine.exec`）。
  * 锁文件在目录里但没有进程持有它不算活跃。
  */
-export function scanPresenceLocksLocal(
+export async function scanPresenceLocksLocal(
   agyHome = AGY_HOME,
-  os: NodeJS.Platform = platform(),
-): Map<string, PresenceLockInfo> {
-  const presenceDir = join(agyHome, 'presence')
-  const found = new Map<string, PresenceLockInfo>()
-  if (!existsSync(presenceDir)) return found
-
-  if (os === 'linux') {
-    let pids: string[]
-    try {
-      pids = readdirSync('/proc').filter((n) => /^\d+$/.test(n))
-    } catch {
-      return found
-    }
-    for (const pid of pids) {
-      let fds: string[]
-      try {
-        fds = readdirSync(`/proc/${pid}/fd`)
-      } catch {
-        continue
-      }
-      for (const fd of fds) {
-        let target: string
-        try {
-          target = readlinkSync(`/proc/${pid}/fd/${fd}`)
-        } catch {
-          continue
-        }
-        if (!target.startsWith(`${presenceDir}/`) || !target.endsWith('.lock')) continue
-        const id = target.slice(presenceDir.length + 1, -5)
-        if (!id || found.has(id)) continue
-        let cwd = ''
-        let tmuxPane: string | null = null
-        try {
-          cwd = readlinkSync(`/proc/${pid}/cwd`)
-        } catch {
-          // 进程已退出或无权读
-        }
-        try {
-          const m = readFileSync(`/proc/${pid}/environ`, 'utf8').match(/\0TMUX_PANE=([^\0]*)/)
-          if (m && m[1]) tmuxPane = m[1]
-        } catch {
-          // ignore
-        }
-        found.set(id, { conversationId: id, pid: Number(pid), cwd, tmuxPane })
-      }
-    }
-    return found
-  }
-
-  // macOS 的 lsof 在目录里有不可读条目时会以非零退出但 stdout 完整，所以取 stdout 而不是看退出码
-  const out = execFileSyncToString('lsof', ['+D', presenceDir])
-  for (const line of out.split('\n').slice(1)) {
-    const cols = line.trim().split(/\s+/)
-    if (cols.length < 9) continue
-    const fd = cols[3]
-    const path = cols[cols.length - 1]
-    if (!/^\d+[uw]$/.test(fd) || !path.endsWith('.lock')) continue
-    const id = path.slice(path.lastIndexOf('/') + 1, -5)
-    if (!id || found.has(id)) continue
-    const pid = Number(cols[1])
-    const cwdOut = execFileSyncToString('lsof', ['-a', '-p', String(pid), '-d', 'cwd', '-F', 'n'])
-    const cwd = cwdOut.split('\n').find((l) => l.startsWith('n/'))?.slice(1) ?? ''
-    found.set(id, { conversationId: id, pid, cwd, tmuxPane: null })
-  }
-  return found
-}
-
-/** 跑一个只关心 stdout 的短命令：非零退出但 stdout 有内容时照样返回 stdout。 */
-function execFileSyncToString(cmd: string, args: string[]): string {
+): Promise<Map<string, PresenceLockInfo>> {
+  const engine = getResourceEngine()
   try {
-    return execFileSync(cmd, args, {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 5_000,
-      maxBuffer: 4 * 1024 * 1024,
-    })
-  } catch (err) {
-    const out = (err as { stdout?: string }).stdout
-    if (typeof out === 'string' && out.trim()) return out
-    return ''
+    const res = await engine.exec(
+      'file:///',
+      'sh',
+      ['-c', PRESENCE_SCAN_SCRIPT, 'presence-scan', join(agyHome, 'presence')],
+      15_000,
+    )
+    return parsePresenceScanOutput(res.stdout)
+  } catch {
+    return new Map()
   }
 }
 
@@ -563,78 +487,65 @@ function parseIsoMs(raw: unknown): number | null {
   return Number.isFinite(ms) ? ms : null
 }
 
-/** 只读查询 conversation_summaries.db。 */
+/** 只读查询 conversation_summaries.db（本机与远端统一经 `@ursi/sqlite-query` + `@ursi/resource-engine`）。 */
+export async function fetchSqliteSummaries(
+  homeUri: string,
+  limit = 40,
+): Promise<Map<string, SqliteConversationSummary>> {
+  const engine = getResourceEngine()
+  const sqliteQuery = createSqliteQuery((cwdUri, command, args, timeoutMs) =>
+    engine.exec(cwdUri, command, args, timeoutMs),
+  )
+  const safeLimit = Math.max(1, Math.min(200, Math.floor(limit)))
+  const rows = await sqliteQuery(
+    homeUri,
+    ['conversation_summaries.db'],
+    `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, status, project_id, agent_name, parent_conversation_id, not_fully_idle
+       FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT ${safeLimit}`,
+  ).catch(() => null)
+
+  const map = new Map<string, SqliteConversationSummary>()
+  if (!rows) return map
+  const strCell = (v: unknown): string => (typeof v === 'string' ? v : '')
+  for (const row of rows) {
+    const id = strCell(row.conversation_id)
+    if (!id) continue
+    let workspaceUris: string[] = []
+    const rawWs = row.workspace_uris
+    if (typeof rawWs === 'string' && rawWs.trim()) {
+      try {
+        const parsed = JSON.parse(rawWs)
+        if (Array.isArray(parsed)) {
+          workspaceUris = parsed.filter((u): u is string => typeof u === 'string' && u.length > 0)
+        }
+      } catch {
+        // ignore
+      }
+    }
+    map.set(id, {
+      conversationId: id,
+      title: strCell(row.title),
+      preview: strCell(row.preview),
+      stepCount: Number(row.step_count ?? 0) || 0,
+      lastModifiedTimeMs: parseIsoMs(row.last_modified_time) ?? Date.now(),
+      lastUserInputTimeMs: parseIsoMs(row.last_user_input_time) ?? Date.now(),
+      workspaceUris,
+      status: strCell(row.status),
+      projectId: strCell(row.project_id),
+      agentName: strCell(row.agent_name),
+      parentConversationId: strCell(row.parent_conversation_id),
+      notFullyIdle: Boolean(row.not_fully_idle),
+    })
+  }
+  return map
+}
+
+/** 只读查询本机 conversation_summaries.db。 */
 export function readSqliteSummaries(
   agyHome = AGY_HOME,
   limit = 40,
-): Map<string, SqliteConversationSummary> {
-  const dbPath = join(agyHome, 'conversation_summaries.db')
-  const map = new Map<string, SqliteConversationSummary>()
-  if (!existsSync(dbPath)) return map
-
-  let db: DatabaseSync | null = null
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true })
-    const stmt = db.prepare(`
-      SELECT
-        conversation_id,
-        title,
-        preview,
-        step_count,
-        last_modified_time,
-        last_user_input_time,
-        workspace_uris,
-        status,
-        project_id,
-        agent_name,
-        parent_conversation_id,
-        not_fully_idle
-      FROM conversation_summaries
-      WHERE killed = 0
-      ORDER BY last_modified_time DESC
-      LIMIT ?
-    `)
-    const rows = stmt.all(limit) as Array<Record<string, unknown>>
-    for (const row of rows) {
-      const id = typeof row.conversation_id === 'string' ? row.conversation_id : ''
-      if (!id) continue
-      let workspaceUris: string[] = []
-      if (typeof row.workspace_uris === 'string' && row.workspace_uris.trim()) {
-        try {
-          const parsed = JSON.parse(row.workspace_uris)
-          if (Array.isArray(parsed)) {
-            workspaceUris = parsed.filter((u): u is string => typeof u === 'string' && u.length > 0)
-          }
-        } catch {
-          // ignore
-        }
-      }
-      map.set(id, {
-        conversationId: id,
-        title: typeof row.title === 'string' ? row.title : '',
-        preview: typeof row.preview === 'string' ? row.preview : '',
-        stepCount: typeof row.step_count === 'number' ? row.step_count : 0,
-        lastModifiedTimeMs: parseIsoMs(row.last_modified_time) ?? Date.now(),
-        lastUserInputTimeMs: parseIsoMs(row.last_user_input_time) ?? Date.now(),
-        workspaceUris,
-        status: typeof row.status === 'string' ? row.status : '',
-        projectId: typeof row.project_id === 'string' ? row.project_id : '',
-        agentName: typeof row.agent_name === 'string' ? row.agent_name : '',
-        parentConversationId:
-          typeof row.parent_conversation_id === 'string' ? row.parent_conversation_id : '',
-        notFullyIdle: Boolean(row.not_fully_idle),
-      })
-    }
-  } catch {
-    // 数据库锁竞争或损坏时降级为空表，不影响进程锁探测
-  } finally {
-    try {
-      db?.close()
-    } catch {
-      // ignore
-    }
-  }
-  return map
+): Promise<Map<string, SqliteConversationSummary>> {
+  return fetchSqliteSummaries(`file://${agyHome}`, limit)
 }
 
 // ---------------------------------------------------------------------------
@@ -724,12 +635,10 @@ export function endDetachedLocalSession(id: string): boolean {
 }
 
 /** 清理指定会话的心跳文件（若存在）。 */
-export function removeHeartbeatFile(id: string, agyHome = AGY_HOME): boolean {
+export async function removeHeartbeatFile(id: string, agyHome = AGY_HOME): Promise<boolean> {
   const safeId = String(id || '').replace(/[^A-Za-z0-9._-]/g, '_') || 'session'
-  const filePath = join(agyHome, 'state', 'running-sessions', `${safeId}.json`)
-  if (!existsSync(filePath)) return false
   try {
-    rmSync(filePath, { force: true })
+    await getResourceEngine().delete(`file://${agyHome}`, ['state', 'running-sessions', `${safeId}.json`])
     return true
   } catch {
     return false
@@ -899,7 +808,7 @@ function buildSingleSessionEntity(
 
   const remoteDevice = device ?? resolved.device
   const brainDir = isLocal
-    ? existsSync(join(basePath, "brain", id))
+    ? summary && summary.stepCount > 0
       ? join(basePath, "brain", id)
       : null
     : remoteDevice
@@ -1003,7 +912,7 @@ function handleActiveRemoval(id: string, agyHome: string): void {
   const isRemote = prevEntity.locationUri.startsWith("ssh://")
   lastKnownTmuxPanes.delete(id)
   if (!isRemote) {
-    removeHeartbeatFile(id, agyHome)
+    void removeHeartbeatFile(id, agyHome)
     if (sessionExitHook) {
       try {
         sessionExitHook({ sessionId: id, tmuxPane: prevPane, wasManagedWeb })
@@ -1169,57 +1078,24 @@ let summaryScanCount = 0
  * 本机全量同步：锁探测 + 心跳 + SQLite 摘要，三者合流后重算本机作用域。
  * 启动时与每 PRESENCE_SCAN_MS 调一次；摘要每 30 秒重读一次，其余轮只做锁与心跳。
  */
-export function syncAgySessions(agyHome = AGY_HOME, options: { refreshSummaries?: boolean } = {}): void {
-  const locks = scanPresenceLocksLocal(agyHome)
-  scopeHeartbeats.set("__local__", readHeartbeatFiles(agyHome))
+export async function syncAgySessions(
+  agyHome = AGY_HOME,
+  options: { refreshSummaries?: boolean } = {},
+): Promise<void> {
+  const [locks, beats] = await Promise.all([
+    scanPresenceLocksLocal(agyHome),
+    readHeartbeatFiles(agyHome),
+  ])
+  scopeHeartbeats.set("__local__", beats)
   applyPresenceLocks(null, agyHome, locks)
   summaryScanCount += 1
   if (options.refreshSummaries || summaryScanCount % SUMMARY_REFRESH_SCANS === 1) {
-    applySummaryRows(null, agyHome, readSqliteSummaries(agyHome, 50))
+    applySummaryRows(null, agyHome, await readSqliteSummaries(agyHome, 50))
   }
 }
 
-async function fetchRemoteSummaries(device: string, remoteHomeUri: string): Promise<Map<string, SqliteConversationSummary>> {
-  const engine = getResourceEngine()
-  const sqliteQuery = createSqliteQuery((cwdUri, command, args, timeoutMs) => engine.exec(cwdUri, command, args, timeoutMs))
-  const rows = await sqliteQuery(
-    remoteHomeUri,
-    ["conversation_summaries.db"],
-    `SELECT conversation_id, title, preview, step_count, last_modified_time, last_user_input_time, workspace_uris, status, project_id, agent_name, parent_conversation_id, not_fully_idle
-       FROM conversation_summaries WHERE killed = 0 ORDER BY last_modified_time DESC LIMIT 30`,
-  ).catch(() => null)
-  const summaries = new Map<string, SqliteConversationSummary>()
-  if (!rows) return summaries
-  const strCell = (v: unknown): string => (typeof v === "string" ? v : "")
-  for (const row of rows) {
-    const id = strCell(row.conversation_id)
-    if (!id) continue
-    let workspaceUris: string[] = []
-    const rawWs = row.workspace_uris
-    if (typeof rawWs === "string" && rawWs.trim()) {
-      try {
-        const arr = JSON.parse(rawWs)
-        if (Array.isArray(arr)) workspaceUris = arr.filter((x): x is string => typeof x === "string")
-      } catch {
-        // ignore
-      }
-    }
-    summaries.set(id, {
-      conversationId: id,
-      title: strCell(row.title),
-      preview: strCell(row.preview),
-      stepCount: Number(row.step_count ?? 0) || 0,
-      lastModifiedTimeMs: Number(row.last_modified_time ?? 0) || 0,
-      lastUserInputTimeMs: Number(row.last_user_input_time ?? 0) || 0,
-      workspaceUris,
-      status: strCell(row.status),
-      projectId: strCell(row.project_id),
-      agentName: strCell(row.agent_name),
-      parentConversationId: strCell(row.parent_conversation_id),
-      notFullyIdle: Boolean(row.not_fully_idle),
-    })
-  }
-  return summaries
+async function fetchRemoteSummaries(_device: string, remoteHomeUri: string): Promise<Map<string, SqliteConversationSummary>> {
+  return fetchSqliteSummaries(remoteHomeUri, 30)
 }
 
 function ensureRemoteStat(device: string): RemoteStreamStats {
@@ -1381,24 +1257,20 @@ export async function syncAllRemoteAgyDevices(): Promise<void> {
 }
 
 export function startLiveSessionSync(intervalMs = 60_000): () => void {
-  syncAgySessions()
-  if (existsSync(AGY_HOME)) {
-    void getResourceEngine()
-      .watchDirFiles(`file://${AGY_HOME}`, ["state", "running-sessions"], ".json", (delta) =>
-        applyHeartbeatFileDelta(null, AGY_HOME, delta),
-      )
-      .then((hb) => {
-        if (hb) streamHandles.set("__local__", hb)
-      })
-      .catch(() => null)
-  }
+  void syncAgySessions().catch(() => null)
+  void getResourceEngine()
+    .watchDirFiles(`file://${AGY_HOME}`, ["state", "running-sessions"], ".json", (delta) =>
+      applyHeartbeatFileDelta(null, AGY_HOME, delta),
+    )
+    .then((hb) => {
+      if (hb) streamHandles.set("__local__", hb)
+    })
+    .catch(() => null)
 
   const localScan = setInterval(() => {
-    try {
-      syncAgySessions()
-    } catch (err) {
+    void syncAgySessions().catch((err) => {
       console.warn(`[agy-web] 本机锁探测失败：${err instanceof Error ? err.message : String(err)}`)
-    }
+    })
   }, PRESENCE_SCAN_MS)
   localScan.unref?.()
 
@@ -1447,30 +1319,22 @@ export async function listBrainArtifactsRemote(
 }
 
 /** 列出某个会话 brain/<id> 目录下的用户可见产物（排除 .system_generated）。 */
-export function listBrainArtifacts(agyHome: string, conversationId: string): Array<{
-  name: string
-  path: string
-  size: number
-  mtimeMs: number
-}> {
-  const dir = join(agyHome, 'brain', conversationId)
-  if (!existsSync(dir)) return []
+export async function listBrainArtifacts(
+  agyHome: string,
+  conversationId: string,
+): Promise<Array<{ name: string; path: string; size: number; mtimeMs: number }>> {
+  const engine = getResourceEngine()
   try {
-    const names = readdirSync(dir)
-    const items: Array<{ name: string; path: string; size: number; mtimeMs: number }> = []
-    for (const name of names) {
-      if (name.startsWith('.')) continue
-      const fullPath = join(dir, name)
-      try {
-        const st = statSync(fullPath)
-        if (st.isFile()) {
-          items.push({ name, path: fullPath, size: st.size, mtimeMs: st.mtimeMs })
-        }
-      } catch {
-        continue
-      }
-    }
-    return items.sort((a, b) => b.mtimeMs - a.mtimeMs)
+    const entries = await engine.list(`file://${agyHome}`, ['brain', conversationId])
+    return entries
+      .filter((e) => e.type === 'file' && !e.name.startsWith('.'))
+      .map((e) => ({
+        name: e.name,
+        path: join(agyHome, 'brain', conversationId, e.name),
+        size: e.size,
+        mtimeMs: e.mtime,
+      }))
+      .sort((a, b) => b.mtimeMs - a.mtimeMs)
   } catch {
     return []
   }

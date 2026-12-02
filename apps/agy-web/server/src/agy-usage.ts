@@ -1,5 +1,6 @@
-import { execFile } from 'node:child_process'
+import { homedir } from 'node:os'
 import { AGY_BIN } from './config.ts'
+import { getResourceEngine } from './remote.ts'
 
 /**
  * Antigravity 额度查询。
@@ -63,7 +64,7 @@ const SESSION_WINDOW_MINUTES = 300
 // agy 1.1.11 之前的版本在 print 模式下会把 `/usage` 当成普通提示发给模型并消耗额度。
 const USAGE_ARGS = ['-p', '/usage', '--output-format', 'json', '--print-timeout', '20s']
 // 禁止自动更新，避免额度探测触发 CLI 自更新或 Windows 上抢焦点。
-const PROBE_ENV = { ...process.env, AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
+const PROBE_ENV = { AGY_CLI_DISABLE_AUTO_UPDATE: 'true' }
 
 export type RunResult = { stdout: string; stderr: string; exitCode: number }
 export type RunCommand = (args: string[], timeoutMs: number) => Promise<RunResult>
@@ -287,23 +288,51 @@ const defaultRunCommand =
   (agyBin: string): RunCommand =>
   (args, timeoutMs) =>
     new Promise<RunResult>((resolve, reject) => {
-      execFile(
-        agyBin,
-        args,
-        { timeout: timeoutMs, maxBuffer: MAX_OUTPUT_BYTES, env: PROBE_ENV },
-        (error, stdout, stderr) => {
-          if (error && 'code' in error && typeof error.code === 'number') {
-            // 非零退出码是有效的分类依据，交给上层判断。
-            resolve({ stdout: String(stdout), stderr: String(stderr), exitCode: error.code })
-            return
+      const outChunks: Buffer[] = []
+      const errChunks: Buffer[] = []
+      let outBytes = 0
+      let errBytes = 0
+      let settled = false
+
+      void getResourceEngine()
+        .spawn(
+          `file://${homedir()}`,
+          { command: agyBin, args, env: PROBE_ENV, timeoutMs },
+          (ev) => {
+            if (settled) return
+            if (ev.kind === 'stdout' && ev.data) {
+              if (outBytes < MAX_OUTPUT_BYTES) {
+                outChunks.push(ev.data.subarray(0, MAX_OUTPUT_BYTES - outBytes))
+                outBytes += ev.data.length
+              }
+            } else if (ev.kind === 'stderr' && ev.data) {
+              if (errBytes < MAX_OUTPUT_BYTES) {
+                errChunks.push(ev.data.subarray(0, MAX_OUTPUT_BYTES - errBytes))
+                errBytes += ev.data.length
+              }
+            } else if (ev.kind === 'error') {
+              settled = true
+              reject(new Error(ev.error ?? 'spawn error'))
+            } else if (ev.kind === 'exit') {
+              settled = true
+              if (ev.timedOut) {
+                reject(new Error(`agy ${args.join(' ')} timed out after ${timeoutMs}ms`))
+                return
+              }
+              resolve({
+                stdout: Buffer.concat(outChunks).toString('utf8'),
+                stderr: Buffer.concat(errChunks).toString('utf8'),
+                exitCode: ev.exitCode ?? 1,
+              })
+            }
+          },
+        )
+        .catch((err) => {
+          if (!settled) {
+            settled = true
+            reject(err)
           }
-          if (error) {
-            reject(error)
-            return
-          }
-          resolve({ stdout: String(stdout), stderr: String(stderr), exitCode: 0 })
-        },
-      )
+        })
     })
 
 /** 进程级拉黑：`/usage` 被当成 prompt 会消耗额度，同一进程内不再自动重试。 */

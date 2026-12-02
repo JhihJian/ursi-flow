@@ -210,7 +210,7 @@ test('buildAgyTerminalCommand 本机与远程都包在登录 shell 里并绑定�
   assert.ok(resume.command[2].includes("'--conversation' 'resume-conv'"), resume.command[2])
 })
 
-test('scanPresenceLocksLocal 只认有进程持有的锁，锁文件残留不算活跃', () => {
+test('scanPresenceLocksLocal 只认有进程持有的锁，锁文件残留不算活跃', async () => {
   if (process.platform !== 'linux') return
   const tmp = mkdtempSync(join(tmpdir(), 'agy-presence-'))
   try {
@@ -221,7 +221,7 @@ test('scanPresenceLocksLocal 只认有进程持有的锁，锁文件残留不算
     // 活跃锁：由本进程持有一个写 fd
     const held = openSync(join(presence, 'held-conv.lock'), 'w')
     try {
-      const found = scanPresenceLocksLocal(tmp)
+      const found = await scanPresenceLocksLocal(tmp)
       assert.equal(found.has('stale-conv'), false)
       const info = found.get('held-conv')
       assert.ok(info)
@@ -429,7 +429,7 @@ test('tmuxSessionNameOf 与 WebSocket 帧编解码正确工作', () => {
   assert.equal(decoded.frames[0].payload.toString('utf8'), '{"type":"input","data":"ls\\r"}')
 })
 
-test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文件并可被服务端读取', () => {
+test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文件并可被服务端读取', async () => {
   const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-hb-test-'))
   try {
     const fakeAgyHome = join(tmpRoot, 'agy-home')
@@ -438,10 +438,10 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
     const hostInfo = { pid: process.pid, tmuxPane: '%7' }
 
     // 1. 测试插件安装与探测
-    assert.equal(detectHeartbeatPlugin(fakeConfigRoot, tmpRoot).installed, false)
-    const installed = installHeartbeatPlugin(fakeConfigRoot)
+    assert.equal((await detectHeartbeatPlugin(fakeConfigRoot, tmpRoot)).installed, false)
+    const installed = await installHeartbeatPlugin(fakeConfigRoot)
     assert.equal(installed.ok, true)
-    assert.equal(detectHeartbeatPlugin(fakeConfigRoot, tmpRoot).installed, true)
+    assert.equal((await detectHeartbeatPlugin(fakeConfigRoot, tmpRoot)).installed, true)
 
     // 2. SessionStart -> status: idle, phase: wait_user
     const resStart = handleHookPayload(
@@ -477,7 +477,7 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
     )
     assert.deepEqual(resPreTool, { decision: 'allow' })
 
-    const hbMap = readHeartbeatFiles(fakeAgyHome)
+    const hbMap = await readHeartbeatFiles(fakeAgyHome)
     const beat = hbMap.get(convId)
     assert.ok(beat)
     assert.equal(beat.status, 'running')
@@ -502,7 +502,7 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
       },
       { agyHome: fakeAgyHome, hostInfo, now: 3000 },
     )
-    const afterStop = readHeartbeatFiles(fakeAgyHome).get(convId)
+    const afterStop = (await readHeartbeatFiles(fakeAgyHome)).get(convId)
     assert.ok(afterStop)
     assert.equal(afterStop.status, 'idle')
     assert.equal(afterStop.phase.category, 'wait')
@@ -532,12 +532,12 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
       pid: process.pid,
       status: 'idle',
     })
-    syncAgySessions(fakeAgyHome)
+    await syncAgySessions(fakeAgyHome)
     assert.ok(listAgySessions().some((s) => s.id === convId))
 
-    removeHeartbeatFile(convId, fakeAgyHome)
+    await removeHeartbeatFile(convId, fakeAgyHome)
     removeLocalSession(convId)
-    syncAgySessions(fakeAgyHome)
+    await syncAgySessions(fakeAgyHome)
     assert.equal(listAgySessions().some((s) => s.id === convId), false)
     assert.ok(
       exited.some(

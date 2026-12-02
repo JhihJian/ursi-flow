@@ -1,10 +1,6 @@
-import { execFile } from 'node:child_process'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { homedir } from 'node:os'
 import { AGY_BIN, AGY_HOME } from './config.ts'
-
-const execFileAsync = promisify(execFile)
+import { getResourceEngine } from './remote.ts'
 
 export type AgyEffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 export type AgyModeId = '' | 'auto' | 'accept-edits' | 'plan'
@@ -94,9 +90,9 @@ export function parseAgyModelsOutput(raw: string): AgyModelOption[] {
 }
 
 /** 从 `AGY_HOME/settings.json` 读取用户本地 Agy CLI 配置。 */
-export function readAgySettings(agyHome = AGY_HOME): AgySettingsSnapshot {
+export async function readAgySettings(agyHome = AGY_HOME): Promise<AgySettingsSnapshot> {
   try {
-    const raw = readFileSync(join(agyHome, 'settings.json'), 'utf8')
+    const { content: raw } = await getResourceEngine().read(`file://${agyHome}`, ['settings.json'])
     const parsed = JSON.parse(raw) as Record<string, unknown>
     return {
       model: typeof parsed.model === 'string' && parsed.model.trim() ? parsed.model.trim() : null,
@@ -136,11 +132,10 @@ async function fetchAgyModels(agyBin = AGY_BIN, refresh = false): Promise<AgyMod
   }
   if (inflightFetch) return inflightFetch
 
-  inflightFetch = execFileAsync(agyBin, ['models'], {
-    timeout: 30_000,
-    maxBuffer: 1024 * 1024,
-  })
-    .then(({ stdout }) => {
+  inflightFetch = getResourceEngine()
+    .exec(`file://${homedir()}`, agyBin, ['models'], 30_000)
+    .then(({ stdout, exitCode }) => {
+      if (exitCode !== 0) return cachedModels?.models ?? []
       const models = parseAgyModelsOutput(stdout)
       if (models.length > 0) {
         cachedModels = { bin: agyBin, models, fetchedAt: Date.now() }
@@ -189,7 +184,7 @@ export async function getAgyCliConfig(options?: {
   refresh?: boolean
   listModels?: () => Promise<string>
 }): Promise<AgyCliConfig> {
-  const settings = readAgySettings(options?.agyHome ?? AGY_HOME)
+  const settings = await readAgySettings(options?.agyHome ?? AGY_HOME)
   const models = options?.listModels
     ? parseAgyModelsOutput(await options.listModels().catch(() => ''))
     : await fetchAgyModels(options?.agyBin ?? AGY_BIN, options?.refresh === true)

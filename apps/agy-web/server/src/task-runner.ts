@@ -1,4 +1,3 @@
-import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { AGY_BIN, AgyError, MAX_TASKS, TASK_TIMEOUT_MS } from './config.ts'
 import {
@@ -190,63 +189,67 @@ export async function startAgySessionTask(
   const defaultRunner: NonNullable<StartAgyTaskOptions['runner']> = ({
     cmd,
     cliArgs: cArgs,
-    cwd: targetCwd,
     onChunk,
   }) => {
-    // 远程：经 resource-engine 在对端执行，同样包在登录 shell 里解析 agy
-    if (targetCwd.startsWith('ssh://')) {
-      const promise = getResourceEngine()
-        .exec(targetCwd, 'sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], timeoutMs)
-        .then((res) => {
-          if (res.stdout) onChunk(res.stdout)
-          return {
-            stdout: res.stdout,
-            stderr: res.stderr,
-            exitCode: res.timedOut ? 124 : res.exitCode,
-          }
-        })
-      return {
-        promise,
-        pid: process.pid,
-        kill: () => {
-          // 引擎 exec 不支持单条取消，超时由 timeoutMs 兜底
-        },
-      }
-    }
-    // 本机：登录 shell 解析 agy（~/.local/bin、/opt/homebrew/bin）；目录不存在或 agy 缺失走 reject，不冒泡成进程级 error
-    let child: ChildProcess | null = null
+    // 本机 file:// 与远程 ssh:// 统一经 resource-engine.spawn 执行，包在登录 shell 里解析 agy
+    let spawnHandle: { kill: (signal?: 'SIGTERM' | 'SIGKILL') => void; close: () => void } | null = null
+    let killed = false
     const promise = new Promise<{ stdout: string; stderr: string; exitCode: number }>(
       (resolvePromise, rejectPromise) => {
-        child = spawn('sh', ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')], {
-          cwd: targetCwd,
-          env: { ...process.env },
-          stdio: ['ignore', 'pipe', 'pipe'],
-        })
         const outChunks: Buffer[] = []
         const errChunks: Buffer[] = []
-        child.stdout?.on('data', (chunk: Buffer) => {
-          outChunks.push(chunk)
-          onChunk(chunk.toString('utf8'))
-        })
-        child.stderr?.on('data', (chunk: Buffer) => {
-          errChunks.push(chunk)
-        })
-        child.on('error', (err) => rejectPromise(err))
-        child.on('close', (code) => {
-          resolvePromise({
-            stdout: Buffer.concat(outChunks).toString('utf8'),
-            stderr: Buffer.concat(errChunks).toString('utf8'),
-            exitCode: code ?? 0,
+        let settled = false
+        void getResourceEngine()
+          .spawn(
+            locationUri,
+            {
+              command: 'sh',
+              args: ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')],
+              timeoutMs,
+            },
+            (ev) => {
+              if (settled) return
+              if (ev.kind === 'stdout' && ev.data) {
+                outChunks.push(ev.data)
+                onChunk(ev.data.toString('utf8'))
+              } else if (ev.kind === 'stderr' && ev.data) {
+                errChunks.push(ev.data)
+              } else if (ev.kind === 'error') {
+                settled = true
+                rejectPromise(new Error(ev.error ?? 'spawn error'))
+              } else if (ev.kind === 'exit') {
+                settled = true
+                resolvePromise({
+                  stdout: Buffer.concat(outChunks).toString('utf8'),
+                  stderr: Buffer.concat(errChunks).toString('utf8'),
+                  exitCode: ev.timedOut ? 124 : (ev.exitCode ?? 0),
+                })
+              }
+            },
+          )
+          .then((h) => {
+            spawnHandle = h
+            if (killed) {
+              h.kill('SIGTERM')
+              h.close()
+            }
           })
-        })
+          .catch((err) => {
+            if (!settled) {
+              settled = true
+              rejectPromise(err)
+            }
+          })
       },
     )
     return {
       promise,
-      pid: child ? (child as ChildProcess).pid : process.pid,
+      pid: process.pid,
       kill: () => {
+        killed = true
         try {
-          child?.kill('SIGTERM')
+          spawnHandle?.kill('SIGTERM')
+          spawnHandle?.close()
         } catch {
           // ignore
         }
@@ -318,7 +321,7 @@ export async function startAgySessionTask(
     await executionPromise
   }
 
-  syncAgySessions()
+  void syncAgySessions()
   return {
     task,
     session: getAgySession(sessionId),

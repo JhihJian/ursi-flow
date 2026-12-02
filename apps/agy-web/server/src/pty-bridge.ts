@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import type http from 'node:http'
+import { homedir } from 'node:os'
 import type { Duplex } from 'node:stream'
 import { AGY_BIN } from './config.ts'
 import {
@@ -30,11 +30,11 @@ const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 
 let cachedTmuxAvailable: boolean | null = null
 
-export function isTmuxAvailable(): boolean {
+export async function isTmuxAvailable(): Promise<boolean> {
   if (cachedTmuxAvailable !== null) return cachedTmuxAvailable
   try {
-    execFileSync('tmux', ['-V'], { stdio: 'ignore' })
-    cachedTmuxAvailable = true
+    const res = await getResourceEngine().exec(`file://${homedir()}`, 'tmux', ['-V'], 5_000)
+    cachedTmuxAvailable = res.exitCode === 0
   } catch {
     cachedTmuxAvailable = false
   }
@@ -42,15 +42,17 @@ export function isTmuxAvailable(): boolean {
 }
 
 /** 若某个活跃 agy 进程运行在 tmux pane（如 `%3`）中，反查它所属的 tmux session 名称。 */
-export function resolveTmuxSessionByPane(paneId: string | null): string | null {
-  if (!paneId || !isTmuxAvailable()) return null
+export async function resolveTmuxSessionByPane(paneId: string | null): Promise<string | null> {
+  if (!paneId || !(await isTmuxAvailable())) return null
   try {
-    const out = execFileSync(
+    const res = await getResourceEngine().exec(
+      `file://${homedir()}`,
       'tmux',
       ['list-panes', '-a', '-F', '#{pane_id}|#{session_name}'],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] },
+      5_000,
     )
-    for (const line of out.split('\n')) {
+    if (res.exitCode !== 0) return null
+    for (const line of res.stdout.split('\n')) {
       const [id, sessionName] = line.trim().split('|')
       if (id === paneId && sessionName) return sessionName
     }
@@ -133,12 +135,20 @@ export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): AgyTermina
 }
 
 /** 关闭指定会话对应的受管 tmux 会话（`agy-<shortId>`），绝不误杀用户外部自己的 tmux 窗格。 */
-export function killManagedTmuxSession(sessionId: string, _tmuxPane?: string | null): boolean {
-  if (!isTmuxAvailable()) return false
+export async function killManagedTmuxSession(
+  sessionId: string,
+  _tmuxPane?: string | null,
+): Promise<boolean> {
+  if (!(await isTmuxAvailable())) return false
   const tmuxSession = tmuxSessionNameOf(sessionId)
   try {
-    execFileSync('tmux', ['kill-session', '-t', tmuxSession], { stdio: 'ignore' })
-    return true
+    const res = await getResourceEngine().exec(
+      `file://${homedir()}`,
+      'tmux',
+      ['kill-session', '-t', tmuxSession],
+      5_000,
+    )
+    return res.exitCode === 0
   } catch {
     return false
   }
@@ -147,7 +157,7 @@ export function killManagedTmuxSession(sessionId: string, _tmuxPane?: string | n
 // 当检测到受管 agy 进程退出时，自动清理对应的受管 tmux 会话（不影响外部自己的终端/tmux）
 setSessionExitHook(({ sessionId, wasManagedWeb }) => {
   if (wasManagedWeb) {
-    killManagedTmuxSession(sessionId)
+    void killManagedTmuxSession(sessionId)
   }
 })
 
@@ -434,7 +444,7 @@ export function handleTerminalUpgrade(
         if (ev.kind === 'exit') {
           if (!clientDetached) {
             // 页面还连着：是用户在 TUI 里退出了 agy，收掉受管 tmux 会话与登记
-            killManagedTmuxSession(sessionId)
+            void killManagedTmuxSession(sessionId)
             removeHeartbeatFile(sessionId)
             removeLocalSession(sessionId)
           } else {
