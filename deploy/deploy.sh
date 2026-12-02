@@ -283,13 +283,19 @@ migrate_state() {
   fi
 }
 
-# Agent 调用知识库的入口：~/.local/bin/kb 直接软链到发布树里的 Rust release 产物，回滚后也与当前树一致。
+# Agent 调用知识库的两个入口，都软链到发布树，回滚后也与当前树一致：
+# ~/.local/bin/kb 是命令行，~/.pi/agent/skills/kb 是教 Agent 怎么用它的 skill。
 install_cli() {
   local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
   mkdir -p "$bin_dir"
   ln -sfn "$ROOT/apps/kb-web/target/release/kb" "$link"
   log "CLI"
   echo "$link -> $ROOT/apps/kb-web/target/release/kb"
+
+  local skill_dir="${PI_HOME:-$HOME/.pi/agent}/skills"
+  mkdir -p "$skill_dir"
+  ln -sfn "$ROOT/apps/kb-web/cli/skill/kb" "$skill_dir/kb"
+  echo "$skill_dir/kb -> $ROOT/apps/kb-web/cli/skill/kb"
 }
 
 render_config() {
@@ -359,14 +365,16 @@ smoke() {
   # CLI 与服务读同一份 config.json 与 Git HEAD，冒烟时验一次确认两边看到同一个库。
   local via_http via_cli
   via_http=$(curl -fsS "http://127.0.0.1:${KB_PORT}/api/health" | sed -n 's/.*"headSha":\("[0-9a-f]*"\|null\).*/\1/p')
-  via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^基线：//p')
+  via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^headSha: //p')
   [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
   echo "ok kb CLI 基线一致"
 }
 
 normalize_sha() {
+  # 两侧缺失时写法不同：HTTP 是字面量 null，CLI 是 none。空值与这两个都归一为 null。
   local v="${1//\"/}"
-  echo "${v:-null}"
+  case "$v" in '' | none) v=null ;; esac
+  echo "$v"
 }
 
 record_release() {
