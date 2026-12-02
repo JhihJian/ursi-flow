@@ -328,21 +328,29 @@ const routerModule = createRouterModule({
   ],
   host: {
     contextProvider: async (query, caller) => {
-      const res = caller
-        ? (
-            await invokeItemAction({
-              action: kbModule.commands.query,
-              input: { caller, query, limit: 6 },
-              verb: 'query',
-              saveRelation: routerModule.commands.saveRelation,
-            })
-          ).data
-        : await kbModule.commands.search({ query, limit: 6 })
-      return res.snippets.map((s) => ({
-        id: s.ref,
-        title: s.title,
-        content: s.content,
-        source: s.path,
+      const res = await kbModule.commands.search({ query, limit: 6 })
+      if (caller) {
+        const now = new Date().toISOString()
+        for (const h of res.hits) {
+          const targetUri = buildEntityUri({
+            app: 'kb',
+            entityType: 'item',
+            kind: 'card',
+            localId: h.card.id,
+          })
+          await routerModule.commands.saveRelation({
+            from: caller,
+            to: targetUri,
+            verb: 'query',
+            createdAt: now,
+          })
+        }
+      }
+      return res.hits.map((h) => ({
+        id: h.card.id,
+        title: h.card.title,
+        content: h.card.body,
+        source: `${h.card.id}-${h.card.title}.md`,
       }))
     },
     executor: async (req) => {
@@ -424,7 +432,48 @@ const crossingModule = createCrossingModule({
   providers: {
     todo: todoModule.entityProvider,
     router: routerModule.entityProvider,
-    kb: kbModule.entityProvider,
+    kb: {
+      meta: async () => ({
+        app: 'kb',
+        title: '知识库',
+        primaryObjectKind: 'card',
+        objectKinds: [],
+        itemKinds: [{ kind: 'card', label: '知识卡' }],
+      }),
+      listObjects: async () => [],
+      resolve: async (uris) => {
+        const cards = []
+        const missing: EntityUri[] = []
+        for (const uri of uris) {
+          const parsed = tryParseEntityUri(uri)
+          if (!parsed || parsed.app !== 'kb' || parsed.kind !== 'card') {
+            missing.push(uri)
+            continue
+          }
+          try {
+            const detail = await kbModule.commands.getCard(parsed.localId)
+            cards.push({
+              uri,
+              app: 'kb',
+              entityType: 'item' as const,
+              kind: 'card',
+              title: `${detail.card.id} · ${detail.card.title}`,
+              createdAt: detail.card.created,
+              updatedAt: detail.card.created,
+              badges: detail.card.supersededBy ? [{ label: `已取代 → ${detail.card.supersededBy}` }] : [],
+              fields:
+                detail.card.cues.length > 0
+                  ? [{ key: 'cues', label: '线索', value: detail.card.cues.join(', ') }]
+                  : [],
+              excerpt: { format: 'markdown' as const, content: detail.card.body.slice(0, 200) },
+            })
+          } catch {
+            missing.push(uri)
+          }
+        }
+        return { cards, relations: [], missing }
+      },
+    },
     agy: agyModule.entityProvider,
     pi: piModule.entityProvider,
   },
@@ -438,14 +487,6 @@ const crossingModule = createCrossingModule({
     }
     if (sel.kind === 'agy.session') {
       return buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: sel.id })
-    }
-    if (sel.kind === 'kb.entry' && sel.id.startsWith('draft:')) {
-      return buildEntityUri({
-        app: 'kb',
-        entityType: 'object',
-        kind: 'proposal',
-        localId: sel.id.slice('draft:'.length),
-      })
     }
     return null
   },
@@ -464,9 +505,8 @@ const crossingModule = createCrossingModule({
     } else if (parsed.app === 'pi' && parsed.kind === 'session') {
       if (shell?.enabled('pi')) shell.reveal('pi')
       piModule.commands.openSession({ sessionId: parsed.localId })
-    } else if (parsed.app === 'kb' && parsed.kind === 'proposal') {
+    } else if (parsed.app === 'kb') {
       if (shell?.enabled('kb')) shell.reveal('kb')
-      kbModule.commands.openCard({ id: `draft:${parsed.localId}` })
     }
   },
   onOpenLocation: async (locationUri, shell) => {

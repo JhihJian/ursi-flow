@@ -1,204 +1,114 @@
 import type {
-  ActionInput,
-  EntityCard,
-  EntityListFilter,
-  EntityMeta,
-  EntityResolveResult,
-  EntityUri,
-  ItemActionReceipt,
-} from '@ursi/entity'
-import type {
-  KbCardDetail,
-  KbCardKind,
-  KbCardSummary,
-  KbDraftPayload,
-  KbDraftRecord,
-  KbForestNode,
-  KbLintIssue,
-  KbOverviewResponse,
-  KbSearchSnippet,
+  CardDetailResponse,
+  CardsListResponse,
+  CheckResponse,
+  ConfigResponse,
+  KbIssue,
+  SearchResponse,
 } from './types'
+
+interface ApiErrorPayload {
+  error?: {
+    code?: string
+    message?: string
+    issues?: KbIssue[]
+  }
+}
 
 export class KbApiError extends Error {
   readonly status: number
   readonly code: string
-  readonly issues?: KbLintIssue[]
+  readonly issues: KbIssue[]
 
-  constructor(status: number, code: string, message: string, issues?: KbLintIssue[]) {
+  constructor(status: number, code: string, message: string, issues: KbIssue[] = []) {
     super(message)
+    this.name = 'KbApiError'
     this.status = status
     this.code = code
     this.issues = issues
   }
 }
 
-export function createKbApiClient(apiBaseUrl = '/api') {
-  const base = (apiBaseUrl || '/api').replace(/\/+$/, '')
+/**
+ * 规范化接口基址：默认 `/api`，剔除末尾多余斜杠，避免拼出 `/api/api`。
+ */
+export function normalizeApiBaseUrl(apiBaseUrl?: string): string {
+  const trimmed = apiBaseUrl?.trim()
+  if (!trimmed) return '/api'
+  const normalized = trimmed.replace(/\/+$/, '')
+  return normalized || '/api'
+}
 
-  async function request<T>(pathWithQuery: string, init?: RequestInit): Promise<T> {
-    const res = await fetch(`${base}${pathWithQuery}`, {
-      ...init,
+export interface KbClient {
+  readonly baseUrl: string
+  getConfig: () => Promise<ConfigResponse>
+  setConfig: (locationUri: string) => Promise<ConfigResponse>
+  initRepo: () => Promise<ConfigResponse>
+  listCards: () => Promise<CardsListResponse>
+  getCard: (id: string) => Promise<CardDetailResponse>
+  search: (query: string, limit?: number) => Promise<SearchResponse>
+  check: () => Promise<CheckResponse>
+}
+
+export function createKbClient(apiBaseUrl?: string): KbClient {
+  const baseUrl = normalizeApiBaseUrl(apiBaseUrl)
+
+  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    const res = await fetch(`${baseUrl}${path}`, {
       headers: {
         'Content-Type': 'application/json',
-        ...(init?.headers ?? {}),
+        ...init?.headers,
       },
+      ...init,
     })
-    const payload = (await res.json().catch(() => ({}))) as Record<string, unknown>
-    if (!res.ok) {
-      const errObj = (payload?.error ?? {}) as {
-        code?: string
-        message?: string
-        issues?: KbLintIssue[]
+
+    const text = await res.text()
+    let data: unknown = null
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = null
       }
-      throw new KbApiError(
-        res.status,
-        errObj.code ?? 'http_error',
-        errObj.message ?? `请求失败 (${res.status})`,
-        errObj.issues,
-      )
     }
-    return payload as T
+
+    if (!res.ok) {
+      const errObj = (data as ApiErrorPayload | null)?.error
+      const code = errObj?.code ?? `HTTP_${res.status}`
+      const message = errObj?.message ?? `请求失败（HTTP ${res.status}）`
+      const issues = Array.isArray(errObj?.issues) ? errObj.issues : []
+      throw new KbApiError(res.status, code, message, issues)
+    }
+
+    return data as T
   }
 
   return {
-    getOverview(): Promise<KbOverviewResponse> {
-      return request<KbOverviewResponse>('/overview')
-    },
-
-    updateConfig(kbHome: string): Promise<{
-      kbHome: string
-      rootDir: string
-      headSha: string | null
-    }> {
-      return request('/config', {
+    baseUrl,
+    getConfig: () => request<ConfigResponse>('/config'),
+    setConfig: (locationUri: string) =>
+      request<ConfigResponse>('/config', {
         method: 'PUT',
-        body: JSON.stringify({ kbHome }),
-      })
-    },
-
-    getForest(): Promise<{
-      headSha: string | null
-      roots: KbForestNode[]
-      nursery: KbForestNode | null
-    }> {
-      return request('/forest')
-    },
-
-    listCards(params?: {
-      kind?: KbCardKind
-      q?: string
-      sort?: 'id' | 'cited'
-    }): Promise<{
-      headSha: string | null
-      total: number
-      cards: KbCardSummary[]
-    }> {
-      const qs = new URLSearchParams()
-      if (params?.kind) qs.set('kind', params.kind)
-      if (params?.q) qs.set('q', params.q)
-      if (params?.sort) qs.set('sort', params.sort)
-      const qStr = qs.toString()
-      return request(`/cards${qStr ? `?${qStr}` : ''}`)
-    },
-
-    getCard(id: string): Promise<{ headSha: string; card: KbCardDetail }> {
-      return request(`/cards/${encodeURIComponent(id)}`)
-    },
-
-    deleteCard(id: string): Promise<{ ok: true; headSha: string; deletedId: string }> {
-      return request(`/cards/${encodeURIComponent(id)}`, { method: 'DELETE' })
-    },
-
-    search(params: { query: string; limit?: number }): Promise<{
-      headSha: string | null
-      query: string
-      total: number
-      snippets: KbSearchSnippet[]
-    }> {
-      const qs = new URLSearchParams({ q: params.query })
-      if (params.limit !== undefined) qs.set('limit', String(params.limit))
-      return request(`/search?${qs.toString()}`)
-    },
-
-    createDraft(payload: KbDraftPayload): Promise<{ draft: KbDraftRecord }> {
-      return request('/drafts', {
+        body: JSON.stringify({ locationUri }),
+      }),
+    initRepo: () =>
+      request<ConfigResponse>('/init', {
         method: 'POST',
-        body: JSON.stringify(payload),
-      })
-    },
-
-    getDraft(draftId: string): Promise<{ draft: KbDraftRecord }> {
-      return request(`/drafts/${encodeURIComponent(draftId)}`)
-    },
-
-    updateDraft(draftId: string, payload: KbDraftPayload): Promise<{ draft: KbDraftRecord }> {
-      return request(`/drafts/${encodeURIComponent(draftId)}`, {
-        method: 'PUT',
-        body: JSON.stringify(payload),
-      })
-    },
-
-    discardDraft(draftId: string): Promise<{ ok: true; draftId: string }> {
-      return request(`/drafts/${encodeURIComponent(draftId)}`, {
-        method: 'DELETE',
-      })
-    },
-
-    approveDraft(
-      draftId: string,
-      message?: string,
-    ): Promise<{
-      ok: true
-      headSha: string
-      primaryId: string
-      committedFiles: string[]
-    }> {
-      return request(`/drafts/${encodeURIComponent(draftId)}/approve`, {
-        method: 'POST',
-        body: JSON.stringify(message ? { message } : {}),
-      })
-    },
-
-    entityMeta(): Promise<EntityMeta> {
-      return request('/entity/meta')
-    },
-
-    entityObjects(filter?: EntityListFilter): Promise<EntityCard[]> {
-      const qs = new URLSearchParams()
-      if (filter?.status) {
-        const statuses = Array.isArray(filter.status) ? filter.status : [filter.status]
-        for (const s of statuses) qs.append('status', s)
+      }),
+    listCards: () => request<CardsListResponse>('/cards'),
+    getCard: (id: string) => {
+      const trimmed = id.trim()
+      if (!trimmed) {
+        return Promise.reject(new KbApiError(400, 'E_INVALID_CARD_ID', '卡片编号不能为空'))
       }
-      if (filter?.locationUri) qs.set('locationUri', filter.locationUri)
-      if (filter?.query) qs.set('query', filter.query)
-      if (filter?.limit !== undefined) qs.set('limit', String(filter.limit))
-      const queryStr = qs.toString()
-      return request(`/entity/objects${queryStr ? `?${queryStr}` : ''}`)
+      return request<CardDetailResponse>(`/cards/${encodeURIComponent(trimmed)}`)
     },
-
-    entityResolve(uris: EntityUri[]): Promise<EntityResolveResult> {
-      return request('/entity/resolve', {
-        method: 'POST',
-        body: JSON.stringify({ uris }),
-      })
+    search: (query: string, limit = 10) => {
+      const params = new URLSearchParams()
+      params.set('q', query)
+      params.set('limit', String(limit))
+      return request<SearchResponse>(`/search?${params.toString()}`)
     },
-
-    entityQuery(
-      input: ActionInput<{ query: string; limit?: number }>,
-    ): Promise<
-      ItemActionReceipt<{
-        headSha: string | null
-        query: string
-        total: number
-        snippets: KbSearchSnippet[]
-      }>
-    > {
-      return request('/entity/query', {
-        method: 'POST',
-        body: JSON.stringify(input),
-      })
-    },
+    check: () => request<CheckResponse>('/check'),
   }
 }
-
-export type KbApiClient = ReturnType<typeof createKbApiClient>
