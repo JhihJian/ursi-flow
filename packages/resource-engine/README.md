@@ -33,4 +33,6 @@ node --experimental-strip-types bench/bench.ts   # 性能基准
 bash scripts/build.sh     # .node 扩展与各平台 ursi-agent
 ```
 
-改协议（`core/src/protocol.rs`）后必须重跑 `build.sh` 并重新发布各平台 `ursi-agent`：对端 agent 与本机 `.node` 的协议指纹不一致时，引擎会自动上传替换，但 `native/` 里得先有对应平台的产物。
+改协议（`core/src/protocol.rs`）后必须重跑 `build.sh` 并重新发布各平台 `ursi-agent`：对端 agent 与本机 `.node` 的指纹不一致时，引擎会自动上传替换，但 `native/` 里得先有对应平台的产物。
+
+指纹由 `core/build.rs` 对「进 agent 产物的源码」按「相对 `core/` 的路径加内容」算出，同一份源码在任何目录下构建都得到同一个值。指纹同时编进 `ursi-agent` 与 `.node`，两者必须出自同一次 `build.sh`。`ursi-agent` 必须是 musl 静态版（`build.sh` 已按此产出）：对端 glibc 可能低于本机，动态链接版在对端起不来。
