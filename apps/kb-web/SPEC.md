@@ -7,6 +7,7 @@ references:
   - core/SPEC.md
   - engine/SPEC.md
   - cli/SPEC.md
+  - mcp/SPEC.md
   - server/SPEC.md
   - web/SPEC.md
   - ../../docs/design/kb-web/CARD-BOX.md
@@ -32,11 +33,13 @@ flowchart BT
     Core["kb-core（原子知识卡·ID 代数·O(1) 相邻与图公理）"]
     Engine["kb-engine（5 接口微内核 SDK·可插拔检索与插件槽）"]
     CLI["kb-cli（纯文本命令行薄适配层）"]
+    MCP["kb-mcp（标准工具协议薄适配层）"]
     Server["kb-server（HTTP 服务薄适配层）"]
     Web["kb-web（浏览器阅读工作台·外壳只读契约）"]
 
     Engine -- "复用不可变实体、赋号与相邻检索" --> Core
     CLI -- "调用 SDK" --> Engine
+    MCP -- "调用 SDK" --> Engine
     Server -- "映射 /api" --> Engine
     Web -- "消费 HTTP" --> Server
 ```
@@ -46,6 +49,7 @@ flowchart BT
 | **[kb-core](core/SPEC.md)**<br>核心实体与相邻内核 | 永久稳定、零 IO、零阈值配置的纯函数层：定义卡片编解码、两段式 ID 代数、一位差距相邻检索与有向图公理 | `parseCard` / `formatCard`、`parseId` / `allocateId`（默认 `D` / `congener` / `adjacent`）、`neighbors`、`links`、`checkGraph`（严格 $O(1)$） |
 | **[kb-engine](engine/SPEC.md)**<br>微内核管理 SDK | 集成 `kb-core` 与本机版本基线，固定 5 个根接口并开放 `SearchProvider` 与命名空间隔离的 `KbPlugin` 扩展协议 | 只读 `listCards`、`getCard`、`search`、`check`；唯一写入口 `commit`（支持 `dryRun`）；插件挂载与获取 `createKbEngine({ plugins })` / `engine.plugin(name)` |
 | **[kb-cli](cli/SPEC.md)**<br>命令行薄适配层 | 终端参数与纯文本输出映射，零独立业务逻辑 | `kb search`、`kb show`、`kb check`、`kb submit [--dry-run]` |
+| **[kb-mcp](mcp/SPEC.md)**<br>工具协议薄适配层 | 标准工具协议与结构化输入输出映射，零独立业务逻辑 | `kb_list_cards`、`kb_search`、`kb_get_card`、`kb_check`、`kb_submit`、`kb_init` |
 | **[kb-server](server/SPEC.md)**<br>HTTP 薄适配层 | 同源 `/api` JSON 路由映射与静态托管，零独立业务逻辑 | 一对一暴露 `kb-engine` 的 `listCards`、`getCard`、`search`、`check`、`commit` 及目录绑定能力 |
 | **[kb-web](web/SPEC.md)**<br>浏览器阅读工作台 | 邻域聚簇浏览与卡片/SVG/邻域/引文全景跳转界面 | 浏览器阅读界面；向工作区组合根仅导出只读 `commands`（`search`、`getCard`） |
 

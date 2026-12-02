@@ -271,4 +271,66 @@ async fn test_http_contract_routes_and_static_spa_fallback() {
         .await
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&spa_bytes), "<html>kb-spa</html>");
+
+    // 11. HTTP MCP endpoint (/api/mcp & /mcp)
+    let mcp_init = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_init.status(), StatusCode::OK);
+    let mcp_init_json = body_json(mcp_init).await;
+    assert_eq!(mcp_init_json["result"]["serverInfo"]["name"], "kb-mcp");
+
+    let mcp_notif = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_notif.status(), StatusCode::ACCEPTED);
+
+    let mcp_search = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/mcp")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"kb_search","arguments":{"query":"FakeIP"}}}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(mcp_search.status(), StatusCode::OK);
+    let mcp_search_json = body_json(mcp_search).await;
+    assert_eq!(mcp_search_json["result"]["isError"], false);
+    assert_eq!(
+        mcp_search_json["result"]["structuredContent"]["hits"][0]["card"]["id"],
+        "1"
+    );
+
+    let mcp_get = app
+        .clone()
+        .oneshot(Request::builder().uri("/api/mcp").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(mcp_get.status(), StatusCode::METHOD_NOT_ALLOWED);
 }

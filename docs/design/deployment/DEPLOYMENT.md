@@ -63,7 +63,7 @@
 
 ### 运行期写入只有一个根目录
 
-除服务单元文件（systemd 单元或 launchd 代理）、`~/.local/bin/kb`、`~/.agents/skills/kb` 与服务日志这几个系统位置外，所有数据、状态、缓存与渲染配置都落在 `URSI_HOME`。构建产物留在发布树内，不进入 `URSI_HOME`：它们可重建，身份是发布树的某个 git commit，不属于运行数据。
+除服务单元文件（systemd 单元或 launchd 代理）、`~/.local/bin/kb`、`~/.local/bin/kb-mcp`、`~/.agents/skills/kb` 与服务日志这几个系统位置外，所有数据、状态、缓存与渲染配置都落在 `URSI_HOME`。构建产物留在发布树内，不进入 `URSI_HOME`：它们可重建，身份是发布树的某个 git commit，不属于运行数据。
 
 | 路径 | 内容 | 增长特点 |
 | --- | --- | --- |
@@ -115,8 +115,9 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | agy-web | `BACKEND_HOST:AGY_WEB_PORT` | `node src/server.ts` | `~/.gemini/antigravity-cli`（只读，由 agy CLI 写入） |
 | fs-web | `BACKEND_HOST:FS_PORT` | `node apps/fs-web/server/src/server.ts` | `$URSI_HOME/fs-web`（目录清单与设备库） |
 | review-web-server | `BACKEND_HOST:REVIEW_PORT` | `target/release/review-web-server` | 无（只读 `~/.pi/agent/sessions`） |
-| kb-web | `BACKEND_HOST:KB_PORT` | `apps/kb-web/target/release/kb-web-server`（Rust） | `$URSI_HOME/kb`（Git 知识库）、`$URSI_HOME/kb-web` |
+| kb-web | `BACKEND_HOST:KB_PORT` | `apps/kb-web/target/release/kb-web-server`（Rust，含 HTTP MCP `/api/mcp`） | `$URSI_HOME/kb`（Git 知识库）、`$URSI_HOME/kb-web` |
 | `kb` 命令行 | 无 | `~/.local/bin/kb`，由 `deploy.sh` 软链指向发布树里的 `apps/kb-web/target/release/kb`（Rust） | 同 kb-web，不经 HTTP |
+| `kb-mcp` | 无 | `~/.local/bin/kb-mcp`，由 `deploy.sh` 软链指向发布树里的 `apps/kb-web/target/release/kb-mcp`（Rust stdio MCP） | 同 kb-web，不经 HTTP |
 | `kb` skill | 无 | `~/.agents/skills/kb`，由 `deploy.sh` 软链指向发布树里的 `apps/kb-web/cli/skill/kb`，教 Agent 用 `kb` 添加知识 | 无 |
 | router-web | `BACKEND_HOST:ROUTER_PORT` | `node src/server.ts` | `$URSI_HOME/router-web`（路由工单与预设规则） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |

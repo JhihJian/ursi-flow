@@ -304,14 +304,16 @@ migrate_state() {
   fi
 }
 
-# Agent 调用知识库的两个入口，都软链到发布树，回滚后也与当前树一致：
-# ~/.local/bin/kb 是命令行，~/.agents/skills/kb 是教 Agent 怎么用它的 skill。
+# Agent 调用知识库的入口，都软链到发布树，回滚后也与当前树一致：
+# ~/.local/bin/kb 是命令行，~/.local/bin/kb-mcp 是 MCP server，~/.agents/skills/kb 是教 Agent 怎么用它的 skill。
 install_cli() {
-  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
+  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb" mcp_link="${HOME}/.local/bin/kb-mcp"
   mkdir -p "$bin_dir"
   ln -sfn "$ROOT/apps/kb-web/target/release/kb" "$link"
+  ln -sfn "$ROOT/apps/kb-web/target/release/kb-mcp" "$mcp_link"
   log "CLI"
   echo "$link -> $ROOT/apps/kb-web/target/release/kb"
+  echo "$mcp_link -> $ROOT/apps/kb-web/target/release/kb-mcp"
 
   local skill_dir="${HOME}/.agents/skills"
   mkdir -p "$skill_dir"

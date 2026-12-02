@@ -359,12 +359,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "kb-mcp"
+version = "0.1.0"
+dependencies = [
+ "kb-core",
+ "kb-engine",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "kb-server"
 version = "0.1.0"
 dependencies = [
  "axum",
  "kb-core",
  "kb-engine",
+ "kb-mcp",
  "serde",
  "serde_json",
  "tempfile",

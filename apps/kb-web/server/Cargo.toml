@@ -10,6 +10,7 @@ path = "src/main.rs"
 [dependencies]
 kb-core = { path = "../core" }
 kb-engine = { path = "../engine" }
+kb-mcp = { path = "../mcp" }
 axum = "0.8"
 tokio = { version = "1", features = ["full"] }
 tower-http = { version = "0.6", features = ["fs"] }

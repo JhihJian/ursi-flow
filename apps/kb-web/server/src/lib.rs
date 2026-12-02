@@ -62,6 +62,18 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .route("/api/search", get(search_handler))
         .route("/api/check", get(check_handler))
         .route("/api/commit", post(commit_handler))
+        .route(
+            "/api/mcp",
+            post(mcp_post_handler)
+                .get(mcp_method_not_allowed)
+                .delete(mcp_method_not_allowed),
+        )
+        .route(
+            "/mcp",
+            post(mcp_post_handler)
+                .get(mcp_method_not_allowed)
+                .delete(mcp_method_not_allowed),
+        )
         .with_state(state);
 
     if let Some(dir) = static_dir {
@@ -298,6 +310,74 @@ async fn commit_handler(
         .await
         .map_err(|e| EngineError::new("E_INTERNAL", format!("任务执行失败: {e}")))??;
     Ok(Json(res))
+}
+
+async fn mcp_method_not_allowed() -> StatusCode {
+    StatusCode::METHOD_NOT_ALLOWED
+}
+
+async fn mcp_post_handler(
+    State(state): State<AppState>,
+    payload: Result<Json<serde_json::Value>, JsonRejection>,
+) -> Response {
+    let Json(body) = match payload {
+        Ok(v) => v,
+        Err(err) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": {
+                        "code": -32700,
+                        "message": format!("Parse error: {}", err.body_text())
+                    }
+                })),
+            )
+                .into_response();
+        }
+    };
+
+    let eng = state.engine().await;
+    let result = tokio::task::spawn_blocking(move || match body {
+        serde_json::Value::Array(items) => {
+            if items.is_empty() {
+                return Some(serde_json::json!({
+                    "jsonrpc": "2.0",
+                    "id": serde_json::Value::Null,
+                    "error": { "code": -32600, "message": "Invalid Request: empty batch" }
+                }));
+            }
+            let responses: Vec<serde_json::Value> = items
+                .into_iter()
+                .filter_map(|item| kb_mcp::handle_rpc_value(item, &eng))
+                .collect();
+            if responses.is_empty() {
+                None
+            } else {
+                Some(serde_json::Value::Array(responses))
+            }
+        }
+        single => kb_mcp::handle_rpc_value(single, &eng),
+    })
+    .await;
+
+    match result {
+        Ok(Some(resp)) => (StatusCode::OK, Json(resp)).into_response(),
+        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": serde_json::Value::Null,
+                "error": {
+                    "code": -32603,
+                    "message": format!("Internal error: {err}")
+                }
+            })),
+        )
+            .into_response(),
+    }
 }
 
 pub fn static_dir_from_env() -> Option<PathBuf> {

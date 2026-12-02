@@ -18,6 +18,7 @@ references:
 - **只读路由**：将查询请求直接转发至 `engine.listCards`、`engine.getCard`、`engine.search`、`engine.check`，原样返回带基线版本标识的 JSON 结果。
 - **写入路由**：将事务提交请求转发至 `engine.commit`（支持 `dryRun`）。
 - **目录切换与初始化**：校验位置契约 URI（仅接受本机 `file:///abs/path`）并重新绑定或初始化 `kb-engine` 实例。
+- **工具服务路由**：在 Web 服务内伴随挂载标准 HTTP 工具服务入口，复用当前绑定的 `kb-engine` 实例响应外部 Agent 远程调用。
 
 ## 关键功能与验收
 

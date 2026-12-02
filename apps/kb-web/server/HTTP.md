@@ -198,3 +198,14 @@
 }
 ```
 （当 `dryRun: true` 时，`status` 为 `"dry_run"`，不改变基线；若存在 `level == "error"` 的问题则返回 `409` 并在 `error.issues` 中携带完整问题列表。）
+
+---
+
+## 4. Streamable HTTP MCP 端点
+
+### `POST /api/mcp`（别名 `POST /mcp`）
+随 `kb-web-server` 一并启动的标准无状态 MCP HTTP 端点（经入口反代后路径为 `/api/kb-web/mcp`），供局域网或远程 Agent 直接接入：
+- 请求体为 JSON-RPC 2.0 对象或批量请求数组，支持 `initialize`、`notifications/*`、`ping`、`tools/list`、`tools/call`（复用 `kb-mcp` 的 `kb_list_cards`、`kb_search`、`kb_get_card`、`kb_check`、`kb_submit`、`kb_init`）。
+- Notification 请求返回 `202 Accepted`；普通请求返回 `200 OK` 与 JSON-RPC 响应。
+- 未传 `repo` 参数时直接复用当前 Web 服务绑定的 `KbEngine`（随界面目录切换实时同步）。
+- `GET /api/mcp`、`DELETE /api/mcp` 返回 `405 Method Not Allowed`。
