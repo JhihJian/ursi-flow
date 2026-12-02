@@ -305,7 +305,7 @@ migrate_state() {
 }
 
 # Agent 调用知识库的两个入口，都软链到发布树，回滚后也与当前树一致：
-# ~/.local/bin/kb 是命令行，~/.pi/agent/skills/kb 是教 Agent 怎么用它的 skill。
+# ~/.local/bin/kb 是命令行，~/.agents/skills/kb 是教 Agent 怎么用它的 skill。
 install_cli() {
   local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb"
   mkdir -p "$bin_dir"
@@ -313,7 +313,7 @@ install_cli() {
   log "CLI"
   echo "$link -> $ROOT/apps/kb-web/target/release/kb"
 
-  local skill_dir="${PI_HOME:-$HOME/.pi/agent}/skills"
+  local skill_dir="${HOME}/.agents/skills"
   mkdir -p "$skill_dir"
   ln -sfn "$ROOT/apps/kb-web/cli/skill/kb" "$skill_dir/kb"
   echo "$skill_dir/kb -> $ROOT/apps/kb-web/cli/skill/kb"
