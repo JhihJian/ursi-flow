@@ -153,6 +153,88 @@ export function shellQuote(arg: string): string {
   return `'${arg.replace(/'/g, `'\\''`)}'`
 }
 
+export interface SpawnCollectOptions {
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+  timeoutMs?: number
+  maxBytes?: number
+  rejectOnTimeout?: boolean
+  onStdout?: (text: string) => void
+}
+
+/** 经 `@ursi/resource-engine.spawn` 执行命令并收集 stdout/stderr，同时支持中途取消。 */
+export function spawnCollect(
+  cwdUri: string,
+  opts: SpawnCollectOptions,
+): { promise: Promise<{ stdout: string; stderr: string; exitCode: number }>; kill: () => void } {
+  let handle: { kill: (signal?: 'SIGTERM' | 'SIGKILL') => void; close: () => void } | null = null
+  let killed = false
+  const limit = opts.maxBytes ?? Infinity
+  const promise = new Promise<{ stdout: string; stderr: string; exitCode: number }>((resolve, reject) => {
+    const out: Buffer[] = []
+    const err: Buffer[] = []
+    let outLen = 0
+    let errLen = 0
+    let settled = false
+    void getResourceEngine()
+      .spawn(cwdUri, { command: opts.command, args: opts.args, env: opts.env, timeoutMs: opts.timeoutMs }, (ev) => {
+        if (settled) return
+        if (ev.kind === 'stdout' && ev.data) {
+          opts.onStdout?.(ev.data.toString('utf8'))
+          if (outLen < limit) {
+            const slice = Number.isFinite(limit) ? ev.data.subarray(0, limit - outLen) : ev.data
+            out.push(slice)
+            outLen += slice.length
+          }
+        } else if (ev.kind === 'stderr' && ev.data && errLen < limit) {
+          const slice = Number.isFinite(limit) ? ev.data.subarray(0, limit - errLen) : ev.data
+          err.push(slice)
+          errLen += slice.length
+        } else if (ev.kind === 'error') {
+          settled = true
+          reject(new Error(ev.error ?? 'spawn error'))
+        } else if (ev.kind === 'exit') {
+          settled = true
+          if (ev.timedOut && opts.rejectOnTimeout) {
+            reject(new Error(`${opts.command} timed out after ${opts.timeoutMs}ms`))
+            return
+          }
+          resolve({
+            stdout: Buffer.concat(out).toString('utf8'),
+            stderr: Buffer.concat(err).toString('utf8'),
+            exitCode: ev.timedOut ? 124 : (ev.exitCode ?? 0),
+          })
+        }
+      })
+      .then((h) => {
+        handle = h
+        if (killed) {
+          h.kill('SIGTERM')
+          h.close()
+        }
+      })
+      .catch((e) => {
+        if (!settled) {
+          settled = true
+          reject(e)
+        }
+      })
+  })
+  return {
+    promise,
+    kill: () => {
+      killed = true
+      try {
+        handle?.kill('SIGTERM')
+        handle?.close()
+      } catch {
+        // ignore
+      }
+    },
+  }
+}
+
 /** 经 `@ursi/resource-engine` 递归确保本机目录存在。 */
 export async function ensureLocalDir(dirPath: string): Promise<void> {
   const engine = getResourceEngine()

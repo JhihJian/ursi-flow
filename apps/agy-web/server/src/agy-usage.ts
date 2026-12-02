@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { AGY_BIN } from './config.ts'
-import { getResourceEngine } from './remote.ts'
+import { spawnCollect } from './remote.ts'
 
 /**
  * Antigravity 额度查询。
@@ -169,25 +169,22 @@ export function stdoutRanModelTurn(stdout: string): boolean {
   )
 }
 
+const STATUS_RULES: Array<[string, number, AgyUsageFailureKind, boolean]> = [
+  ['UNAUTHENTICATED', 401, 'missing-credentials', true],
+  ['PERMISSION_DENIED', 403, 'no-subscription', false],
+  ['RESOURCE_EXHAUSTED', 429, 'rate-limited', false],
+]
+
 function classifyStructuredError(value: Record<string, unknown>): {
   kind: AgyUsageFailureKind
   signedOut: boolean
 } | null {
   const status = typeof value.status === 'string' ? value.status.toUpperCase() : ''
   const code = typeof value.error_code === 'number' ? value.error_code : null
-  if (status === 'UNAUTHENTICATED' || code === 401) {
-    return { kind: 'missing-credentials', signedOut: true }
+  for (const [s, c, kind, signedOut] of STATUS_RULES) {
+    if (status === s || code === c) return { kind, signedOut }
   }
-  if (status === 'PERMISSION_DENIED' || code === 403) {
-    return { kind: 'no-subscription', signedOut: false }
-  }
-  if (status === 'RESOURCE_EXHAUSTED' || code === 429) {
-    return { kind: 'rate-limited', signedOut: false }
-  }
-  if (code !== null && code >= 500 && code < 600) {
-    return { kind: 'server', signedOut: false }
-  }
-  return null
+  return code !== null && code >= 500 && code < 600 ? { kind: 'server', signedOut: false } : null
 }
 
 /** 结构化错误优先于文本匹配；返回 null 表示无法判断原因。 */
@@ -287,53 +284,14 @@ function build(
 const defaultRunCommand =
   (agyBin: string): RunCommand =>
   (args, timeoutMs) =>
-    new Promise<RunResult>((resolve, reject) => {
-      const outChunks: Buffer[] = []
-      const errChunks: Buffer[] = []
-      let outBytes = 0
-      let errBytes = 0
-      let settled = false
-
-      void getResourceEngine()
-        .spawn(
-          `file://${homedir()}`,
-          { command: agyBin, args, env: PROBE_ENV, timeoutMs },
-          (ev) => {
-            if (settled) return
-            if (ev.kind === 'stdout' && ev.data) {
-              if (outBytes < MAX_OUTPUT_BYTES) {
-                outChunks.push(ev.data.subarray(0, MAX_OUTPUT_BYTES - outBytes))
-                outBytes += ev.data.length
-              }
-            } else if (ev.kind === 'stderr' && ev.data) {
-              if (errBytes < MAX_OUTPUT_BYTES) {
-                errChunks.push(ev.data.subarray(0, MAX_OUTPUT_BYTES - errBytes))
-                errBytes += ev.data.length
-              }
-            } else if (ev.kind === 'error') {
-              settled = true
-              reject(new Error(ev.error ?? 'spawn error'))
-            } else if (ev.kind === 'exit') {
-              settled = true
-              if (ev.timedOut) {
-                reject(new Error(`agy ${args.join(' ')} timed out after ${timeoutMs}ms`))
-                return
-              }
-              resolve({
-                stdout: Buffer.concat(outChunks).toString('utf8'),
-                stderr: Buffer.concat(errChunks).toString('utf8'),
-                exitCode: ev.exitCode ?? 1,
-              })
-            }
-          },
-        )
-        .catch((err) => {
-          if (!settled) {
-            settled = true
-            reject(err)
-          }
-        })
-    })
+    spawnCollect(`file://${homedir()}`, {
+      command: agyBin,
+      args,
+      env: PROBE_ENV,
+      timeoutMs,
+      maxBytes: MAX_OUTPUT_BYTES,
+      rejectOnTimeout: true,
+    }).promise
 
 /** 进程级拉黑：`/usage` 被当成 prompt 会消耗额度，同一进程内不再自动重试。 */
 const blockedBins = new Set<string>()

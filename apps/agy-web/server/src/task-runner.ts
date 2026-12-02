@@ -6,7 +6,7 @@ import {
   resolveCwdUri,
   syncAgySessions,
 } from './live-sessions.ts'
-import { getResourceEngine, shellQuote } from './remote.ts'
+import { shellQuote, spawnCollect } from './remote.ts'
 
 /**
  * 一次性无头 Agent 任务：通过 `agy --print` 执行单次任务并支持结构化 JSON 输出。
@@ -191,70 +191,13 @@ export async function startAgySessionTask(
     cliArgs: cArgs,
     onChunk,
   }) => {
-    // 本机 file:// 与远程 ssh:// 统一经 resource-engine.spawn 执行，包在登录 shell 里解析 agy
-    let spawnHandle: { kill: (signal?: 'SIGTERM' | 'SIGKILL') => void; close: () => void } | null = null
-    let killed = false
-    const promise = new Promise<{ stdout: string; stderr: string; exitCode: number }>(
-      (resolvePromise, rejectPromise) => {
-        const outChunks: Buffer[] = []
-        const errChunks: Buffer[] = []
-        let settled = false
-        void getResourceEngine()
-          .spawn(
-            locationUri,
-            {
-              command: 'sh',
-              args: ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')],
-              timeoutMs,
-            },
-            (ev) => {
-              if (settled) return
-              if (ev.kind === 'stdout' && ev.data) {
-                outChunks.push(ev.data)
-                onChunk(ev.data.toString('utf8'))
-              } else if (ev.kind === 'stderr' && ev.data) {
-                errChunks.push(ev.data)
-              } else if (ev.kind === 'error') {
-                settled = true
-                rejectPromise(new Error(ev.error ?? 'spawn error'))
-              } else if (ev.kind === 'exit') {
-                settled = true
-                resolvePromise({
-                  stdout: Buffer.concat(outChunks).toString('utf8'),
-                  stderr: Buffer.concat(errChunks).toString('utf8'),
-                  exitCode: ev.timedOut ? 124 : (ev.exitCode ?? 0),
-                })
-              }
-            },
-          )
-          .then((h) => {
-            spawnHandle = h
-            if (killed) {
-              h.kill('SIGTERM')
-              h.close()
-            }
-          })
-          .catch((err) => {
-            if (!settled) {
-              settled = true
-              rejectPromise(err)
-            }
-          })
-      },
-    )
-    return {
-      promise,
-      pid: process.pid,
-      kill: () => {
-        killed = true
-        try {
-          spawnHandle?.kill('SIGTERM')
-          spawnHandle?.close()
-        } catch {
-          // ignore
-        }
-      },
-    }
+    const spawned = spawnCollect(locationUri, {
+      command: 'sh',
+      args: ['-lc', [cmd, ...cArgs].map(shellQuote).join(' ')],
+      timeoutMs,
+      onStdout: onChunk,
+    })
+    return { ...spawned, pid: process.pid }
   }
 
   const runner = options.runner ?? defaultRunner
