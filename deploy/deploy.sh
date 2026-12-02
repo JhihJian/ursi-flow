@@ -387,7 +387,7 @@ smoke() {
   # CLI 与服务读同一份 config.json 与 Git HEAD，冒烟时验一次确认两边看到同一个库。
   local kb_host="$BACKEND_HOST" via_http via_cli
   [ "$kb_host" = "0.0.0.0" ] && kb_host="127.0.0.1"
-  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${KB_PORT}/api/health" | sed -n 's/.*"headSha":\("[0-9a-f]*"\|null\).*/\1/p')
+  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${KB_PORT}/api/health" | sed -nE 's/.*"headSha":("[0-9a-f]*"|null).*/\1/p')
   via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^headSha: //p')
   [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
   echo "ok kb CLI 基线一致"
