@@ -1,52 +1,89 @@
-# `@ursi/resource-engine` 资源引擎
+# 资源引擎 SPEC
 
-## 定位与边界
+> **版本：v1.1**
+> 本文是验收契约：满足下列条款，即为可交付的模块。实现只需检查与本文的对齐情况。
+> **修订规则：** v1 之后只做增量（新增条款或能力），不改、不删已有条款。只有用户明确声明「重构」才允许改动既有内容。
+> 需求来源见 [PROMPT.md](PROMPT.md)，技术路线见 [ARTECHTECT.md](ARTECHTECT.md)，条款如何落成测试见 [IMPLEMENTATION.md](../../docs/design/resource-engine/IMPLEMENTATION.md)，精确的接口清单见 [STRUCTURE.md](../../docs/design/resource-engine/STRUCTURE.md)。
 
-`packages/resource-engine` 是跨模块复用的性能敏感资源访问库（Rust 实现 + N-API 绑定 + 对端 `ursi-agent`），负责本机与 SSH 远程设备的文件系统操作、Git 只读视图与管理动作，以及受控目录命令执行。
+## 意图
 
-- 本机与远程使用同一套领域模型与安全校验，调用方只传位置与操作参数。
-- 设备注册表与目录清单不属于本包（仍由 `fs-web` 持有）；SSH 参数通过注入的 `fetchSshArgs` 获取。
-- **它是模块访问系统级能力的唯一入口。** 文件、进程、终端、目录监听一律是「位置 URI 加本包的方法」，模块不直接调 fs、exec、pty，不自己建 SSH 连接，不在代码里区分本机与远程。约束见根 `AGENTS.md`。
+让上层模块用同一种方式操作「某台机器上的某个目录」，不管它在本机还是远程设备。模块里不出现「如果是远程就走另一套」这类分支。
 
-## 核心能力
+它是模块访问系统级能力（文件、进程、终端、目录监听）的唯一入口。
 
-### 0. 一个能力只写一次
+## 位置
 
-- 每个能力在 `protocol.rs`（`Request` 变体）、`local.rs`（分派到本机实现）、`napi/lib.rs`（JS 的 `{ op, ...args }` 装成变体）各出现一行，没有逐层转换的样板。DTO 同时是 bincode 帧与 JS JSON 的形状。
-- 本机文件操作走 N-API **同步入口**（`callSync`）：文件操作本身只有几微秒，异步调度的固定开销比操作还大。git、exec、目录打包与 `list` 走异步入口，既保留并发并行度也不占 JS 主线程。远程位置一律异步。
-- 根目录的 realpath 在进程内缓存，命中时只 `stat` 一次验证 inode 没变；目录被删了重建或换成符号链接，inode 不同，缓存自动失效。
+目录用位置标识表达，本机与远程设备各一种写法，调用方只传位置与操作参数。设备注册表与目录清单不属于本模块。
 
-### 1. 二进制帧多路复用（SSH `--stdio` 通道）
+## 能力
 
-- 传输层优先通过系统 OpenSSH（`ssh -T -o BatchMode=yes -o LogLevel=ERROR`）建立全双工二进制管道，复用 `~/.ssh/config`、跳板机、ssh-agent 与私钥配置，无需远端开放额外 TCP 端口。
-- 帧头固定 10 字节（`stream_id: u32 | kind: u8 | flags: u8 | len: u32`），负载采用 `bincode` 二进制编码（原始字节直传，无 base64 膨胀）。
-- 每台设备单飞建连并复用长连接，支持并发请求乱序返回与 `Cancel` 帧取消。
-- 首次连接远端时自动探测 `~/.local/share/ursi/bin/ursi-agent --version`；缺失或版本不匹配时通过同一条 SSH 管道流式上传并原子替换对应平台产物后 `exec ursi-agent --stdio`。若本机 `native/` 目录缺少远端平台对应的 `ursi-agent.<os>-<arch>`，构建期（`build.sh`）与运行期（`SshHub`）均按需从 `URSI_AGENT_RELEASE_BASE_URL`（默认 GitHub Release）下载并缓存到 `native/`（可通过 `URSI_AGENT_AUTO_DOWNLOAD=0` 关闭）。
+- **位置**：规范化一个位置；探测一台已登记设备（对象是设备，不是目录）。
+- **文件**：浏览、新建目录、列出、读取、下载、写入、查询属性、建目录、重命名、删除。参数是「根 + 根内路径段」。
+- **进程**：执行一次性命令；打开交互终端。参数是工作目录位置。
+- **观测**：监听目录变化；监听某类文件的增量；对结构化数据文件做只读查询。
+- **版本管理**（独立子出口）：状态、分支、推送、拉取、差异、暂存、取消暂存、提交。
 
-### 2. 安全边界（本机与远端对等）
+## 错误码
 
-三组能力的约束不同，这是理解本包的关键：
+所有错误统一为 `{ code, status, message }`，code 与 status 是契约，message 不是。
 
-- **文件与观测**（`browse` `list` `read` `write` `watch` `sqliteQuery` …）：参数是「根 + 根内段」。所有路径段以 `segments: string[]` 传递，逐段拒绝 `.`、`..`、`/`、`\`、NUL、控制字符及超 255 字符；每次操作先对 `root` 与目标做 `canonicalize`（`realpath`），校验目标仍在规范 `root` 之内，符号链接跳出返回 `403 path_outside_root`。根是安全边界，调用方必须是已经确定好的目录。
-- **进程**（`exec` `openPty`）：参数是「工作目录」，只要求是已存在的目录，不做越界校验。进程的 cwd 是一个位置，不是「某根下的文件」。命令不加登录 shell 包装，环境由调用方决定。
-- **home 简写**：`~` 的展开只在执行的那台机器上有意义。本机位置的 `~` 在解析时按本机 `HOME` 展开；远程位置 `ssh://<设备>/~` 原样送到对端，由对端 `ursi-agent` 按对端 `HOME` 展开。这是远程 home 能被正确解析的唯一地方，pi-web、agy-web 解析远程 home 都依赖它。
+`bad_request`400 · `not_found`404 · `not_dir`400 · `path_outside_root`403 · `exists`409 · `conflict`409 · `too_large`413 · `binary`415 · `git_unavailable`503 · `ssh_unavailable`503 · `device_not_found`404 · `io`403/500
 
-### 3. 错误契约
+## 验收条款
 
-错误统一映射为 `{ code, status, message }`，与 `fs-web` `ApiError` 对齐：
+### L 位置透明
 
-- `bad_request` (400)、`not_found` (404)、`not_dir` (400)、`path_outside_root` (403)
-- `exists` (409)、`conflict` (409)、`too_large` (413)、`binary` (415)
-- `git_unavailable` (503)、`ssh_unavailable` (503)、`device_not_found` (404)、`io` (403/500)
+- **L1** 每个能力同时接受本机位置与远程设备位置，调用方不需要区分。
+- **L2** 同一操作作用于本机与远程，返回的结构、字段与错误码相同。
+- **L3** 用户主目录简写在位置所在的那台机器上展开（远程取远端的主目录）。
+- **L4** 非法位置返回 `bad_request`，未登记设备返回 `device_not_found`。
 
-## 能力接口
+### D 远程零部署
 
-所有方法以位置 URI 为入口，本机 `file:///abs/path`、远程 `ssh://<设备>/abs/path`，调用方不区分两者。
+- **D1** 一台从未用过的远程设备，首次调用即成功，无需手动安装，也无需开放额外端口。
+- **D2** 本机升级后，远端自动更新到匹配版本，旧版不残留。
+- **D3** 无法连接或无法自举时返回 `ssh_unavailable`，不挂起。
+- **D4** 凭据只来自调用方机器上已有的登录配置与凭据代理，引擎不保存密码或私钥。
 
-- **位置**：`realize(uri)` 规范化位置；`ping(device)` 探测一台已登记设备，收设备名而非 URI，因为探测的对象是机器而不是目录。
-- **文件**：`browse`、`createDir`、`list`、`read`、`download`、`write`、`stat`、`mkdir`、`rename`、`delete`，参数是 `root + segments`。
-- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`，`cwdUri` 必须是已存在的目录。
-- **观测**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`、`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` + `query_only = true`）。
-- **Git**：`engine.git.status / branches / push / pull / diff / stage / unstage / commit`，类型由子出口 `@ursi/resource-engine/git` 导出。单独一个子出口是为了让「谁依赖 Git」在 import 图里可见：仓库里只有 fs-web 用它。
+### S 安全
 
-`openPty` 基于 `portable-pty`，支持实时 `write`、`resize` 与 `exit` 事件；`watch` 基于 `notify`，通过 `Cancel` 帧关闭。远程 Git 只读（`status` `branches` `diff`），写操作返回 `git_unavailable`。
+- **S1** 文件类操作限定在根内：路径段含当前目录、上级目录、分隔符、空字符、控制字符或超 255 字符时拒绝。
+- **S2** 链接指向根外时返回 `path_outside_root`。
+- **S3** 根被删除重建或换成链接后，仍不放行越界访问。
+- **S4** 结构化数据查询只读，写语句必须失败。
+- **S5** 版本管理的写操作（暂存、取消暂存、提交、推送、拉取）在本机与远程设备上都可用；所在机器没有版本管理工具时返回 `git_unavailable`。
+- **S6** 进程类操作只要求工作目录是已存在的目录；命令不加登录环境包装，环境由调用方决定。
+
+### C 正确性
+
+- **C1** 写入后读取，内容逐字节一致，含二进制。
+- **C2** 并发写冲突返回 `conflict`。
+- **C3** 超大文件返回 `too_large`，二进制按文本读返回 `binary`，目标已存在返回 `exists`，对非目录做目录操作返回 `not_dir`。
+- **C4** 一次性命令返回退出码、标准输出、标准错误；超时则终止进程，不留残余。
+- **C5** 交互终端支持实时输入、调整尺寸，并在结束时给出退出事件。
+- **C6** 目录监听及时给出增删改事件，取消后不再有事件。
+- **C7** 所有错误符合上面的错误契约。
+
+### R 可靠性
+
+- **R1** 连接中断时，进行中的请求以 `ssh_unavailable` 失败，下一次调用自动重连。
+- **R2** 取消一个请求或流，不影响同一设备上的其他请求。
+- **R3** 同一设备上的并发请求，各自拿到属于自己的结果。
+- **R4** 关闭引擎后，没有遗留的连接与远端进程。
+
+### P 性能
+
+- **P1** 版本管理、命令执行、目录列出等耗时操作不占用调用方的主线程。
+- **P2** 远程已连接时，一次小请求的耗时约等于一次网络往返。
+- **P3** N 个并发请求的总耗时明显小于串行之和。
+- **P4** 长时间运行，内存与句柄不持续增长。
+
+### I 使用边界
+
+- **I1** 访问用户工作目录的代码，只通过本引擎；仓库内其他模块不直接调用系统文件、进程、终端能力，也不自建远程连接。
+- **I2** 只有工作目录管理模块依赖版本管理子出口。
+- **I3** 设备表与目录清单不在本模块；远端代理不保存任何状态。
+
+## 修订记录
+
+- **v1.1** 用户声明意图变更：S5 由「远程版本管理只读」改为「本机与远程都可写」。其余条款不变。

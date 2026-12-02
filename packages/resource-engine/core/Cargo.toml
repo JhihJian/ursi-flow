@@ -8,8 +8,6 @@ description = "Performance-sensitive local & SSH-multiplexed resource engine (FS
 
 [dependencies]
 bincode.workspace = true
-bytes.workspace = true
-memchr.workspace = true
 notify.workspace = true
 portable-pty.workspace = true
 rusqlite.workspace = true

@@ -57,6 +57,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
+| 资源引擎 | [模块结构](docs/design/resource-engine/STRUCTURE.md) · [实现过程：条款到测试用例](docs/design/resource-engine/IMPLEMENTATION.md) |
 | Agy Web | [功能与验收规格](apps/agy-web/SPEC.md) · [HTTP 与 WebSocket 接口契约](apps/agy-web/HTTP.md) |
 | kb-web 卡片盒知识库 | [卡片盒设计：Agent 主笔，机器把关，人审计](docs/design/kb-web/CARD-BOX.md) · [功能与验收规格](apps/kb-web/SPEC.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |

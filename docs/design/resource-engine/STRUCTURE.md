@@ -1,0 +1,137 @@
+# resource-engine 代码结构（次级文档）
+
+验收契约见 [SPEC.md](../../../packages/resource-engine/SPEC.md)，测试落地见 [IMPLEMENTATION.md](IMPLEMENTATION.md)。本文只说明代码怎么组织、模块之间怎么连。
+
+## 总览
+
+三个 Rust crate 加一层 TypeScript。所有逻辑都在 `core`，`agent` 和 `napi` 只是它的两个壳，彼此不依赖。
+
+```
+packages/resource-engine
+├─ core/    库：协议、本机实现、SSH 复用、路径安全（约 3400 行）
+├─ agent/   二进制 ursi-agent：远端入口（约 20 行）
+├─ napi/    动态库 .node：Node 绑定（约 420 行）
+├─ ts/      对外 API：URI 解析、加载 .node（约 470 行）
+├─ native/  构建产物：.node 与各平台 ursi-agent（不入库）
+├─ scripts/ build.sh    test/ TS 测试    bench/ 性能基准
+```
+
+## 调用链
+
+```mermaid
+flowchart TD
+    JS["JS 模块<br/>fs-web / pi-web / agy-web"]
+    TS["ts/index.ts<br/>用 @ursi/location 解析 URI<br/>得到 target + op"]
+    NAPI["napi/lib.rs<br/>转成 ResourceTarget + Request<br/>结果以 JSON 返回"]
+    ENG{"core::ResourceEngine<br/>按 target.device 分流"}
+    LOCAL["local/ (mod.rs 分派)"]
+    GUARD["path_guard.rs"]
+    SYS["fs / git / pty / sqlite"]
+    HUB["ssh.rs SshHub"]
+    MUX["mux.rs MuxClient"]
+    AGENT["ursi-agent<br/>agent/main.rs"]
+    SERVE["mux.rs serve_stdio"]
+    LOCAL2["local/<br/>同一份本机实现"]
+
+    JS -->|"engine.read('ssh://dev/x')"| TS --> NAPI --> ENG
+    ENG -->|本机| LOCAL --> GUARD --> SYS
+    ENG -->|远程| HUB --> MUX
+    MUX -->|"ssh -T ... ursi-agent --stdio<br/>每设备一条长连接"| AGENT
+    AGENT --> SERVE --> LOCAL2
+```
+
+## 各部分职责
+
+### core
+
+| 文件 | 职责 |
+| ---- | ---- |
+| `lib.rs` | `ResourceEngine`：唯一的本机与远程分流点 `endpoint()`，提供 `dispatch_sync`、`dispatch`、`stream`、`ping`、`shutdown` 四类入口 |
+| `protocol.rs` | 帧格式（10 字节帧头、`FrameKind`）与 `Request` / `Response` 枚举 |
+| `types.rs` | DTO，同时是 bincode 帧与 JS JSON 的形状 |
+| `error.rs` | `ResourceError` 与错误码 |
+| `path_guard.rs` | 路径段校验、realpath、根内约束、根目录缓存 |
+| `local/` | 本机实现，按职责拆为子模块：`mod.rs`（`dispatch_sync` / `dispatch` / `open_stream` 分派与 `LocalStream`）、`files.rs`（文件）、`sqlite.rs`（SQLite 只读查询）、`git.rs`（Git）、`process.rs`（`exec` 与 PTY）、`watch.rs`（目录与文件监听） |
+| `mux.rs` | 帧多路复用：控制端 `MuxClient` 与对端 `serve_stdio` |
+| `ssh.rs` | `SshHub`：起 ssh 进程、探测版本、上传自举、按需下载二进制、按设备缓存连接 |
+| `build.rs` | 构建时生成源码哈希，作为 `AGENT_FINGERPRINT` |
+
+### agent
+
+只处理 `--version`（输出 `ursi-agent <指纹>`）与 `--stdio`（调用 `serve_stdio`）。
+
+### napi
+
+每个方法只做三件事：JS 对象转 `ResourceTarget`，构造 `Request`，`Response` 序列化成 JSON。错误以 `URSI_RES_ERR:<code>:<status>:<message>` 抛出，由 TS 层还原。
+
+### ts
+
+- `index.ts`：解析 URI，加载 `native/ursi-resource.<平台>.node`，暴露文件、进程、观测等方法。
+- `git.ts`：Git 子出口 `@ursi/resource-engine/git`，让「谁依赖 Git」在 import 图中可见。
+
+## 依赖方向
+
+```mermaid
+flowchart LR
+    agent --> core
+    napi --> core
+    ts -->|运行时加载 .node| napi
+    ts -->|URI 解析| location["@ursi/location"]
+```
+
+`core` 内部：
+
+```mermaid
+flowchart LR
+    lib["lib.rs"] --> local["local/"]
+    lib --> ssh["ssh.rs"]
+    lib --> mux["mux.rs"]
+    ssh --> mux
+    mux -->|对端分派| local
+    local --> guard["path_guard.rs"]
+    local --> common
+    mux --> common
+    ssh --> common
+    common["protocol.rs / types.rs / error.rs<br/>共用定义"]
+```
+
+## 关键设计点
+
+- **远端复用本机代码。** `serve_stdio` 读一帧 `Request` 后直接调 `local::dispatch` 或 `local::open_stream`，远端没有独立实现，所以两边行为一致。
+- **`ssh.rs` 与 `mux.rs` 分工。** `ssh.rs` 管怎么建管道，`mux.rs` 管管道建好后怎么跑请求。`mux.rs` 不关心管道来源，所以 `core` 与 `agent` 都能用它。
+- **三类入口。** `dispatch_sync` 用于本机纯同步文件操作；`dispatch` 是一次请求一次响应；`stream` 用于 PTY 与 watch，返回事件接收端、写回端与取消函数。远程一律异步。
+- **协议定义只有一处。** DTO 与 `Request` 是本机路径、远程路径和 JS 之间唯一的数据形状，没有逐层转换。
+
+## 新增一个能力
+
+1. `core/src/protocol.rs`：加 `Request`（与需要时的 `Response`）变体。
+2. `core/src/local/`：在对应子模块写实现，并在 `local/mod.rs` 的 `dispatch` / `dispatch_sync` / `open_stream` 中分派；同步、异步、流式要在 `is_async` / `is_stream` 里归类。
+3. `napi/src/lib.rs`：加一行装配。
+4. `ts/index.ts`：加对外方法。
+5. 同步 `SPEC.md` 的能力接口。
+
+远端无需额外改动，`serve_stdio` 会自动分派到 `local/mod.rs`。
+
+## 实现细节（原 SPEC 中的实现层内容）
+
+这些是实现选择，不属于验收契约，可以随实现调整。
+
+- **一个能力只写一次。** 每个能力在 `protocol.rs`、`local/mod.rs`、`napi/lib.rs` 各出现一行，没有逐层转换。
+- **同步与异步入口。** 本机文件操作走 N-API 同步入口 `callSync`，因为操作只要几微秒，异步调度的开销反而更大。git、exec、目录打包与 `list` 走异步入口，不占 JS 主线程。远程一律异步。
+- **根目录缓存。** 根的 realpath 在进程内缓存，命中时只 `stat` 一次验证 inode，目录被删后重建或换成符号链接，缓存自动失效。
+- **帧格式。** 帧头固定 10 字节：`stream_id:u32 | kind:u8 | flags:u8 | len:u32`；负载为 `bincode`，原始字节直传；单帧上限 32 MiB。
+- **传输。** 系统 `ssh -T -o BatchMode=yes -o LogLevel=ERROR`，每台设备单飞建连并复用长连接，支持乱序响应与 `Cancel` 帧。
+- **自举。** 探测 `~/.local/share/ursi/bin/ursi-agent --version`，缺失或指纹不符时经同一条管道上传并原子替换，再 `exec ursi-agent --stdio`。
+- **二进制来源。** 本机 `native/` 缺少对应平台的 `ursi-agent.<os>-<arch>` 时，构建期与运行期按需从 `URSI_AGENT_RELEASE_BASE_URL`（默认 GitHub Release）下载并缓存；`URSI_AGENT_AUTO_DOWNLOAD=0` 关闭。
+- **PTY 与 watch。** 分别基于 `portable-pty` 与 `notify`，watch 通过 `Cancel` 帧关闭。
+
+## 接口清单（精确名称）
+
+[SPEC.md](../../../packages/resource-engine/SPEC.md) 用抽象语言描述能力，这里给出对应的真实方法名。
+
+- **位置**：`realize(uri)`、`ping(device)`
+- **文件**：`browse` `createDir` `list` `read` `download` `write` `stat` `mkdir` `rename` `delete`，参数是 `root + segments`
+- **进程**：`exec(cwdUri, command, args?, timeoutMs?)`、`openPty(cwdUri, options, onEvent)`
+- **观测**：`watch(rootUri, segments, recursive, onEvent)`、`watchDirFiles(rootUri, segments, suffix, onDelta)`、`sqliteQuery(rootUri, segments, sql, params?)`（`SQLITE_OPEN_READ_ONLY` 加 `query_only = true`）
+- **Git**（子出口 `@ursi/resource-engine/git`）：`engine.git.status / branches / push / pull / diff / stage / unstage / commit`；本机与远程都可写
+- 位置写法：本机 `file:///abs/path`，远程 `ssh://<设备>/abs/path`；`~` 在执行的那台机器上展开

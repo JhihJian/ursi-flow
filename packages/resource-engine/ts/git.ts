@@ -8,8 +8,7 @@ import type { ResourceTargetInput } from './index.ts'
  * 这里只定义形状与 DTO。
  *
  * 约束与文件操作相同：`repoUri` 是仓库根，`segments` 是根内路径，每次先 realpath 再校验不越出根。
- * 远程仓库只读（`status` `branches` `diff`），写操作（`push` `pull` `stage` `unstage` `commit`）
- * 由引擎在远程返回 `git_unavailable`。
+ * 读写能力在本机与远程一致；所在机器没有 git 时返回 `git_unavailable`。
  */
 
 export interface GitChangeDto {

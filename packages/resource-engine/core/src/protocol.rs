@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::{ResourceError, Result};
 use crate::types::{
-    AgentHandshake, BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
+    BrowseOutput, DownloadOutput, EntryDto, ExecOutput, GitBranchesDto, GitDiffDto,
     GitStatusDto, ReadOutput, SqlValue, SqliteQueryOutput, WriteOptions, WriteOutput,
 };
 
@@ -40,6 +40,17 @@ pub struct Frame {
     pub kind: FrameKind,
     pub flags: u8,
     pub payload: Vec<u8>,
+}
+
+impl Frame {
+    pub fn new(stream_id: u32, kind: FrameKind, payload: Vec<u8>) -> Self {
+        Self { stream_id, kind, flags: 0, payload }
+    }
+
+    /// 错误响应帧。
+    pub fn error(stream_id: u32, err: &ResourceError) -> Self {
+        Self::new(stream_id, FrameKind::ResponseErr, encode(err).unwrap_or_default())
+    }
 }
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(writer: &mut W, frame: &Frame) -> std::io::Result<()> {
@@ -209,7 +220,6 @@ pub enum Response {
     Exec(ExecOutput),
     SqliteQuery(SqliteQueryOutput),
     StreamOpened,
-    Handshake(AgentHandshake),
 }
 
 impl Response {

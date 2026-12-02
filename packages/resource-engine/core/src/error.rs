@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-/// 错误码与 fs-web HTTP ApiError 契约一一对应。`as_str` 给 N-API 层用，serde 的 snake_case 给 bincode 与 JSON 用。
+/// 错误码是对外契约（见 SPEC）。`as_str` 给 N-API 层用，serde 的 snake_case 给 bincode 与 JSON 用。
 macro_rules! error_codes {
     ($($name:ident => $code:literal),* $(,)?) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -16,13 +16,10 @@ macro_rules! error_codes {
 }
 
 error_codes! {
-    WorkspaceNotFound => "workspace_not_found",
-    WorkspaceNotReady => "workspace_not_ready",
     BadRequest => "bad_request",
     NotFound => "not_found",
     NotDir => "not_dir",
     PathOutsideRoot => "path_outside_root",
-    ForbiddenOrigin => "forbidden_origin",
     Exists => "exists",
     Conflict => "conflict",
     TooLarge => "too_large",
