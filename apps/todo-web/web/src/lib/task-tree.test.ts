@@ -37,7 +37,7 @@ function makeTask(
 }
 
 describe('buildTaskTree', () => {
-  it('orders project swimlanes horizontally by creation time and appends unassigned when present', () => {
+  it('orders project swimlanes horizontally by creation time, omits empty projects, and appends unassigned when present', () => {
     const projects = [
       makeProject('p2', 'Second', '2026-01-02T00:00:00Z'),
       makeProject('p1', 'First', '2026-01-01T00:00:00Z'),
@@ -48,10 +48,38 @@ describe('buildTaskTree', () => {
     ]
 
     const lanes = buildTaskTree(projects, tasks)
-    expect(lanes.map((lane) => lane.id)).toEqual(['p1', 'p2', '__unassigned__'])
+    expect(lanes.map((lane) => lane.id)).toEqual(['p1', '__unassigned__'])
     expect(lanes[0]?.nodes.map((node) => node.task.id)).toEqual(['t1'])
-    expect(lanes[1]?.nodes).toEqual([])
-    expect(lanes[2]?.nodes.map((node) => node.task.id)).toEqual(['t2'])
+    expect(lanes[1]?.nodes.map((node) => node.task.id)).toEqual(['t2'])
+  })
+
+  it('hides projects with no visible tasks after status or date filtering', () => {
+    const projects = [
+      makeProject('p1', 'Open', '2026-01-01T00:00:00Z'),
+      makeProject('p2', 'Only Done', '2026-01-02T00:00:00Z'),
+      makeProject('p3', 'Other Day', '2026-01-03T00:00:00Z'),
+    ]
+    const tasks = [
+      makeTask('t1', 'Open today', {
+        project_id: 'p1',
+        created_at: '2026-01-03T10:00:00Z',
+      }),
+      makeTask('t2', 'Done today', {
+        project_id: 'p2',
+        status: 'done',
+        created_at: '2026-01-03T10:00:00Z',
+      }),
+      makeTask('t3', 'Open earlier', {
+        project_id: 'p3',
+        created_at: '2026-01-01T10:00:00Z',
+      }),
+    ]
+
+    const lanes = buildTaskTree(projects, tasks, {
+      showCompleted: false,
+      dates: ['2026-01-03'],
+    })
+    expect(lanes.map((lane) => lane.id)).toEqual(['p1'])
   })
 
   it('orders tasks by creation time by default', () => {

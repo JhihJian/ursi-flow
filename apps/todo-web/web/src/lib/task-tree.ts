@@ -252,17 +252,19 @@ export function buildTaskTree(
     }
   }
 
-  const lanes: TreeLane[] = sortedProjects.map((project) => {
+  const lanes: TreeLane[] = []
+  for (const project of sortedProjects) {
     const laneTasks = tasksByLane.get(project.id) ?? []
-    return {
+    if (laneTasks.length === 0) continue
+    lanes.push({
       id: project.id,
       projectId: project.id,
       name: project.name,
       description: project.description,
       activeCount: laneTasks.filter(isOpenTask).length,
       nodes: buildLaneNodes(laneTasks, allTasksById),
-    }
-  })
+    })
+  }
 
   if (unassigned.length > 0) {
     lanes.push({

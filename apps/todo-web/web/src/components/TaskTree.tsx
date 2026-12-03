@@ -621,7 +621,11 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
   }
 
   if (lanes.length === 0) {
-    return <div className="empty-state">No projects</div>
+    return (
+      <div className="empty-state">
+        {projects.length === 0 ? 'No projects' : 'No tasks'}
+      </div>
+    )
   }
 
   return (
