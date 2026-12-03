@@ -142,13 +142,38 @@ const NO_TMUX_NOTICE: &str = r"printf '\033[33m[tmux-web] 远端未安装 tmux�
 fn remote_terminal_script(name: &str, cwd: Option<&str>) -> String {
     let Some(cwd) = cwd else {
         return format!(
-            r"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux new -A -s '{name}' || {{ {NO_TMUX_NOTICE}; exec $SHELL; }}",
+            r"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux -u new -A -s '{name}' || {{ {NO_TMUX_NOTICE}; exec $SHELL; }}",
         );
     };
     let cwd = shell_quote(cwd);
     format!(
-        r"{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then if tmux has-session -t '{name}' 2>/dev/null; then tmux new-window -t '{name}:' -c {cwd} && tmux attach -t '{name}'; else tmux new -A -s '{name}' -c {cwd}; fi; else {NO_TMUX_NOTICE}; cd {cwd} 2>/dev/null; exec $SHELL; fi",
+        r"{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then if tmux -u has-session -t '{name}' 2>/dev/null; then tmux -u new-window -t '{name}:' -c {cwd} && tmux -u attach -t '{name}'; else tmux -u new -A -s '{name}' -c {cwd}; fi; else {NO_TMUX_NOTICE}; cd {cwd} 2>/dev/null; exec $SHELL; fi",
     )
+}
+
+fn has_utf8_locale(locale: &str) -> bool {
+    let lower = locale.to_ascii_lowercase();
+    lower.contains("utf-8") || lower.contains("utf8")
+}
+
+/// 构造 PTY 环境变量覆盖项：确保 TERM/COLORTERM 正确，并在守护进程 / 非交互环境
+/// 缺失 UTF-8 locale 时兜底补上 en_US.UTF-8。
+fn pty_env_overrides(
+    lc_all: Option<&str>,
+    lc_ctype: Option<&str>,
+    lang: Option<&str>,
+) -> Vec<(&'static str, &'static str)> {
+    let mut envs = vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")];
+    let locale = lc_all
+        .filter(|s| !s.is_empty())
+        .or_else(|| lc_ctype.filter(|s| !s.is_empty()))
+        .or_else(|| lang.filter(|s| !s.is_empty()))
+        .unwrap_or("");
+    if !has_utf8_locale(locale) {
+        envs.push(("LANG", "en_US.UTF-8"));
+        envs.push(("LC_CTYPE", "en_US.UTF-8"));
+    }
+    envs
 }
 
 async fn run_terminal_inner(
@@ -178,8 +203,14 @@ async fn run_terminal_inner(
 
     let mut cmd = CommandBuilder::new("ssh");
     cmd.args(&args);
-    // 远端 shell 与 tmux 依赖正确的终端类型；服务进程常无 TERM（nohup/守护），显式指定。
-    cmd.env("TERM", "xterm-256color");
+    // 远端 shell 与 tmux 依赖正确的终端类型与 UTF-8 locale；服务进程常无 TERM/LANG（nohup/launchd），显式兜底。
+    for (k, v) in pty_env_overrides(
+        std::env::var("LC_ALL").ok().as_deref(),
+        std::env::var("LC_CTYPE").ok().as_deref(),
+        std::env::var("LANG").ok().as_deref(),
+    ) {
+        cmd.env(k, v);
+    }
     let mut child = pair
         .slave
         .spawn_command(cmd)
@@ -692,10 +723,10 @@ pub async fn list_tmux_sessions(base: &[String]) -> Result<Option<Vec<TmuxSessio
 mod tests {
     use super::*;
 
-    /// 引入 cwd 之前的终端启动脚本，逐字节锁定：不带 cwd 时远端行为必须完全不变。
+    /// 引入 cwd 之前的终端启动脚本（含 -u 强制 UTF-8），锁定不带 cwd 时的远端命令格式。
     fn legacy_terminal_script(name: &str) -> String {
         format!(
-            r#"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux new -A -s '{name}' || {{ printf '\033[33m[tmux-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[tmux-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'; exec $SHELL; }}"#,
+            r#"{TMUX_PATH_PREFIX}command -v tmux >/dev/null 2>&1 && tmux -u new -A -s '{name}' || {{ printf '\033[33m[tmux-web] 远端未安装 tmux，已回退普通 shell，断开后会话不保留。\n[tmux-web] 安装 tmux：Debian/Ubuntu 执行 sudo apt install tmux，Fedora/RHEL 执行 sudo dnf install tmux，macOS 执行 brew install tmux\033[0m\n'; exec $SHELL; }}"#,
         )
     }
 
@@ -709,15 +740,15 @@ mod tests {
     fn terminal_script_with_cwd_branches_on_session_presence() {
         let script = remote_terminal_script("ssh-main", Some("/srv/app"));
         assert!(script.starts_with(TMUX_PATH_PREFIX));
-        // 会话不存在：新建会话并把初始目录交给 -c。
-        assert!(script.contains("tmux new -A -s 'ssh-main' -c '/srv/app'"));
+        // 会话不存在：新建会话并把初始目录交给 -c（带 -u 启用 UTF-8）。
+        assert!(script.contains("tmux -u new -A -s 'ssh-main' -c '/srv/app'"));
         // 会话已存在：-c 对已有会话无效，改为在会话里新开一个落在该目录的 window 再 attach。
         assert!(script.contains(
-            "tmux new-window -t 'ssh-main:' -c '/srv/app' && tmux attach -t 'ssh-main'"
+            "tmux -u new-window -t 'ssh-main:' -c '/srv/app' && tmux -u attach -t 'ssh-main'"
         ));
         // 分流顺序：先探 tmux，再探会话，都没有才回退 shell。
         let tmux_at = script.find("if command -v tmux").expect("缺 tmux 探测");
-        let has_at = script.find("tmux has-session -t 'ssh-main'").expect("缺会话探测");
+        let has_at = script.find("tmux -u has-session -t 'ssh-main'").expect("缺会话探测");
         let cd_at = script.find("cd '/srv/app' 2>/dev/null; exec $SHELL").expect("缺回退分支");
         assert!(tmux_at < has_at && has_at < cd_at);
         // 回退 shell 时也要落在该目录，与有 tmux 时一致。
@@ -821,5 +852,35 @@ __pi_beat_end__
         assert_eq!(windows[1].pi_session, None);
         assert_eq!(windows[2].cwd, None);
         assert_eq!(windows[2].pane_id, None);
+    }
+
+    #[test]
+    fn pty_env_overrides_falls_back_to_utf8_when_locale_missing_or_non_utf8() {
+        assert_eq!(
+            pty_env_overrides(None, None, None),
+            vec![
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("LANG", "en_US.UTF-8"),
+                ("LC_CTYPE", "en_US.UTF-8"),
+            ]
+        );
+        assert_eq!(
+            pty_env_overrides(None, None, Some("C")),
+            vec![
+                ("TERM", "xterm-256color"),
+                ("COLORTERM", "truecolor"),
+                ("LANG", "en_US.UTF-8"),
+                ("LC_CTYPE", "en_US.UTF-8"),
+            ]
+        );
+        assert_eq!(
+            pty_env_overrides(None, None, Some("zh_CN.UTF-8")),
+            vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+        );
+        assert_eq!(
+            pty_env_overrides(Some("en_US.utf8"), None, Some("C")),
+            vec![("TERM", "xterm-256color"), ("COLORTERM", "truecolor")]
+        );
     }
 }
