@@ -1677,3 +1677,291 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   pointer-events: none;
 }
+
+/* 树状泳道视图：项目横向排列，项目内任务纵向串联。 */
+.tasks-section.is-tree {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.task-tree-root {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.tree-error-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  padding: 6px 10px;
+  margin-bottom: var(--space-xs);
+  border: 1px solid #e0b4b4;
+  border-radius: 4px;
+  background: #fdf6f6;
+  color: #b43c3c;
+  font-size: 12px;
+}
+
+.tree-error-banner button {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.task-tree-viewport {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-sm) 0 var(--space-lg);
+  overflow: auto;
+}
+
+.tree-lane {
+  flex: 0 0 276px;
+  min-width: 240px;
+  max-width: 320px;
+  min-height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding-right: 16px;
+  border-right: 1px solid var(--gray-200);
+}
+
+.tree-lane:last-child {
+  border-right: none;
+}
+
+.tree-lane-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 8px;
+  margin-bottom: 6px;
+  background: var(--white);
+  border-bottom: 1px solid var(--gray-200);
+  cursor: pointer;
+}
+
+.tree-lane.is-active-project .tree-lane-header {
+  border-bottom-color: var(--gray-900);
+}
+
+.tree-lane-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--gray-900);
+}
+
+.tree-lane-count {
+  font-size: 11px;
+  font-family: var(--font-mono);
+  color: var(--gray-600);
+}
+
+.tree-lane-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--gray-400);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.tree-lane-add:hover {
+  border-color: var(--gray-200);
+  color: var(--gray-900);
+  background: #f5f5f5;
+}
+
+.tree-lane-body {
+  flex: 1;
+  padding: 4px 0 12px;
+}
+
+.tree-lane-empty {
+  padding: 12px 6px;
+  font-size: 12px;
+  color: var(--gray-400);
+}
+
+.tree-node-list {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.tree-node-list.is-subtasks {
+  gap: 8px;
+}
+
+.tree-spine-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.tree-line-default {
+  fill: none;
+  stroke: var(--gray-400);
+  stroke-width: 1.25;
+  stroke-dasharray: 3 3;
+}
+
+.tree-line-pre {
+  fill: none;
+  stroke: var(--black);
+  stroke-width: 1.6;
+}
+
+.tree-pre-arrow {
+  fill: var(--black);
+}
+
+.tree-node-branch {
+  display: flex;
+  flex-direction: column;
+}
+
+.tree-subtask-block {
+  display: flex;
+  flex-direction: column;
+  margin-left: 34px;
+  margin-bottom: 4px;
+}
+
+.tree-subtask-region {
+  position: relative;
+  padding: 8px 10px 8px 8px;
+  border: 1px solid var(--gray-200);
+  border-radius: 6px;
+  background: #fafafa;
+}
+
+.tree-subtask-connector {
+  width: 1px;
+  height: 8px;
+  margin-left: 14px;
+  border-left: 1px solid var(--gray-400);
+}
+
+.tree-node-row {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 4px 6px 4px 14px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.tree-node-row.is-subtask {
+  gap: 6px;
+  padding: 2px 4px 2px 8px;
+}
+
+.tree-node-row:hover {
+  background: #f5f5f5;
+}
+
+.tree-node-row.is-selected {
+  background: #efefef;
+  box-shadow: inset 2px 0 0 var(--black);
+}
+
+.tree-node-icon {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: var(--white);
+  color: var(--gray-900);
+  cursor: pointer;
+}
+
+.tree-node-icon.is-subtask {
+  width: 15px;
+  height: 15px;
+  margin-top: 1px;
+  background: #fafafa;
+}
+
+.tree-node-icon:hover {
+  background: var(--gray-200);
+}
+
+.tree-node-row.status-done .tree-node-icon,
+.tree-node-row.status-cancelled .tree-node-icon {
+  color: var(--gray-400);
+}
+
+.tree-node-row.status-blocked .tree-node-icon {
+  color: #b43c3c;
+}
+
+.tree-node-content {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tree-node-title {
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--gray-900);
+  word-break: break-word;
+}
+
+.tree-node-row.is-subtask .tree-node-title {
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.tree-node-row.status-done .tree-node-title,
+.tree-node-row.status-cancelled .tree-node-title {
+  color: var(--gray-400);
+}
+
+.tree-node-ext-pre {
+  font-size: 10px;
+  color: var(--gray-600);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

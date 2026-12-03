@@ -53,8 +53,8 @@ export interface TextPromptState {
   settle: (value: string | null) => void
 }
 
-/** 任务区有两种视图：任务表与任务关系图。 */
-export type TaskView = 'list' | 'graph'
+/** 任务区有三种视图：任务表、树状泳道图与任务关系图。 */
+export type TaskView = 'list' | 'tree' | 'graph'
 
 /** 关系图范围：当前项目或全部项目。 */
 export type GraphScope = 'project' | 'all'
@@ -63,7 +63,9 @@ const VIEW_KEY = 'todo-web.view'
 const GRAPH_SCOPE_KEY = 'todo-web.graph-scope'
 
 function readStoredView(): TaskView {
-  return localStorage.getItem(VIEW_KEY) === 'graph' ? 'graph' : 'list'
+  const stored = localStorage.getItem(VIEW_KEY)
+  if (stored === 'graph' || stored === 'tree') return stored
+  return 'list'
 }
 
 function readStoredGraphScope(): GraphScope {
@@ -185,7 +187,7 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   },
 
   selectProject: async (id) => {
-    const isGlobalGraph = get().view === 'graph' && get().graphScope === 'all'
+    const isGlobalGraph = (get().view === 'graph' && get().graphScope === 'all') || get().view === 'tree'
     set({
       selectedProjectId: id,
       ...(isGlobalGraph
@@ -209,7 +211,7 @@ export const useTodoStore = create<TodoState>((set, get) => ({
     if (get().view === view) return
     set({ view })
     localStorage.setItem(VIEW_KEY, view)
-    if (view === 'graph') await get().refreshGraph()
+    if (view === 'graph' || view === 'tree') await get().refreshGraph()
   },
 
   setGraphScope: async (scope) => {
@@ -284,29 +286,29 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       get().refreshTasks(),
       get().refreshDayCounts(),
     ]
-    if (get().view === 'graph') loads.push(get().refreshGraph())
+    if (get().view === 'graph' || get().view === 'tree') loads.push(get().refreshGraph())
     await Promise.all(loads)
   },
 
   refreshGraph: async () => {
-    const { selectedProjectId, graphScope } = get()
-    if (graphScope === 'project' && !selectedProjectId) {
+    const { selectedProjectId, graphScope, view } = get()
+    const fetchAll = view === 'tree' || graphScope === 'all'
+    if (!fetchAll && !selectedProjectId) {
       set({ graphTasks: [], graphPositions: {}, graphLoading: false })
       return
     }
     const requestId = ++graphRequestId
     set({ graphLoading: true })
     try {
-      // 关系图要看见完整的父子与前置链，不能带按日筛选。
-      const { tasks } =
-        graphScope === 'all'
-          ? await api.listTasks({})
-          : await api.listTasks({ project: selectedProjectId })
+      // 关系图与树状视图要看见完整的父子与前置链，不能带按日筛选。
+      const { tasks } = fetchAll
+        ? await api.listTasks({})
+        : await api.listTasks({ project: selectedProjectId })
       if (requestId !== graphRequestId) return
-      if (graphScope === 'all') {
+      if (fetchAll) {
         set({
           graphTasks: tasks,
-          allGraphPositions: readAllPositions(),
+          ...(graphScope === 'all' ? { allGraphPositions: readAllPositions() } : {}),
           graphLoading: false,
         })
       } else {

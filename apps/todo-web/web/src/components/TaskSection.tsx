@@ -9,6 +9,7 @@ import { ContextMenu, type MenuItem, type MenuState } from '@ursi/sidebar'
 import { DayFilter } from './DayFilter'
 import { StatusIcon } from './StatusIcon'
 import { TaskGraph } from './TaskGraph'
+import { TaskTree } from './TaskTree'
 import { toContainerPoint, useMenuContainer } from './menu-container'
 
 /** 收视口坐标，内部换算成菜单容器坐标。 */
@@ -64,6 +65,15 @@ function ViewSwitch({ view, onChange }: { view: TaskView; onChange: (view: TaskV
         onClick={() => onChange('list')}
       >
         列表
+      </button>
+      <button
+        type="button"
+        className={cx('view-tab', view === 'tree' && 'is-active')}
+        aria-pressed={view === 'tree'}
+        title="按项目纵向泳道展示任务树"
+        onClick={() => onChange('tree')}
+      >
+        树
       </button>
       <button
         type="button"
@@ -209,6 +219,7 @@ export function TaskSection() {
   const clearGraphPositions = useTodoStore((state) => state.clearGraphPositions)
 
   const openNewTask = useTodoStore((state) => state.openNewTask)
+  const [showCompletedInTree, setShowCompletedInTree] = useState(true)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const menuContainer = useMenuContainer()
   const openMenu: OpenMenu = (clientX, clientY, items, heading) => {
@@ -229,7 +240,8 @@ export function TaskSection() {
     graphScope === 'all'
       ? Object.keys(allGraphPositions).length > 0
       : Object.keys(graphPositions).length > 0
-  const showHeader = Boolean(selectedProjectId) || (view === 'graph' && graphScope === 'all')
+  const showHeader =
+    Boolean(selectedProjectId) || (view === 'graph' && graphScope === 'all') || view === 'tree'
 
   const counts = statuses.reduce<Record<TaskStatus, number>>((result, status) => {
     result[status] = tasks.filter((task) => task.status === status).length
@@ -239,11 +251,11 @@ export function TaskSection() {
 
   return (
     <section
-      className={cx('tasks-section', view === 'graph' && 'is-graph')}
+      className={cx('tasks-section', view === 'graph' && 'is-graph', view === 'tree' && 'is-tree')}
       {...region('task-list')}
       onContextMenu={(event) => {
-        // 行右键自己处理；全局图由各项目容器自己处理；落在列表空白处时只给新建任务。
-        if (!selectedProjectId || (view === 'graph' && graphScope === 'all')) return
+        // 行右键自己处理；全局图与树状泳道由各项目容器自己处理；落在列表空白处时只给新建任务。
+        if (!selectedProjectId || (view === 'graph' && graphScope === 'all') || view === 'tree') return
         event.preventDefault()
         openMenu(event.clientX, event.clientY, [
           { label: 'new task', onSelect: openNewTask },
@@ -256,6 +268,11 @@ export function TaskSection() {
             <p className="task-graph-hint">
               <span>分组是子任务 · 虚线是前置依赖 · 完成项仅在与未完成任务相关时出现</span>
               <span>拖节点调整位置（保存在本机），拖到另一个节点上重叠即可设为子任务；左侧方块端点拖到目标，把目标设为自己的前置</span>
+            </p>
+          ) : view === 'tree' ? (
+            <p className="task-graph-hint">
+              <span>纵向泳道按项目排布 · 实线为前置依赖（前置在上）· 虚线为创建顺序</span>
+              <span>子任务聚在父任务上方区域 · 点击图标切换状态 · 右键泳道或节点可新建任务</span>
             </p>
           ) : (
             <DayFilter />
@@ -272,6 +289,16 @@ export function TaskSection() {
                   />
                 ))}
               </div>
+            ) : null}
+            {view === 'tree' ? (
+              <button
+                type="button"
+                className="graph-reset"
+                title="切换是否显示已完成与已取消任务"
+                onClick={() => setShowCompletedInTree((prev) => !prev)}
+              >
+                {showCompletedInTree ? 'hide done' : 'show done'}
+              </button>
             ) : null}
             {view === 'graph' ? (
               <>
@@ -293,6 +320,8 @@ export function TaskSection() {
       ) : null}
       {view === 'graph' ? (
         <TaskGraph />
+      ) : view === 'tree' ? (
+        <TaskTree showCompleted={showCompletedInTree} />
       ) : (
         <table className="task-table">
           <thead>

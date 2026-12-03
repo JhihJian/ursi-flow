@@ -521,6 +521,18 @@ describe('graph undo', () => {
 })
 
 describe('task view', () => {
+  it('loads all tasks across projects without day filters when switching to tree view', async () => {
+    useTodoStore.setState({ selectedProjectId: 'p1', dayFilter: ['2026-11-24'] })
+
+    await useTodoStore.getState().setView('tree')
+
+    expect(useTodoStore.getState().view).toBe('tree')
+    expect(localStorage.getItem('todo-web.view')).toBe('tree')
+    expect(mocked.listTasks).toHaveBeenLastCalledWith({})
+    expect(useTodoStore.getState().graphTasks).toEqual([task])
+    expect(useTodoStore.getState().graphLoading).toBe(false)
+  })
+
   it('loads the whole project without day filters when switching to the graph', async () => {
     useTodoStore.setState({ selectedProjectId: 'p1', dayFilter: ['2026-11-24'] })
 
