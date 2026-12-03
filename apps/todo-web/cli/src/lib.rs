@@ -10,9 +10,9 @@ use serde::Deserialize;
 use std::io::{Read, Write};
 
 use crate::config::{CliConfig, TargetMode};
-use crate::local::create_done_task_local;
+use crate::local::{check_local_health, create_done_task_local};
 use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
-use crate::remote::{create_done_task_remote, RemoteError};
+use crate::remote::{check_remote_health, create_done_task_remote, RemoteError};
 use crate::uri::resolve_project_uri;
 
 const HELP_TEXT: &str = "\
@@ -22,11 +22,13 @@ USAGE:
   todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
   todo queue ls [--json]
   todo queue push
+  todo --health
 
 COMMANDS:
   done         Create a completed task directly
   queue ls     List locally queued tasks waiting to be pushed
   queue push   Push locally queued tasks to the remote API
+  --health     Check configuration and connectivity to local DB or remote API
 
 OPTIONS FOR `done`:
   --project-path <PATH>   Project directory path or location URI (alias: --path) [required]
@@ -295,6 +297,13 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 1
             }
         },
+        "--health" | "health" => match handle_health(config, stdout).await {
+            Ok(()) => 0,
+            Err(err) => {
+                let _ = writeln!(stderr, "status: error ({err})");
+                1
+            }
+        },
         other => {
             let _ = writeln!(stderr, "Unknown command: {other}\nRun 'todo --help' for usage.");
             2
@@ -462,4 +471,26 @@ async fn handle_queue<W: Write>(
         }
         other => bail!("Unknown queue subcommand '{other}'. Expected 'ls' or 'push'."),
     }
+}
+
+async fn handle_health<W: Write>(config: &CliConfig, stdout: &mut W) -> Result<()> {
+    let queue_len = load_queue(&config.queue_path).map(|q| q.len()).unwrap_or(0);
+    match &config.mode {
+        TargetMode::LocalDb { db_path } => {
+            writeln!(stdout, "mode: local")?;
+            writeln!(stdout, "db_path: {}", db_path.display())?;
+            writeln!(stdout, "queue_path: {} ({queue_len} queued)", config.queue_path.display())?;
+            let (projects, tasks) = check_local_health(db_path)?;
+            writeln!(stdout, "status: ok (projects={projects}, tasks={tasks})")?;
+        }
+        TargetMode::RemoteApi { api_url, device } => {
+            writeln!(stdout, "mode: remote")?;
+            writeln!(stdout, "api_url: {api_url}")?;
+            writeln!(stdout, "device: {device}")?;
+            writeln!(stdout, "queue_path: {} ({queue_len} queued)", config.queue_path.display())?;
+            check_remote_health(api_url).await?;
+            writeln!(stdout, "status: ok")?;
+        }
+    }
+    Ok(())
 }

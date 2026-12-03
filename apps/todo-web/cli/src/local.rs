@@ -261,3 +261,17 @@ pub fn create_done_task_local(
         project_name: resolved_name,
     })
 }
+
+pub fn check_local_health(db_path: &Path) -> Result<(i64, i64)> {
+    if !db_path.exists() {
+        bail!("Local todo database not found: {}", db_path.display());
+    }
+    let conn = Connection::open(db_path)?;
+    conn.busy_timeout(Duration::from_secs(5))?;
+    Columns::load(&conn, "projects", &PROJECT_FIELDS)?;
+    Columns::load(&conn, "tasks", &TASK_FIELDS)?;
+    let project_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))?;
+    let task_count: i64 = conn.query_row("SELECT COUNT(*) FROM tasks", [], |row| row.get(0))?;
+    Ok((project_count, task_count))
+}

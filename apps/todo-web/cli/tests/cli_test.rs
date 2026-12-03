@@ -271,6 +271,7 @@ async fn local_mode_supports_long_special_char_texts_and_files_and_json() {
 
 async fn start_test_server(db: Arc<Mutex<Connection>>) -> String {
     let app = Router::new()
+        .route("/api/health", get(|| async { "ok" }))
         .route(
             "/api/projects",
             get({
@@ -469,4 +470,64 @@ async fn remote_mode_queues_when_unreachable_and_syncs_on_push_and_done() {
     let conn = db.lock().unwrap();
     let tasks = handlers::fetch_tasks(&conn, None, None, None, None).unwrap();
     assert_eq!(tasks.len(), 4);
+}
+
+#[tokio::test]
+async fn health_check_works_in_local_and_remote_modes() {
+    let dir = TempDir::new().unwrap();
+    let missing_db = dir.path().join("missing.db");
+    let queue_path = dir.path().join("cli-queue.json");
+
+    // 1. Local missing DB -> exit 1
+    let missing_cfg = CliConfig {
+        mode: TargetMode::LocalDb {
+            db_path: missing_db.clone(),
+        },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+    let (code, out, err) = run_cmd(&["--health"], "", &missing_cfg).await;
+    assert_eq!(code, 1);
+    assert!(out.contains("mode: local"));
+    assert!(err.contains("status: error"));
+
+    // 2. Local valid DB -> exit 0
+    let db_path = dir.path().join("todo.db");
+    let conn = setup_db(&db_path);
+    let local_cfg = CliConfig {
+        mode: TargetMode::LocalDb { db_path },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+    let (code, out, err) = run_cmd(&["--health"], "", &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("status: ok (projects=0, tasks=0)"));
+
+    // 3. Remote unreachable -> exit 1
+    let offline_cfg = CliConfig {
+        mode: TargetMode::RemoteApi {
+            api_url: "http://127.0.0.1:1".into(),
+            device: "nm105".into(),
+        },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+    let (code, out, err) = run_cmd(&["--health"], "", &offline_cfg).await;
+    assert_eq!(code, 1);
+    assert!(out.contains("mode: remote"));
+    assert!(err.contains("status: error"));
+
+    // 4. Remote reachable -> exit 0
+    let api_url = start_test_server(Arc::new(Mutex::new(conn))).await;
+    let online_cfg = CliConfig {
+        mode: TargetMode::RemoteApi {
+            api_url,
+            device: "nm105".into(),
+        },
+        queue_path,
+        home_dir: None,
+    };
+    let (code, out, err) = run_cmd(&["--health"], "", &online_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("status: ok"));
 }

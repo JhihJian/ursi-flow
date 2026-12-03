@@ -57,3 +57,11 @@ todo done \
 - `todo queue ls [--json]`：查看当前本地暂存列表。
 - `todo queue push`：手动推送本地暂存队列到远程接口。
 - 当本地队列非空时，后续任意一次成功访问远程接口的 `todo done` 调用之后，会自动尝试推送队列中的暂存内容。
+
+### 健康检查
+
+```bash
+todo --health
+```
+
+快速检查当前配置模式（`local` / `remote`）、队列状态以及本地数据库或远程接口 `/api/health` 的连通性。

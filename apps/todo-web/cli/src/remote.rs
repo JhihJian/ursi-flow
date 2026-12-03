@@ -170,3 +170,28 @@ pub async fn create_done_task_remote(
         project_name: resolved_name,
     })
 }
+
+pub async fn check_remote_health(api_url: &str) -> Result<(), RemoteError> {
+    let client = build_client()?;
+    let base = api_url.trim_end_matches('/');
+    let health_url = format!("{base}/api/health");
+    let resp = client
+        .get(&health_url)
+        .send()
+        .await
+        .map_err(classify_reqwest_error)?;
+    let status = resp.status();
+    if status.is_success() {
+        return Ok(());
+    }
+    let body = resp.text().await.unwrap_or_default();
+    if status.is_server_error() {
+        Err(RemoteError::Unreachable(format!(
+            "GET {health_url} returned {status}: {body}"
+        )))
+    } else {
+        Err(RemoteError::ClientError(format!(
+            "GET {health_url} returned {status}: {body}"
+        )))
+    }
+}
