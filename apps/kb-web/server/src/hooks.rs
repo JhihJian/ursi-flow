@@ -1,14 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
-use kb_engine::KbEngine;
+use kb_engine::{create_kb_engine, parse_file_uri, KbEngine, KbEngineOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::mpsc;
+
+const DEFAULT_EXTRACT_TIMEOUT_MS: u64 = 90_000;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -20,6 +23,8 @@ pub struct TurnStartRequest {
     #[serde(default)]
     pub is_compact: bool,
     pub cwd: String,
+    #[serde(default)]
+    pub repo_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -39,6 +44,8 @@ pub struct TurnStopRequest {
     pub cwd: String,
     #[serde(default)]
     pub last_user_input_digest: Option<String>,
+    #[serde(default)]
+    pub repo_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -59,6 +66,7 @@ struct ActiveTurn {
     transcript_path: String,
     prompt_digest: String,
     cwd: String,
+    repo_uri: Option<String>,
 }
 
 #[derive(Debug)]
@@ -88,6 +96,8 @@ pub struct ExtractJob {
     pub start_step: i64,
     pub transcript_path: String,
     pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo_uri: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -104,8 +114,101 @@ pub trait HookExtractor: Send + Sync {
     fn extract(&self, engine: &KbEngine, slice: &TurnTranscriptSlice) -> Result<String, String>;
 }
 
-/// 通过 `KB_HOOK_EXTRACT_CMD` 环境变量调用外部提炼命令（自动注入 `KB_HOOK_WORKER=1` 防递归）。
+/// 通过 `KB_HOOK_EXTRACT_CMD` 环境变量调用外部提炼命令（自动注入 `KB_HOOK_WORKER=1` 防递归，并强制超时退出）。
 pub struct EnvCommandExtractor;
+
+fn resolve_extract_timeout() -> Duration {
+    let ms = std::env::var("KB_HOOK_EXTRACT_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .filter(|&v| v > 0)
+        .unwrap_or(DEFAULT_EXTRACT_TIMEOUT_MS);
+    Duration::from_millis(ms)
+}
+
+pub fn run_command_with_timeout(
+    cmd: &str,
+    envs: &[(&str, &str)],
+    stdin_payload: &[u8],
+    timeout: Duration,
+) -> Result<String, String> {
+    let mut command = Command::new("sh");
+    command
+        .arg("-c")
+        .arg(cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for (k, v) in envs {
+        command.env(k, v);
+    }
+
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("启动提炼进程失败: {e}"))?;
+
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(stdin_payload)
+            .map_err(|e| format!("写入提炼输入失败: {e}"))?;
+    }
+
+    let stdout_pipe = child.stdout.take();
+    let stderr_pipe = child.stderr.take();
+
+    std::thread::scope(|scope| {
+        let out_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stdout_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+        let err_handle = scope.spawn(move || {
+            let mut buf = Vec::new();
+            if let Some(mut r) = stderr_pipe {
+                let _ = r.read_to_end(&mut buf);
+            }
+            buf
+        });
+
+        let deadline = Instant::now() + timeout;
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(st)) => break st,
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        let _ = out_handle.join();
+                        let _ = err_handle.join();
+                        return Err(format!("提炼命令超时 (>{}ms)", timeout.as_millis()));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                }
+                Err(e) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("等待提炼进程失败: {e}"));
+                }
+            }
+        };
+
+        let out_bytes = out_handle.join().unwrap_or_default();
+        let err_bytes = err_handle.join().unwrap_or_default();
+
+        if !status.success() {
+            let err_txt = String::from_utf8_lossy(&err_bytes);
+            return Err(format!("提炼命令退出非零 ({status}): {}", err_txt.trim()));
+        }
+        let ok_txt = String::from_utf8_lossy(&out_bytes).trim().to_string();
+        Ok(if ok_txt.is_empty() {
+            "committed".to_string()
+        } else {
+            ok_txt
+        })
+    })
+}
 
 impl HookExtractor for EnvCommandExtractor {
     fn extract(&self, engine: &KbEngine, slice: &TurnTranscriptSlice) -> Result<String, String> {
@@ -114,42 +217,22 @@ impl HookExtractor for EnvCommandExtractor {
             _ => return Ok("skipped_no_extractor".to_string()),
         };
 
-        let payload = serde_json::to_string(slice)
+        let payload = serde_json::to_vec(slice)
             .map_err(|e| format!("序列化增量切片失败: {e}"))?;
+        let timeout = resolve_extract_timeout();
 
-        let mut child = Command::new("sh")
-            .arg("-c")
-            .arg(&cmd)
-            .env("KB_HOOK_WORKER", "1")
-            .env("KB_HOOK_CONVERSATION_ID", &slice.conversation_id)
-            .env("KB_HOOK_TURN_ID", &slice.turn_id)
-            .env("KB_HOOK_CWD", &slice.cwd)
-            .env("KB_REPO_URI", engine.location_uri())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("启动提炼进程失败: {e}"))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(payload.as_bytes())
-                .map_err(|e| format!("写入提炼输入失败: {e}"))?;
-        }
-
-        let out = child
-            .wait_with_output()
-            .map_err(|e| format!("等待提炼进程失败: {e}"))?;
-        if !out.status.success() {
-            let err_txt = String::from_utf8_lossy(&out.stderr);
-            return Err(format!("提炼命令退出非零 ({}): {}", out.status, err_txt.trim()));
-        }
-        let ok_txt = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        Ok(if ok_txt.is_empty() {
-            "committed".to_string()
-        } else {
-            ok_txt
-        })
+        run_command_with_timeout(
+            &cmd,
+            &[
+                ("KB_HOOK_WORKER", "1"),
+                ("KB_HOOK_CONVERSATION_ID", &slice.conversation_id),
+                ("KB_HOOK_TURN_ID", &slice.turn_id),
+                ("KB_HOOK_CWD", &slice.cwd),
+                ("KB_REPO_URI", engine.location_uri()),
+            ],
+            &payload,
+            timeout,
+        )
     }
 }
 
@@ -176,8 +259,11 @@ impl HookManager {
                     let ext = extractor.clone();
                     let turn_id = job.turn_id.clone();
                     let conv_id = job.conversation_id.clone();
-                    let res = tokio::task::spawn_blocking(move || process_extract_job(&eng, ext.as_ref(), &job))
-                        .await;
+                    let res = tokio::task::spawn_blocking(move || {
+                        let target_engine = resolve_target_engine(&eng, job.repo_uri.as_deref())?;
+                        process_extract_job(&target_engine, ext.as_ref(), &job)
+                    })
+                    .await;
                     match res {
                         Ok(Ok(status)) => {
                             eprintln!("[kb-hook] conv={conv_id} turn={turn_id} result={status}");
@@ -230,6 +316,7 @@ impl HookManager {
             transcript_path: req.transcript_path,
             prompt_digest: req.prompt_digest,
             cwd: req.cwd,
+            repo_uri: req.repo_uri.filter(|s| !s.trim().is_empty()),
         });
 
         let inject_reminder = state.needs_reminder;
@@ -263,7 +350,11 @@ impl HookManager {
                 };
             };
 
-            if active.transcript_path != req.transcript_path || active.cwd != req.cwd {
+            let req_repo_uri = req.repo_uri.filter(|s| !s.trim().is_empty());
+            if active.transcript_path != req.transcript_path
+                || active.cwd != req.cwd
+                || active.repo_uri != req_repo_uri
+            {
                 return TurnStopResponse {
                     ok: true,
                     queued: false,
@@ -298,6 +389,7 @@ impl HookManager {
                 start_step: active.step_index,
                 transcript_path: active.transcript_path,
                 cwd: active.cwd,
+                repo_uri: active.repo_uri,
             }
         };
 
@@ -375,11 +467,40 @@ pub fn has_substantive_signal(steps: &[Value]) -> bool {
     has_tool_activity || assistant_chars >= 120
 }
 
+fn resolve_target_engine(
+    default_engine: &Arc<KbEngine>,
+    repo_uri: Option<&str>,
+) -> Result<Arc<KbEngine>, String> {
+    let Some(uri) = repo_uri.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(default_engine.clone());
+    };
+    if uri == default_engine.location_uri() {
+        return Ok(default_engine.clone());
+    }
+    let eng = create_kb_engine(KbEngineOptions::new(uri.to_string()))
+        .map_err(|e| format!("打开指定仓库失败 ({uri}): {}: {}", e.code, e.message))?;
+    Ok(Arc::new(eng))
+}
+
+fn cwd_matches_engine(cwd: &str, engine: &KbEngine) -> bool {
+    let Ok(repo_path) = parse_file_uri(engine.location_uri()) else {
+        return true;
+    };
+    let cwd_path = Path::new(cwd);
+    cwd_path.starts_with(&repo_path) || repo_path.starts_with(cwd_path)
+}
+
 fn process_extract_job(
     engine: &KbEngine,
     extractor: &dyn HookExtractor,
     job: &ExtractJob,
 ) -> Result<String, String> {
+    if job.repo_uri.is_none()
+        && std::env::var("KB_HOOK_STRICT_CWD").as_deref() == Ok("1")
+        && !cwd_matches_engine(&job.cwd, engine)
+    {
+        return Ok("skipped_cwd_mismatch".to_string());
+    }
     let steps = read_transcript_slice(Path::new(&job.transcript_path), job.start_step)?;
     if !has_substantive_signal(&steps) {
         return Ok("skipped_noise".to_string());

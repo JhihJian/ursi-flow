@@ -98,9 +98,11 @@ flowchart LR
 
 ## 4. 后台提炼 Worker 与配置
 
-`kb-server` 后台 Worker 支持通过环境变量配置提炼执行方式（默认可关闭或指向本地可用 Agent CLI）：
+`kb-server` 后台 Worker 支持通过环境变量配置提炼执行方式（默认可关闭或指向内置包装脚本 `apps/kb-web/hook/kb-extract.mjs`）：
 
-- `KB_HOOK_EXTRACT_CMD`：提炼执行命令（例如调用无头 `agy` / `pi` 并挂载 `kb-mcp` 或 `kb` CLI），运行时由 `kb-server` 注入 `KB_HOOK_WORKER=1` 与本回合增量上下文。
+- `KB_HOOK_EXTRACT_CMD`：提炼执行命令（例如 `node /path/to/ursi-flow/apps/kb-web/hook/kb-extract.mjs`，其内部默认调用 `agy -p` 或 `KB_HOOK_AGENT_CMD` 并挂载 `kb-mcp` / `kb` CLI），运行时由 `kb-server` 注入 `KB_HOOK_WORKER=1` 与本回合增量上下文。
+- `KB_HOOK_EXTRACT_TIMEOUT_MS`：单次提炼命令超时（默认 `90000` ms），超时后强制终止子进程，防止单个异常任务阻塞串行 `mpsc` 队列。
+- `repoUri` / `KB_HOOK_STRICT_CWD`：Hook 侧可通过 `KB_REPO_URI` 传入 `repoUri` 覆盖目标仓库；未传入时复用 `kb-server` 当前绑定仓库（若开启 `KB_HOOK_STRICT_CWD=1`，则要求 `cwd` 与当前绑定仓库目录匹配）。
 - 提炼结果统一输出单行结构化日志（`skipped_noise` / `skipped_duplicate` / `committed: <ids>` / `failed: <reason>`），供后续调优过滤阈值与提示词。
 
 ---

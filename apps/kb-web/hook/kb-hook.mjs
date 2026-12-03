@@ -88,6 +88,7 @@ export async function runHook(input, options = {}) {
   const conversationId = typeof input?.conversationId === 'string' ? input.conversationId.trim() : ''
   const cwd = typeof input?.cwd === 'string' ? input.cwd.trim() : ''
   const transcriptPath = resolveTranscriptPath(input)
+  const repoUri = typeof env.KB_REPO_URI === 'string' && env.KB_REPO_URI.trim() ? env.KB_REPO_URI.trim() : undefined
 
   if (event === 'SessionStart') {
     return {}
@@ -106,6 +107,7 @@ export async function runHook(input, options = {}) {
         conversationId,
         transcriptPath,
         cwd,
+        ...(repoUri ? { repoUri } : {}),
         ...(lastUserInput ? { lastUserInputDigest: sha256Hex(lastUserInput) } : {}),
       }
       await postJson(baseUrl, '/hooks/turn-stop', payload, timeoutMs, fetchImpl)
@@ -138,6 +140,7 @@ export async function runHook(input, options = {}) {
         promptDigest: sha256Hex(promptText),
         isCompact,
         cwd,
+        ...(repoUri ? { repoUri } : {}),
       },
       timeoutMs,
       fetchImpl,

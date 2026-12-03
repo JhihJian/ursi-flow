@@ -572,3 +572,148 @@ async fn test_hook_memory_loop_and_robustness() {
     assert_eq!(cards_json["cards"].as_array().unwrap().len(), 1);
     assert_eq!(cards_json["cards"][0]["title"], "Hook 异步沉淀的排障结论");
 }
+
+#[tokio::test]
+async fn test_hook_extractor_timeout_and_repo_uri_routing() {
+    use kb_engine::{create_kb_engine, CommitInput, CommitOp, KbEngine, KbEngineOptions, NewCardDraft};
+    use kb_server::hooks::{run_command_with_timeout, HookExtractor, TurnTranscriptSlice};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use tokio::time::{sleep, Duration};
+
+    // 1. 验证超时的外部提炼命令会被强杀并报错，不会永久阻塞队列
+    let err = run_command_with_timeout(
+        "sleep 5",
+        &[("KB_HOOK_WORKER", "1")],
+        b"{}",
+        std::time::Duration::from_millis(80),
+    )
+    .expect_err("sleeping command must time out");
+    assert!(err.contains("超时"), "unexpected error: {err}");
+
+    // 2. 验证请求显式传入 repoUri 时，后台提炼写入目标仓库而非默认仓库
+    struct TargetRepoExtractor {
+        calls: AtomicUsize,
+    }
+    impl HookExtractor for TargetRepoExtractor {
+        fn extract(&self, engine: &KbEngine, slice: &TurnTranscriptSlice) -> Result<String, String> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            let res = engine
+                .commit(
+                    CommitInput {
+                        base_sha: None,
+                        author: "agent:hook".to_string(),
+                        rationale: "写入指定 repoUri".to_string(),
+                        idempotency_key: Some(format!("route-{}", slice.turn_id)),
+                        ops: vec![CommitOp::CreateCard {
+                            temp_id: Some("$c1".to_string()),
+                            relation: None,
+                            card: NewCardDraft {
+                                title: "指定 repoUri 路由落卡".to_string(),
+                                cues: vec!["Hook".to_string(), "RepoUri".to_string()],
+                                refs: vec![],
+                                body: "多工作区场景下通过 repoUri 显式指定目标仓库，避免写入默认仓库。".to_string(),
+                                created: None,
+                                aliases: vec![],
+                            },
+                        }],
+                    },
+                    false,
+                )
+                .map_err(|e| format!("{}: {}", e.code, e.message))?;
+            Ok(format!("committed:{}", res.assigned_ids.get("$c1").cloned().unwrap_or_default()))
+        }
+    }
+
+    let default_dir = TempDir::new().unwrap();
+    let default_uri = path_to_file_uri(default_dir.path()).unwrap();
+    let default_engine = create_kb_engine(KbEngineOptions::new(default_uri)).unwrap();
+    default_engine.init_repo().unwrap();
+
+    let target_dir = TempDir::new().unwrap();
+    let target_uri = path_to_file_uri(target_dir.path()).unwrap();
+    let target_engine = create_kb_engine(KbEngineOptions::new(target_uri.clone())).unwrap();
+    target_engine.init_repo().unwrap();
+
+    let extractor = Arc::new(TargetRepoExtractor {
+        calls: AtomicUsize::new(0),
+    });
+    let state = AppState::from_engine_with_extractor(default_engine, false, extractor.clone());
+    let app = build_router(state, None);
+
+    let transcript_path = target_dir.path().join("transcript.jsonl");
+    std::fs::write(
+        &transcript_path,
+        concat!(
+            "{\"step_index\":1,\"type\":\"USER_INPUT\",\"source\":\"USER_EXPLICIT\",\"status\":\"DONE\",\"content\":\"记录\"}\n",
+            "{\"step_index\":2,\"type\":\"RUN_COMMAND\",\"source\":\"TOOL\",\"status\":\"DONE\",\"content\":\"echo ok\"}\n"
+        ),
+    )
+    .unwrap();
+    let t_str = transcript_path.to_str().unwrap();
+
+    let start_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-start")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-route",
+                        "transcriptPath": t_str,
+                        "stepIndex": 1,
+                        "promptDigest": "d1",
+                        "cwd": target_dir.path().to_str().unwrap(),
+                        "repoUri": target_uri
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(start_res.status(), StatusCode::OK);
+
+    let stop_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/api/hooks/turn-stop")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "conversationId": "conv-route",
+                        "transcriptPath": t_str,
+                        "cwd": target_dir.path().to_str().unwrap(),
+                        "lastUserInputDigest": "d1",
+                        "repoUri": target_uri
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stop_res.status(), StatusCode::ACCEPTED);
+
+    for _ in 0..40 {
+        if extractor.calls.load(Ordering::SeqCst) >= 1 {
+            break;
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(extractor.calls.load(Ordering::SeqCst), 1);
+
+    // 默认仓库应保持 0 张卡，目标仓库应有 1 张卡
+    let default_cards = body_json(
+        app.oneshot(Request::builder().uri("/api/cards").body(Body::empty()).unwrap())
+            .await
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(default_cards["cards"].as_array().unwrap().len(), 0);
+    assert_eq!(target_engine.list_cards().unwrap().cards.len(), 1);
+}
