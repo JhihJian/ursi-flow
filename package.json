@@ -20,6 +20,7 @@
     "apps/agy-web/server",
     "apps/agy-web/web",
     "apps/kb-web/web",
+    "apps/assistant-web/web",
     "apps/router-web/server",
     "apps/router-web/web",
     "extensions/trigger-web/web",

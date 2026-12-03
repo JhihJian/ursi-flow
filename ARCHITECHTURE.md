@@ -32,6 +32,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [Flow Runtime](apps/ursi-flow/runtime/SPEC.md) | 只有三部分的库：引擎把 FLOW.md 推到最终结果，过程日志实体定义观测记录，文件存储保存这些记录。只依赖 Core 与执行器契约，不持有进程、Socket 与模型配置。 |
 | [MCP 服务管理](apps/mcp-web/SPEC.md) | 管理已登记的 Streamable HTTP MCP 服务，提供资源浏览和授权工具调用。独立管理台托管后端库与 Web 页面，两者也可嵌入其他宿主。 |
 | [沙箱平台](apps/ursi-sandbox/SPEC.md) | Builder 构建镜像和服务包，注册表校验组合，容器内 Runtime 装配服务。Gateway 管理实例、工作卷和端点，Observer 可选配。 |
+| [浏览器端助理](apps/assistant-web/SPEC.md) | 嵌入工作台的纯前端日常助理模块（`core` + `tools` + 模块壳）：不依赖服务端配置，随激活模块加载技能与授权能力，通过无障碍语义树直接感知与预填页面表单。实现见 [assistant-web 实现方案](docs/design/assistant-web/IMPLEMENTATION.md)。 |
 
 ## 模块关系
 
