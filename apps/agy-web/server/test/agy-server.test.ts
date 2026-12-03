@@ -20,6 +20,8 @@ import {
   parsePresenceScanOutput,
   readHeartbeatFiles,
   registerLocalSession,
+  releaseLocalSessionPty,
+  retainLocalSessionPty,
   scanPresenceLocksLocal,
   stopRemoteDevice,
   removeHeartbeatFile,
@@ -405,7 +407,7 @@ test('Web 打开的 TUI 在 agy 拿到锁之前留在列表里，页面断开后
   applyPresenceLocks(null, home, new Map())
   assert.equal(listAgySessions().some((s) => s.id === tempId || s.id === realConvId), false)
 
-  // 超过 30 秒启动宽限期仍未见锁：僵尸登记自动清理
+  // 超过 30 秒启动宽限期仍未见锁：无活跃 PTY 的僵尸登记自动清理
   const staleTempId = 'web-temp-stale-0002'
   registerLocalSession({
     id: staleTempId,
@@ -423,6 +425,31 @@ test('Web 打开的 TUI 在 agy 拿到锁之前留在列表里，页面断开后
   })
   applyPresenceLocks(null, home, new Map())
   assert.equal(listAgySessions().some((s) => s.id === staleTempId), false)
+
+  // 有活跃 PTY 时，即使停留在欢迎页超过 30 秒且尚未拿到锁，也必须留在列表里不得误杀
+  const activePtyId = 'web-active-pty-welcome-0003'
+  registerLocalSession({
+    id: activePtyId,
+    kind: 'chat',
+    cwd: '/data/dev/ursi-flow',
+    title: '欢迎页等待中',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: now - 120_000,
+    updatedAt: now - 120_000,
+    pid: process.pid,
+    status: 'idle',
+  })
+  retainLocalSessionPty(activePtyId)
+  applyPresenceLocks(null, home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === activePtyId), true)
+
+  // PTY 释放且仍未见锁并已超宽限期后，才清理登记
+  releaseLocalSessionPty(activePtyId)
+  applyPresenceLocks(null, home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === activePtyId), false)
 })
 
 test('parsePresenceScanOutput 解析 id pid cwd pane tmuxSession 列并忽略坏行', () => {

@@ -7,9 +7,11 @@ import {
   endDetachedLocalSession,
   getAgySession,
   registerLocalSession,
+  releaseLocalSessionPty,
   removeHeartbeatFile,
   removeLocalSession,
   resolveCwdUri,
+  retainLocalSessionPty,
   setSessionExitHook,
   tmuxSessionNameOf,
 } from './live-sessions.ts'
@@ -233,9 +235,16 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
     pid: process.pid,
     status: 'idle',
   })
+  retainLocalSessionPty(sessionId)
   ws.sendText({ type: 'meta', sessionId, tmuxSession: launch.tmuxSession, cwd: launch.locationUri })
 
   let clientDetached = false
+  let ptyReleased = false
+  const releasePty = () => {
+    if (ptyReleased) return
+    ptyReleased = true
+    releaseLocalSessionPty(sessionId)
+  }
   let ptyHandle: { write: (d: Buffer | string) => void; resize: (c: number, r: number) => void; close: () => void } | null = null
   let incomingBuf: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
 
@@ -246,6 +255,7 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
     for (const frame of frames) {
       if (frame.opcode === 0x08) {
         clientDetached = true
+        releasePty()
         ptyHandle?.close()
         ws.close()
         return
@@ -269,6 +279,7 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
 
   const cleanup = () => {
     clientDetached = true
+    releasePty()
     ptyHandle?.close()
   }
   socket.on('data', processIncoming)
@@ -288,6 +299,7 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
       (ev) => {
         if (ev.kind === 'data' && ev.data) return ws.sendBinary(ev.data)
         if (ev.kind === 'exit') {
+          releasePty()
           if (!clientDetached) {
             void killManagedTmuxSession(sessionId, null, launch.locationUri)
             void removeHeartbeatFile(sessionId, launch.locationUri)
@@ -298,6 +310,7 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
           ws.sendText({ type: 'closed', message: `Antigravity TUI 会话已结束 (exit code ${ev.exitCode ?? 0})` })
           ws.close()
         } else if (ev.kind === 'error') {
+          releasePty()
           ws.sendText({ type: 'error', message: ev.error ?? 'PTY 异常' })
           removeLocalSession(sessionId)
           ws.close()
@@ -305,11 +318,15 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
       },
     )
     .then((handle) => {
-      if (clientDetached || socket.destroyed) return handle.close()
+      if (clientDetached || socket.destroyed) {
+        releasePty()
+        return handle.close()
+      }
       ptyHandle = handle
       if (incomingBuf.length > 0) processIncoming(Buffer.alloc(0))
     })
     .catch((err) => {
+      releasePty()
       const msg = err instanceof Error ? err.message : String(err)
       ws.sendText({
         type: 'error',

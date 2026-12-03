@@ -101,6 +101,7 @@ export interface LocalRegisteredSession {
   tmuxPane?: string | null
   hasObservedPresence?: boolean
   linkedConversationId?: string | null
+  activePtyCount?: number
   answer?: string | null
   error?: string | null
   outputLength?: number
@@ -339,15 +340,22 @@ export function parsePresenceScanOutput(stdout: string): Map<string, PresenceLoc
   return found
 }
 
+async function scanPresenceLocksStrict(homeUri: string, basePath: string): Promise<Map<string, PresenceLockInfo>> {
+  const res = await getResourceEngine().exec(
+    homeUri,
+    'sh',
+    ['-c', PRESENCE_SCAN_SCRIPT, 'presence-scan', join(basePath, 'presence')],
+    15_000,
+  )
+  if (res.exitCode !== 0) {
+    throw new Error(res.stderr.trim() || `presence scan exited with code ${res.exitCode}`)
+  }
+  return parsePresenceScanOutput(res.stdout)
+}
+
 async function scanPresenceLocks(homeUri: string, basePath: string): Promise<Map<string, PresenceLockInfo>> {
   try {
-    const res = await getResourceEngine().exec(
-      homeUri,
-      'sh',
-      ['-c', PRESENCE_SCAN_SCRIPT, 'presence-scan', join(basePath, 'presence')],
-      15_000,
-    )
-    return parsePresenceScanOutput(res.stdout)
+    return await scanPresenceLocksStrict(homeUri, basePath)
   } catch {
     return new Map()
   }
@@ -553,9 +561,29 @@ export function listAgySessions(options: { includeHistory?: boolean } = {}): Agy
 }
 
 export function registerLocalSession(entry: LocalRegisteredSession): void {
-  localSessions.set(entry.id, entry)
+  const prev = localSessions.get(entry.id)
+  localSessions.set(entry.id, {
+    ...entry,
+    tmuxPane: entry.tmuxPane ?? prev?.tmuxPane,
+    hasObservedPresence: entry.hasObservedPresence ?? prev?.hasObservedPresence,
+    linkedConversationId: entry.linkedConversationId ?? prev?.linkedConversationId,
+    activePtyCount: entry.activePtyCount ?? prev?.activePtyCount,
+  })
   const device = scopeDeviceOfLocal(entry)
   upsertSingleSessionEntity(entry.id, device, ensureScope(device).basePath)
+}
+
+export function retainLocalSessionPty(id: string): void {
+  const local = localSessions.get(id)
+  if (!local) return
+  local.activePtyCount = (local.activePtyCount ?? 0) + 1
+  local.updatedAt = Date.now()
+}
+
+export function releaseLocalSessionPty(id: string): void {
+  const local = localSessions.get(id)
+  if (!local) return
+  local.activePtyCount = Math.max(0, (local.activePtyCount ?? 0) - 1)
 }
 
 export function removeLocalSession(id: string): void {
@@ -818,6 +846,9 @@ function reconcileLocalSessions(
       continue
     }
 
+    // 活跃 PTY 连接仍存在时（如停留在欢迎页尚未发消息，或探测瞬时抖动），不得回收登记并误杀 tmux
+    if ((local.activePtyCount ?? 0) > 0) continue
+
     if (local.hasObservedPresence || now - local.startedAt > STARTUP_GRACE_MS) {
       localSessions.delete(id)
     }
@@ -905,7 +936,7 @@ async function scanScopeLocksOnce(device: string | null, homeUri: string, basePa
   if (scope.scanning) return
   scope.scanning = true
   try {
-    const locks = await scanPresenceLocks(homeUri, basePath)
+    const locks = await scanPresenceLocksStrict(homeUri, basePath)
     if (scope.stats) {
       scope.stats.connected = true
       scope.stats.snapshotCount += 1
