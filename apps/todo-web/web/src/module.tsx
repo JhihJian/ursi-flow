@@ -73,10 +73,9 @@ export interface TodoEnqueueInput {
 
 export interface TodoOutcomeInput {
   taskId: string
-  status: 'in_progress' | 'blocked' | 'done'
+  status: 'pending' | 'in_progress' | 'done'
   logAppend?: string
   resultAppend?: string
-  blockedReason?: string
 }
 
 export interface TodoCommands {
@@ -300,8 +299,6 @@ export function createTodoModule(
 
       if (input.status === 'done' && existing?.status === 'pending') {
         await api.updateTask(input.taskId, { status: 'in_progress' })
-      } else if (input.status === 'blocked' && existing?.status === 'pending') {
-        await api.updateTask(input.taskId, { status: 'in_progress' })
       }
 
       await api.updateTask(input.taskId, {
@@ -309,9 +306,6 @@ export function createTodoModule(
         ...(nextLog !== undefined ? { log: nextLog } : {}),
         ...(input.status === 'done'
           ? { result: refreshed?.result || input.resultAppend || '已完成并经 Router Audit 把关通过' }
-          : {}),
-        ...(input.status === 'blocked'
-          ? { blocked_reason: input.blockedReason || 'Router 路由或把关退回' }
           : {}),
       })
       await useTodoStore.getState().refreshAll().catch(() => undefined)
@@ -409,7 +403,7 @@ export function createTodoModule(
           if (!shell.enabled('router')) return 'Router 模块未在当前 profile 中启用'
           const task = selectedTaskFrom(selection)
           if (!task) return '任务不在当前列表里'
-          if (task.status === 'done' || task.status === 'cancelled') {
+          if (task.status === 'done') {
             return '已结束的任务无需再次路由'
           }
           return null

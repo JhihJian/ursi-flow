@@ -25,7 +25,7 @@ const projectA: ProjectStats = {
   created_at: '2026-03-01T09:00:00Z',
   description: null,
   path: null,
-  task_count: { pending: 1, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+  task_count: { pending: 1, in_progress: 0, done: 0 },
   total_time_minutes: 0,
 }
 
@@ -35,7 +35,7 @@ const projectB: ProjectStats = {
   created_at: '2026-03-01T09:00:00Z',
   description: null,
   path: null,
-  task_count: { pending: 1, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+  task_count: { pending: 1, in_progress: 0, done: 0 },
   total_time_minutes: 0,
 }
 
@@ -146,12 +146,27 @@ describe('task actions', () => {
     expect(mocked.updateTask).not.toHaveBeenCalled()
   })
 
-  it('sends a blocked reason when moving to blocked', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    await useTodoStore.getState().moveTask(task, { status: 'blocked' }, 'waiting on API')
-    expect(mocked.updateTask).toHaveBeenCalledWith('t1', {
-      status: 'blocked',
-      blocked_reason: 'waiting on API',
+  it('sends status and result when creating a done task directly', async () => {
+    mocked.createTask.mockResolvedValue({ id: 't-new' })
+    useTodoStore.setState({ selectedProjectId: 'p1', detail: { mode: 'new', parentId: null } })
+
+    await useTodoStore.getState().saveTask({
+      id: null,
+      title: 'Already finished',
+      priority: 'medium',
+      status: 'done',
+      tags: [],
+      log: null,
+      result: 'shipped',
+    })
+
+    expect(mocked.createTask).toHaveBeenCalledWith({
+      title: 'Already finished',
+      priority: 'medium',
+      status: 'done',
+      tags: [],
+      project_id: 'p1',
+      result: 'shipped',
     })
   })
 
@@ -161,7 +176,7 @@ describe('task actions', () => {
     expect(mocked.updateTask).toHaveBeenCalledWith('t1', { project_id: 'p2' })
   })
 
-  it('switches status from the graph with the required input', async () => {
+  it('switches status from the graph', async () => {
     useTodoStore.setState({ graphTasks: [task] })
     mocked.updateTask.mockResolvedValue({ success: true })
 
@@ -169,15 +184,6 @@ describe('task actions', () => {
     expect(mocked.updateTask).toHaveBeenCalledWith('t1', {
       status: 'done',
       result: 'shipped',
-    })
-
-    vi.clearAllMocks()
-    await useTodoStore.getState().setTaskStatus('t1', 'blocked', {
-      blockedReason: 'waiting on API',
-    })
-    expect(mocked.updateTask).toHaveBeenCalledWith('t1', {
-      status: 'blocked',
-      blocked_reason: 'waiting on API',
     })
   })
 
@@ -205,6 +211,7 @@ describe('task actions', () => {
     expect(mocked.createTask).toHaveBeenCalledWith({
       title: 'New task',
       priority: 'medium',
+      status: 'pending',
       tags: ['a'],
       project_id: 'p1',
     })
@@ -231,6 +238,7 @@ describe('task actions', () => {
     expect(mocked.createTask).toHaveBeenCalledWith({
       title: 'Sub task',
       priority: 'medium',
+      status: 'pending',
       tags: [],
       project_id: 'p1',
       parent_id: 't1',
@@ -291,8 +299,8 @@ describe('status filter', () => {
 
   it('toggles the filter and clears it when the same status is picked twice', () => {
     expect(useTodoStore.getState().statusFilter).toBeNull()
-    useTodoStore.getState().toggleStatusFilter('blocked')
-    expect(useTodoStore.getState().statusFilter).toBe('blocked')
+    useTodoStore.getState().toggleStatusFilter('in_progress')
+    expect(useTodoStore.getState().statusFilter).toBe('in_progress')
     useTodoStore.getState().toggleStatusFilter('done')
     expect(useTodoStore.getState().statusFilter).toBe('done')
     useTodoStore.getState().toggleStatusFilter('done')
@@ -415,6 +423,7 @@ describe('save task with record', () => {
     expect(mocked.createTask).toHaveBeenCalledWith({
       title: 'New task',
       priority: 'medium',
+      status: 'pending',
       tags: [],
       project_id: 'p1',
       log: '- 复现步骤',
@@ -468,24 +477,10 @@ describe('graph undo', () => {
     expect(mocked.updateTask).toHaveBeenLastCalledWith('c', { pre_id: null })
   })
 
-  it('undoes a status change without touching required fields', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ graphTasks: [{ ...task, status: 'in_progress' }] })
-
-    await useTodoStore.getState().setTaskStatus('t1', 'blocked', { blockedReason: 'waiting' })
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('t1', {
-      status: 'blocked',
-      blocked_reason: 'waiting',
-    })
-
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('t1', { status: 'in_progress' })
-  })
-
-  it('restores the previous blocked reason when undoing a resume', async () => {
+  it('undoes a status change and restores previous result when undoing from done', async () => {
     mocked.updateTask.mockResolvedValue({ success: true })
     useTodoStore.setState({
-      graphTasks: [{ ...task, status: 'blocked', blocked_reason: 'waiting' }],
+      graphTasks: [{ ...task, status: 'done', result: 'shipped' }],
     })
 
     await useTodoStore.getState().setTaskStatus('t1', 'in_progress')
@@ -493,20 +488,9 @@ describe('graph undo', () => {
 
     await useTodoStore.getState().undoGraphAction()
     expect(mocked.updateTask).toHaveBeenLastCalledWith('t1', {
-      status: 'blocked',
-      blocked_reason: 'waiting',
+      status: 'done',
+      result: 'shipped',
     })
-  })
-
-  it('does not record undo entries for cancelled transitions', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ graphTasks: [{ ...task, status: 'pending' }] })
-
-    await useTodoStore.getState().setTaskStatus('t1', 'cancelled')
-    const calls = mocked.updateTask.mock.calls.length
-    await useTodoStore.getState().undoGraphAction()
-
-    expect(mocked.updateTask.mock.calls.length).toBe(calls)
   })
 
   it('stops undoing when the stack is empty', async () => {
@@ -521,6 +505,28 @@ describe('graph undo', () => {
 })
 
 describe('task view', () => {
+  it('loads all tasks on bootstrap when starting directly in tree view', async () => {
+    useTodoStore.setState({ view: 'tree', graphTasks: [] })
+    mocked.listProjects.mockResolvedValue({ projects: [projectA] })
+    mocked.listTasks.mockResolvedValue({ tasks: [task] })
+
+    await useTodoStore.getState().bootstrap()
+
+    expect(mocked.listTasks).toHaveBeenCalledWith({})
+    expect(useTodoStore.getState().graphTasks).toEqual([task])
+  })
+
+  it('persists treeDayFilter in localStorage', () => {
+    useTodoStore.getState().setTreeDayFilter(['2026-12-02', '2026-12-03'])
+    expect(useTodoStore.getState().treeDayFilter).toEqual(['2026-12-02', '2026-12-03'])
+    expect(localStorage.getItem('todo-web.tree-day-filter')).toBe(
+      JSON.stringify(['2026-12-02', '2026-12-03']),
+    )
+
+    useTodoStore.getState().toggleTreeDayFilter('2026-12-02')
+    expect(useTodoStore.getState().treeDayFilter).toEqual(['2026-12-03'])
+  })
+
   it('loads all tasks across projects without day filters when switching to tree view', async () => {
     useTodoStore.setState({ selectedProjectId: 'p1', dayFilter: ['2026-11-24'] })
 

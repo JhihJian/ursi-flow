@@ -26,10 +26,9 @@ references:
 
 #### 验收
 
-- 允许的迁移为 `pending → in_progress|cancelled`、`in_progress → done|blocked|cancelled|pending`、`blocked → in_progress|cancelled`、`done → in_progress`，其余迁移返回 `InvalidTransition`。
-- 进入 `in_progress` 写 `started_at` 并记录执行者；完成写 `finished_at` 并保存结果与产出物，未提交日志时不覆盖已有过程记录；阻塞保存原因，恢复时清空原因；取消写 `finished_at`。
-- 完成必须提交结果，阻塞必须提交原因，缺失时分别返回 `ResultRequired` 与 `BlockedReasonRequired`。
-- 目标状态与当前状态相同时是幂等空操作，不改写时间字段；`cancelled` 为终态，拒绝任何后续迁移。撤销完成时只清空结果、产出物与完成时间，过程记录保留。
+- 允许的迁移为 `pending → in_progress`、`in_progress → done|pending`、`done → in_progress`，其余迁移返回 `InvalidTransition`。
+- 进入 `in_progress` 写 `started_at` 并记录执行者；完成写 `finished_at` 并保存结果与产出物，未提交结果或日志时不覆盖已有内容。
+- 目标状态与当前状态相同时是幂等空操作，不改写时间字段；撤销完成时只清空结果、产出物与完成时间，过程记录保留。
 
 ### 错误码
 

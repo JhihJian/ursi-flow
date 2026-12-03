@@ -1,15 +1,17 @@
 import {
   useCallback,
+  useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
 } from 'react'
 import type { Task, TaskStatus } from '@/api/types'
-import { STATUS_LABELS } from '@/lib/format'
-import { STATUS_ORDER, nextStatuses, requiredInput } from '@/lib/task-status'
+import { formatDayDividerLabel, localDateKey, STATUS_LABELS } from '@/lib/format'
+import { STATUS_ORDER, nextStatuses } from '@/lib/task-status'
 import { buildTaskTree, type TreeLane, type TreeNode } from '@/lib/task-tree'
 import { cx, errorMessage } from '@/lib/ui'
 import { useTodoStore } from '@/store/todo-store'
@@ -29,6 +31,47 @@ interface SpineLine {
   kind: 'default' | 'pre'
 }
 
+type TreeDrag =
+  | {
+      mode: 'parent'
+      sourceId: string
+      sourceTitle: string
+      startX: number
+      startY: number
+      pointerX: number
+      pointerY: number
+      active: boolean
+      targetId: string | null
+    }
+  | {
+      mode: 'pre'
+      sourceId: string
+      startX: number
+      startY: number
+      originX: number
+      originY: number
+      pointerX: number
+      pointerY: number
+      active: boolean
+      targetId: string | null
+    }
+
+const DRAG_THRESHOLD = 6
+const CLICK_SUPPRESS_MS = 300
+
+function hitTestTaskId(clientX: number, clientY: number, sourceId: string): string | null {
+  const el = document.elementFromPoint(clientX, clientY)
+  const row = el?.closest<HTMLElement>('[data-tree-task-id]')
+  const id = row?.dataset.treeTaskId ?? null
+  return id && id !== sourceId ? id : null
+}
+
+const QUICK_STATUS_LABELS: Record<TaskStatus, string> = {
+  pending: '待办',
+  in_progress: '进行中',
+  done: '完成',
+}
+
 function StatusPopover({
   task,
   x,
@@ -43,6 +86,15 @@ function StatusPopover({
   onClose: () => void
 }) {
   const allowed = new Set(nextStatuses(task.status))
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+
   return (
     <div
       className="graph-status-backdrop"
@@ -55,9 +107,9 @@ function StatusPopover({
       }}
     >
       <div
-        className="graph-status-menu"
+        className="tree-status-pill"
         role="menu"
-        aria-label="切换任务状态"
+        aria-label="快速切换任务状态"
         style={{ left: x, top: y }}
       >
         {STATUS_ORDER.map((status) => {
@@ -68,16 +120,22 @@ function StatusPopover({
               key={status}
               type="button"
               role="menuitem"
-              className={cx('graph-status-item', current && 'is-current')}
+              className={cx('tree-status-pill-item', current && 'is-current')}
               disabled={disabled}
+              title={
+                current
+                  ? `当前状态：${QUICK_STATUS_LABELS[status]}`
+                  : disabled
+                    ? `不能从${QUICK_STATUS_LABELS[task.status]}直接切换到${QUICK_STATUS_LABELS[status]}`
+                    : `切换为${QUICK_STATUS_LABELS[status]}`
+              }
               onClick={() => {
                 if (current) onClose()
                 else onPick(status)
               }}
             >
-              <StatusIcon status={status} />
-              <span>{STATUS_LABELS[status]}</span>
-              {current ? <span className="graph-status-check">✓</span> : null}
+              <StatusIcon status={status} size={13} />
+              <span>{QUICK_STATUS_LABELS[status]}</span>
             </button>
           )
         })}
@@ -90,16 +148,22 @@ function TreeNodeList({
   nodes,
   depth,
   selectedId,
+  drag,
   onOpenTask,
   onOpenStatusMenu,
   onContextMenu,
+  onStartParentDrag,
+  onStartPreDrag,
 }: {
   nodes: TreeNode[]
   depth: number
   selectedId: string | null
+  drag: TreeDrag | null
   onOpenTask: (task: Task) => void
   onOpenStatusMenu: (task: Task, event: ReactMouseEvent<HTMLButtonElement>) => void
   onContextMenu: (task: Task, event: ReactMouseEvent<HTMLDivElement>) => void
+  onStartParentDrag: (task: Task, event: ReactPointerEvent<HTMLDivElement>) => void
+  onStartPreDrag: (task: Task, event: ReactPointerEvent<HTMLButtonElement>) => void
 }) {
   const listRef = useRef<HTMLDivElement>(null)
   const iconRefs = useRef(new Map<string, HTMLButtonElement>())
@@ -238,65 +302,106 @@ function TreeNodeList({
         </svg>
       ) : null}
 
-      {nodes.map((node) => {
+      {nodes.map((node, index) => {
         const { task, children, externalPredecessor } = node
         const selected = selectedId === task.id
         const hasChildren = children.length > 0
+        const isDraggingSource = Boolean(drag?.active && drag.sourceId === task.id)
+        const isDropParent = Boolean(
+          drag?.active && drag.mode === 'parent' && drag.targetId === task.id,
+        )
+        const isDropPre = Boolean(
+          drag?.active && drag.mode === 'pre' && drag.targetId === task.id,
+        )
+        const dateKey = depth === 0 ? localDateKey(task.created_at) : null
+        const prevDateKey =
+          depth === 0 && index > 0 ? localDateKey(nodes[index - 1]!.task.created_at) : null
+        const showDateDivider = depth === 0 && dateKey !== null && dateKey !== prevDateKey
+
+        const rowElement = (
+          <div
+            data-tree-task-id={task.id}
+            className={cx(
+              'tree-node-row',
+              `status-${task.status}`,
+              depth > 0 && 'is-subtask',
+              hasChildren && 'is-parent',
+              selected && 'is-selected',
+              isDraggingSource && 'is-dragging',
+              isDropParent && 'is-drop-parent-target',
+              isDropPre && 'is-drop-pre-target',
+            )}
+            onPointerDown={(event) => onStartParentDrag(task, event)}
+            onClick={() => onOpenTask(task)}
+            onContextMenu={(event) => onContextMenu(task, event)}
+          >
+            <button
+              ref={registerIcon(task.id)}
+              type="button"
+              className={cx('tree-node-icon', depth > 0 && 'is-subtask')}
+              title={`${STATUS_LABELS[task.status]} · 点击切换状态 · 拖拽连到后置任务`}
+              aria-label={`状态: ${STATUS_LABELS[task.status]}`}
+              onPointerDown={(event) => onStartPreDrag(task, event)}
+              onClick={(event) => {
+                event.stopPropagation()
+                onOpenStatusMenu(task, event)
+              }}
+            >
+              <StatusIcon status={task.status} size={iconSize} />
+            </button>
+            <span className="tree-node-content">
+              <span className="tree-node-title" title={task.title}>
+                {task.title}
+              </span>
+              {externalPredecessor ? (
+                <span
+                  className="tree-node-ext-pre"
+                  title={`前置任务：${externalPredecessor.title}`}
+                >
+                  ← {externalPredecessor.title}
+                </span>
+              ) : null}
+            </span>
+          </div>
+        )
+
+        if (!hasChildren) {
+          return (
+            <div key={task.id} className="tree-node-branch">
+              {showDateDivider && dateKey ? (
+                <div className="tree-date-divider" aria-label={`日期 ${dateKey}`}>
+                  <span className="tree-date-divider-line" />
+                  <span className="tree-date-divider-label">{formatDayDividerLabel(dateKey)}</span>
+                </div>
+              ) : null}
+              {rowElement}
+            </div>
+          )
+        }
+
         return (
           <div key={task.id} className="tree-node-branch">
-            {hasChildren ? (
-              <div className="tree-subtask-block">
-                <div className="tree-subtask-region">
-                  <TreeNodeList
-                    nodes={children}
-                    depth={depth + 1}
-                    selectedId={selectedId}
-                    onOpenTask={onOpenTask}
-                    onOpenStatusMenu={onOpenStatusMenu}
-                    onContextMenu={onContextMenu}
-                  />
-                </div>
-                <div className="tree-subtask-connector" aria-hidden="true" />
+            {showDateDivider && dateKey ? (
+              <div className="tree-date-divider" aria-label={`日期 ${dateKey}`}>
+                <span className="tree-date-divider-line" />
+                <span className="tree-date-divider-label">{formatDayDividerLabel(dateKey)}</span>
               </div>
             ) : null}
-
-            <div
-              data-tree-task-id={task.id}
-              className={cx(
-                'tree-node-row',
-                `status-${task.status}`,
-                depth > 0 && 'is-subtask',
-                selected && 'is-selected',
-              )}
-              onClick={() => onOpenTask(task)}
-              onContextMenu={(event) => onContextMenu(task, event)}
-            >
-              <button
-                ref={registerIcon(task.id)}
-                type="button"
-                className={cx('tree-node-icon', depth > 0 && 'is-subtask')}
-                title={`${STATUS_LABELS[task.status]} · 点击切换状态`}
-                aria-label={`状态: ${STATUS_LABELS[task.status]}`}
-                onClick={(event) => {
-                  event.stopPropagation()
-                  onOpenStatusMenu(task, event)
-                }}
-              >
-                <StatusIcon status={task.status} size={iconSize} />
-              </button>
-              <span className="tree-node-content">
-                <span className="tree-node-title" title={task.title}>
-                  {task.title}
-                </span>
-                {externalPredecessor ? (
-                  <span
-                    className="tree-node-ext-pre"
-                    title={`前置任务：${externalPredecessor.title}`}
-                  >
-                    ← {externalPredecessor.title}
-                  </span>
-                ) : null}
-              </span>
+            <div className="tree-family-region">
+              <div className="tree-subtask-list">
+                <TreeNodeList
+                  nodes={children}
+                  depth={depth + 1}
+                  selectedId={selectedId}
+                  drag={drag}
+                  onOpenTask={onOpenTask}
+                  onOpenStatusMenu={onOpenStatusMenu}
+                  onContextMenu={onContextMenu}
+                  onStartParentDrag={onStartParentDrag}
+                  onStartPreDrag={onStartPreDrag}
+                />
+              </div>
+              {rowElement}
             </div>
           </div>
         )
@@ -310,15 +415,16 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
   const tasks = useTodoStore((state) => state.graphTasks)
   const loading = useTodoStore((state) => state.graphLoading)
   const selectedProjectId = useTodoStore((state) => state.selectedProjectId)
+  const treeDayFilter = useTodoStore((state) => state.treeDayFilter)
   const selectProject = useTodoStore((state) => state.selectProject)
   const openTask = useTodoStore((state) => state.openTask)
   const openNewTaskInProject = useTodoStore((state) => state.openNewTaskInProject)
   const openNewTaskUnder = useTodoStore((state) => state.openNewTaskUnder)
   const setTaskParent = useTodoStore((state) => state.setTaskParent)
+  const setTaskProject = useTodoStore((state) => state.setTaskProject)
   const setTaskPredecessor = useTodoStore((state) => state.setTaskPredecessor)
   const setTaskStatus = useTodoStore((state) => state.setTaskStatus)
   const removeTask = useTodoStore((state) => state.removeTask)
-  const requestText = useTodoStore((state) => state.requestText)
   const selectedId = useTodoStore((state) =>
     state.detail?.mode === 'view' ? state.detail.task.id : null,
   )
@@ -326,11 +432,16 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [statusMenu, setStatusMenu] = useState<{ task: Task; x: number; y: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [drag, setDrag] = useState<TreeDrag | null>(null)
+  const dragRef = useRef<TreeDrag | null>(null)
+  const suppressClickUntilRef = useRef(0)
+  const dragMarkerId = useId()
   const menuContainer = useMenuContainer()
 
+  const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const lanes = useMemo<TreeLane[]>(
-    () => buildTaskTree(projects, tasks, { showCompleted }),
-    [projects, tasks, showCompleted],
+    () => buildTaskTree(projects, tasks, { showCompleted, dates: treeDayFilter }),
+    [projects, tasks, showCompleted, treeDayFilter],
   )
 
   const openAt = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => {
@@ -339,7 +450,105 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
     setMenu({ ...point, items, heading })
   }
 
+  useEffect(() => {
+    const handleMove = (event: PointerEvent) => {
+      const current = dragRef.current
+      if (!current) return
+      const moved =
+        Math.hypot(event.clientX - current.startX, event.clientY - current.startY) >= DRAG_THRESHOLD
+      const active = current.active || moved
+      if (!active) return
+      const targetId = hitTestTaskId(event.clientX, event.clientY, current.sourceId)
+      const next: TreeDrag = {
+        ...current,
+        active: true,
+        pointerX: event.clientX,
+        pointerY: event.clientY,
+        targetId,
+      }
+      dragRef.current = next
+      setDrag(next)
+    }
+
+    const handleUp = () => {
+      const current = dragRef.current
+      if (!current) return
+      dragRef.current = null
+      setDrag(null)
+      if (!current.active) return
+
+      suppressClickUntilRef.current = Date.now() + CLICK_SUPPRESS_MS
+      const { targetId, sourceId, mode } = current
+      if (!targetId || targetId === sourceId) return
+
+      setError(null)
+      if (mode === 'pre') {
+        void setTaskPredecessor(targetId, sourceId).catch((err) => setError(errorMessage(err)))
+      } else {
+        const source = tasksById.get(sourceId)
+        const target = tasksById.get(targetId)
+        if (!source || !target) return
+        const op =
+          (source.project_id ?? null) !== (target.project_id ?? null)
+            ? setTaskProject(sourceId, target.project_id ?? null, targetId)
+            : setTaskParent(sourceId, targetId)
+        void op.catch((err) => setError(errorMessage(err)))
+      }
+    }
+
+    window.addEventListener('pointermove', handleMove)
+    window.addEventListener('pointerup', handleUp)
+    window.addEventListener('pointercancel', handleUp)
+    return () => {
+      window.removeEventListener('pointermove', handleMove)
+      window.removeEventListener('pointerup', handleUp)
+      window.removeEventListener('pointercancel', handleUp)
+    }
+  }, [setTaskParent, setTaskPredecessor, setTaskProject, tasksById])
+
+  const handleStartParentDrag = (task: Task, event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    if ((event.target as HTMLElement).closest('button')) return
+    const next: TreeDrag = {
+      mode: 'parent',
+      sourceId: task.id,
+      sourceTitle: task.title,
+      startX: event.clientX,
+      startY: event.clientY,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      targetId: null,
+    }
+    dragRef.current = next
+  }
+
+  const handleStartPreDrag = (task: Task, event: ReactPointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return
+    event.stopPropagation()
+    const rect = event.currentTarget.getBoundingClientRect()
+    const next: TreeDrag = {
+      mode: 'pre',
+      sourceId: task.id,
+      startX: event.clientX,
+      startY: event.clientY,
+      originX: rect.left + rect.width / 2,
+      originY: rect.top + rect.height / 2,
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      active: false,
+      targetId: null,
+    }
+    dragRef.current = next
+  }
+
+  const handleOpenTask = (task: Task) => {
+    if (Date.now() < suppressClickUntilRef.current) return
+    openTask(task)
+  }
+
   const handleOpenStatusMenu = (task: Task, event: ReactMouseEvent<HTMLButtonElement>) => {
+    if (Date.now() < suppressClickUntilRef.current) return
     const rect = event.currentTarget.getBoundingClientRect()
     setStatusMenu({ task, x: rect.left, y: rect.bottom + 4 })
   }
@@ -347,33 +556,8 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
   const handlePickStatus = async (task: Task, next: TaskStatus) => {
     setStatusMenu(null)
     setError(null)
-    const need = requiredInput(next)
-    let input: { result?: string; blockedReason?: string } | undefined
-    if (need === 'result') {
-      const result = await requestText({
-        title: `完成「${task.title}」`,
-        label: '结果',
-        confirmLabel: '完成',
-        placeholder: '填写完成结果',
-        multiline: true,
-        requiredMessage: '完成任务必须填写结果',
-      })
-      if (result === null) return
-      input = { result }
-    } else if (need === 'blocked_reason') {
-      const blockedReason = await requestText({
-        title: `阻塞「${task.title}」`,
-        label: '原因',
-        confirmLabel: '确认阻塞',
-        placeholder: '填写阻塞原因',
-        multiline: true,
-        requiredMessage: '阻塞任务必须填写原因',
-      })
-      if (blockedReason === null) return
-      input = { blockedReason }
-    }
     try {
-      await setTaskStatus(task.id, next, input)
+      await setTaskStatus(task.id, next)
     } catch (err) {
       setError(errorMessage(err))
     }
@@ -500,9 +684,12 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
                     nodes={lane.nodes}
                     depth={0}
                     selectedId={selectedId}
-                    onOpenTask={openTask}
+                    drag={drag}
+                    onOpenTask={handleOpenTask}
                     onOpenStatusMenu={handleOpenStatusMenu}
                     onContextMenu={handleTaskContextMenu}
+                    onStartParentDrag={handleStartParentDrag}
+                    onStartPreDrag={handleStartPreDrag}
                   />
                 )}
               </div>
@@ -510,6 +697,44 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
           )
         })}
       </div>
+
+      {drag?.active && drag.mode === 'pre' ? (
+        <svg className="tree-drag-overlay" aria-hidden="true">
+          <defs>
+            <marker
+              id={dragMarkerId}
+              viewBox="0 0 8 8"
+              refX="6"
+              refY="4"
+              markerWidth="6"
+              markerHeight="6"
+              orient="auto"
+            >
+              <path d="M 1 1.5 L 6.5 4 L 1 6.5 z" className="tree-pre-arrow" />
+            </marker>
+          </defs>
+          <line
+            x1={drag.originX}
+            y1={drag.originY}
+            x2={drag.pointerX}
+            y2={drag.pointerY}
+            className="tree-line-pre"
+            markerEnd={`url(#${dragMarkerId})`}
+          />
+        </svg>
+      ) : null}
+
+      {drag?.active && drag.mode === 'parent' ? (
+        <div
+          className="tree-drag-ghost"
+          style={{ left: drag.pointerX + 12, top: drag.pointerY + 12 }}
+        >
+          <span>{drag.sourceTitle}</span>
+          <span className="tree-drag-ghost-hint">
+            {drag.targetId ? '松开设为子任务' : '拖到目标任务上'}
+          </span>
+        </div>
+      ) : null}
 
       {statusMenu ? (
         <StatusPopover

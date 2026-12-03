@@ -48,7 +48,7 @@ function ProjectItem({
     id: `project-${project.id}`,
     data: { type: 'project', projectId: project.id },
   })
-  const open = project.task_count.pending + project.task_count.in_progress + project.task_count.blocked
+  const open = project.task_count.pending + project.task_count.in_progress
   const dirLabel = projectLocationLabel(project.path)
 
   const menuItems: MenuItem[] = [

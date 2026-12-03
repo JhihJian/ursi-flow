@@ -10,7 +10,7 @@ function makeProject(id: string, name: string, created_at: string): ProjectStats
     description: null,
     path: null,
     updated_at: null,
-    task_count: { pending: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+    task_count: { pending: 0, in_progress: 0, done: 0 },
     total_time_minutes: 0,
   }
 }
@@ -132,5 +132,21 @@ describe('buildTaskTree', () => {
 
     const [lane] = buildTaskTree(projects, tasks, { showCompleted: false })
     expect(lane?.nodes.map((node) => node.task.id)).toEqual(['done-pre', 'open'])
+  })
+
+  it('filters tasks by local creation date while keeping parent ancestors', () => {
+    const projects = [makeProject('p1', 'Main', '2026-01-01T00:00:00Z')]
+    const tasks = [
+      makeTask('old-parent', 'Old parent', { created_at: '2026-01-01T10:00:00Z' }),
+      makeTask('today-child', 'Today child', {
+        created_at: '2026-01-03T10:00:00Z',
+        parent_id: 'old-parent',
+      }),
+      makeTask('old-unrelated', 'Old unrelated', { created_at: '2026-01-01T10:00:00Z' }),
+    ]
+
+    const [lane] = buildTaskTree(projects, tasks, { dates: ['2026-01-03'] })
+    expect(lane?.nodes.map((node) => node.task.id)).toEqual(['old-parent'])
+    expect(lane?.nodes[0]?.children.map((node) => node.task.id)).toEqual(['today-child'])
   })
 })

@@ -33,7 +33,7 @@ function openEditor(path: string | null) {
         created_at: '2026-03-01T09:00:00Z',
         description: null,
         path,
-        task_count: { pending: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+        task_count: { pending: 0, in_progress: 0, done: 0 },
         total_time_minutes: 0,
       },
     ],

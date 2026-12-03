@@ -218,9 +218,7 @@ fn projects_carry_status_counts_and_total_time() {
     insert_project(&conn, "proj-b", "Beta");
     insert_task(&conn, "t1", "proj-a", "pending", "high");
     insert_task(&conn, "t2", "proj-a", "in_progress", "medium");
-    insert_task(&conn, "t3", "proj-a", "blocked", "low");
     insert_task(&conn, "t4", "proj-a", "done", "medium");
-    insert_task(&conn, "t5", "proj-a", "cancelled", "low");
 
     let started = Utc::now() - Duration::minutes(90);
     conn.execute(
@@ -237,9 +235,7 @@ fn projects_carry_status_counts_and_total_time() {
         .unwrap();
     assert_eq!(alpha.task_count.pending, 1);
     assert_eq!(alpha.task_count.in_progress, 1);
-    assert_eq!(alpha.task_count.blocked, 1);
     assert_eq!(alpha.task_count.done, 1);
-    assert_eq!(alpha.task_count.cancelled, 1);
     assert!(
         (89..=90).contains(&alpha.total_time_minutes),
         "{}",
@@ -328,10 +324,10 @@ fn daily_and_all_stats_count_done_tasks_and_minutes() {
 }
 
 #[test]
-fn cancelled_tasks_count_in_stats_but_not_in_active_projects() {
+fn done_tasks_count_in_stats_but_not_in_active_projects() {
     let conn = setup();
     insert_project(&conn, "proj-a", "Alpha");
-    insert_task(&conn, "t1", "proj-a", "cancelled", "low");
+    insert_task(&conn, "t1", "proj-a", "done", "low");
     conn.execute(
         "UPDATE tasks SET finished_at = ?1 WHERE id = 't1'",
         rusqlite::params![Utc::now().to_rfc3339()],
@@ -339,8 +335,8 @@ fn cancelled_tasks_count_in_stats_but_not_in_active_projects() {
     .unwrap();
 
     let stats = calculate_stats(&conn, "daily").unwrap();
-    assert_eq!(stats.by_status.cancelled, 1);
-    assert_eq!(stats.total_tasks, 0);
+    assert_eq!(stats.by_status.done, 1);
+    assert_eq!(stats.total_tasks, 1);
     assert!(fetch_projects(&conn, true).unwrap().is_empty());
 }
 
@@ -390,6 +386,7 @@ fn task_create_update_and_delete() {
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Write spec".into(),
@@ -464,6 +461,7 @@ fn status_changes_follow_core_state_machine() {
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Ship".into(),
@@ -494,7 +492,7 @@ fn status_changes_follow_core_state_machine() {
         }
     ));
 
-    // 未填写结果不能完成任务。
+    // 进行中可以直接完成，不强制要求结果。
     update_task(
         &conn,
         &id,
@@ -504,7 +502,7 @@ fn status_changes_follow_core_state_machine() {
         },
     )
     .unwrap();
-    let missing_result = update_task(
+    update_task(
         &conn,
         &id,
         &UpdateTaskRequest {
@@ -512,43 +510,9 @@ fn status_changes_follow_core_state_machine() {
             ..update(&id)
         },
     )
-    .unwrap_err();
-    assert!(matches!(
-        missing_result,
-        AppError::BadRequest {
-            code: "E_RESULT_REQUIRED",
-            ..
-        }
-    ));
-
-    // 阻塞必须写明原因。
-    let missing_reason = update_task(
-        &conn,
-        &id,
-        &UpdateTaskRequest {
-            status: Some(Status::Blocked),
-            ..update(&id)
-        },
-    )
-    .unwrap_err();
-    assert!(matches!(
-        missing_reason,
-        AppError::BadRequest {
-            code: "E_BLOCKED_REASON_REQUIRED",
-            ..
-        }
-    ));
-
-    // 已取消的任务不能再改状态。
-    update_task(
-        &conn,
-        &id,
-        &UpdateTaskRequest {
-            status: Some(Status::Cancelled),
-            ..update(&id)
-        },
-    )
     .unwrap();
+
+    // 已完成任务不能直接回到 pending。
     let rejected = update_task(
         &conn,
         &id,
@@ -562,11 +526,53 @@ fn status_changes_follow_core_state_machine() {
 }
 
 #[test]
+fn create_done_task_requires_result_and_sets_timestamps() {
+    let conn = setup();
+    let err = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Already done".into(),
+            status: Some(Status::Done),
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err,
+        AppError::BadRequest {
+            code: "E_RESULT_REQUIRED",
+            ..
+        }
+    ));
+
+    let id = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Already done".into(),
+            status: Some(Status::Done),
+            result: Some("shipped".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let task = fetch_tasks(&conn, None, None, None, None)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == id)
+        .unwrap();
+    assert_eq!(task.status, Status::Done);
+    assert_eq!(task.result.as_deref(), Some("shipped"));
+    assert!(task.started_at.is_some());
+    assert!(task.finished_at.is_some());
+}
+
+#[test]
 fn process_record_survives_completion_and_can_be_cleared() {
     let conn = setup();
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Record".into(),
@@ -623,6 +629,7 @@ fn append_result_joins_markdown_and_rejects_blank_text() {
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Append".into(),
@@ -662,6 +669,7 @@ fn null_clears_optional_fields_and_omitted_fields_keep_values() {
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Probe".into(),
@@ -802,6 +810,7 @@ fn invalid_input_and_missing_rows_are_reported() {
     let unknown_project = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Task".into(),
@@ -833,6 +842,7 @@ fn create_task_can_start_as_a_subtask() {
     let parent = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Parent".into(),
@@ -847,6 +857,7 @@ fn create_task_can_start_as_a_subtask() {
     let child = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Child".into(),
@@ -865,6 +876,7 @@ fn create_task_can_start_as_a_subtask() {
     let missing = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             log: None,
             result: None,
             title: "Orphan".into(),
@@ -883,6 +895,7 @@ fn task_create_saves_record_and_result() {
     let id = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "With record".into(),
             priority: None,
             tags: None,
@@ -902,6 +915,7 @@ fn task_create_saves_record_and_result() {
     let blank = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "Blank record".into(),
             priority: None,
             tags: None,
@@ -928,6 +942,7 @@ fn child_in_progress_promotes_ancestors() {
     let grandparent = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "Grandparent".into(),
             priority: None,
             tags: None,
@@ -941,6 +956,7 @@ fn child_in_progress_promotes_ancestors() {
     let parent = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "Parent".into(),
             priority: None,
             tags: None,
@@ -954,6 +970,7 @@ fn child_in_progress_promotes_ancestors() {
     let child = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "Child".into(),
             priority: None,
             tags: None,
@@ -984,41 +1001,28 @@ fn child_in_progress_promotes_ancestors() {
 }
 
 #[test]
-fn cancelled_ancestor_is_left_alone() {
+fn done_ancestor_is_left_alone() {
     let conn = setup();
     insert_project(&conn, "proj-a", "Alpha");
     let parent = create_task(
         &conn,
         &CreateTaskRequest {
             title: "Parent".into(),
-            priority: None,
-            tags: None,
+            status: Some(Status::Done),
             project_id: Some("proj-a".into()),
-            parent_id: None,
-            log: None,
-            result: None,
+            result: Some("completed".into()),
+            ..Default::default()
         },
     )
     .unwrap();
     let child = create_task(
         &conn,
         &CreateTaskRequest {
+            status: None,
             title: "Child".into(),
-            priority: None,
-            tags: None,
             project_id: Some("proj-a".into()),
             parent_id: Some(parent.clone()),
-            log: None,
-            result: None,
-        },
-    )
-    .unwrap();
-    update_task(
-        &conn,
-        &parent,
-        &UpdateTaskRequest {
-            status: Some(Status::Cancelled),
-            ..update(&parent)
+            ..Default::default()
         },
     )
     .unwrap();
@@ -1036,6 +1040,6 @@ fn cancelled_ancestor_is_left_alone() {
     let tasks = fetch_tasks(&conn, None, None, None, None).unwrap();
     let parent_task = tasks.iter().find(|task| task.id == parent).unwrap();
     let child_task = tasks.iter().find(|task| task.id == child).unwrap();
-    assert_eq!(parent_task.status, Status::Cancelled);
+    assert_eq!(parent_task.status, Status::Done);
     assert_eq!(child_task.status, Status::InProgress);
 }

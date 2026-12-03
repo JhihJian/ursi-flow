@@ -3,10 +3,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 /// 任务与项目的实体定义来自 SUMM-Todo 的 `todo-core`，看板不再自定义字段。
 pub use todo_core::{Creator, Priority, Project, Status, Task};
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct CreateTaskRequest {
     pub title: String,
     pub priority: Option<Priority>,
+    pub status: Option<Status>,
     pub tags: Option<Vec<String>>,
     pub project_id: Option<String>,
     /// 直接建成某任务的子任务。
@@ -70,9 +71,7 @@ pub struct UpdateProjectRequest {
 pub struct TaskCount {
     pub pending: i64,
     pub in_progress: i64,
-    pub blocked: i64,
     pub done: i64,
-    pub cancelled: i64,
 }
 
 #[derive(Debug, Serialize)]

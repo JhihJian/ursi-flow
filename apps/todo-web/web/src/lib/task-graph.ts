@@ -101,17 +101,15 @@ const ARROW_GAP = 8
 
 const STATUS_RANK: Record<TaskStatus, number> = {
   in_progress: 0,
-  blocked: 1,
-  pending: 2,
-  done: 3,
-  cancelled: 4,
+  pending: 1,
+  done: 2,
 }
 
 const PRIORITY_RANK: Record<Priority, number> = { high: 0, medium: 1, low: 2 }
 
-/** 未结束的任务：待办、进行中与阻塞都还要在图上出现。 */
+/** 未结束的任务：待办与进行中都还要在图上出现。 */
 export function isOpenTask(task: Task): boolean {
-  return task.status !== 'done' && task.status !== 'cancelled'
+  return task.status !== 'done'
 }
 
 /**

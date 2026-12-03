@@ -18,7 +18,7 @@ use std::str::FromStr;
 use todo_core::{TodoError, TransitionContext};
 
 /// 已完成与已取消的任务都带完成时间，其余状态属于未完成。
-const TERMINAL_STATUSES: &str = "('done', 'cancelled')";
+const TERMINAL_STATUSES: &str = "('done')";
 
 pub type ApiResult<T> = Result<T, AppError>;
 
@@ -232,9 +232,7 @@ pub fn fetch_projects(conn: &Connection, active_only: bool) -> ApiResult<Vec<Pro
 
     if active_only {
         stats.retain(|stat| {
-            stat.task_count.pending > 0
-                || stat.task_count.in_progress > 0
-                || stat.task_count.blocked > 0
+            stat.task_count.pending > 0 || stat.task_count.in_progress > 0
         });
     }
 
@@ -395,7 +393,7 @@ pub fn calculate_stats(conn: &Connection, period: &str) -> ApiResult<Stats> {
     let count_status = |status: Status| -> ApiResult<i64> {
         // 终态按完成时间落周期，其余按创建时间。
         let column = match status {
-            Status::Done | Status::Cancelled => "finished_at",
+            Status::Done => "finished_at",
             _ => "created_at",
         };
         Ok(conn.query_row(
@@ -412,9 +410,7 @@ pub fn calculate_stats(conn: &Connection, period: &str) -> ApiResult<Stats> {
     let by_status = TaskCount {
         pending: count_status(Status::Pending)?,
         in_progress: count_status(Status::InProgress)?,
-        blocked: count_status(Status::Blocked)?,
         done: total_tasks,
-        cancelled: count_status(Status::Cancelled)?,
     };
 
     Ok(Stats {
@@ -483,10 +479,30 @@ pub fn create_task(conn: &Connection, request: &CreateTaskRequest) -> ApiResult<
     task.project_id = request.project_id.clone();
     task.log = optional_text(request.log.as_deref()).map(str::to_string);
     task.result = optional_text(request.result.as_deref()).map(str::to_string);
+    if let Some(status) = &request.status {
+        match status {
+            Status::Pending => {}
+            Status::InProgress => {
+                task.status = Status::InProgress;
+                task.started_at = Some(chrono::Utc::now());
+            }
+            Status::Done => {
+                // 只有直接新建已完成任务时，结果必填。
+                if task.result.is_none() {
+                    return Err(TodoError::ResultRequired.into());
+                }
+                let now = chrono::Utc::now();
+                task.status = Status::Done;
+                task.started_at = Some(now);
+                task.finished_at = Some(now);
+            }
+        }
+    }
     if let Some(parent_id) = &request.parent_id {
         task.parent_id = relation_target(conn, &columns, "parent_id", &task.id, Some(parent_id))?;
     }
     db::insert_task(conn, &task, &columns)?;
+    promote_ancestors_in_progress(conn, &columns, &task);
     Ok(task.id)
 }
 
@@ -562,7 +578,7 @@ fn promote_ancestors_in_progress(conn: &Connection, columns: &Columns, task: &Ta
             break;
         };
         current = parent.parent_id.clone();
-        if parent.status == Status::InProgress {
+        if parent.status == Status::InProgress || parent.status == Status::Done {
             continue;
         }
         if parent
@@ -598,7 +614,7 @@ pub fn delete_task(conn: &Connection, id: &str) -> ApiResult<()> {
 }
 
 fn active_count(stat: &ProjectStats) -> i64 {
-    stat.task_count.pending + stat.task_count.in_progress + stat.task_count.blocked
+    stat.task_count.pending + stat.task_count.in_progress
 }
 
 fn project_task_counts(conn: &Connection) -> ApiResult<HashMap<String, TaskCount>> {
@@ -623,9 +639,7 @@ fn project_task_counts(conn: &Connection) -> ApiResult<HashMap<String, TaskCount
         match status.as_str() {
             "pending" => entry.pending += count,
             "in_progress" => entry.in_progress += count,
-            "blocked" => entry.blocked += count,
             "done" => entry.done += count,
-            "cancelled" => entry.cancelled += count,
             _ => {}
         }
     }
@@ -749,8 +763,8 @@ fn optional_text(value: Option<&str>) -> Option<&str> {
 fn todo_status_to_object_status(status: &Status) -> &'static str {
     match status {
         Status::Pending => "pending",
-        Status::InProgress | Status::Blocked => "in_progress",
-        Status::Done | Status::Cancelled => "completed",
+        Status::InProgress => "in_progress",
+        Status::Done => "completed",
     }
 }
 

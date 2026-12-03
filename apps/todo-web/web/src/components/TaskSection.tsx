@@ -1,8 +1,8 @@
 import { useDndContext, useDraggable, useDroppable } from '@dnd-kit/core'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Task, TaskStatus } from '@/api/types'
 import { region } from '@demand/react'
-import { formatTaskTime, prioritySymbol, STATUS_LABELS } from '@/lib/format'
+import { buildRecentDayCounts, formatTaskTime, prioritySymbol, STATUS_LABELS } from '@/lib/format'
 import { cx, errorMessage, readTaskDrag } from '@/lib/ui'
 import { useTodoStore, type GraphScope, type TaskView } from '@/store/todo-store'
 import { ContextMenu, type MenuItem, type MenuState } from '@ursi/sidebar'
@@ -15,7 +15,7 @@ import { toContainerPoint, useMenuContainer } from './menu-container'
 /** 收视口坐标，内部换算成菜单容器坐标。 */
 type OpenMenu = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => void
 
-const statuses: TaskStatus[] = ['pending', 'in_progress', 'blocked', 'done']
+const statuses: TaskStatus[] = ['pending', 'in_progress', 'done']
 
 function StatusTarget({
   status,
@@ -210,6 +210,10 @@ export function TaskSection() {
   const selectedProjectId = useTodoStore((state) => state.selectedProjectId)
   const statusFilter = useTodoStore((state) => state.statusFilter)
   const dayFilter = useTodoStore((state) => state.dayFilter)
+  const graphTasks = useTodoStore((state) => state.graphTasks)
+  const treeDayFilter = useTodoStore((state) => state.treeDayFilter)
+  const setTreeDayFilter = useTodoStore((state) => state.setTreeDayFilter)
+  const toggleTreeDayFilter = useTodoStore((state) => state.toggleTreeDayFilter)
   const view = useTodoStore((state) => state.view)
   const setView = useTodoStore((state) => state.setView)
   const graphScope = useTodoStore((state) => state.graphScope)
@@ -243,6 +247,11 @@ export function TaskSection() {
   const showHeader =
     Boolean(selectedProjectId) || (view === 'graph' && graphScope === 'all') || view === 'tree'
 
+  const treeDayCounts = useMemo(
+    () => (view === 'tree' ? buildRecentDayCounts(graphTasks, 7) : []),
+    [view, graphTasks],
+  )
+
   const counts = statuses.reduce<Record<TaskStatus, number>>((result, status) => {
     result[status] = tasks.filter((task) => task.status === status).length
     return result
@@ -270,10 +279,12 @@ export function TaskSection() {
               <span>拖节点调整位置（保存在本机），拖到另一个节点上重叠即可设为子任务；左侧方块端点拖到目标，把目标设为自己的前置</span>
             </p>
           ) : view === 'tree' ? (
-            <p className="task-graph-hint">
-              <span>纵向泳道按项目排布 · 实线为前置依赖（前置在上）· 虚线为创建顺序</span>
-              <span>子任务聚在父任务上方区域 · 点击图标切换状态 · 右键泳道或节点可新建任务</span>
-            </p>
+            <DayFilter
+              dayCounts={treeDayCounts}
+              dayFilter={treeDayFilter}
+              onSetDayFilter={setTreeDayFilter}
+              onToggleDayFilter={toggleTreeDayFilter}
+            />
           ) : (
             <DayFilter />
           )}

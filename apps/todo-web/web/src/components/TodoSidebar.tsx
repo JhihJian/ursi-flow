@@ -15,9 +15,7 @@ export function TodoSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
       : undefined,
   )
   const open = selectedProject
-    ? selectedProject.task_count.pending +
-      selectedProject.task_count.in_progress +
-      selectedProject.task_count.blocked
+    ? selectedProject.task_count.pending + selectedProject.task_count.in_progress
     : 0
 
   return (

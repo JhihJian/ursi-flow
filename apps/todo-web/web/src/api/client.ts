@@ -80,6 +80,7 @@ function normalizeTask(task: Task): Task {
 export function createTask(input: {
   title: string
   priority: TaskDraft['priority']
+  status?: TaskStatus
   tags: string[]
   project_id: string | null
   parent_id?: string | null

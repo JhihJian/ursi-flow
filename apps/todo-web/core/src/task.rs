@@ -15,9 +15,7 @@ use crate::error::TodoError;
 pub enum Status {
     Pending,
     InProgress,
-    Blocked,
     Done,
-    Cancelled,
 }
 
 impl fmt::Display for Status {
@@ -25,9 +23,7 @@ impl fmt::Display for Status {
         let s = match self {
             Status::Pending => "pending",
             Status::InProgress => "in_progress",
-            Status::Blocked => "blocked",
             Status::Done => "done",
-            Status::Cancelled => "cancelled",
         };
         write!(f, "{}", s)
     }
@@ -40,9 +36,7 @@ impl FromStr for Status {
         match s.to_lowercase().as_str() {
             "pending" => Ok(Status::Pending),
             "in_progress" => Ok(Status::InProgress),
-            "blocked" => Ok(Status::Blocked),
             "done" => Ok(Status::Done),
-            "cancelled" => Ok(Status::Cancelled),
             _ => Err(TodoError::ParseError(format!("unknown status: {}", s))),
         }
     }
@@ -224,41 +218,16 @@ impl Task {
                 self.assignee = ctx.assignee;
                 self.started_at = Some(Utc::now());
             }
-            // pending -> cancelled
-            (Status::Pending, Status::Cancelled) => {
-                self.finished_at = Some(Utc::now());
-            }
             // in_progress -> done
             (Status::InProgress, Status::Done) => {
-                let result = ctx
-                    .result
-                    .ok_or(TodoError::ResultRequired)?;
-                self.result = Some(result);
+                if let Some(result) = ctx.result {
+                    self.result = Some(result);
+                }
                 self.artifacts = ctx.artifacts.unwrap_or_default();
                 // 过程记录独立于完成动作，缺失时不覆盖已有内容。
                 if ctx.log.is_some() {
                     self.log = ctx.log;
                 }
-                self.finished_at = Some(Utc::now());
-            }
-            // in_progress -> blocked
-            (Status::InProgress, Status::Blocked) => {
-                let reason = ctx
-                    .blocked_reason
-                    .ok_or(TodoError::BlockedReasonRequired)?;
-                self.blocked_reason = Some(reason);
-            }
-            // in_progress -> cancelled
-            (Status::InProgress, Status::Cancelled) => {
-                self.finished_at = Some(Utc::now());
-            }
-            // blocked -> in_progress
-            (Status::Blocked, Status::InProgress) => {
-                self.blocked_reason = None;
-            }
-            // blocked -> cancelled
-            (Status::Blocked, Status::Cancelled) => {
-                self.blocked_reason = None;
                 self.finished_at = Some(Utc::now());
             }
             // done -> in_progress (undo)
@@ -359,15 +328,16 @@ mod tests {
     }
 
     #[test]
-    fn in_progress_to_done_requires_result() {
+    fn in_progress_to_done_allows_empty_result() {
         let mut task = Task::new("1", "Test");
         task.transition(Status::InProgress, TransitionContext::default())
             .unwrap();
 
-        let err = task
-            .transition(Status::Done, TransitionContext::default())
-            .unwrap_err();
-        assert!(matches!(err, TodoError::ResultRequired));
+        task.transition(Status::Done, TransitionContext::default())
+            .unwrap();
+        assert_eq!(task.status, Status::Done);
+        assert!(task.result.is_none());
+        assert!(task.finished_at.is_some());
     }
 
     #[test]
@@ -432,77 +402,6 @@ mod tests {
     }
 
     #[test]
-    fn block_requires_reason() {
-        let mut task = Task::new("1", "Test");
-        task.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
-
-        let err = task
-            .transition(Status::Blocked, TransitionContext::default())
-            .unwrap_err();
-        assert!(matches!(err, TodoError::BlockedReasonRequired));
-    }
-
-    #[test]
-    fn block_and_resume() {
-        let mut task = Task::new("1", "Test");
-        task.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
-
-        // Block
-        let ctx = TransitionContext {
-            blocked_reason: Some("waiting on dependency".into()),
-            ..Default::default()
-        };
-        task.transition(Status::Blocked, ctx).unwrap();
-        assert_eq!(task.status, Status::Blocked);
-        assert_eq!(
-            task.blocked_reason.as_deref(),
-            Some("waiting on dependency")
-        );
-
-        // Resume
-        task.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
-        assert_eq!(task.status, Status::InProgress);
-        assert!(task.blocked_reason.is_none());
-    }
-
-    #[test]
-    fn cancel_from_any_non_terminal_state() {
-        // From pending
-        let mut t1 = Task::new("1", "Test");
-        t1.transition(Status::Cancelled, TransitionContext::default())
-            .unwrap();
-        assert_eq!(t1.status, Status::Cancelled);
-        assert!(t1.finished_at.is_some());
-
-        // From in_progress
-        let mut t2 = Task::new("2", "Test");
-        t2.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
-        t2.transition(Status::Cancelled, TransitionContext::default())
-            .unwrap();
-        assert_eq!(t2.status, Status::Cancelled);
-        assert!(t2.finished_at.is_some());
-
-        // From blocked
-        let mut t3 = Task::new("3", "Test");
-        t3.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
-        let ctx = TransitionContext {
-            blocked_reason: Some("reason".into()),
-            ..Default::default()
-        };
-        t3.transition(Status::Blocked, ctx).unwrap();
-        t3.transition(Status::Cancelled, TransitionContext::default())
-            .unwrap();
-        assert_eq!(t3.status, Status::Cancelled);
-        assert!(t3.blocked_reason.is_none());
-        assert!(t3.finished_at.is_some());
-    }
-
-    #[test]
     fn terminal_states_reject_transitions() {
         // Done -> Pending is invalid (must go through InProgress via undo)
         let mut t1 = Task::new("1", "Test");
@@ -524,21 +423,6 @@ mod tests {
             .unwrap();
         assert_eq!(t1.status, Status::InProgress);
         assert!(t1.result.is_none());
-
-        // Cancelled rejects all transitions
-        let mut t2 = Task::new("2", "Test");
-        t2.transition(Status::Cancelled, TransitionContext::default())
-            .unwrap();
-
-        let err = t2
-            .transition(Status::Pending, TransitionContext::default())
-            .unwrap_err();
-        assert!(matches!(err, TodoError::InvalidTransition { .. }));
-
-        let err = t2
-            .transition(Status::InProgress, TransitionContext::default())
-            .unwrap_err();
-        assert!(matches!(err, TodoError::InvalidTransition { .. }));
     }
 
     #[test]

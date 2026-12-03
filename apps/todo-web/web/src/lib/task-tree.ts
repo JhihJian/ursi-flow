@@ -1,4 +1,5 @@
 import type { ProjectStats, Task } from '@/api/types'
+import { localDateKey } from './format'
 import { isOpenTask, UNASSIGNED_PROJECT_ID } from './task-graph'
 
 export interface TreeNode {
@@ -23,6 +24,8 @@ export interface TreeLane {
 export interface BuildTaskTreeOptions {
   /** 是否显示已完成与已取消任务，默认 true。 */
   showCompleted?: boolean
+  /** 按本地创建日期过滤；空数组或未提供表示不过滤。 */
+  dates?: string[]
 }
 
 function compareByCreation(a: Task, b: Task): number {
@@ -39,12 +42,41 @@ function compareProjectsByCreation(a: ProjectStats, b: ProjectStats): number {
  * 隐藏已完成任务时，保留未完成任务以及它们直接或间接依赖的父任务与前置任务，
  * 避免完成前置步骤后整条链路在树上断掉。
  */
-function filterTreeTasks(tasks: Task[], showCompleted: boolean): Task[] {
-  if (showCompleted) return tasks
+function filterTreeTasks(
+  tasks: Task[],
+  showCompleted: boolean,
+  dates?: string[],
+): Task[] {
   const byId = new Map(tasks.map((task) => [task.id, task]))
+  let scoped = tasks
+
+  if (dates && dates.length > 0) {
+    const allowedDates = new Set(dates)
+    const matched = new Set<string>()
+    const queue: Task[] = []
+    for (const task of tasks) {
+      if (allowedDates.has(localDateKey(task.created_at))) {
+        matched.add(task.id)
+        queue.push(task)
+      }
+    }
+    // 保留命中任务的祖先，避免子任务在树上失去所属父任务区域。
+    while (queue.length > 0) {
+      const current = queue.shift()!
+      if (!current.parent_id || matched.has(current.parent_id)) continue
+      const parent = byId.get(current.parent_id)
+      if (!parent) continue
+      matched.add(parent.id)
+      queue.push(parent)
+    }
+    scoped = tasks.filter((task) => matched.has(task.id))
+  }
+
+  if (showCompleted) return scoped
+  const scopedById = new Map(scoped.map((task) => [task.id, task]))
   const kept = new Set<string>()
   const queue: Task[] = []
-  for (const task of tasks) {
+  for (const task of scoped) {
     if (isOpenTask(task)) {
       kept.add(task.id)
       queue.push(task)
@@ -54,13 +86,13 @@ function filterTreeTasks(tasks: Task[], showCompleted: boolean): Task[] {
     const current = queue.shift()!
     for (const refId of [current.parent_id, current.pre_id]) {
       if (!refId || kept.has(refId)) continue
-      const ref = byId.get(refId)
+      const ref = scopedById.get(refId)
       if (!ref) continue
       kept.add(ref.id)
       queue.push(ref)
     }
   }
-  return tasks.filter((task) => kept.has(task.id))
+  return scoped.filter((task) => kept.has(task.id))
 }
 
 /**
@@ -200,7 +232,7 @@ export function buildTaskTree(
   options: BuildTaskTreeOptions = {},
 ): TreeLane[] {
   const showCompleted = options.showCompleted ?? true
-  const visibleTasks = filterTreeTasks(tasks, showCompleted)
+  const visibleTasks = filterTreeTasks(tasks, showCompleted, options.dates)
   const allTasksById = new Map(visibleTasks.map((task) => [task.id, task]))
 
   const sortedProjects = [...projects].sort(compareProjectsByCreation)

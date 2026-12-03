@@ -15,6 +15,7 @@ import {
   type GraphPoint,
   type GraphPositions,
 } from '@/lib/graph-positions'
+import { todayKey, yesterdayKey } from '@/lib/format'
 import { relationCreatesCycle, UNASSIGNED_PROJECT_ID } from '@/lib/task-graph'
 
 export type DetailState =
@@ -29,10 +30,9 @@ export interface ProjectEditing {
 
 export type MoveTarget = { status: TaskStatus } | { projectId: string }
 
-/** 状态迁移时必须同时提交的字段。 */
+/** 状态迁移时可选提交的字段。 */
 export interface StatusInput {
   result?: string
-  blockedReason?: string
 }
 
 /** 需要用户补填一段文字时的弹窗描述。 */
@@ -61,6 +61,8 @@ export type GraphScope = 'project' | 'all'
 
 const VIEW_KEY = 'todo-web.view'
 const GRAPH_SCOPE_KEY = 'todo-web.graph-scope'
+const DAY_FILTER_KEY = 'todo-web.day-filter'
+const TREE_DAY_FILTER_KEY = 'todo-web.tree-day-filter'
 
 function readStoredView(): TaskView {
   const stored = localStorage.getItem(VIEW_KEY)
@@ -70,6 +72,24 @@ function readStoredView(): TaskView {
 
 function readStoredGraphScope(): GraphScope {
   return localStorage.getItem(GRAPH_SCOPE_KEY) === 'all' ? 'all' : 'project'
+}
+
+function readStoredDates(key: string, fallback: () => string[]): string[] {
+  const raw = localStorage.getItem(key)
+  if (!raw) return fallback()
+  try {
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed) && parsed.every((item) => typeof item === 'string')) {
+      return parsed
+    }
+  } catch {
+    // 忽略损坏的本地存储，回退默认值。
+  }
+  return fallback()
+}
+
+function writeStoredDates(key: string, dates: string[]): void {
+  localStorage.setItem(key, JSON.stringify(dates))
 }
 
 export interface TodoState {
@@ -87,6 +107,8 @@ export interface TodoState {
   statusFilter: TaskStatus | null
   dayCounts: DayCount[]
   dayFilter: string[]
+  /** 树状视图的按日筛选，默认近今天与昨天，保存在浏览器本地。 */
+  treeDayFilter: string[]
   projectsLoading: boolean
   projectsError: boolean
   tasksLoading: boolean
@@ -103,6 +125,8 @@ export interface TodoState {
   toggleStatusFilter: (status: TaskStatus) => void
   toggleDayFilter: (date: string) => Promise<void>
   setDayFilter: (dates: string[]) => Promise<void>
+  toggleTreeDayFilter: (date: string) => void
+  setTreeDayFilter: (dates: string[]) => void
   refreshDayCounts: () => Promise<void>
   refreshProjects: () => Promise<void>
   refreshTasks: (clear?: boolean) => Promise<void>
@@ -115,8 +139,8 @@ export interface TodoState {
   closeDetail: () => void
   saveTask: (draft: TaskDraft) => Promise<void>
   removeTask: (id: string) => Promise<void>
-  moveTask: (task: Task, target: MoveTarget, blockedReason?: string) => Promise<void>
-  /** 关系图里直接切换状态，`done` 需要 result、`blocked` 需要 reason。 */
+  moveTask: (task: Task, target: MoveTarget) => Promise<void>
+  /** 关系图与树视图里直接切换状态。 */
   setTaskStatus: (id: string, status: TaskStatus, input?: StatusInput) => Promise<void>
   /** 弹出输入框等一段文字；取消或关闭时得到 `null`。 */
   requestText: (options: TextPromptOptions) => Promise<string | null>
@@ -166,7 +190,8 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   selectedProjectId: null,
   statusFilter: null,
   dayCounts: [],
-  dayFilter: [],
+  dayFilter: readStoredDates(DAY_FILTER_KEY, () => []),
+  treeDayFilter: readStoredDates(TREE_DAY_FILTER_KEY, () => [yesterdayKey(), todayKey()]),
   projectsLoading: true,
   projectsError: false,
   tasksLoading: false,
@@ -179,10 +204,16 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   bootstrap: async () => {
     await get().refreshProjects()
     const first = get().projects[0]
+    const needsAllGraph =
+      get().view === 'tree' || (get().view === 'graph' && get().graphScope === 'all')
     if (first) {
       await get().selectProject(first.id)
     } else {
       set({ selectedProjectId: null, tasks: [], dayCounts: [] })
+    }
+    // 直接以树状视图或全局关系图打开页面时，selectProject 不会触发全量图拉取，需在启动时补拉。
+    if (needsAllGraph) {
+      await get().refreshGraph()
     }
   },
 
@@ -234,7 +265,20 @@ export const useTodoStore = create<TodoState>((set, get) => ({
 
   setDayFilter: async (dates) => {
     set({ dayFilter: dates })
+    writeStoredDates(DAY_FILTER_KEY, dates)
     await get().refreshTasks()
+  },
+
+  toggleTreeDayFilter: (date) => {
+    const current = get().treeDayFilter
+    get().setTreeDayFilter(
+      current.includes(date) ? current.filter((day) => day !== date) : [...current, date],
+    )
+  },
+
+  setTreeDayFilter: (dates) => {
+    set({ treeDayFilter: dates })
+    writeStoredDates(TREE_DAY_FILTER_KEY, dates)
   },
 
   refreshDayCounts: async () => {
@@ -374,6 +418,7 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       await api.createTask({
         title: draft.title,
         priority: draft.priority,
+        status: draft.status,
         tags: draft.tags,
         project_id: targetProjectId,
         ...(parentId === null ? {} : { parent_id: parentId }),
@@ -393,14 +438,10 @@ export const useTodoStore = create<TodoState>((set, get) => ({
     await get().refreshAll()
   },
 
-  moveTask: async (task, target, blockedReason) => {
+  moveTask: async (task, target) => {
     if ('status' in target) {
       if (task.status === target.status) return
-      // 阻塞必须带原因，规则来自 todo-core 状态机。
-      await api.updateTask(task.id, {
-        status: target.status,
-        ...(target.status === 'blocked' ? { blocked_reason: blockedReason ?? '' } : {}),
-      })
+      await api.updateTask(task.id, { status: target.status })
     } else {
       if (task.project_id === target.projectId) return
       await api.updateTask(task.id, { project_id: target.projectId })
@@ -415,33 +456,24 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       get().graphTasks.find((item) => item.id === id) ??
       get().tasks.find((item) => item.id === id)
     if (!task || task.status === status) return
-    // 完成与阻塞的必填字段跟着状态一起提交，避免服务端因缺字段拒绝。
     await api.updateTask(id, {
       status,
-      ...(status === 'done' ? { result: input.result ?? '' } : {}),
-      ...(status === 'blocked' ? { blocked_reason: input.blockedReason ?? '' } : {}),
+      ...(input.result !== undefined ? { result: input.result } : {}),
     })
-    // 撤销需要恢复原状态与对应的必填字段；涉及取消的迁移不可逆，不记录。
-    if (task.status !== 'cancelled' && status !== 'cancelled') {
-      const previous = {
-        status: task.status,
-        blockedReason: task.blocked_reason ?? '',
-        result: task.result ?? '',
-      }
-      set((state) => ({
-        graphUndo: [
-          ...state.graphUndo.slice(-(GRAPH_UNDO_LIMIT - 1)),
-          () =>
-            get().applyGraphUpdate(id, {
-              status: previous.status,
-              ...(previous.status === 'blocked'
-                ? { blocked_reason: previous.blockedReason }
-                : {}),
-              ...(previous.status === 'done' ? { result: previous.result } : {}),
-            }),
-        ],
-      }))
+    const previous = {
+      status: task.status,
+      result: task.result ?? '',
     }
+    set((state) => ({
+      graphUndo: [
+        ...state.graphUndo.slice(-(GRAPH_UNDO_LIMIT - 1)),
+        () =>
+          get().applyGraphUpdate(id, {
+            status: previous.status,
+            ...(previous.status === 'done' ? { result: previous.result } : {}),
+          }),
+      ],
+    }))
     const detail = get().detail
     if (detail?.mode === 'view' && detail.task.id === id) set({ detail: null })
     await get().refreshAll()

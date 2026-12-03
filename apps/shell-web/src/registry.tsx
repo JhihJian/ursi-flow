@@ -392,10 +392,9 @@ const routerModule = createRouterModule({
       if (!parsedTask || parsedTask.app !== 'todo') return
       await todoModule.commands.updateTaskOutcome({
         taskId: parsedTask.localId,
-        status: ticket.resolution === 'delivered' ? 'done' : 'blocked',
+        status: ticket.resolution === 'delivered' ? 'done' : 'pending',
         logAppend: `[Router ${ticket.id}] ${ticket.resolutionReason ?? ''}`,
         resultAppend: ticket.resolution === 'delivered' ? ticket.output : undefined,
-        blockedReason: ticket.resolution === 'rejected' ? (ticket.resolutionReason ?? undefined) : undefined,
       })
     },
   },

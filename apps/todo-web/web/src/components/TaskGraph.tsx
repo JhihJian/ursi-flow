@@ -2,9 +2,8 @@ import { useEffect, useId, useMemo, useRef, useState, type PointerEvent as React
 import type { Task, TaskStatus } from '@/api/types'
 import { prioritySymbol, STATUS_LABELS } from '@/lib/format'
 import type { GraphPositions } from '@/lib/graph-positions'
-import { STATUS_ORDER, nextStatuses, requiredInput } from '@/lib/task-status'
+import { STATUS_ORDER, nextStatuses } from '@/lib/task-status'
 import { tagColor } from '@/lib/tag-color'
-import type { StatusInput } from '@/store/todo-store'
 import {
   buildGlobalTaskGraph,
   buildTaskGraph,
@@ -420,35 +419,10 @@ export function TaskGraph() {
     )
   }
 
-  const applyStatus = async (task: Task, status: TaskStatus) => {
-    const required = requiredInput(status)
-    const store = useTodoStore.getState()
-    let input: StatusInput = {}
-    if (required === 'result') {
-      const result = await store.requestText({
-        title: `Complete "${task.title}"`,
-        label: 'result',
-        placeholder: 'What was delivered',
-        multiline: true,
-        confirmLabel: 'done',
-        requiredMessage: 'Completing a task requires a result',
-      })
-      if (result === null) return
-      input = { result }
-    } else if (required === 'blocked_reason') {
-      const reason = await store.requestText({
-        title: `Block "${task.title}"`,
-        label: 'blocked_reason',
-        placeholder: 'Why is it blocked',
-        confirmLabel: 'blocked',
-        requiredMessage: 'A blocked task needs a reason',
-      })
-      if (reason === null) return
-      input = { blockedReason: reason }
-    }
+  const applyStatus = (task: Task, status: TaskStatus) => {
     void useTodoStore
       .getState()
-      .setTaskStatus(task.id, status, input)
+      .setTaskStatus(task.id, status)
       .catch((error) => alert(`Failed to update task: ${errorMessage(error)}`))
   }
 

@@ -1850,26 +1850,28 @@
   flex-direction: column;
 }
 
-.tree-subtask-block {
-  display: flex;
-  flex-direction: column;
-  margin-left: 34px;
+.tree-subtask-list {
+  margin-left: 18px;
+  padding-bottom: 6px;
   margin-bottom: 4px;
+  border-bottom: 1px dashed var(--gray-200);
 }
 
-.tree-subtask-region {
+.tree-family-region {
   position: relative;
-  padding: 8px 10px 8px 8px;
+  margin-left: 6px;
+  padding: 8px 8px 6px 7px;
   border: 1px solid var(--gray-200);
   border-radius: 6px;
   background: #fafafa;
 }
 
-.tree-subtask-connector {
-  width: 1px;
-  height: 8px;
-  margin-left: 14px;
-  border-left: 1px solid var(--gray-400);
+.tree-family-region > .tree-node-row.is-parent {
+  padding-left: 0;
+}
+
+.tree-family-region > .tree-node-row.is-parent .tree-node-icon {
+  background: #fafafa;
 }
 
 .tree-node-row {
@@ -1895,6 +1897,22 @@
 .tree-node-row.is-selected {
   background: #efefef;
   box-shadow: inset 2px 0 0 var(--black);
+}
+
+.tree-node-row.is-dragging {
+  opacity: 0.45;
+}
+
+.tree-node-row.is-drop-parent-target {
+  background: #efefef;
+  outline: 1.5px dashed var(--black);
+  outline-offset: -1px;
+}
+
+.tree-node-row.is-drop-pre-target {
+  background: #f0f0f0;
+  outline: 1.5px solid var(--black);
+  outline-offset: -1px;
 }
 
 .tree-node-icon {
@@ -1964,4 +1982,109 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.tree-drag-overlay {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  pointer-events: none;
+  z-index: 30;
+}
+
+.tree-drag-ghost {
+  position: fixed;
+  z-index: 30;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 240px;
+  padding: 5px 9px;
+  border: 1px solid var(--black);
+  border-radius: 4px;
+  background: var(--white);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  font-size: 12px;
+  color: var(--gray-900);
+  pointer-events: none;
+}
+
+.tree-drag-ghost > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-drag-ghost-hint {
+  flex: 0 0 auto;
+  font-size: 10px;
+  color: var(--gray-600);
+}
+
+/* 泳道日期分界线：左侧留给纵向主轴，右侧显示日期标签。 */
+.tree-date-divider {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 6px 34px;
+}
+
+.tree-date-divider-line {
+  flex: 1;
+  height: 1px;
+  border-top: 1px dashed var(--gray-200);
+}
+
+.tree-date-divider-label {
+  flex: 0 0 auto;
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--gray-400);
+  line-height: 1;
+}
+
+/* 树视图快速状态切换胶囊条。 */
+.tree-status-pill {
+  position: fixed;
+  z-index: 32;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid var(--gray-900);
+  border-radius: 999px;
+  background: var(--white);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.14);
+}
+
+.tree-status-pill-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--gray-900);
+  font-size: 11px;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.tree-status-pill-item:hover:not(:disabled) {
+  background: #efefef;
+}
+
+.tree-status-pill-item.is-current {
+  background: var(--black);
+  color: var(--white);
+}
+
+.tree-status-pill-item:disabled {
+  opacity: 0.28;
+  cursor: not-allowed;
 }

@@ -121,7 +121,7 @@ pub fn read_task(row: &Row<'_>, columns: &Columns) -> rusqlite::Result<Task> {
         parent_id: text(columns, row, "parent_id")?,
         pre_id: text(columns, row, "pre_id")?,
         due: datetime(columns, row, "due")?,
-        status: parsed(columns, row, "status")?.unwrap_or(Status::Pending),
+        status: read_legacy_status(columns, row)?,
         assignee: parsed(columns, row, "assignee")?,
         blocked_reason: text(columns, row, "blocked_reason")?,
         result: text(columns, row, "result")?,
@@ -337,6 +337,18 @@ fn datetime(
     Ok(text(columns, row, field)?
         .as_deref()
         .and_then(parse_datetime))
+}
+
+fn read_legacy_status(columns: &Columns, row: &Row<'_>) -> rusqlite::Result<Status> {
+    match text(columns, row, "status")? {
+        // 兼容历史库中的已移除状态，避免读取旧数据失败。
+        Some(raw) if raw.eq_ignore_ascii_case("blocked") => Ok(Status::InProgress),
+        Some(raw) if raw.eq_ignore_ascii_case("cancelled") => Ok(Status::Done),
+        Some(raw) => raw
+            .parse()
+            .map_err(|error: TodoError| conversion_error("status", error)),
+        None => Ok(Status::Pending),
+    }
 }
 
 fn parsed<T>(columns: &Columns, row: &Row<'_>, field: &str) -> rusqlite::Result<Option<T>>

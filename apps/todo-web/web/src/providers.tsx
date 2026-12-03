@@ -76,22 +76,9 @@ export function TodoProvider({ children }: { children: ReactNode }) {
     const drop = readDropData(event.over?.data.current)
     if (!source || !drop) return
 
-    let blockedReason: string | undefined
-    if (drop.type === 'status' && drop.status === 'blocked') {
-      const reason = await useTodoStore.getState().requestText({
-        title: `Block "${source.task.title}"`,
-        label: 'blocked_reason',
-        placeholder: 'Why is it blocked',
-        confirmLabel: 'blocked',
-        requiredMessage: 'A blocked task needs a reason',
-      })
-      if (reason === null) return
-      blockedReason = reason
-    }
-
     const action =
       drop.type === 'status'
-        ? moveTask(source.task, { status: drop.status }, blockedReason)
+        ? moveTask(source.task, { status: drop.status })
         : moveTask(source.task, { projectId: drop.projectId })
     void action.catch((error) => alert(`Failed to update task: ${errorMessage(error)}`))
   }

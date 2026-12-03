@@ -30,7 +30,7 @@
 | `parent_id` | string? | 父任务 |
 | `pre_id` | string? | 前置任务，顺序依赖 |
 | `due` | datetime? | 截止时间 |
-| `status` | `pending` \| `in_progress` \| `blocked` \| `done` \| `cancelled` | 状态 |
+| `status` | `pending` \| `in_progress` \| `done` | 状态 |
 | `assignee` | `human` \| `agent`? | 执行者 |
 | `blocked_reason` | string? | 阻塞原因 |
 | `result` | string? | 工作结果，Markdown 文本 |
@@ -61,7 +61,7 @@
 | `GET /api/stats?period=daily\|weekly\|monthly\|all` | 周期统计 |
 | `GET /api/stats/daily?days=7&project=` | 最近 `days` 天每天创建的任务数，缺失日期补 0 |
 
-项目计数以 `{ "task_count": { "pending", "in_progress", "blocked", "done", "cancelled" }, "total_time_minutes" }` 与项目字段平铺返回。
+项目计数以 `{ "task_count": { "pending", "in_progress", "done" }, "total_time_minutes" }` 与项目字段平铺返回。
 
 ## 请求字段
 
@@ -79,15 +79,16 @@
 {
   "title": "必填",
   "priority": "high|medium|low",
+  "status": "pending|in_progress|done",
   "tags": ["..."],
   "project_id": "可选",
   "parent_id": "可选，直接建成该任务的子任务",
   "log": "可选，过程记录 Markdown",
-  "result": "可选，工作结果 Markdown"
+  "result": "status 为 done 时必填，其余可选，工作结果 Markdown"
 }
 ```
 
-`parent_id` 指向已存在的任务，目标不存在返回 404；库里缺少 `parent_id` 列时返回 500。`log` 与 `result` 去掉首尾空白后为空视为未填写；新建时可一并写入过程记录与结果，避免保存后再补一次。
+`parent_id` 指向已存在的任务，目标不存在返回 404；库里缺少 `parent_id` 列时返回 500。`log` 与 `result` 去掉首尾空白后为空视为未填写；只有直接新建 `done` 任务时 `result` 必填，缺失返回 400 `E_RESULT_REQUIRED`。
 
 任务更新：
 
@@ -95,7 +96,7 @@
 {
   "title": "可选",
   "priority": "high|medium|low",
-  "status": "pending|in_progress|blocked|done|cancelled",
+  "status": "pending|in_progress|done",
   "tags": ["..."],
   "project_id": "传 null 解除归属",
   "parent_id": "传 null 解除父子关系",
@@ -120,15 +121,13 @@
 
 | 当前状态 | 允许迁移到 | 副作用 |
 | --- | --- | --- |
-| `pending` | `in_progress`、`cancelled` | 进入进行中写 `started_at`；取消写 `finished_at` |
-| `in_progress` | `done`、`blocked`、`cancelled`、`pending` | 完成需要 `result`，写 `finished_at`；阻塞需要 `blocked_reason`；回到 `pending` 清空 `assignee` 与 `started_at` |
-| `blocked` | `in_progress`、`cancelled` | 恢复清空 `blocked_reason`；取消写 `finished_at` |
+| `pending` | `in_progress` | 进入进行中写 `started_at` |
+| `in_progress` | `done`、`pending` | 完成写 `finished_at`；回到 `pending` 清空 `assignee` 与 `started_at` |
 | `done` | `in_progress` | 撤销完成，清空 `result`、`artifacts` 与 `finished_at`，保留 `log` |
-| `cancelled` | 无 | 终态 |
 
 同一状态重复提交是幂等的，不会改写开始和完成时间。其余迁移返回 `E_INVALID_TRANSITION`。字段编辑不触发状态机，只有 `status` 提交且与当前状态不同时才迁移。
 
-任务进入进行中时，服务端会把尚未进行中的祖先任务也依次推进到进行中（迁移规则仍由状态机裁决，已取消的祖先跳过）。传播是尽力而为，失败不影响任务本身的写入。
+任务进入进行中时，服务端会把尚未进行中的祖先任务也依次推进到进行中（已完成的祖先跳过）。传播是尽力而为，失败不影响任务本身的写入。
 
 ## 查询与统计
 
@@ -137,8 +136,8 @@
 - `GET /api/stats/daily` 的 `days` 取 1 到 31，默认 7，按创建日期统计；`project` 缺省时统计全部项目。
 - 排序：未完成在前，按优先级和创建时间升序；已完成与已取消按 `finished_at` 降序。
 - 统计的任务数与投入时间只计 `status = done` 且 `finished_at` 落在周期内的记录，投入时间按 `finished_at - started_at` 累计。
-- `by_status` 覆盖全部五种状态：`done` 与 `cancelled` 按完成时间落周期，其余按创建时间。
-- 项目计数统计全部五种状态，累计时间只计已完成任务。
+- `by_status` 覆盖全部三种状态：`done` 按完成时间落周期，其余按创建时间。
+- 项目计数统计全部三种状态，累计时间只计已完成任务。
 
 ## 库结构
 

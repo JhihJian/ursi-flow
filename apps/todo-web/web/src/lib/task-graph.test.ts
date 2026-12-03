@@ -106,7 +106,7 @@ describe('buildTaskGraph', () => {
       task('done-pre', { status: 'done' }),
       task('done-child', { status: 'done', parent_id: 'open' }),
       task('orphan', { status: 'done' }),
-      task('orphan-child', { status: 'cancelled', parent_id: 'orphan' }),
+      task('orphan-child', { status: 'done', parent_id: 'orphan' }),
     ]
     const layout = buildTaskGraph(tasks)
     const nodes = byNodeId(tasks)
@@ -129,7 +129,7 @@ describe('buildTaskGraph', () => {
       task('pending-grandchild', { parent_id: 'done-child' }),
       task('pending-branch', { parent_id: 'done-parent' }),
       task('detached', { status: 'done' }),
-      task('detached-child', { status: 'cancelled', parent_id: 'detached' }),
+      task('detached-child', { status: 'done', parent_id: 'detached' }),
     ]
     const layout = buildTaskGraph(tasks)
 
@@ -264,7 +264,7 @@ function project(id: string, name: string): ProjectStats {
     id,
     name,
     created_at: '2026-03-01T09:00:00Z',
-    task_count: { pending: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+    task_count: { pending: 0, in_progress: 0, done: 0 },
     total_time_minutes: 0,
   }
 }
@@ -276,7 +276,7 @@ describe('buildGlobalTaskGraph', () => {
       task('t1', { project_id: 'p1', status: 'pending' }),
       task('t2', { project_id: 'p2', status: 'in_progress' }),
       task('t3', { project_id: 'p2', status: 'pending' }),
-      task('t4', { project_id: null, status: 'blocked' }),
+      task('t4', { project_id: null, status: 'in_progress' }),
       task('t5', { project_id: 'p3', status: 'done' }),
     ]
     const layout = buildGlobalTaskGraph(tasks, projects)

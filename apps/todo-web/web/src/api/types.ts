@@ -1,5 +1,5 @@
 export type Priority = 'high' | 'medium' | 'low'
-export type TaskStatus = 'pending' | 'in_progress' | 'blocked' | 'done' | 'cancelled'
+export type TaskStatus = 'pending' | 'in_progress' | 'done'
 export type Creator = 'human' | 'agent'
 export type Period = 'daily' | 'weekly' | 'monthly' | 'all'
 export type StatsPeriod = Exclude<Period, 'all'>
@@ -43,9 +43,7 @@ export interface Project {
 export interface TaskCount {
   pending: number
   in_progress: number
-  blocked: number
   done: number
-  cancelled: number
 }
 
 export interface ProjectStats extends Project {

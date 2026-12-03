@@ -12,7 +12,7 @@ import { useOptionalShell } from '@ursi/workspace-shell'
 const MarkdownEditor = lazy(() => import('./MarkdownEditor'))
 
 const priorities: Priority[] = ['high', 'medium', 'low']
-const statuses: TaskStatus[] = ['pending', 'in_progress', 'blocked', 'done', 'cancelled']
+const statuses: TaskStatus[] = ['pending', 'in_progress', 'done']
 
 const HEIGHT_KEY = 'todo-web.detail-height'
 const DEFAULT_HEIGHT = 360
@@ -53,7 +53,7 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const heightRef = useRef(height)
 
-  const missingResult = status === 'done' && !result.trim()
+  const missingResult = detail.mode === 'new' && status === 'done' && !result.trim()
 
   const applyHeight = useCallback((next: number) => {
     heightRef.current = next
@@ -143,9 +143,9 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
       titleRef.current?.focus()
       return
     }
-    // 完成任务必须写明结果，规则来自 todo-core 的状态机。
+    // 只有直接新建已完成任务时，结果必填。
     if (missingResult) {
-      alert('Completing a task requires a result')
+      alert('Creating a done task requires a result')
       sheetRef.current
         ?.querySelector<HTMLElement>('[data-field="result"] .ProseMirror')
         ?.focus()

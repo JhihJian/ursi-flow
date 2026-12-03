@@ -22,9 +22,7 @@ export function ProjectSidebar({ collapsed, onCollapse, onExpand }: ProjectSideb
 
   if (collapsed) {
     const open = selectedProject
-      ? selectedProject.task_count.pending +
-        selectedProject.task_count.in_progress +
-        selectedProject.task_count.blocked
+      ? selectedProject.task_count.pending + selectedProject.task_count.in_progress
       : 0
     const summary = selectedProject
       ? `${selectedProject.name} · ${open} tasks · ${formatTime(selectedProject.total_time_minutes)}`
