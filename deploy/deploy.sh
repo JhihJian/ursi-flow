@@ -165,9 +165,6 @@ preflight() {
     # launchd 的 user/ 域必须可引导；没有图形登录会话时只能装在这个域里。
     launchctl print "$LAUNCHD_DOMAIN" >/dev/null 2>&1 ||
       fail "launchd 用户域 $LAUNCHD_DOMAIN 不可用，无法安装代理"
-    if [ "$(stat -f%Su /dev/console 2>/dev/null)" != "$(id -un)" ]; then
-      echo "警告：当前没有图形登录会话，代理只在用户域内运行，重启后需要登录一次才会自启"
-    fi
   fi
   local free_mb
   free_mb=$(df -Pm "$ROOT" | awk 'NR==2{print $4}')
@@ -273,6 +270,7 @@ build() {
     (cd "$ROOT" && npm ci)
   fi
   export ROOT
+  export BROWSERSLIST_IGNORE_OLD_DATA=1
   export -f build_shell_web build_ursi_flow
   run_parallel_builds \
     shell-web  "build_shell_web" \
@@ -338,8 +336,8 @@ render_config() {
 wait_http() {
   local url="$1"
   for _ in $(seq 1 30); do
-    # 冒烟只打回环地址，不吃 ALL_PROXY 之类的代理设置。
-    if curl -fsS --noproxy '*' -o /dev/null "$url"; then return 0; fi
+    # 冒烟只打回环地址，不吃 ALL_PROXY 之类的代理设置；轮询期间忽略瞬时连接失败日志。
+    if curl -fs --noproxy '*' -o /dev/null "$url"; then return 0; fi
     sleep 1
   done
   fail "冒烟超时：$url"

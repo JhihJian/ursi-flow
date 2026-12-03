@@ -71,6 +71,8 @@ export default defineConfig({
     // esbuild 多目标降级 ES2021 逻辑赋值时会弄丢声明（曾致 xterm 崩溃），钉到 es2022。
     target: 'es2022',
     outDir: 'dist',
+    // Monaco Editor（file-editor）与工作台主包体积较大，避免无意义的 chunk 体积告警。
+    chunkSizeWarningLimit: 5000,
     // 两个页面入口：真实工作台与不依赖后端的骨架预览。
     rollupOptions: {
       input: {
