@@ -10,9 +10,6 @@ import {
 } from 'react'
 import { parse } from '@ursi/location'
 import type {
-  AgyCliConfig,
-  AgyEffortLevel,
-  AgyModeId,
   AgyPromptOptions,
   AgySession,
   AgySessionTaskResult,
@@ -51,16 +48,8 @@ export interface AgyContextValue {
   activeSessionId: string | null
   selectedCwd: string
   setSelectedCwd: (cwd: string) => void
-  cliConfig: AgyCliConfig | null
-  refreshCliConfig: () => Promise<void>
   usage: AgyUsage | null
   refreshUsage: (force?: boolean) => Promise<void>
-  selectedModel: string
-  setSelectedModel: (model: string) => void
-  selectedMode: AgyModeId
-  setSelectedMode: (mode: AgyModeId) => void
-  selectedEffort: '' | AgyEffortLevel
-  setSelectedEffort: (effort: '' | AgyEffortLevel) => void
   terminalLight: boolean
   toggleTerminalLight: () => void
   openSessionTab: (target: {
@@ -256,23 +245,7 @@ export function AgyProvider({
   )
 
   const clearError = useCallback(() => setError(null), [])
-  const [cliConfig, setCliConfig] = useState<AgyCliConfig | null>(null)
   const [usage, setUsage] = useState<AgyUsage | null>(null)
-  const [selectedModel, setSelectedModelState] = useState<string>('')
-  const [selectedMode, setSelectedModeState] = useState<AgyModeId>('auto')
-  const [selectedEffort, setSelectedEffort] = useState<'' | AgyEffortLevel>('')
-  const modelTouchedRef = useRef(false)
-  const modeTouchedRef = useRef(false)
-
-  const setSelectedModel = useCallback((model: string) => {
-    modelTouchedRef.current = true
-    setSelectedModelState(model)
-  }, [])
-
-  const setSelectedMode = useCallback((mode: AgyModeId) => {
-    modeTouchedRef.current = true
-    setSelectedModeState(mode)
-  }, [])
   const [terminalLight, setTerminalLight] = useState<boolean>(() => {
     try {
       const saved = localStorage.getItem(`${storageKey}.terminal-light`)
@@ -317,29 +290,6 @@ export function AgyProvider({
     }
   }, [apiBaseUrl])
 
-  const refreshCliConfig = useCallback(async (force = false) => {
-    try {
-      const qs = force ? '?refresh=1' : ''
-      const res = await fetch(`${apiBaseUrl}/api/config${qs}`, {
-        headers: { Accept: 'application/json' },
-      })
-      if (!res.ok) return
-      const cfg = (await res.json()) as AgyCliConfig
-      setCliConfig(cfg)
-      if (!hasFsSelection && cfg.defaultCwd) {
-        setSelectedCwdState((prev) => prev || cfg.defaultCwd || '')
-      }
-      if (!modelTouchedRef.current && cfg.defaults.model) {
-        setSelectedModelState(cfg.defaults.model)
-      }
-      if (!modeTouchedRef.current) {
-        setSelectedModeState(cfg.defaults.mode)
-      }
-    } catch {
-      // ignore
-    }
-  }, [apiBaseUrl])
-
   const refreshUsage = useCallback(
     async (force = false) => {
       try {
@@ -358,9 +308,8 @@ export function AgyProvider({
 
   useEffect(() => {
     void reloadSessions()
-    void refreshCliConfig(false)
     void refreshUsage()
-  }, [reloadSessions, refreshCliConfig, refreshUsage])
+  }, [reloadSessions, refreshUsage])
 
   // 服务端缓存 5 分钟并合并并发请求，这里只需定时读取；页面不可见时跳过，回到前台立刻补读。
   useEffect(() => {
@@ -497,9 +446,6 @@ export function AgyProvider({
           headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
           body: JSON.stringify({
             cwd,
-            model: selectedModel || undefined,
-            mode: selectedMode || undefined,
-            effort: selectedEffort || undefined,
             initialPrompt: options?.initialPrompt,
           }),
         })
@@ -516,9 +462,6 @@ export function AgyProvider({
           cwd: data.session.cwd,
           title: data.session.title ?? `新会话 · ${data.session.projectName}`,
           isNew: true,
-          model: selectedModel || undefined,
-          mode: selectedMode || undefined,
-          effort: selectedEffort || undefined,
           initialPrompt: options?.initialPrompt,
         })
         await reloadSessions()
@@ -526,7 +469,7 @@ export function AgyProvider({
         setError(err instanceof Error ? err.message : String(err))
       }
     },
-    [apiBaseUrl, hasFsSelection, openSessionTab, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
+    [apiBaseUrl, hasFsSelection, openSessionTab, reloadSessions, selectedCwd],
   )
 
   const closeSessionTab = useCallback(
@@ -573,14 +516,11 @@ export function AgyProvider({
       const result = await controller.prompt({
         ...options,
         cwd,
-        model: options.model || selectedModel || undefined,
-        mode: options.mode || (selectedMode || undefined),
-        effort: options.effort || (selectedEffort || undefined),
       })
       await reloadSessions()
       return result
     },
-    [controller, hasFsSelection, reloadSessions, selectedCwd, selectedEffort, selectedMode, selectedModel],
+    [controller, hasFsSelection, reloadSessions, selectedCwd],
   )
 
   const activeSessions = useMemo(
@@ -600,16 +540,8 @@ export function AgyProvider({
       activeSessionId,
       selectedCwd,
       setSelectedCwd,
-      cliConfig,
-      refreshCliConfig: () => refreshCliConfig(true),
       usage,
       refreshUsage,
-      selectedModel,
-      setSelectedModel,
-      selectedMode,
-      setSelectedMode,
-      selectedEffort,
-      setSelectedEffort,
       terminalLight,
       toggleTerminalLight,
       openSessionTab,
@@ -630,13 +562,8 @@ export function AgyProvider({
       tabs,
       activeSessionId,
       selectedCwd,
-      cliConfig,
-      refreshCliConfig,
       usage,
       refreshUsage,
-      selectedModel,
-      selectedMode,
-      selectedEffort,
       terminalLight,
       toggleTerminalLight,
       openSessionTab,

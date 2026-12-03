@@ -85,36 +85,6 @@ export interface AgySession {
 }
 
 export type AgyEffortLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
-export type AgyModeId = '' | 'auto' | 'accept-edits' | 'plan'
-
-export interface AgyModelOption {
-  id: string
-  label: string
-  effortSuffix: AgyEffortLevel | null
-}
-
-export interface AgyModeOption {
-  id: AgyModeId
-  label: string
-}
-
-export interface AgyCliConfig {
-  defaultCwd?: string
-  settings: {
-    model: string | null
-    toolPermission: string | null
-    mode: string | null
-    colorScheme: string | null
-  }
-  models: AgyModelOption[]
-  modes: AgyModeOption[]
-  efforts: Array<'' | AgyEffortLevel>
-  defaults: {
-    model: string | null
-    mode: AgyModeId
-    effort: '' | AgyEffortLevel
-  }
-}
 
 export interface AgyPromptOptions {
   instruct: string

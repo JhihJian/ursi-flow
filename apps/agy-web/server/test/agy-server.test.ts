@@ -3,7 +3,6 @@ import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writ
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { getAgyCliConfig, parseAgyModelsOutput } from '../src/agy-config.ts'
 import {
   handleHookPayload,
 } from '../../plugin/agy-session-heartbeat/heartbeat.mjs'
@@ -656,53 +655,6 @@ test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文
         (item) => item.sessionId === convId && item.tmuxPane === '%7' && item.wasManagedWeb === true,
       ),
     )
-  } finally {
-    rmSync(tmpRoot, { recursive: true, force: true })
-  }
-})
-
-test('parseAgyModelsOutput 与 getAgyCliConfig 正确读取 settings.json 并解析 agy models 输出', async () => {
-  const sampleOutput = [
-    '\r⠋ Fetching available models...\r⠙ Fetching available models...\rgemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)',
-    'gemini-4-hydrogen-high\tGemini 4 Hydrogen (High)',
-    'gemini-pro-orchestrator        Orchestrator (Carbon)',
-  ].join('\n')
-
-  const parsed = parseAgyModelsOutput(sampleOutput)
-  assert.equal(parsed.length, 3)
-  assert.deepEqual(parsed[0], {
-    id: 'gemini-4-hydrogen-medium',
-    label: 'Gemini 4 Hydrogen (Medium)',
-    effortSuffix: 'medium',
-  })
-  assert.deepEqual(parsed[2], {
-    id: 'gemini-pro-orchestrator',
-    label: 'Orchestrator (Carbon)',
-    effortSuffix: null,
-  })
-
-  const tmpRoot = mkdtempSync(join(tmpdir(), 'agy-cfg-test-'))
-  try {
-    writeFileSync(
-      join(tmpRoot, 'settings.json'),
-      JSON.stringify({
-        model: 'Gemini 4 Hydrogen (Medium)',
-        toolPermission: 'always-proceed',
-        colorScheme: 'dark',
-      }),
-      'utf8',
-    )
-    const cfg = await getAgyCliConfig({
-      agyHome: tmpRoot,
-      listModels: async () => sampleOutput,
-    })
-    assert.ok(cfg.defaultCwd.length > 0)
-    assert.equal(cfg.defaults.model, 'gemini-4-hydrogen-medium')
-    assert.equal(cfg.defaults.mode, 'auto')
-    assert.equal(cfg.defaults.effort, '')
-    assert.equal(cfg.models.length, 3)
-    assert.ok(cfg.modes.some((m) => m.id === 'accept-edits'))
-    assert.ok(cfg.modes.some((m) => m.id === 'plan'))
   } finally {
     rmSync(tmpRoot, { recursive: true, force: true })
   }

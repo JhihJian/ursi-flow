@@ -11,7 +11,6 @@ import {
   type ObjectStatus,
 } from '@ursi/entity'
 import { AGY_BIN, AGY_HOME, AgyError, BODY_LIMIT, FS_WEB_URL, ITEMS_DIR } from './config.ts'
-import { getAgyCliConfig } from './agy-config.ts'
 import { getAgyUsage } from './agy-usage.ts'
 import {
   detectHeartbeatPlugin,
@@ -219,7 +218,6 @@ const ROUTES: Array<[string, string | RegExp, (ctx: RouteCtx) => Promise<void> |
     if (!task) throw new AgyError(`找不到无头任务：${id}`, 404, 'task_not_found')
     sendJson(res, 200, { task, session: getAgySession(id) })
   }],
-  ['GET', '/api/config', async ({ res, url }) => sendJson(res, 200, await getAgyCliConfig({ refresh: isRefresh(url) }))],
   ['GET', '/api/usage', async ({ res, url }) => sendJson(res, 200, await getAgyUsage({ force: isRefresh(url) }))],
   ['GET', '/api/plugin', async ({ res }) => sendJson(res, 200, await detectHeartbeatPlugin())],
   ['POST', '/api/plugin/install', async ({ res }) => sendJson(res, 200, await installHeartbeatPlugin())],

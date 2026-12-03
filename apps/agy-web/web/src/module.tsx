@@ -23,10 +23,6 @@ import {
   formatTokenCount,
   formatUsageDetail,
   formatUsageSummary,
-  type AgyEffortLevel,
-  type AgyModeId,
-  type AgyModeOption,
-  type AgyModelOption,
   type AgyPromptOptions,
   type AgySession,
   type AgySessionTaskResult,
@@ -631,13 +627,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     selectedCwd,
     error,
     clearError,
-    cliConfig,
-    selectedModel,
-    setSelectedModel,
-    selectedMode,
-    setSelectedMode,
-    selectedEffort,
-    setSelectedEffort,
     terminalLight,
     toggleTerminalLight,
     usage,
@@ -729,34 +718,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     void openDirInFiles(host, cwd, 'Agy', cwd.split('/').filter(Boolean).pop() || cwd)
   }, [activeSession, activeTab, host, selectedCwd])
 
-  const modeOptions: AgyModeOption[] = useMemo(
-    () => cliConfig?.modes ?? [{ id: '', label: '默认 (跟随配置)' }],
-    [cliConfig?.modes],
-  )
-
-  const modelOptions: AgyModelOption[] = useMemo(
-    () => cliConfig?.models ?? [],
-    [cliConfig?.models],
-  )
-
-  const selectedModelObj = useMemo(
-    () => modelOptions.find((m) => m.id === selectedModel) ?? null,
-    [modelOptions, selectedModel],
-  )
-
-  const effortVariants = useMemo(() => {
-    if (!selectedModelObj?.effortSuffix) return []
-    const prefix = selectedModelObj.id.slice(
-      0,
-      selectedModelObj.id.length - selectedModelObj.effortSuffix.length,
-    )
-    return modelOptions.filter(
-      (m) => m.effortSuffix !== null && m.id.startsWith(prefix) && m.id === `${prefix}${m.effortSuffix}`,
-    )
-  }, [modelOptions, selectedModelObj])
-
-  const effortUnsupported = Boolean(selectedModelObj && !selectedModelObj.effortSuffix)
-
   const handleRunHeadlessPrompt = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!taskPrompt.trim() || taskRunning) return
@@ -766,9 +727,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
       const res = await runPromptTask({
         instruct: taskPrompt.trim(),
         cwd: selectedCwd,
-        model: selectedModel || undefined,
-        mode: selectedMode || undefined,
-        effort: selectedEffort || undefined,
         wait: true,
       })
       setTaskResult(res.answer || `任务已完成 (sessionId: ${res.sessionId})`)
@@ -808,95 +766,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
                 打开目录
               </button>
             ) : null}
-
-            <select
-              className="agy-select"
-              aria-label="模型选择"
-              title="选择默认模型（新建会话或执行 prompt() 时生效）"
-              value={selectedModel}
-              onChange={(e) => {
-                setSelectedModel(e.target.value)
-                setSelectedEffort('')
-              }}
-            >
-              {modelOptions.length > 0 ? (
-                <>
-                  {!selectedModel ? <option value="">Model: 默认 (跟随配置)</option> : null}
-                  {modelOptions.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      Model: {m.label}
-                    </option>
-                  ))}
-                </>
-              ) : (
-                <option value={selectedModel}>
-                  Model: {selectedModel || cliConfig?.settings.model || '默认 (跟随配置)'}
-                </option>
-              )}
-            </select>
-
-            <select
-              className="agy-select"
-              aria-label="执行模式"
-              title="选择默认执行模式（新建会话或执行 prompt() 时生效）"
-              value={selectedMode}
-              onChange={(e) => setSelectedMode(e.target.value as AgyModeId)}
-            >
-              {modeOptions.map((m) => (
-                <option key={m.id || 'default'} value={m.id}>
-                  Mode: {m.label}
-                </option>
-              ))}
-            </select>
-
-            <select
-              className="agy-select"
-              aria-label="思考力度"
-              disabled={effortUnsupported}
-              title={
-                effortUnsupported
-                  ? '当前模型不支持单独设置 --effort'
-                  : effortVariants.length > 0
-                    ? '切换当前模型家族的思考力度'
-                    : '设置 --effort 参数'
-              }
-              value={
-                effortUnsupported
-                  ? ''
-                  : effortVariants.length > 0
-                    ? (selectedModelObj?.effortSuffix ?? '')
-                    : selectedEffort
-              }
-              onChange={(e) => {
-                const nextEffort = e.target.value as '' | AgyEffortLevel
-                if (effortVariants.length > 0) {
-                  const target = effortVariants.find((v) => v.effortSuffix === nextEffort)
-                  if (target) setSelectedModel(target.id)
-                  setSelectedEffort('')
-                } else {
-                  setSelectedEffort(nextEffort)
-                }
-              }}
-            >
-              {effortUnsupported ? (
-                <option value="">Effort: 不适用</option>
-              ) : effortVariants.length > 0 ? (
-                effortVariants.map((v) => (
-                  <option key={v.id} value={v.effortSuffix ?? ''}>
-                    Effort: {v.effortSuffix}
-                  </option>
-                ))
-              ) : (
-                <>
-                  <option value="">Effort: 默认</option>
-                  <option value="low">Effort: low</option>
-                  <option value="medium">Effort: medium</option>
-                  <option value="high">Effort: high</option>
-                  <option value="xhigh">Effort: xhigh</option>
-                  <option value="max">Effort: max</option>
-                </>
-              )}
-            </select>
           </div>
 
           <div className="agy-control-right">
@@ -1022,7 +891,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
               <input
                 type="text"
                 className="agy-text-input"
-                placeholder={`输入一次性任务指令（将在当前 CWD 下以 --print --mode ${selectedMode || 'auto'} 执行，并同步到 agent-web 卡片）…`}
+                placeholder="输入一次性任务指令（将在当前 CWD 下以 --print --mode auto 执行，并同步到 agent-web 卡片）…"
                 value={taskPrompt}
                 onChange={(e) => setTaskPrompt(e.target.value)}
               />

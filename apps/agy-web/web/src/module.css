@@ -222,17 +222,6 @@
   background: #f0f0f0;
 }
 
-.agy-select {
-  height: 24px;
-  padding: 0 6px;
-  border: 1px solid var(--agy-border);
-  border-radius: 0;
-  background: var(--agy-surface);
-  color: var(--agy-text);
-  font-size: 11px;
-  font-family: var(--agy-font-mono);
-}
-
 /* 主工作区 */
 .agy-workspace {
   position: relative;

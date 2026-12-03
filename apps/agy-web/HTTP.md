@@ -16,7 +16,6 @@
 
 | 方法与路径 | 说明 |
 | --- | --- |
-| `GET /api/config` | 读取本机 `settings.json` 与 `agy models` 可用模型列表，返回控制栏所需的 `models`、`modes`、`efforts` 与 `defaults`（支持 `?refresh=1` 强制刷新模型缓存） |
 | `GET /api/usage` | 账号额度。通过 `agy -p /usage` 读取，服务端缓存 5 分钟并合并并发请求，返回 `status`、`buckets[]`（`group`、`window`、`usedPercent`、`resetsAt`）、最受限的 `weekly` 与 `session` 桶、`updatedAt`、`error`、`kind` 与 `retryAtMs`。支持 `?refresh=1` 越过缓存强制重读 |
 | `GET /api/sessions` | 获取会话列表。默认只返回当前活跃会话（供 `agy-web` 侧栏与 `agent-web` 卡片消费）；支持 `?since=<revision>` 未变更快路径。远程会话的 `cwd` 与 `locationUri` 都是 `ssh://<设备>/abs/path` |
 | `GET /api/sessions/events` | 活跃会话集合流（SSE）。连接即推 `snapshot`（带 `epoch`、`revision`、`sessions`），之后推 `upserted`、`removed`、`heartbeat`（15 秒保活），与 `pi-web` 集合流协议完全同构 |
