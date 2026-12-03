@@ -16,6 +16,7 @@ import {
   agyTerminalBackground,
   openAgyTerminalBridge,
   type AgyTerminalBridge,
+  type AgyTerminalRenderer,
 } from './terminal-bridge'
 import {
   formatPhaseSummary,
@@ -505,6 +506,7 @@ function AgyTerminalPane({
   const hostRef = useRef<HTMLDivElement>(null)
   const bridgeRef = useRef<AgyTerminalBridge | null>(null)
   const [banner, setBanner] = useState<string | null>(null)
+  const [renderer, setRenderer] = useState<AgyTerminalRenderer | null>(null)
 
   useEffect(() => {
     const hostEl = hostRef.current
@@ -532,6 +534,7 @@ function AgyTerminalPane({
         host: hostEl,
         wsUrl: buildWsUrl,
         light,
+        onRendererChange: setRenderer,
         onState: (state, msg) => {
           onStatusChange(tab.sessionId, state)
           if (state === 'ended' || state === 'error') {
@@ -552,6 +555,7 @@ function AgyTerminalPane({
 
     return () => {
       bridgeRef.current = null
+      setRenderer(null)
       onBridgeReady(tab.sessionId, null)
       bridge.dispose()
     }
@@ -576,6 +580,15 @@ function AgyTerminalPane({
       }}
     >
       <div className="agy-terminal-host" ref={hostRef} />
+      {renderer ? (
+        <span
+          className="agy-terminal-renderer"
+          data-renderer={renderer}
+          title={`当前终端渲染器: ${renderer === 'webgl' ? 'WebGL2' : 'DOM'}`}
+        >
+          {renderer === 'webgl' ? 'WebGL' : 'DOM'}
+        </span>
+      ) : null}
       {banner ? <div className="agy-terminal-banner">{banner}</div> : null}
     </div>
   )

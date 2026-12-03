@@ -508,6 +508,29 @@
   font-size: 11px;
 }
 
+.agy-terminal-renderer {
+  position: absolute;
+  top: 6px;
+  right: 12px;
+  z-index: 2;
+  pointer-events: none;
+  padding: 1px 6px;
+  border-radius: 3px;
+  font-family: var(--agy-font-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  color: rgba(229, 229, 229, 0.7);
+  background: rgba(38, 38, 38, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.agy-terminal-pane.is-light .agy-terminal-renderer {
+  color: rgba(26, 26, 26, 0.72);
+  background: rgba(245, 245, 245, 0.82);
+  border: 1px solid rgba(0, 0, 0, 0.1);
+}
+
 .agy-empty-stage {
   display: flex;
   align-items: center;

@@ -68,6 +68,8 @@ export function agyTerminalBackground(light: boolean): string {
   return light ? '#ffffff' : '#1a1a1a'
 }
 
+export type AgyTerminalRenderer = 'webgl' | 'dom'
+
 export interface AgyTerminalBridgeOptions {
   host: HTMLElement
   wsUrl: (cols: number, rows: number) => string
@@ -75,6 +77,7 @@ export interface AgyTerminalBridgeOptions {
   onState: (state: 'connecting' | 'live' | 'ended' | 'error', message?: string) => void
   onCopyResult?: (ok: boolean) => void
   onMeta?: (meta: { sessionId: string; tmuxSession: string | null; cwd: string }) => void
+  onRendererChange?: (renderer: AgyTerminalRenderer) => void
 }
 
 export interface AgyTerminalBridge {
@@ -84,11 +87,148 @@ export interface AgyTerminalBridge {
   sendInput: (data: string) => void
   getSelection: () => string
   hasSelection: () => boolean
+  getRenderer: () => AgyTerminalRenderer
   dispose: () => void
 }
 
 const CHUNK_SIZE = 8192
 const RESIZE_DEBOUNCE_MS = 100
+const SYNC_UPDATE_TIMEOUT_MS = 64
+const MAX_PENDING_BYTES = 256 * 1024
+// DEC Mode 2026: ESC [ ? 2026 h / l（同步更新起止标记）
+const SYNC_PREFIX = [0x1b, 0x5b, 0x3f, 0x32, 0x30, 0x32, 0x36] as const
+
+export interface TerminalWriteBatcherOptions {
+  write: (data: Uint8Array) => void
+  syncTimeoutMs?: number
+  maxPendingBytes?: number
+  scheduleFrame?: (cb: () => void) => number
+  cancelFrame?: (id: number) => void
+}
+
+export interface TerminalWriteBatcher {
+  push: (chunk: Uint8Array) => void
+  flush: () => void
+  dispose: () => void
+}
+
+/**
+ * 合并同一渲染帧内的 PTY 输出块，并感知 DEC Mode 2026 同步更新区间（\x1b[?2026h ... \x1b[?2026l），
+ * 避免「擦除/清行」与「重绘」被拆成多次 terminal.write() 引发高频闪烁。
+ */
+export function createTerminalWriteBatcher(options: TerminalWriteBatcherOptions): TerminalWriteBatcher {
+  const syncTimeoutMs = options.syncTimeoutMs ?? SYNC_UPDATE_TIMEOUT_MS
+  const maxPendingBytes = options.maxPendingBytes ?? MAX_PENDING_BYTES
+  const scheduleFrame =
+    options.scheduleFrame ??
+    (typeof requestAnimationFrame === 'function'
+      ? (cb: () => void) => requestAnimationFrame(cb)
+      : (cb: () => void) => Number(setTimeout(cb, 16)))
+  const cancelFrame =
+    options.cancelFrame ??
+    (typeof cancelAnimationFrame === 'function'
+      ? (id: number) => cancelAnimationFrame(id)
+      : (id: number) => clearTimeout(id))
+
+  let pendingChunks: Uint8Array[] = []
+  let pendingBytes = 0
+  let frameId: number | null = null
+  let syncTimer: ReturnType<typeof setTimeout> | null = null
+  let inSyncUpdate = false
+  let syncMatchIndex = 0
+  let disposed = false
+
+  const clearScheduled = () => {
+    if (frameId !== null) {
+      cancelFrame(frameId)
+      frameId = null
+    }
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+  }
+
+  const flush = () => {
+    if (disposed) return
+    clearScheduled()
+    inSyncUpdate = false
+    if (pendingChunks.length === 0) return
+    const payload =
+      pendingChunks.length === 1
+        ? pendingChunks[0]
+        : (() => {
+            const merged = new Uint8Array(pendingBytes)
+            let offset = 0
+            for (const c of pendingChunks) {
+              merged.set(c, offset)
+              offset += c.byteLength
+            }
+            return merged
+          })()
+    pendingChunks = []
+    pendingBytes = 0
+    options.write(payload)
+  }
+
+  const scanSyncSequence = (chunk: Uint8Array) => {
+    for (let i = 0; i < chunk.byteLength; i += 1) {
+      const b = chunk[i]
+      if (syncMatchIndex === SYNC_PREFIX.length) {
+        if (b === 0x68) {
+          inSyncUpdate = true
+        } else if (b === 0x6c) {
+          inSyncUpdate = false
+        }
+        syncMatchIndex = b === 0x1b ? 1 : 0
+      } else if (b === SYNC_PREFIX[syncMatchIndex]) {
+        syncMatchIndex += 1
+      } else {
+        syncMatchIndex = b === 0x1b ? 1 : 0
+      }
+    }
+  }
+
+  const push = (chunk: Uint8Array) => {
+    if (disposed || chunk.byteLength === 0) return
+    pendingChunks.push(chunk)
+    pendingBytes += chunk.byteLength
+    scanSyncSequence(chunk)
+
+    if (pendingBytes >= maxPendingBytes) {
+      flush()
+      return
+    }
+
+    if (inSyncUpdate) {
+      if (frameId !== null) {
+        cancelFrame(frameId)
+        frameId = null
+      }
+      if (syncTimer === null) {
+        syncTimer = setTimeout(flush, syncTimeoutMs)
+      }
+      return
+    }
+
+    if (syncTimer !== null) {
+      clearTimeout(syncTimer)
+      syncTimer = null
+    }
+    if (frameId === null) {
+      frameId = scheduleFrame(flush)
+    }
+  }
+
+  const dispose = () => {
+    disposed = true
+    clearScheduled()
+    pendingChunks = []
+    pendingBytes = 0
+  }
+
+  return { push, flush, dispose }
+}
 
 export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTerminalBridge {
   const { host } = options
@@ -128,6 +268,11 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
 
   // WebGL2 可选加速（软件渲染或上下文丢失时平滑留在 DOM）
   let webglAddon: WebglAddon | null = null
+  let activeRenderer: AgyTerminalRenderer = 'dom'
+  const updateRenderer = (next: AgyTerminalRenderer) => {
+    activeRenderer = next
+    options.onRendererChange?.(next)
+  }
   try {
     const gl = document.createElement('canvas').getContext('webgl2')
     if (gl) {
@@ -143,13 +288,17 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
             // ignore
           }
           webglAddon = null
+          updateRenderer('dom')
         })
         terminal.loadAddon(webglAddon)
+        activeRenderer = 'webgl'
       }
     }
   } catch {
     webglAddon = null
+    activeRenderer = 'dom'
   }
+  options.onRendererChange?.(activeRenderer)
 
   // 选中即复制 + Ctrl/Cmd+C 智能复制
   terminal.attachCustomKeyEventHandler((event) => {
@@ -226,6 +375,10 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
     sendInput(data)
   })
 
+  const writeBatcher = createTerminalWriteBatcher({
+    write: (data) => terminal.write(data),
+  })
+
   socket.onmessage = (event) => {
     if (typeof event.data === 'string') {
       try {
@@ -245,6 +398,7 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
           return
         }
         if (frame.type === 'error' || frame.type === 'closed') {
+          writeBatcher.flush()
           const color = frame.type === 'error' ? 31 : 33
           terminal.writeln('')
           terminal.writeln(`\x1b[${color}m${frame.message ?? ''}\x1b[0m`)
@@ -255,7 +409,7 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
       }
       return
     }
-    terminal.write(new Uint8Array(event.data as ArrayBuffer))
+    writeBatcher.push(new Uint8Array(event.data as ArrayBuffer))
   }
 
   socket.onerror = () => {
@@ -285,9 +439,13 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
     hasSelection() {
       return terminal.hasSelection()
     },
+    getRenderer() {
+      return activeRenderer
+    },
     dispose() {
       if (resizeTimer) clearTimeout(resizeTimer)
       resizeObserver.disconnect()
+      writeBatcher.dispose()
       socket.onopen = null
       socket.onmessage = null
       socket.close()
