@@ -9,17 +9,18 @@ import type {
   TaskStatus,
 } from '@/api/types'
 import {
+  readAllPositions,
   readPositions,
   writePositions,
   type GraphPoint,
   type GraphPositions,
 } from '@/lib/graph-positions'
-import { relationCreatesCycle } from '@/lib/task-graph'
+import { relationCreatesCycle, UNASSIGNED_PROJECT_ID } from '@/lib/task-graph'
 
 export type DetailState =
   | { mode: 'view'; task: Task }
-  /** 新建任务的详情面板；带 parentId 时保存后直接成为该任务的子任务。 */
-  | { mode: 'new'; parentId: string | null }
+  /** 新建任务的详情面板；带 parentId 时保存后直接成为该任务的子任务；projectId 缺省时取当前选中项目。 */
+  | { mode: 'new'; parentId: string | null; projectId?: string | null }
 
 export interface ProjectEditing {
   /** null 表示新建项目。 */
@@ -55,10 +56,18 @@ export interface TextPromptState {
 /** 任务区有两种视图：任务表与任务关系图。 */
 export type TaskView = 'list' | 'graph'
 
+/** 关系图范围：当前项目或全部项目。 */
+export type GraphScope = 'project' | 'all'
+
 const VIEW_KEY = 'todo-web.view'
+const GRAPH_SCOPE_KEY = 'todo-web.graph-scope'
 
 function readStoredView(): TaskView {
   return localStorage.getItem(VIEW_KEY) === 'graph' ? 'graph' : 'list'
+}
+
+function readStoredGraphScope(): GraphScope {
+  return localStorage.getItem(GRAPH_SCOPE_KEY) === 'all' ? 'all' : 'project'
 }
 
 export interface TodoState {
@@ -68,7 +77,10 @@ export interface TodoState {
   graphTasks: Task[]
   /** 关系图里手动拖过的顶层节点位置，按项目存在浏览器本地。 */
   graphPositions: GraphPositions
+  /** 全局图模式下按项目保存的手动节点位置。 */
+  allGraphPositions: Record<string, GraphPositions>
   view: TaskView
+  graphScope: GraphScope
   selectedProjectId: string | null
   statusFilter: TaskStatus | null
   dayCounts: DayCount[]
@@ -85,6 +97,7 @@ export interface TodoState {
   bootstrap: () => Promise<void>
   selectProject: (id: string) => Promise<void>
   setView: (view: TaskView) => Promise<void>
+  setGraphScope: (scope: GraphScope) => Promise<void>
   toggleStatusFilter: (status: TaskStatus) => void
   toggleDayFilter: (date: string) => Promise<void>
   setDayFilter: (dates: string[]) => Promise<void>
@@ -95,6 +108,7 @@ export interface TodoState {
   refreshAll: () => Promise<void>
   openTask: (task: Task) => void
   openNewTask: () => void
+  openNewTaskInProject: (projectId: string | null) => void
   openNewTaskUnder: (parentId: string) => void
   closeDetail: () => void
   saveTask: (draft: TaskDraft) => Promise<void>
@@ -117,6 +131,12 @@ export interface TodoState {
   /** 关系图里的关系写入，`null` 表示解除；`parent_id` 与 `pre_id` 都走这里。 */
   setTaskParent: (id: string, parentId: string | null) => Promise<void>
   setTaskPredecessor: (id: string, preId: string | null) => Promise<void>
+  /** 全局图里跨项目拖拽改归属，可选同时指定目标父任务。 */
+  setTaskProject: (
+    id: string,
+    targetProjectId: string | null,
+    targetParentId?: string | null,
+  ) => Promise<void>
   setGraphPosition: (id: string, point: GraphPoint) => void
   resetGraphPosition: (id: string) => void
   clearGraphPositions: () => void
@@ -138,7 +158,9 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   tasks: [],
   graphTasks: [],
   graphPositions: {},
+  allGraphPositions: {},
   view: readStoredView(),
+  graphScope: readStoredGraphScope(),
   selectedProjectId: null,
   statusFilter: null,
   dayCounts: [],
@@ -163,16 +185,23 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   },
 
   selectProject: async (id) => {
+    const isGlobalGraph = get().view === 'graph' && get().graphScope === 'all'
     set({
       selectedProjectId: id,
-      graphTasks: [],
-      graphPositions: {},
-      graphUndo: [],
+      ...(isGlobalGraph
+        ? {}
+        : {
+            graphTasks: [],
+            graphPositions: {},
+            graphUndo: [],
+          }),
       detail: null,
       projectEditing: null,
     })
     const loads: Array<Promise<void>> = [get().refreshTasks(true), get().refreshDayCounts()]
-    if (get().view === 'graph') loads.push(get().refreshGraph())
+    if (get().view === 'graph' && get().graphScope === 'project') {
+      loads.push(get().refreshGraph())
+    }
     await Promise.all(loads)
   },
 
@@ -181,6 +210,13 @@ export const useTodoStore = create<TodoState>((set, get) => ({
     set({ view })
     localStorage.setItem(VIEW_KEY, view)
     if (view === 'graph') await get().refreshGraph()
+  },
+
+  setGraphScope: async (scope) => {
+    if (get().graphScope === scope) return
+    set({ graphScope: scope, graphUndo: [] })
+    localStorage.setItem(GRAPH_SCOPE_KEY, scope)
+    if (get().view === 'graph') await get().refreshGraph()
   },
 
   toggleStatusFilter: (status) => {
@@ -253,8 +289,8 @@ export const useTodoStore = create<TodoState>((set, get) => ({
   },
 
   refreshGraph: async () => {
-    const { selectedProjectId } = get()
-    if (!selectedProjectId) {
+    const { selectedProjectId, graphScope } = get()
+    if (graphScope === 'project' && !selectedProjectId) {
       set({ graphTasks: [], graphPositions: {}, graphLoading: false })
       return
     }
@@ -262,13 +298,24 @@ export const useTodoStore = create<TodoState>((set, get) => ({
     set({ graphLoading: true })
     try {
       // 关系图要看见完整的父子与前置链，不能带按日筛选。
-      const { tasks } = await api.listTasks({ project: selectedProjectId })
+      const { tasks } =
+        graphScope === 'all'
+          ? await api.listTasks({})
+          : await api.listTasks({ project: selectedProjectId })
       if (requestId !== graphRequestId) return
-      set({
-        graphTasks: tasks,
-        graphPositions: readPositions(selectedProjectId),
-        graphLoading: false,
-      })
+      if (graphScope === 'all') {
+        set({
+          graphTasks: tasks,
+          allGraphPositions: readAllPositions(),
+          graphLoading: false,
+        })
+      } else {
+        set({
+          graphTasks: tasks,
+          graphPositions: readPositions(selectedProjectId!),
+          graphLoading: false,
+        })
+      }
     } catch (error) {
       if (requestId === graphRequestId) set({ graphLoading: false })
       throw error
@@ -283,17 +330,35 @@ export const useTodoStore = create<TodoState>((set, get) => ({
       projectEditing: null,
     }),
 
-  openNewTaskUnder: (parentId) =>
+  openNewTaskInProject: (projectId) =>
     set({
-      detail: { mode: 'new', parentId },
+      detail: { mode: 'new', parentId: null, projectId },
       projectEditing: null,
     }),
+
+  openNewTaskUnder: (parentId) => {
+    const parent =
+      get().graphTasks.find((item) => item.id === parentId) ??
+      get().tasks.find((item) => item.id === parentId)
+    set({
+      detail: {
+        mode: 'new',
+        parentId,
+        ...(parent ? { projectId: parent.project_id ?? null } : {}),
+      },
+      projectEditing: null,
+    })
+  },
 
   closeDetail: () => set({ detail: null }),
 
   saveTask: async (draft) => {
     const detail = get().detail
     const parentId = detail?.mode === 'new' ? detail.parentId : null
+    const targetProjectId =
+      detail?.mode === 'new' && detail.projectId !== undefined
+        ? detail.projectId
+        : get().selectedProjectId
     if (draft.id) {
       await api.updateTask(draft.id, {
         title: draft.title,
@@ -308,7 +373,7 @@ export const useTodoStore = create<TodoState>((set, get) => ({
         title: draft.title,
         priority: draft.priority,
         tags: draft.tags,
-        project_id: get().selectedProjectId,
+        project_id: targetProjectId,
         ...(parentId === null ? {} : { parent_id: parentId }),
         // 新建时详情面板里填的记录与结果一起提交，避免保存后再补一次。
         ...(draft.log ? { log: draft.log } : {}),
@@ -420,6 +485,57 @@ export const useTodoStore = create<TodoState>((set, get) => ({
     await get().refreshAll()
   },
 
+  /** 全局图里跨项目拖拽改归属，可选同时指定目标父任务。 */
+  setTaskProject: async (id, targetProjectId, targetParentId) => {
+    const tasks = get().graphTasks
+    const task = tasks.find((item) => item.id === id)
+    if (!task) throw new Error('Task is not in the current graph')
+    const prevProjectId = task.project_id ?? null
+    const prevParentId = task.parent_id ?? null
+    let nextParentId = prevParentId
+    if (targetParentId !== undefined) {
+      if (targetParentId !== null && relationCreatesCycle(tasks, 'parent', targetParentId, id)) {
+        throw new Error('That would create a loop in the parent chain')
+      }
+      nextParentId = targetParentId
+    } else if (prevProjectId !== targetProjectId && prevParentId) {
+      const parent = tasks.find((item) => item.id === prevParentId)
+      if (!parent || (parent.project_id ?? null) !== targetProjectId) {
+        nextParentId = null
+      }
+    }
+    if (prevProjectId === targetProjectId && prevParentId === nextParentId) return
+
+    const updatePayload: Parameters<typeof api.updateTask>[1] = {
+      project_id: targetProjectId,
+      ...(nextParentId !== prevParentId ? { parent_id: nextParentId } : {}),
+    }
+    await api.updateTask(id, updatePayload)
+
+    // 从原项目的手动位置表里移除该任务坐标。
+    const prevKey = prevProjectId ?? UNASSIGNED_PROJECT_ID
+    const prevPositions = readPositions(prevKey)
+    if (prevPositions[id]) {
+      const nextPrev = { ...prevPositions }
+      delete nextPrev[id]
+      writePositions(prevKey, nextPrev)
+    }
+
+    set((state) => ({
+      graphUndo: [
+        ...state.graphUndo.slice(-(GRAPH_UNDO_LIMIT - 1)),
+        () =>
+          get().applyGraphUpdate(id, {
+            project_id: prevProjectId,
+            ...(nextParentId !== prevParentId ? { parent_id: prevParentId } : {}),
+          }),
+      ],
+    }))
+    const detail = get().detail
+    if (detail?.mode === 'view' && detail.task.id === id) set({ detail: null })
+    await get().refreshAll()
+  },
+
   undoGraphAction: async () => {
     const stack = get().graphUndo
     if (stack.length === 0) return
@@ -449,32 +565,77 @@ export const useTodoStore = create<TodoState>((set, get) => ({
 
   /** 记录一个顶层节点的手动位置；顺带丢掉已经不在图里的坐标。 */
   setGraphPosition: (id, point) => {
-    const projectId = get().selectedProjectId
-    if (!projectId) return
-    const alive = new Set(get().graphTasks.map((task) => task.id))
+    const { graphScope, selectedProjectId, graphTasks } = get()
+    if (graphScope === 'all') {
+      const task = graphTasks.find((t) => t.id === id)
+      if (!task) return
+      const key = task.project_id ?? UNASSIGNED_PROJECT_ID
+      const alive = new Set(
+        graphTasks.filter((t) => (t.project_id ?? UNASSIGNED_PROJECT_ID) === key).map((t) => t.id),
+      )
+      const current = get().allGraphPositions[key] ?? {}
+      const next: GraphPositions = {}
+      for (const [k, value] of Object.entries(current)) {
+        if (alive.has(k)) next[k] = value
+      }
+      next[id] = point
+      set((state) => ({
+        allGraphPositions: { ...state.allGraphPositions, [key]: next },
+      }))
+      writePositions(key, next)
+      return
+    }
+    if (!selectedProjectId) return
+    const alive = new Set(graphTasks.map((task) => task.id))
     const next: GraphPositions = {}
     for (const [key, value] of Object.entries(get().graphPositions)) {
       if (alive.has(key)) next[key] = value
     }
     next[id] = point
     set({ graphPositions: next })
-    writePositions(projectId, next)
+    writePositions(selectedProjectId, next)
   },
 
   resetGraphPosition: (id) => {
-    const projectId = get().selectedProjectId
-    if (!projectId || !get().graphPositions[id]) return
+    const { graphScope, selectedProjectId, graphTasks } = get()
+    if (graphScope === 'all') {
+      const task = graphTasks.find((t) => t.id === id)
+      const key = task ? (task.project_id ?? UNASSIGNED_PROJECT_ID) : null
+      if (!key) return
+      const current = get().allGraphPositions[key]
+      if (!current?.[id]) return
+      const next = { ...current }
+      delete next[id]
+      set((state) => {
+        const updated = { ...state.allGraphPositions }
+        if (Object.keys(next).length === 0) delete updated[key]
+        else updated[key] = next
+        return { allGraphPositions: updated }
+      })
+      writePositions(key, next)
+      return
+    }
+    if (!selectedProjectId || !get().graphPositions[id]) return
     const next = { ...get().graphPositions }
     delete next[id]
     set({ graphPositions: next })
-    writePositions(projectId, next)
+    writePositions(selectedProjectId, next)
   },
 
   clearGraphPositions: () => {
-    const projectId = get().selectedProjectId
-    if (!projectId) return
+    const { graphScope, selectedProjectId, graphTasks, allGraphPositions } = get()
+    if (graphScope === 'all') {
+      const keys = new Set<string>(Object.keys(allGraphPositions))
+      for (const task of graphTasks) {
+        keys.add(task.project_id ?? UNASSIGNED_PROJECT_ID)
+      }
+      for (const key of keys) writePositions(key, {})
+      set({ allGraphPositions: {} })
+      return
+    }
+    if (!selectedProjectId) return
     set({ graphPositions: {} })
-    writePositions(projectId, {})
+    writePositions(selectedProjectId, {})
   },
 
   startCreateProject: () => set({ projectEditing: { id: null }, detail: null }),

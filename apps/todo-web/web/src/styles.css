@@ -670,6 +670,47 @@
   fill: var(--gray-400);
 }
 
+/* 全局图模式下的项目分组容器（泳道）。 */
+.task-graph-lane {
+  position: absolute;
+  z-index: 0;
+  border: 1px solid var(--gray-200);
+  background: var(--gray-50);
+}
+
+.task-graph-lane.is-drop-target {
+  border-color: var(--gray-900);
+  border-style: dashed;
+}
+
+.task-graph-lane-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-sm);
+  height: 36px;
+  padding: 0 var(--space-md);
+  border-bottom: 1px solid var(--gray-200);
+  background: var(--white);
+}
+
+.task-graph-lane-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--gray-900);
+}
+
+.task-graph-lane-count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gray-400);
+}
+
 /* 分组节点的外框，子任务摆在框内；标题条压在它上面。 */
 .task-graph-frame {
   position: absolute;

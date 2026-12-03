@@ -6,8 +6,12 @@ import { STATUS_ORDER, nextStatuses, requiredInput } from '@/lib/task-status'
 import { tagColor } from '@/lib/tag-color'
 import type { StatusInput } from '@/store/todo-store'
 import {
+  buildGlobalTaskGraph,
   buildTaskGraph,
   findOverlapParent,
+  UNASSIGNED_PROJECT_ID,
+  type GlobalTaskGraphLayout,
+  type ProjectLane,
   type TaskGraphEdgeKind,
   type TaskGraphLayout,
   type TaskGraphNode,
@@ -28,6 +32,10 @@ interface DragSession {
   /** 移动时节点的起始坐标。 */
   originX: number
   originY: number
+  /** 全局图模式下源节点所属泳道键与内容原点。 */
+  laneKey: string | null
+  laneContentX: number
+  laneContentY: number
   /** 超过阈值或从端点按下后才真正开始拖拽。 */
   active: boolean
 }
@@ -40,8 +48,16 @@ type GraphDrag =
       pointerX: number
       pointerY: number
       targetId: string | null
+      targetLaneId: string | null
     }
-  | { kind: 'move'; id: string; x: number; y: number; parentId: string | null }
+  | {
+      kind: 'move'
+      id: string
+      x: number
+      y: number
+      parentId: string | null
+      targetLaneId: string | null
+    }
 
 /** 记录当前所有根节点的位置，拖动期间用它冻结其它节点。 */
 function snapshotRoots(layout: TaskGraphLayout): GraphPositions {
@@ -51,6 +67,40 @@ function snapshotRoots(layout: TaskGraphLayout): GraphPositions {
     if (roots.has(node.id)) positions[node.id] = { x: node.x, y: node.y }
   }
   return positions
+}
+
+/** 全局图模式下，按项目泳道记录所有根节点的局部坐标。 */
+function snapshotGlobalRoots(
+  layout: GlobalTaskGraphLayout,
+  tasksById: Map<string, Task>,
+): Record<string, GraphPositions> {
+  const result: Record<string, GraphPositions> = {}
+  const lanesById = new Map(layout.lanes.map((l) => [l.id, l]))
+  const roots = new Set(layout.roots)
+  for (const node of layout.nodes) {
+    if (!roots.has(node.id)) continue
+    const key = tasksById.get(node.id)?.project_id ?? UNASSIGNED_PROJECT_ID
+    const lane = lanesById.get(key)
+    if (!lane) continue
+    if (!result[key]) result[key] = {}
+    result[key]![node.id] = { x: node.x - lane.contentX, y: node.y - lane.contentY }
+  }
+  return result
+}
+
+function laneAtClientPoint(
+  clientX: number,
+  clientY: number,
+  canvas: HTMLDivElement | null,
+  lanes: ProjectLane[],
+): ProjectLane | null {
+  if (!canvas || lanes.length === 0) return null
+  const rect = canvas.getBoundingClientRect()
+  const x = clientX - rect.left
+  const y = clientY - rect.top
+  return (
+    lanes.find((l) => x >= l.x && x <= l.x + l.width && y >= l.y && y <= l.y + l.height) ?? null
+  )
 }
 
 /** 手动位置的最小值，避免拖出画布左上角。 */
@@ -76,10 +126,14 @@ function targetAt(x: number, y: number): string | null {
 export function TaskGraph() {
   const tasks = useTodoStore((state) => state.graphTasks)
   const loading = useTodoStore((state) => state.graphLoading)
+  const graphScope = useTodoStore((state) => state.graphScope)
+  const projects = useTodoStore((state) => state.projects)
   const hasProject = useTodoStore((state) => state.selectedProjectId !== null)
   const openTask = useTodoStore((state) => state.openTask)
+  const openNewTaskInProject = useTodoStore((state) => state.openNewTaskInProject)
   const openNewTaskUnder = useTodoStore((state) => state.openNewTaskUnder)
   const graphPositions = useTodoStore((state) => state.graphPositions)
+  const allGraphPositions = useTodoStore((state) => state.allGraphPositions)
   const resetGraphPosition = useTodoStore((state) => state.resetGraphPosition)
   const selectedId = useTodoStore((state) =>
     state.detail?.mode === 'view' ? state.detail.task.id : null,
@@ -96,18 +150,45 @@ export function TaskGraph() {
   }
   /** 开始拖动时把当前所有根节点的位置固定下来，拖动过程中其它节点不会跟着重排。 */
   const dragBaseRef = useRef<GraphPositions>({})
+  const dragGlobalBaseRef = useRef<Record<string, GraphPositions>>({})
+  const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
+  const byIdRef = useRef(byId)
+  byIdRef.current = byId
 
   const positions = useMemo(
     () =>
-      drag?.kind === 'move'
+      graphScope === 'project' && drag?.kind === 'move'
         ? { ...dragBaseRef.current, [drag.id]: { x: drag.x, y: drag.y } }
         : graphPositions,
-    [graphPositions, drag],
+    [graphScope, graphPositions, drag],
   )
-  const layout = useMemo(() => buildTaskGraph(tasks, positions), [tasks, positions])
+  const globalPositions = useMemo(() => {
+    if (graphScope !== 'all' || drag?.kind !== 'move' || drag.targetLaneId !== null) {
+      return drag?.kind === 'move' && graphScope === 'all' ? dragGlobalBaseRef.current : allGraphPositions
+    }
+    const task = byId.get(drag.id)
+    const key = task?.project_id ?? UNASSIGNED_PROJECT_ID
+    const lane = dragGlobalBaseRef.current[key] ?? {}
+    const session = sessionRef.current
+    const localX = Math.max(MIN_POSITION, drag.x - (session?.laneContentX ?? 0))
+    const localY = Math.max(MIN_POSITION, drag.y - (session?.laneContentY ?? 0))
+    return {
+      ...dragGlobalBaseRef.current,
+      [key]: { ...lane, [drag.id]: { x: localX, y: localY } },
+    }
+  }, [graphScope, allGraphPositions, drag, byId])
+
+  const layout = useMemo<TaskGraphLayout & { lanes?: ProjectLane[] }>(
+    () =>
+      graphScope === 'all'
+        ? buildGlobalTaskGraph(tasks, projects, globalPositions)
+        : buildTaskGraph(tasks, positions),
+    [graphScope, tasks, projects, globalPositions, positions],
+  )
   const layoutRef = useRef(layout)
   layoutRef.current = layout
-  const byId = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
+  const scopeRef = useRef(graphScope)
+  scopeRef.current = graphScope
   const nodesById = useMemo(
     () => new Map(layout.nodes.map((node) => [node.id, node])),
     [layout],
@@ -126,11 +207,30 @@ export function TaskGraph() {
         const moved = Math.hypot(event.clientX - session.startX, event.clientY - session.startY)
         if (moved < DRAG_THRESHOLD) return
         session.active = true
-        if (session.mode === 'move') dragBaseRef.current = snapshotRoots(layoutRef.current)
+        if (session.mode === 'move') {
+          if (scopeRef.current === 'all') {
+            dragGlobalBaseRef.current = snapshotGlobalRoots(
+              layoutRef.current as GlobalTaskGraphLayout,
+              byIdRef.current,
+            )
+          } else {
+            dragBaseRef.current = snapshotRoots(layoutRef.current)
+          }
+        }
       }
+      const lanes = layoutRef.current.lanes ?? []
+      const hitLane =
+        scopeRef.current === 'all'
+          ? laneAtClientPoint(event.clientX, event.clientY, canvasRef.current, lanes)
+          : null
+      const crossLaneId =
+        hitLane && session.laneKey && hitLane.id !== session.laneKey ? hitLane.id : null
+
       if (session.mode === 'move') {
-        const x = Math.max(MIN_POSITION, session.originX + event.clientX - session.startX)
-        const y = Math.max(MIN_POSITION, session.originY + event.clientY - session.startY)
+        const minX = scopeRef.current === 'all' ? 0 : MIN_POSITION
+        const minY = scopeRef.current === 'all' ? 0 : MIN_POSITION
+        const x = Math.max(minX, session.originX + event.clientX - session.startX)
+        const y = Math.max(minY, session.originY + event.clientY - session.startY)
         const nodes = layoutRef.current.nodes
         const source = nodes.find((node) => node.id === session.sourceId)
         setDrag({
@@ -139,6 +239,7 @@ export function TaskGraph() {
           x,
           y,
           parentId: source ? findOverlapParent(nodes, source, x, y) : null,
+          targetLaneId: crossLaneId,
         })
         return
       }
@@ -150,6 +251,7 @@ export function TaskGraph() {
         pointerX: event.clientX,
         pointerY: event.clientY,
         targetId: target === session.sourceId ? null : target,
+        targetLaneId: session.mode === 'parent' ? crossLaneId : null,
       })
     }
 
@@ -161,12 +263,34 @@ export function TaskGraph() {
       suppressClickUntil.current = Date.now() + CLICK_SUPPRESS_MS
       if (cancelled) return
       const store = useTodoStore.getState()
+      const lanes = layoutRef.current.lanes ?? []
+      const hitLane =
+        scopeRef.current === 'all'
+          ? laneAtClientPoint(event.clientX, event.clientY, canvasRef.current, lanes)
+          : null
+      const crossLane = hitLane && session.laneKey && hitLane.id !== session.laneKey ? hitLane : null
+
       if (session.mode === 'move') {
-        const x = Math.max(MIN_POSITION, session.originX + event.clientX - session.startX)
-        const y = Math.max(MIN_POSITION, session.originY + event.clientY - session.startY)
+        const minX = scopeRef.current === 'all' ? 0 : MIN_POSITION
+        const minY = scopeRef.current === 'all' ? 0 : MIN_POSITION
+        const x = Math.max(minX, session.originX + event.clientX - session.startX)
+        const y = Math.max(minY, session.originY + event.clientY - session.startY)
         const nodes = layoutRef.current.nodes
         const source = nodes.find((node) => node.id === session.sourceId)
         const parentId = source ? findOverlapParent(nodes, source, x, y) : null
+        if (crossLane) {
+          const targetParentInLane =
+            parentId &&
+            (byIdRef.current.get(parentId)?.project_id ?? UNASSIGNED_PROJECT_ID) === crossLane.id
+              ? parentId
+              : undefined
+          void store
+            .setTaskProject(session.sourceId, crossLane.projectId, targetParentInLane)
+            .catch((error) =>
+              alert(`Failed to move task: ${errorMessage(error)}`),
+            )
+          return
+        }
         if (parentId) {
           void store
             .setTaskParent(session.sourceId, parentId)
@@ -175,10 +299,29 @@ export function TaskGraph() {
             )
           return
         }
-        store.setGraphPosition(session.sourceId, { x, y })
+        if (scopeRef.current === 'all') {
+          store.setGraphPosition(session.sourceId, {
+            x: Math.max(MIN_POSITION, x - session.laneContentX),
+            y: Math.max(MIN_POSITION, y - session.laneContentY),
+          })
+        } else {
+          store.setGraphPosition(session.sourceId, { x, y })
+        }
         return
       }
       const targetId = targetAt(event.clientX, event.clientY)
+      if (session.mode === 'parent' && crossLane) {
+        const targetParentInLane =
+          targetId &&
+          targetId !== session.sourceId &&
+          (byIdRef.current.get(targetId)?.project_id ?? UNASSIGNED_PROJECT_ID) === crossLane.id
+            ? targetId
+            : null
+        void store
+          .setTaskProject(session.sourceId, crossLane.projectId, targetParentInLane)
+          .catch((error) => alert(`Failed to move task: ${errorMessage(error)}`))
+        return
+      }
       if (!targetId || targetId === session.sourceId) return
       const action =
         session.mode === 'parent'
@@ -226,9 +369,15 @@ export function TaskGraph() {
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [])
 
-  if (!hasProject) return <p className="empty-state">Select a project</p>
+  if (graphScope === 'project' && !hasProject) return <p className="empty-state">Select a project</p>
   if (loading && layout.nodes.length === 0) return <p className="empty-state">Loading...</p>
   if (layout.nodes.length === 0) return <p className="empty-state">No open tasks</p>
+
+  const laneOfNode = (id: string): ProjectLane | null => {
+    if (graphScope !== 'all') return null
+    const key = byId.get(id)?.project_id ?? UNASSIGNED_PROJECT_ID
+    return layout.lanes?.find((l) => l.id === key) ?? null
+  }
 
   const beginLink = (
     event: ReactPointerEvent,
@@ -238,6 +387,7 @@ export function TaskGraph() {
   ) => {
     if (event.button !== 0) return
     const node = nodesById.get(sourceId)
+    const lane = laneOfNode(sourceId)
     sessionRef.current = {
       mode: kind,
       sourceId,
@@ -245,6 +395,9 @@ export function TaskGraph() {
       startY: event.clientY,
       originX: node?.x ?? 0,
       originY: node?.y ?? 0,
+      laneKey: lane?.id ?? null,
+      laneContentX: lane?.contentX ?? 0,
+      laneContentY: lane?.contentY ?? 0,
       active: immediate,
     }
     if (!immediate) return
@@ -257,6 +410,7 @@ export function TaskGraph() {
       pointerX: event.clientX,
       pointerY: event.clientY,
       targetId: null,
+      targetLaneId: null,
     })
   }
 
@@ -331,7 +485,12 @@ export function TaskGraph() {
         onSelect: () => removeRelation(store.setTaskParent(node.id, null)),
       })
     }
-    if (node.parentId === null && graphPositions[node.id]) {
+    const taskProjectKey = byId.get(node.id)?.project_id ?? UNASSIGNED_PROJECT_ID
+    const hasManualPos =
+      graphScope === 'all'
+        ? Boolean(allGraphPositions[taskProjectKey]?.[node.id])
+        : Boolean(graphPositions[node.id])
+    if (node.parentId === null && hasManualPos) {
       items.push({
         label: 'reset position',
         onSelect: () => resetGraphPosition(node.id),
@@ -376,6 +535,39 @@ export function TaskGraph() {
         className="task-graph-canvas"
         style={{ width: layout.width, height: layout.height }}
       >
+        {(layout.lanes ?? []).map((lane) => (
+          <div
+            key={`lane-${lane.id}`}
+            data-project-lane={lane.id}
+            className={cx(
+              'task-graph-lane',
+              ((drag?.kind === 'move' && drag.targetLaneId === lane.id) ||
+                (drag?.kind === 'link' && drag.mode === 'parent' && drag.targetLaneId === lane.id)) &&
+                'is-drop-target',
+            )}
+            style={{
+              left: lane.x,
+              top: lane.y,
+              width: lane.width,
+              height: lane.height,
+            }}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              openAt(event.clientX, event.clientY, [
+                { label: 'new task', onSelect: () => openNewTaskInProject(lane.projectId) },
+              ])
+            }}
+          >
+            <div
+              className="task-graph-lane-header"
+              title={[lane.name, lane.description, lane.path].filter(Boolean).join(' · ')}
+            >
+              <span className="task-graph-lane-title">{lane.name}</span>
+              <span className="task-graph-lane-count">{lane.activeCount}</span>
+            </div>
+          </div>
+        ))}
         {layout.nodes
           .filter((node) => node.childIds.length > 0)
           .map((node) => (
@@ -498,6 +690,7 @@ export function TaskGraph() {
                   beginLink(event, node.id, 'parent', false)
                   return
                 }
+                const lane = laneOfNode(node.id)
                 sessionRef.current = {
                   mode: 'move',
                   sourceId: node.id,
@@ -505,6 +698,9 @@ export function TaskGraph() {
                   startY: event.clientY,
                   originX: node.x,
                   originY: node.y,
+                  laneKey: lane?.id ?? null,
+                  laneContentX: lane?.contentX ?? 0,
+                  laneContentY: lane?.contentY ?? 0,
                   active: false,
                 }
               }}

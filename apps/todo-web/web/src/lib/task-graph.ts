@@ -1,4 +1,4 @@
-import type { Priority, Task, TaskStatus } from '@/api/types'
+import type { Priority, ProjectStats, Task, TaskStatus } from '@/api/types'
 import type { GraphPositions } from './graph-positions'
 
 /**
@@ -53,6 +53,34 @@ export interface TaskGraphLayout {
   hidden: number
 }
 
+export const UNASSIGNED_PROJECT_ID = '__unassigned__'
+
+export interface ProjectLane {
+  /** 容器唯一键：项目 ID，未归属固定为 UNASSIGNED_PROJECT_ID。 */
+  id: string
+  /** 实际项目 ID；未归属时为 null。 */
+  projectId: string | null
+  name: string
+  description?: string | null
+  path?: string | null
+  activeCount: number
+  x: number
+  y: number
+  width: number
+  height: number
+  /** 内部子图原点（已经过 PADDING 留白，内部坐标直接加上此偏移）。 */
+  contentX: number
+  contentY: number
+}
+
+export interface GlobalTaskGraphLayout extends TaskGraphLayout {
+  lanes: ProjectLane[]
+}
+
+const LANE_HEADER_HEIGHT = 36
+const LANE_GAP = 24
+const MIN_LANE_WIDTH = 320
+
 /** 节点宽度固定，标题过长时由 CSS 截断，不用文字长度撑大节点。 */
 const NODE_WIDTH = 200
 const HEADER_HEIGHT = 40
@@ -92,10 +120,7 @@ export function isOpenTask(task: Task): boolean {
  * 被保留的已结束任务连同它可见范围内的整棵子树一起画出，
  * 不把孤立的历史分支拖进图里。
  */
-export function buildTaskGraph(
-  tasks: Task[],
-  positions: GraphPositions = {},
-): TaskGraphLayout {
+export function filterVisibleTasks(tasks: Task[]): Task[] {
   const open = tasks.filter(isOpenTask)
   const openIds = new Set(open.map((task) => task.id))
   const keep = new Set(openIds)
@@ -126,9 +151,24 @@ export function buildTaskGraph(
     if (!added) break
   }
 
-  const shown = tasks.filter((task) => keep.has(task.id))
+  return tasks.filter((task) => keep.has(task.id))
+}
+
+export function buildTaskGraph(
+  tasks: Task[],
+  positions: GraphPositions = {},
+): TaskGraphLayout {
+  const shown = filterVisibleTasks(tasks)
+  return layoutVisibleTasks(shown, tasks.length, positions)
+}
+
+function layoutVisibleTasks(
+  shown: Task[],
+  totalCount: number,
+  positions: GraphPositions = {},
+): TaskGraphLayout {
   if (shown.length === 0) {
-    return { nodes: [], roots: [], edges: [], width: 0, height: 0, hidden: tasks.length }
+    return { nodes: [], roots: [], edges: [], width: 0, height: 0, hidden: totalCount }
   }
   const visible = new Set(shown.map((task) => task.id))
   const ids = shown.map((task) => task.id)
@@ -393,6 +433,222 @@ export function buildTaskGraph(
     edges,
     width: right + PADDING,
     height: bottom + PADDING + (hasBack ? BACK_EDGE_ROOM : 0),
+    hidden: totalCount - shown.length,
+  }
+}
+
+/** 平移 SVG 绝对路径里的所有坐标对（支持 M/L/C 命令）。 */
+function offsetPath(path: string, dx: number, dy: number): string {
+  if (dx === 0 && dy === 0) return path
+  return path.replace(/(-?\d+(?:\.\d+)?)\s+(-?\d+(?:\.\d+)?)/g, (_match, rawX, rawY) => {
+    const x = Number(rawX) + dx
+    const y = Number(rawY) + dy
+    return `${x} ${y}`
+  })
+}
+
+/**
+ * 把全部项目的任务按项目容器（泳道）分组排版。
+ * 每个项目容器内部复用单项目布局与手动节点坐标，容器纵向堆叠并绘制跨项目前置连线。
+ */
+export function buildGlobalTaskGraph(
+  tasks: Task[],
+  projects: ProjectStats[],
+  positionsByProject: Record<string, GraphPositions> = {},
+): GlobalTaskGraphLayout {
+  const shown = filterVisibleTasks(tasks)
+  if (shown.length === 0) {
+    return {
+      lanes: [],
+      nodes: [],
+      roots: [],
+      edges: [],
+      width: 0,
+      height: 0,
+      hidden: tasks.length,
+    }
+  }
+
+  const projectMap = new Map(projects.map((p) => [p.id, p]))
+  const grouped = new Map<string, Task[]>()
+  for (const task of shown) {
+    const key = task.project_id ?? UNASSIGNED_PROJECT_ID
+    const list = grouped.get(key)
+    if (list) list.push(task)
+    else grouped.set(key, [task])
+  }
+
+  interface LaneDraft {
+    id: string
+    projectId: string | null
+    name: string
+    description?: string | null
+    path?: string | null
+    activeCount: number
+    inner: TaskGraphLayout
+  }
+
+  const drafts: LaneDraft[] = []
+  for (const [key, groupTasks] of grouped) {
+    const groupIds = new Set(groupTasks.map((t) => t.id))
+    // 跨项目的 parent_id 无法跨容器嵌套，在容器内降级为根节点。
+    const normalized = groupTasks.map((t) =>
+      t.parent_id && !groupIds.has(t.parent_id) ? { ...t, parent_id: null } : t,
+    )
+    const inner = layoutVisibleTasks(
+      normalized,
+      normalized.length,
+      positionsByProject[key] ?? {},
+    )
+    const project = key === UNASSIGNED_PROJECT_ID ? undefined : projectMap.get(key)
+    const activeCount = groupTasks.filter(isOpenTask).length
+    drafts.push({
+      id: key,
+      projectId: key === UNASSIGNED_PROJECT_ID ? null : key,
+      name:
+        key === UNASSIGNED_PROJECT_ID
+          ? 'unassigned'
+          : (project?.name ?? key),
+      description: project?.description,
+      path: project?.path,
+      activeCount,
+      inner,
+    })
+  }
+
+  drafts.sort((a, b) => {
+    if (a.id === UNASSIGNED_PROJECT_ID) return 1
+    if (b.id === UNASSIGNED_PROJECT_ID) return -1
+    if (b.activeCount !== a.activeCount) return b.activeCount - a.activeCount
+    return a.name.localeCompare(b.name)
+  })
+
+  const maxLaneWidth = Math.max(
+    MIN_LANE_WIDTH,
+    ...drafts.map((d) => d.inner.width),
+  )
+
+  const lanes: ProjectLane[] = []
+  const allNodes: TaskGraphNode[] = []
+  const allRoots: string[] = []
+  const allEdges: TaskGraphEdge[] = []
+  let currentY = PADDING
+
+  for (const draft of drafts) {
+    const laneX = PADDING
+    const laneY = currentY
+    const contentX = laneX
+    const contentY = laneY + LANE_HEADER_HEIGHT
+    const laneWidth = maxLaneWidth
+    const laneHeight = LANE_HEADER_HEIGHT + draft.inner.height
+
+    lanes.push({
+      id: draft.id,
+      projectId: draft.projectId,
+      name: draft.name,
+      description: draft.description,
+      path: draft.path,
+      activeCount: draft.activeCount,
+      x: laneX,
+      y: laneY,
+      width: laneWidth,
+      height: laneHeight,
+      contentX,
+      contentY,
+    })
+
+    for (const node of draft.inner.nodes) {
+      allNodes.push({
+        ...node,
+        x: node.x + contentX,
+        y: node.y + contentY,
+      })
+    }
+    allRoots.push(...draft.inner.roots)
+    for (const edge of draft.inner.edges) {
+      allEdges.push({
+        ...edge,
+        path: offsetPath(edge.path, contentX, contentY),
+      })
+    }
+
+    currentY += laneHeight + LANE_GAP
+  }
+
+  // 补充跨项目 pre_id 连线（同项目内的已由各自 inner layout 生成）。
+  const nodeMap = new Map(allNodes.map((n) => [n.id, n]))
+  const laneOfTask = new Map<string, string>()
+  for (const task of shown) {
+    laneOfTask.set(task.id, task.project_id ?? UNASSIGNED_PROJECT_ID)
+  }
+  const crossPlans: EdgePlan[] = []
+  for (const task of shown) {
+    if (!task.pre_id) continue
+    const fromLane = laneOfTask.get(task.pre_id)
+    const toLane = laneOfTask.get(task.id)
+    if (!fromLane || !toLane || fromLane === toLane) continue
+    const from = nodeMap.get(task.pre_id)
+    const to = nodeMap.get(task.id)
+    if (!from || !to) continue
+    const fromBox = topLevelNode(from, nodeMap)
+    const toBox = topLevelNode(to, nodeMap)
+    if (toBox.x >= fromBox.x + fromBox.width) {
+      crossPlans.push({ from, to, fromAnchor: fromBox, toAnchor: toBox, kind: 'forward' })
+    } else if (overlaps(fromBox, toBox) && toBox.y > fromBox.y) {
+      crossPlans.push({ from, to, fromAnchor: fromBox, toAnchor: toBox, kind: 'vertical' })
+    } else {
+      crossPlans.push({ from, to, fromAnchor: fromBox, toAnchor: toBox, kind: 'back' })
+    }
+  }
+
+  const outSlots = anchorSlots(crossPlans, 'from')
+  const inSlots = anchorSlots(crossPlans, 'to')
+  let hasCrossBack = false
+  for (const plan of crossPlans) {
+    const out = outSlots(plan.fromAnchor.id)
+    const inc = inSlots(plan.toAnchor.id)
+    const outY = spreadY(plan.fromAnchor, out.index, out.count)
+    const inY = spreadY(plan.toAnchor, inc.index, inc.count)
+    const outX = spreadX(plan.fromAnchor, out.index, out.count)
+    const inX = spreadX(plan.toAnchor, inc.index, inc.count)
+    if (plan.kind === 'forward') {
+      allEdges.push({
+        from: plan.from.id,
+        to: plan.to.id,
+        back: false,
+        path: forwardPath(plan.fromAnchor, plan.toAnchor, outY, inY),
+      })
+    } else if (plan.kind === 'vertical') {
+      allEdges.push({
+        from: plan.from.id,
+        to: plan.to.id,
+        back: false,
+        path: verticalPath(plan.fromAnchor, plan.toAnchor, outX, inX),
+      })
+    } else {
+      hasCrossBack = true
+      allEdges.push({
+        from: plan.from.id,
+        to: plan.to.id,
+        back: true,
+        path: backPath(plan.fromAnchor, plan.toAnchor, outY, inX),
+      })
+    }
+  }
+
+  const totalWidth = PADDING + maxLaneWidth + PADDING
+  const totalHeight =
+    (lanes.length > 0 ? lanes[lanes.length - 1]!.y + lanes[lanes.length - 1]!.height : PADDING) +
+    PADDING +
+    (hasCrossBack ? BACK_EDGE_ROOM : 0)
+
+  return {
+    lanes,
+    nodes: allNodes,
+    roots: allRoots,
+    edges: allEdges,
+    width: totalWidth,
+    height: totalHeight,
     hidden: tasks.length - shown.length,
   }
 }

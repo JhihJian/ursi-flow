@@ -34,6 +34,17 @@ export function readPositions(projectId: string): GraphPositions {
   return positions
 }
 
+/** 读取全部项目的手动位置（含未归属分组）。 */
+export function readAllPositions(): Record<string, GraphPositions> {
+  const all = readAll()
+  const result: Record<string, GraphPositions> = {}
+  for (const projectId of Object.keys(all)) {
+    const cleaned = readPositions(projectId)
+    if (Object.keys(cleaned).length > 0) result[projectId] = cleaned
+  }
+  return result
+}
+
 /** 整体覆盖某个项目的位置；空对象等于清空。 */
 export function writePositions(projectId: string, positions: GraphPositions): void {
   const all = readAll()

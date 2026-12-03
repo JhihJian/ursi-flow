@@ -550,6 +550,42 @@ describe('task view', () => {
     expect(useTodoStore.getState().graphTasks).toEqual([task])
     expect(mocked.listTasks).toHaveBeenCalledWith({ project: 'p2' })
   })
+
+  it('fetches all projects when graphScope is switched to all and persists scope', async () => {
+    useTodoStore.setState({ selectedProjectId: 'p1', view: 'graph', graphScope: 'project' })
+
+    await useTodoStore.getState().setGraphScope('all')
+
+    expect(useTodoStore.getState().graphScope).toBe('all')
+    expect(localStorage.getItem('todo-web.graph-scope')).toBe('all')
+    expect(mocked.listTasks).toHaveBeenLastCalledWith({})
+  })
+
+  it('reassigns task project across lanes, clears cross-project parent_id, and supports undo', async () => {
+    const parentTask = { ...task, id: 'p-parent', project_id: 'p1' }
+    const childTask = { ...task, id: 'p-child', project_id: 'p1', parent_id: 'p-parent' }
+    mocked.updateTask.mockResolvedValue({ success: true })
+    useTodoStore.setState({
+      selectedProjectId: 'p1',
+      view: 'graph',
+      graphScope: 'all',
+      graphTasks: [parentTask, childTask],
+      graphUndo: [],
+    })
+
+    await useTodoStore.getState().setTaskProject('p-child', 'p2')
+
+    expect(mocked.updateTask).toHaveBeenCalledWith('p-child', {
+      project_id: 'p2',
+      parent_id: null,
+    })
+
+    await useTodoStore.getState().undoGraphAction()
+    expect(mocked.updateTask).toHaveBeenLastCalledWith('p-child', {
+      project_id: 'p1',
+      parent_id: 'p-parent',
+    })
+  })
 })
 
 describe('project actions', () => {

@@ -4,7 +4,7 @@ import type { Task, TaskStatus } from '@/api/types'
 import { region } from '@demand/react'
 import { formatTaskTime, prioritySymbol, STATUS_LABELS } from '@/lib/format'
 import { cx, errorMessage, readTaskDrag } from '@/lib/ui'
-import { useTodoStore, type TaskView } from '@/store/todo-store'
+import { useTodoStore, type GraphScope, type TaskView } from '@/store/todo-store'
 import { ContextMenu, type MenuItem, type MenuState } from '@ursi/sidebar'
 import { DayFilter } from './DayFilter'
 import { StatusIcon } from './StatusIcon'
@@ -73,6 +73,37 @@ function ViewSwitch({ view, onChange }: { view: TaskView; onChange: (view: TaskV
         onClick={() => onChange('graph')}
       >
         图
+      </button>
+    </div>
+  )
+}
+
+function ScopeSwitch({
+  scope,
+  onChange,
+}: {
+  scope: GraphScope
+  onChange: (scope: GraphScope) => void
+}) {
+  return (
+    <div className="view-switch" role="group" aria-label="关系图范围">
+      <button
+        type="button"
+        className={cx('view-tab', scope === 'project' && 'is-active')}
+        aria-pressed={scope === 'project'}
+        title="仅展示当前选中项目"
+        onClick={() => onChange('project')}
+      >
+        当前项目
+      </button>
+      <button
+        type="button"
+        className={cx('view-tab', scope === 'all' && 'is-active')}
+        aria-pressed={scope === 'all'}
+        title="按项目分组展示全部待办"
+        onClick={() => onChange('all')}
+      >
+        全部项目
       </button>
     </div>
   )
@@ -171,7 +202,10 @@ export function TaskSection() {
   const dayFilter = useTodoStore((state) => state.dayFilter)
   const view = useTodoStore((state) => state.view)
   const setView = useTodoStore((state) => state.setView)
+  const graphScope = useTodoStore((state) => state.graphScope)
+  const setGraphScope = useTodoStore((state) => state.setGraphScope)
   const graphPositions = useTodoStore((state) => state.graphPositions)
+  const allGraphPositions = useTodoStore((state) => state.allGraphPositions)
   const clearGraphPositions = useTodoStore((state) => state.clearGraphPositions)
 
   const openNewTask = useTodoStore((state) => state.openNewTask)
@@ -186,6 +220,16 @@ export function TaskSection() {
   const changeView = (next: TaskView) => {
     void setView(next).catch((error) => alert(`Failed to load task graph: ${errorMessage(error)}`))
   }
+  const changeScope = (next: GraphScope) => {
+    void setGraphScope(next).catch((error) =>
+      alert(`Failed to load task graph: ${errorMessage(error)}`),
+    )
+  }
+  const hasManualPositions =
+    graphScope === 'all'
+      ? Object.keys(allGraphPositions).length > 0
+      : Object.keys(graphPositions).length > 0
+  const showHeader = Boolean(selectedProjectId) || (view === 'graph' && graphScope === 'all')
 
   const counts = statuses.reduce<Record<TaskStatus, number>>((result, status) => {
     result[status] = tasks.filter((task) => task.status === status).length
@@ -198,15 +242,15 @@ export function TaskSection() {
       className={cx('tasks-section', view === 'graph' && 'is-graph')}
       {...region('task-list')}
       onContextMenu={(event) => {
-        // 行右键自己处理；落在列表空白处时只给新建任务。
-        if (!selectedProjectId) return
+        // 行右键自己处理；全局图由各项目容器自己处理；落在列表空白处时只给新建任务。
+        if (!selectedProjectId || (view === 'graph' && graphScope === 'all')) return
         event.preventDefault()
         openMenu(event.clientX, event.clientY, [
           { label: 'new task', onSelect: openNewTask },
         ])
       }}
     >
-      {selectedProjectId ? (
+      {showHeader ? (
         <div className="tasks-header">
           {view === 'graph' ? (
             <p className="task-graph-hint">
@@ -230,15 +274,18 @@ export function TaskSection() {
               </div>
             ) : null}
             {view === 'graph' ? (
-              <button
-                type="button"
-                className="graph-reset"
-                title="清空手动位置，恢复自动排版"
-                disabled={Object.keys(graphPositions).length === 0}
-                onClick={clearGraphPositions}
-              >
-                reset layout
-              </button>
+              <>
+                <ScopeSwitch scope={graphScope} onChange={changeScope} />
+                <button
+                  type="button"
+                  className="graph-reset"
+                  title="清空手动位置，恢复自动排版"
+                  disabled={!hasManualPositions}
+                  onClick={clearGraphPositions}
+                >
+                  reset layout
+                </button>
+              </>
             ) : null}
             <ViewSwitch view={view} onChange={changeView} />
           </div>

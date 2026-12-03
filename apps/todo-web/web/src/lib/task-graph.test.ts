@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import type { Task } from '@/api/types'
-import { buildTaskGraph, findOverlapParent, relationCreatesCycle } from './task-graph'
+import type { ProjectStats, Task } from '@/api/types'
+import {
+  buildGlobalTaskGraph,
+  buildTaskGraph,
+  findOverlapParent,
+  relationCreatesCycle,
+  UNASSIGNED_PROJECT_ID,
+} from './task-graph'
 
 function task(id: string, overrides: Partial<Task> = {}): Task {
   return {
@@ -250,5 +256,58 @@ describe('relationCreatesCycle', () => {
   it('rejects a prerequisite link that closes the chain', () => {
     expect(relationCreatesCycle(tasks, 'pre', 'z', 'x')).toBe(true)
     expect(relationCreatesCycle(tasks, 'pre', 'x', 'z')).toBe(false)
+  })
+})
+
+function project(id: string, name: string): ProjectStats {
+  return {
+    id,
+    name,
+    created_at: '2026-03-01T09:00:00Z',
+    task_count: { pending: 0, in_progress: 0, blocked: 0, done: 0, cancelled: 0 },
+    total_time_minutes: 0,
+  }
+}
+
+describe('buildGlobalTaskGraph', () => {
+  it('groups visible tasks into project lanes, hides empty projects, and places unassigned last', () => {
+    const projects = [project('p1', 'Alpha'), project('p2', 'Beta'), project('p3', 'Empty')]
+    const tasks = [
+      task('t1', { project_id: 'p1', status: 'pending' }),
+      task('t2', { project_id: 'p2', status: 'in_progress' }),
+      task('t3', { project_id: 'p2', status: 'pending' }),
+      task('t4', { project_id: null, status: 'blocked' }),
+      task('t5', { project_id: 'p3', status: 'done' }),
+    ]
+    const layout = buildGlobalTaskGraph(tasks, projects)
+
+    expect(layout.lanes.map((l) => l.id)).toEqual(['p2', 'p1', UNASSIGNED_PROJECT_ID])
+    expect(layout.lanes[0]!.activeCount).toBe(2)
+    expect(layout.lanes[1]!.activeCount).toBe(1)
+    expect(layout.lanes[2]!.name).toBe('unassigned')
+    expect(layout.lanes[1]!.y).toBeGreaterThan(layout.lanes[0]!.y + layout.lanes[0]!.height)
+    expect(layout.hidden).toBe(1)
+
+    const nodeMap = new Map(layout.nodes.map((n) => [n.id, n]))
+    expect(nodeMap.get('t1')!.y).toBeGreaterThan(layout.lanes[1]!.contentY)
+  })
+
+  it('reuses per-project manual positions and keeps cross-project pre_id edges and done neighbors', () => {
+    const projects = [project('p1', 'Alpha'), project('p2', 'Beta')]
+    const tasks = [
+      task('a', { project_id: 'p1', status: 'done' }),
+      task('b', { project_id: 'p2', status: 'pending', pre_id: 'a' }),
+      task('c', { project_id: 'p2', status: 'pending', parent_id: 'a' }),
+    ]
+    const layout = buildGlobalTaskGraph(tasks, projects, {
+      p1: { a: { x: 120, y: 40 } },
+    })
+
+    const nodeMap = new Map(layout.nodes.map((n) => [n.id, n]))
+    const p1Lane = layout.lanes.find((l) => l.id === 'p1')!
+    expect(nodeMap.get('a')!.x).toBe(p1Lane.contentX + 120)
+    expect(nodeMap.get('a')!.y).toBe(p1Lane.contentY + 40)
+    expect(nodeMap.get('c')!.parentId).toBeNull()
+    expect(layout.edges.some((e) => e.from === 'a' && e.to === 'b')).toBe(true)
   })
 })
