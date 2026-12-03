@@ -102,6 +102,15 @@ function openDirInFiles(
   return host.openInFiles({ uri, source, label })
 }
 
+/** 格式化当前会话上下文水位与累计 Token 明细，用于顶栏上下文胶囊悬停提示。 */
+export function formatContextDetail(tokens: AgySession['telemetry']['tokens']): string {
+  const ctx = tokens.contextTokens !== null ? `${formatTokenCount(tokens.contextTokens)} tok` : '未知'
+  return [
+    `当前上下文：${ctx}`,
+    `累计：输入 ${formatTokenCount(tokens.input)} · 缓存 ${formatTokenCount(tokens.cacheRead)} · 输出 ${formatTokenCount(tokens.output)}`,
+  ].join('\n')
+}
+
 /** 解析会话所属设备：远程 `ssh://<device>/...` 返回设备名，本机返回 `本机`。 */
 export function resolveSessionDevice(session: Pick<AgySession, 'locationUri' | 'cwd'>): string {
   const raw = session.locationUri || session.cwd || ''
@@ -899,6 +908,39 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             </button>
 
             {activeSession ? (
+              <div className="agy-context-pill">
+                <button
+                  type="button"
+                  className="agy-context-btn"
+                  disabled={!activeTab}
+                  title={
+                    activeTab
+                      ? `${formatContextDetail(activeSession.telemetry.tokens)}\n\n点击向 TUI 发送 /context`
+                      : formatContextDetail(activeSession.telemetry.tokens)
+                  }
+                  onClick={() => sendTuiCommand('/context\r')}
+                >
+                  <span className="agy-usage-label">CTX</span>
+                  <span>
+                    {activeSession.telemetry.tokens.contextTokens !== null
+                      ? formatTokenCount(activeSession.telemetry.tokens.contextTokens)
+                      : '–'}
+                  </span>
+                </button>
+                {activeTab ? (
+                  <button
+                    type="button"
+                    className="agy-context-compact-btn"
+                    title="向 TUI 发送 /compact 压缩上下文"
+                    onClick={() => sendTuiCommand('/compact\r')}
+                  >
+                    /compact
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {activeSession ? (
               <div className="agy-telemetry-pill" data-category={activeSession.telemetry.phase.category}>
                 <span>{formatPhaseSummary(activeSession.telemetry.phase)}</span>
                 <span className="agy-sep">·</span>
@@ -910,22 +952,6 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
 
             {activeTab ? (
               <div className="agy-tui-shortcuts" role="group" aria-label="TUI 快捷指令">
-                <button
-                  type="button"
-                  className="agy-ghost-btn"
-                  title="向 TUI 发送 /plan"
-                  onClick={() => sendTuiCommand('/plan\r')}
-                >
-                  /plan
-                </button>
-                <button
-                  type="button"
-                  className="agy-ghost-btn"
-                  title="向 TUI 发送 /compact 压缩上下文"
-                  onClick={() => sendTuiCommand('/compact\r')}
-                >
-                  /compact
-                </button>
                 <button
                   type="button"
                   className="agy-ghost-btn"

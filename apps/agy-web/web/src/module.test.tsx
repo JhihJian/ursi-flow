@@ -3,6 +3,7 @@ import {
   AGY_SESSION_KIND,
   createAgyModule,
   filterSidebarSessions,
+  formatContextDetail,
   formatPhaseSummary,
   formatTokenCount,
   groupSidebarSessions,
@@ -167,5 +168,29 @@ describe('agy-web sidebar device & external filtering', () => {
     expect(groups).toHaveLength(2)
     expect(groups[0]).toMatchObject({ projectName: 'ursi-flow', device: '本机' })
     expect(groups[1]).toMatchObject({ projectName: 'ursi-flow', device: 'nm105' })
+  })
+
+  it('formatContextDetail 格式化当前上下文水位与累计 Token 明细', () => {
+    expect(
+      formatContextDetail({
+        input: 1200,
+        output: 340,
+        cacheRead: 45000,
+        cacheWrite: 0,
+        total: 46540,
+        contextTokens: 42300,
+      }),
+    ).toBe('当前上下文：42.3k tok\n累计：输入 1.2k · 缓存 45k · 输出 340')
+
+    expect(
+      formatContextDetail({
+        input: 0,
+        output: 0,
+        cacheRead: 0,
+        cacheWrite: 0,
+        total: 0,
+        contextTokens: null,
+      }),
+    ).toContain('当前上下文：未知')
   })
 })
