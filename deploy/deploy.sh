@@ -287,7 +287,6 @@ build() {
   cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/extensions/review-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
 }
 
 # 一次性状态迁移：旧的两个状态目录并进 pi-web，已在目标位置的不覆盖。
@@ -465,14 +464,18 @@ preflight
 checkout_rev
 stop_services
 # 停服务之后到冒烟通过之前，任一步失败都回到上一版重新发布，不让服务停在半成品上。
-# 用子 shell 承载 set -e，失败只影响这一段，预检失败不会误触发回滚。
-if ! (
+# 不能直接写 if ! ( set -e; ... )：bash 会对 ! 条件内的整个子 shell 禁用 set -e。
+set +e
+(
   set -e
   [ "$NO_BUILD" -eq 1 ] || build
   render_config
   start_services
   smoke
-); then
+)
+deploy_rc=$?
+set -e
+if [ "$deploy_rc" -ne 0 ]; then
   echo "发布失败，开始回滚" >&2
   prev=$(previous_rev)
   if [ -n "$prev" ]; then
