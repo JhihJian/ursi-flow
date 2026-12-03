@@ -7,15 +7,23 @@
     "node": ">=24 <25"
   },
   "exports": {
+    "./module": "./src/module.tsx",
+    "./module.css": "./src/module.css",
     "./core": "./src/core/index.ts",
     "./tools": "./src/tools/index.ts",
     "./worker": "./src/worker/index.ts"
   },
   "scripts": {
+    "dev": "vite",
+    "build": "npm run typecheck && vite build",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:e2e": "node e2e/assistant.e2e.mjs"
   },
   "dependencies": {
+    "@ursi/sidebar": "*",
+    "@ursi/workspace-shell": "*",
+    "lucide-react": "^0.468.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -24,8 +32,10 @@
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
     "jsdom": "^27.4.0",
     "typescript": "~5.7.3",
+    "vite": "~6.4.5",
     "vitest": "^4.1.12"
   }
 }

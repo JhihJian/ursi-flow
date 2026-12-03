@@ -19,6 +19,7 @@
     "@monaco-editor/react": "^4.7.0",
     "@tanstack/react-virtual": "^3.14.28",
     "@ursi/agy-web": "*",
+    "@ursi/assistant-web": "*",
     "@ursi/crossing-web": "*",
     "@ursi/entity": "*",
     "@ursi/fs-web": "*",

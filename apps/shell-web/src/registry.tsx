@@ -9,6 +9,7 @@ import { createAgyModule } from '@ursi/agy-web/module'
 import { createKbModule } from '@ursi/kb-web/module'
 import { createRouterModule } from '@ursi/router-web/module'
 import { createCrossingModule } from '@ursi/crossing-web/module'
+import { createAssistantModule } from '@ursi/assistant-web/module'
 import {
   buildEntityUri,
   invokeItemAction,
@@ -24,6 +25,7 @@ import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
 import '@ursi/kb-web/module.css'
 import '@ursi/router-web/module.css'
+import '@ursi/assistant-web/module.css'
 
 /**
  * 组合根：整个应用唯一允许出现宿主胶水代码的地方。
@@ -60,6 +62,7 @@ const SOURCES: Record<string, string> = {
   'kb': '@ursi/kb-web/module',
   'router': '@ursi/router-web/module',
   'crossing-web': '@ursi/crossing-web/module',
+  'assistant': '@ursi/assistant-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -523,9 +526,35 @@ const MODULES: WorkspaceModule[] = [
   agyModule,
 ]
 
-/** fs-web 与 crossing-web 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
+/** 浏览器端工作台助理：始终停靠在右侧常驻边栏，自动加载激活模块的技能与授权只读能力。 */
+const assistantModule = createAssistantModule({
+  capabilities: [
+    {
+      moduleId: 'kb',
+      selectionKindPrefix: 'kb.',
+      skills: [
+        {
+          id: 'kb-atom-card',
+          title: '知识库卡片盒工作流',
+          content:
+            '创建卡片前先检索已有卡片确定归属（独立新根卡 / adjacent / congener），再预填标题、检索线索与自包含正文；写操作交由用户核对后提交。',
+        },
+      ],
+      dispatchers: {
+        'kb.search': async (args) =>
+          kbModule.commands.search({
+            query: String(args.query ?? ''),
+            limit: typeof args.limit === 'number' ? args.limit : undefined,
+          }),
+        'kb.getCard': async (args) => kbModule.commands.getCard(String(args.id ?? '')),
+      },
+    },
+  ],
+})
+
+/** fs-web、crossing-web 与 assistant 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
 const RIGHT_MODULE: WorkspaceModule = files
-const RIGHT_MODULES: WorkspaceModule[] = [files, crossingModule]
+const RIGHT_MODULES: WorkspaceModule[] = [files, crossingModule, assistantModule]
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
 const WIRES: Array<{ from: string; to: string; capability: string }> = [
@@ -565,6 +594,12 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     to: 'pi / agy',
     capability:
       'host.dispatchAgent → pi.commands.prompt / agy.commands.prompt（支持选择 pi / agy 辅助起草与润色卡片草稿）',
+  },
+  {
+    from: 'assistant',
+    to: 'kb',
+    capability:
+      'capabilities.dispatchers → kb.commands.search / kb.commands.getCard（按模块上下文自动加载技能与只读检索能力）',
   },
   {
     from: 'todo',
