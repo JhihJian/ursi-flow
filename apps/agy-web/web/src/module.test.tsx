@@ -9,7 +9,13 @@ import {
   groupSidebarSessions,
   resolveSessionDevice,
 } from './module'
-import { formatUsageDetail, formatUsageWindow, type AgySession, type AgyUsage } from './types'
+import {
+  formatUsageDetail,
+  formatUsageSummary,
+  formatUsageWindow,
+  type AgySession,
+  type AgyUsage,
+} from './types'
 import { resolveAgyCwdFromUri } from './store'
 
 describe('agy-web module contract', () => {
@@ -62,17 +68,24 @@ describe('agy-web usage formatting', () => {
     retryAtMs: null,
   }
 
-  it('formatUsageWindow 用短标签展示已用百分比', () => {
-    expect(formatUsageWindow(okUsage.weekly)).toBe('W 9%')
-    expect(formatUsageWindow(okUsage.session)).toBe('5h 34%')
+  it('formatUsageSummary 顶栏默认展示 5h 剩余百分比且不带 5h 字眼，无 5h 时回退 weekly', () => {
+    expect(formatUsageSummary(okUsage)).toBe('66%')
+    expect(formatUsageSummary({ ...okUsage, session: null })).toBe('91%')
+    expect(formatUsageSummary({ ...okUsage, session: null, weekly: null })).toBe('–')
+  })
+
+  it('formatUsageWindow 用短标签展示剩余百分比', () => {
+    expect(formatUsageWindow(okUsage.weekly)).toBe('W 91%')
+    expect(formatUsageWindow(okUsage.session)).toBe('5h 66%')
     expect(formatUsageWindow(null)).toBe('–')
   })
 
   it('formatUsageDetail 按分组列出明细，未使用的桶标注未使用，非 ok 时给出原因', () => {
     const detail = formatUsageDetail(okUsage)
     expect(detail.split('\n')).toHaveLength(3)
-    expect(detail).toContain('Gemini Models · W 已用 9%')
-    expect(detail).toContain('Claude and GPT models · W 已用 0% · 未使用')
+    expect(detail).toContain('Gemini Models · W 剩余 91%')
+    expect(detail).toContain('Gemini Models · 5h 剩余 66%')
+    expect(detail).toContain('Claude and GPT models · W 剩余 100% · 未使用')
     expect(formatUsageDetail({ ...okUsage, status: 'unavailable', error: '未登录' })).toBe('未登录')
   })
 

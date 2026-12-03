@@ -189,12 +189,24 @@ export interface AgyUsage {
 
 const WINDOW_LABELS: Record<string, string> = { weekly: 'W', '5h': '5h' }
 
-export function formatUsageWindow(bucket: AgyUsageBucket | null): string {
-  if (!bucket) return '–'
-  return `${WINDOW_LABELS[bucket.window] ?? bucket.window} ${bucket.usedPercent}%`
+export function remainingPercent(usedPercent: number): number {
+  if (!Number.isFinite(usedPercent)) return 0
+  return Math.max(0, Math.min(100, Math.round(100 - usedPercent)))
 }
 
-/** 胶囊悬停明细：按分组列出各窗口的已用与重置时间。 */
+/** 顶栏默认展示 5h 剩余额度百分比（不带窗口字眼），无 5h 时回退 weekly。 */
+export function formatUsageSummary(usage: AgyUsage): string {
+  const bucket = usage.session ?? usage.weekly
+  if (!bucket) return '–'
+  return `${remainingPercent(bucket.usedPercent)}%`
+}
+
+export function formatUsageWindow(bucket: AgyUsageBucket | null): string {
+  if (!bucket) return '–'
+  return `${WINDOW_LABELS[bucket.window] ?? bucket.window} ${remainingPercent(bucket.usedPercent)}%`
+}
+
+/** 胶囊悬停明细：按分组列出各窗口的剩余百分比与重置时间。 */
 export function formatUsageDetail(usage: AgyUsage): string {
   if (usage.status !== 'ok') return usage.error ?? '额度不可用'
   if (usage.buckets.length === 0) return 'agy 没有报告任何额度'
@@ -203,7 +215,9 @@ export function formatUsageDetail(usage: AgyUsage): string {
     const reset = bucket.resetsAt
       ? `重置于 ${new Date(bucket.resetsAt).toLocaleString('zh-CN', { hour12: false })}`
       : '未使用'
-    lines.push(`${bucket.group} · ${WINDOW_LABELS[bucket.window] ?? bucket.window} 已用 ${bucket.usedPercent}% · ${reset}`)
+    lines.push(
+      `${bucket.group} · ${WINDOW_LABELS[bucket.window] ?? bucket.window} 剩余 ${remainingPercent(bucket.usedPercent)}% · ${reset}`,
+    )
   }
   return lines.join('\n')
 }

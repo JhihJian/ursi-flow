@@ -21,7 +21,7 @@ import {
   formatPhaseSummary,
   formatTokenCount,
   formatUsageDetail,
-  formatUsageWindow,
+  formatUsageSummary,
   type AgyEffortLevel,
   type AgyModeId,
   type AgyModeOption,
@@ -897,11 +897,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
             >
               <span className="agy-usage-label">额度</span>
               {usage?.status === 'ok' ? (
-                <>
-                  <span>{formatUsageWindow(usage.weekly)}</span>
-                  <span className="agy-sep">·</span>
-                  <span>{formatUsageWindow(usage.session)}</span>
-                </>
+                <span>{formatUsageSummary(usage)}</span>
               ) : (
                 <span className="agy-usage-reason">{usage?.error ?? '读取中…'}</span>
               )}
