@@ -1043,3 +1043,32 @@ fn done_ancestor_is_left_alone() {
     assert_eq!(parent_task.status, Status::Done);
     assert_eq!(child_task.status, Status::InProgress);
 }
+
+#[test]
+fn unknown_project_is_auto_created_and_hidden_when_empty() {
+    let conn = setup();
+    let task_id = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Unmatched CLI task".into(),
+            status: Some(Status::Done),
+            project_id: Some(todo_web_server::handlers::UNKNOWN_PROJECT_ID.into()),
+            log: Some("work log".into()),
+            result: Some("done".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Visible while it has at least one task
+    let projects = fetch_projects(&conn, false).unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].project.id, "unknown");
+    assert_eq!(projects[0].project.name, "Unknown");
+    assert_eq!(projects[0].task_count.done, 1);
+
+    // Delete the task -> Unknown project has 0 tasks and is hidden
+    delete_task(&conn, &task_id).unwrap();
+    let projects_after = fetch_projects(&conn, false).unwrap();
+    assert!(projects_after.is_empty());
+}

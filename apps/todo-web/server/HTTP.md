@@ -88,7 +88,7 @@
 }
 ```
 
-`parent_id` 指向已存在的任务，目标不存在返回 404；库里缺少 `parent_id` 列时返回 500。`log` 与 `result` 去掉首尾空白后为空视为未填写；只有直接新建 `done` 任务时 `result` 必填，缺失返回 400 `E_RESULT_REQUIRED`。
+`parent_id` 指向已存在的任务，目标不存在返回 404；库里缺少 `parent_id` 列时返回 500。`log` 与 `result` 去掉首尾空白后为空视为未填写；只有直接新建 `done` 任务时 `result` 必填，缺失返回 400 `E_RESULT_REQUIRED`。`project_id` 为 `"unknown"` 时服务端自动确保内置 `Unknown` 项目存在；`GET /api/projects?active_only=false` 在 `Unknown` 没有任何任务时将其隐藏。
 
 任务更新：
 

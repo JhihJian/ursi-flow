@@ -20,6 +20,10 @@ use todo_core::{TodoError, TransitionContext};
 /// 已完成与已取消的任务都带完成时间，其余状态属于未完成。
 const TERMINAL_STATUSES: &str = "('done')";
 
+/// 内置默认兜底项目：未匹配到任何已有项目时归入此项目，无任务时隐藏。
+pub const UNKNOWN_PROJECT_ID: &str = "unknown";
+pub const UNKNOWN_PROJECT_NAME: &str = "Unknown";
+
 pub type ApiResult<T> = Result<T, AppError>;
 
 #[derive(Debug)]
@@ -233,6 +237,14 @@ pub fn fetch_projects(conn: &Connection, active_only: bool) -> ApiResult<Vec<Pro
     if active_only {
         stats.retain(|stat| {
             stat.task_count.pending > 0 || stat.task_count.in_progress > 0
+        });
+    } else {
+        // 内置 Unknown 项目在没有任何任务时隐藏，有任务时显示待用户判定。
+        stats.retain(|stat| {
+            !(stat.project.id == UNKNOWN_PROJECT_ID
+                && stat.task_count.pending == 0
+                && stat.task_count.in_progress == 0
+                && stat.task_count.done == 0)
         });
     }
 
@@ -469,14 +481,21 @@ pub fn delete_project(conn: &Connection, id: &str) -> ApiResult<()> {
 pub fn create_task(conn: &Connection, request: &CreateTaskRequest) -> ApiResult<String> {
     let title = required_text(&request.title, "Task title")?.to_string();
     let columns = Columns::load(conn, "tasks", &db::TASK_FIELDS)?;
-    if let Some(project_id) = &request.project_id {
-        ensure_project_exists(conn, project_id)?;
-    }
+    let resolved_project_id = match &request.project_id {
+        Some(project_id) if project_id == UNKNOWN_PROJECT_ID => {
+            Some(ensure_unknown_project(conn)?)
+        }
+        Some(project_id) => {
+            ensure_project_exists(conn, project_id)?;
+            Some(project_id.clone())
+        }
+        None => None,
+    };
 
     let mut task = Task::new(todo_core::generate_id(conn)?, title);
     task.priority = request.priority.clone().unwrap_or(Priority::Medium);
     task.tags = request.tags.clone().unwrap_or_default();
-    task.project_id = request.project_id.clone();
+    task.project_id = resolved_project_id;
     task.log = optional_text(request.log.as_deref()).map(str::to_string);
     task.result = optional_text(request.result.as_deref()).map(str::to_string);
     if let Some(status) = &request.status {
@@ -722,6 +741,26 @@ fn ensure_project_exists(conn: &Connection, id: &str) -> ApiResult<()> {
     } else {
         Err(AppError::NotFound(format!("Project {id} not found")))
     }
+}
+
+/// 确保内置 Unknown 项目存在（优先复用已有 `unknown` 或同名项目），返回其项目 ID。
+pub fn ensure_unknown_project(conn: &Connection) -> ApiResult<String> {
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT id FROM projects WHERE id = ?1 OR name = ?2 ORDER BY CASE WHEN id = ?1 THEN 0 ELSE 1 END LIMIT 1",
+            [UNKNOWN_PROJECT_ID, UNKNOWN_PROJECT_NAME],
+            |row| row.get(0),
+        )
+        .ok();
+    if let Some(id) = existing {
+        return Ok(id);
+    }
+
+    let columns = Columns::load(conn, "projects", &db::PROJECT_FIELDS)?;
+    let mut project = Project::new(UNKNOWN_PROJECT_ID, UNKNOWN_PROJECT_NAME);
+    project.description = Some("Built-in project for unmatched tasks".to_string());
+    db::insert_project(conn, &project, &columns)?;
+    Ok(project.id)
 }
 
 fn required_text<'a>(value: &'a str, field: &str) -> ApiResult<&'a str> {
