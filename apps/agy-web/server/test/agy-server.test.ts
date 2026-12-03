@@ -357,17 +357,81 @@ test('Web 打开的 TUI 在 agy 拿到锁之前留在列表里，页面断开后
   assert.ok(live)
   assert.equal(live.originated, 'web')
   assert.equal(live.telemetry.tmuxPane, '%9')
-  // 进程退出：锁消失，登记已没有 PTY 撑着，会话移除
-  removeLocalSession(id)
+  // 进程退出：锁消失后自动从活跃列表移除（即使未手动调 removeLocalSession）
   applyPresenceLocks(null, home, new Map())
   assert.equal(listAgySessions().some((s) => s.id === id), false)
+
+  // 新建会话场景：Web 临时 id 与 agy 真实 conversationId 不同，通过 tmuxSession 合并为一，不额外冒出外部会话
+  const tempId = 'web-temp-new-0001'
+  const realConvId = 'real-agy-conv-9999'
+  registerLocalSession({
+    id: tempId,
+    kind: 'chat',
+    cwd: '/data/dev/ursi-flow',
+    title: '新会话',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: now,
+    updatedAt: now,
+    pid: process.pid,
+    status: 'idle',
+  })
+  applyPresenceLocks(
+    null,
+    home,
+    new Map([
+      [
+        realConvId,
+        {
+          conversationId: realConvId,
+          pid: 5353,
+          cwd: '/data/dev/ursi-flow',
+          tmuxPane: '%12',
+          tmuxSession: tmuxSessionNameOf(tempId),
+        },
+      ],
+    ]),
+  )
+  const merged = listAgySessions().filter((s) => s.id === tempId || s.id === realConvId)
+  assert.equal(merged.length, 1)
+  assert.equal(merged[0].id, tempId)
+  assert.equal(merged[0].originated, 'web')
+  assert.equal(merged[0].capabilities.occupied, false)
+  assert.equal(merged[0].telemetry.tmuxPane, '%12')
+
+  // 真实锁消失：合并后的会话随之移除
+  applyPresenceLocks(null, home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === tempId || s.id === realConvId), false)
+
+  // 超过 30 秒启动宽限期仍未见锁：僵尸登记自动清理
+  const staleTempId = 'web-temp-stale-0002'
+  registerLocalSession({
+    id: staleTempId,
+    kind: 'chat',
+    cwd: '/data/dev/ursi-flow',
+    title: '超时未起',
+    firstMessage: null,
+    model: null,
+    mode: 'auto',
+    effort: null,
+    startedAt: now - 35_000,
+    updatedAt: now - 35_000,
+    pid: process.pid,
+    status: 'idle',
+  })
+  applyPresenceLocks(null, home, new Map())
+  assert.equal(listAgySessions().some((s) => s.id === staleTempId), false)
 })
 
-test('parsePresenceScanOutput 解析 id pid cwd pane 四列并忽略坏行', () => {
-  const out = ['a\t11\t/home/x\t%0', 'b\t22\t/home/y\t', 'bad\tx\t\t', ''].join('\n')
+test('parsePresenceScanOutput 解析 id pid cwd pane tmuxSession 列并忽略坏行', () => {
+  const out = ['a\t11\t/home/x\t%0\tagy-123', 'b\t22\t/home/y\t', 'bad\tx\t\t', ''].join('\n')
   const m = parsePresenceScanOutput(out)
   assert.deepEqual([...m.keys()], ['a', 'b'])
   assert.equal(m.get('a')?.tmuxPane, '%0')
+  assert.equal(m.get('a')?.tmuxSession, 'agy-123')
+  assert.equal(m.get('b')?.tmuxSession, null)
   assert.equal(m.get('b')?.tmuxPane, null)
   assert.equal(m.get('b')?.cwd, '/home/y')
 })

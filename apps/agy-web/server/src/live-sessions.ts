@@ -59,6 +59,7 @@ export interface PresenceLockInfo {
   pid: number
   cwd: string
   tmuxPane: string | null
+  tmuxSession?: string | null
 }
 
 export interface SqliteConversationSummary {
@@ -99,6 +100,7 @@ export interface LocalRegisteredSession {
   status: 'running' | 'idle' | 'done' | 'error' | 'cancelled'
   tmuxPane?: string | null
   hasObservedPresence?: boolean
+  linkedConversationId?: string | null
   answer?: string | null
   error?: string | null
   outputLength?: number
@@ -271,7 +273,15 @@ export async function readHeartbeatFiles(agyHome = AGY_HOME): Promise<Map<string
   return map
 }
 
+/**
+ * 本机与远程设备共用的锁探测脚本。Linux 走 /proc，macOS 用 lsof，并通过 tmux list-panes 补全 pane 与 session。
+ * 输出每行 `id\tpid\tcwd\tpane\ttmuxSession`。
+ */
 const PRESENCE_SCAN_SCRIPT = `PRESENCE="$1"
+TMUX_PANES=""
+if command -v tmux >/dev/null 2>&1; then
+  TMUX_PANES=$(tmux list-panes -a -F '#{pane_id}|#{pane_pid}|#{session_name}' 2>/dev/null) || TMUX_PANES=
+fi
 if [ -d /proc/self/fd ]; then
   for fdlink in /proc/[0-9]*/fd/*; do
     target=$(readlink "$fdlink" 2>/dev/null) || continue
@@ -280,22 +290,51 @@ if [ -d /proc/self/fd ]; then
     id=\${target##*/}; id=\${id%.lock}
     cwd=$(readlink "/proc/$pid/cwd" 2>/dev/null) || cwd=
     pane=$(tr '\\0' '\\n' < "/proc/$pid/environ" 2>/dev/null | sed -n 's/^TMUX_PANE=//p' | head -1) || pane=
-    printf '%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$cwd" "$pane"
+    sess=
+    if [ -n "$TMUX_PANES" ]; then
+      if [ -n "$pane" ]; then
+        sess=$(printf '%s\\n' "$TMUX_PANES" | awk -F'|' -v p="$pane" '$1==p{print $3; exit}')
+      else
+        ppid=$(awk '/^PPid:/{print $2; exit}' "/proc/$pid/status" 2>/dev/null) || ppid=
+        match=$(printf '%s\\n' "$TMUX_PANES" | awk -F'|' -v a="$pid" -v b="$ppid" '$2==a||$2==b{print $1 "|" $3; exit}')
+        if [ -n "$match" ]; then
+          pane=\${match%%|*}
+          sess=\${match#*|}
+        fi
+      fi
+    fi
+    printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$cwd" "$pane" "$sess"
   done
 else
   lsof +D "$PRESENCE" 2>/dev/null | awk 'NR>1 && $NF ~ /\\.lock$/ && $4 ~ /[0-9]+[uw]$/ && !seen[$NF]++ { n=split($NF,p,"/"); id=p[n]; sub(/\\.lock$/,"",id); print id "\\t" $2 }' | while IFS="$(printf '\\t')" read -r id pid; do
     cwd=$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1) || cwd=
-    printf '%s\\t%s\\t%s\\t\\n' "$id" "$pid" "$cwd"
+    pane=
+    sess=
+    if [ -n "$TMUX_PANES" ]; then
+      ppid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ') || ppid=
+      match=$(printf '%s\\n' "$TMUX_PANES" | awk -F'|' -v a="$pid" -v b="$ppid" '$2==a||$2==b{print $1 "|" $3; exit}')
+      if [ -n "$match" ]; then
+        pane=\${match%%|*}
+        sess=\${match#*|}
+      fi
+    fi
+    printf '%s\\t%s\\t%s\\t%s\\t%s\\n' "$id" "$pid" "$cwd" "$pane" "$sess"
   done
 fi`
 
 export function parsePresenceScanOutput(stdout: string): Map<string, PresenceLockInfo> {
   const found = new Map<string, PresenceLockInfo>()
   for (const line of stdout.split('\n')) {
-    const [id, pidRaw, cwd = '', pane = ''] = line.split('\t')
+    const [id, pidRaw, cwd = '', pane = '', tmuxSession = ''] = line.split('\t')
     const pid = Number(pidRaw)
     if (!id || !Number.isInteger(pid) || pid <= 0) continue
-    found.set(id, { conversationId: id, pid, cwd, tmuxPane: pane || null })
+    found.set(id, {
+      conversationId: id,
+      pid,
+      cwd,
+      tmuxPane: pane || null,
+      tmuxSession: tmuxSession || null,
+    })
   }
   return found
 }
@@ -668,13 +707,38 @@ function handleActiveRemoval(id: string, agyHome: string): void {
   } catch { /* ignore */ }
 }
 
+function findLinkedLocalSession(
+  device: string | null,
+  conversationId: string,
+): LocalRegisteredSession | undefined {
+  for (const local of localSessions.values()) {
+    if (local.kind !== 'chat') continue
+    if (scopeDeviceOfLocal(local) !== device) continue
+    if (local.linkedConversationId === conversationId) return local
+  }
+  return undefined
+}
+
 function upsertSingleSessionEntity(id: string, device: string | null, basePath: string): void {
   const scope = ensureScope(device, basePath)
-  const summary = scope.summaries.get(id)
-  const beat = scope.heartbeats.get(id)
-  const lock = scope.locks.get(id)
+  const linkedOwner = findLinkedLocalSession(device, id)
+  if (linkedOwner && linkedOwner.id !== id) {
+    // 该锁/心跳已合并到 Web 发起的会话实体上，不作为独立的外部会话重复展示
+    allEntities.delete(id)
+    if (activeEntities.has(id)) {
+      activeEntities.delete(id)
+      notifyListeners([], [id])
+    }
+    upsertSingleSessionEntity(linkedOwner.id, device, basePath)
+    return
+  }
+
   const local = localSessions.get(id)
   if (local && scopeDeviceOfLocal(local) !== device) return
+  const effectiveId = local?.linkedConversationId || id
+  const summary = scope.summaries.get(effectiveId) ?? scope.summaries.get(id)
+  const beat = scope.heartbeats.get(effectiveId) ?? scope.heartbeats.get(id)
+  const lock = scope.locks.get(effectiveId) ?? scope.locks.get(id)
 
   if (!summary && !beat && !lock && !local) {
     allEntities.delete(id)
@@ -710,19 +774,59 @@ function upsertScope(device: string | null, basePath: string): void {
   for (const id of ids) upsertSingleSessionEntity(id, device, basePath)
 }
 
-export function applyPresenceLocks(device: string | null, basePath: string, locks: Map<string, PresenceLockInfo>): void {
-  ensureScope(device, basePath).locks = locks
-  if (device === null) {
-    for (const [id, local] of localSessions.entries()) {
-      const lock = local.kind === 'chat' ? locks.get(id) : undefined
-      if (!lock) continue
-      local.hasObservedPresence = true
-      if (lock.tmuxPane) {
-        local.tmuxPane = lock.tmuxPane
-        lastKnownTmuxPanes.set(id, lock.tmuxPane)
+const STARTUP_GRACE_MS = 30_000
+
+/**
+ * 本服务打开的 TUI 登记（`localSessions` 里 kind=chat）与锁的对账：
+ * 1. 按会话 ID、已关联 conversationId、或 tmuxSession/tmuxPane 匹配真实锁，消除「新建会话一变二」。
+ * 2. 曾见过锁但锁已消失（进程退出），或超过启动宽限期仍未见锁，自动清理僵尸登记。
+ */
+function reconcileLocalSessions(
+  device: string | null,
+  locks: Map<string, PresenceLockInfo>,
+  now = Date.now(),
+): void {
+  for (const [id, local] of [...localSessions.entries()]) {
+    if (local.kind !== 'chat') continue
+    if (scopeDeviceOfLocal(local) !== device) continue
+
+    const expectedTmux = tmuxSessionNameOf(id)
+    let match =
+      locks.get(id) ??
+      (local.linkedConversationId ? locks.get(local.linkedConversationId) : undefined)
+    if (!match) {
+      for (const candidate of locks.values()) {
+        if (
+          (candidate.tmuxSession && candidate.tmuxSession === expectedTmux) ||
+          (local.tmuxPane && candidate.tmuxPane === local.tmuxPane)
+        ) {
+          match = candidate
+          break
+        }
       }
     }
+
+    if (match) {
+      local.hasObservedPresence = true
+      if (match.conversationId !== id) {
+        local.linkedConversationId = match.conversationId
+      }
+      if (match.tmuxPane) {
+        local.tmuxPane = match.tmuxPane
+        lastKnownTmuxPanes.set(id, match.tmuxPane)
+      }
+      continue
+    }
+
+    if (local.hasObservedPresence || now - local.startedAt > STARTUP_GRACE_MS) {
+      localSessions.delete(id)
+    }
   }
+}
+
+export function applyPresenceLocks(device: string | null, basePath: string, locks: Map<string, PresenceLockInfo>): void {
+  ensureScope(device, basePath).locks = locks
+  reconcileLocalSessions(device, locks)
   upsertScope(device, basePath)
 }
 
