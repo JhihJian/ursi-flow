@@ -29,7 +29,7 @@ import {
   syncAgySessions,
   tmuxSessionNameOf,
 } from '../src/live-sessions.ts'
-import { buildAgyTerminalCommand, decodeWsFrames, encodeWsText } from '../src/pty-bridge.ts'
+import { buildAgyTerminalCommand, buildPtyEnv, decodeWsFrames, encodeWsText } from '../src/pty-bridge.ts'
 import { abortAgySessionTask, buildAgyPrintArgs, startAgySessionTask } from '../src/task-runner.ts'
 
 test('extractCleanUserPrompt 剥离 <USER_REQUEST> 与附加元数据标签', () => {
@@ -155,7 +155,9 @@ test('buildAgyTerminalCommand 本机与远程都包在登录 shell 里并绑定�
   assert.equal(local.command[1], '-lc')
   const script = local.command[2]
   const tmuxSession = tmuxSessionNameOf('new-local-conv')
-  assert.ok(script.includes(`tmux new-session -A -s '${tmuxSession}'`), script)
+  assert.ok(script.includes(`tmux -u new-session -d -s '${tmuxSession}'`), script)
+  assert.ok(script.includes(`tmux -u set-option -t '${tmuxSession}' mouse on`), script)
+  assert.ok(script.includes(`exec tmux -u attach-session -t '${tmuxSession}'`), script)
   assert.ok(script.includes("-c '/data/dev/ursi-flow'"))
   assert.ok(script.includes("'agy' '--model' 'pro' '--mode' 'auto' '--effort' 'medium'"), script)
   assert.equal(local.tmuxSession, tmuxSession)
@@ -208,6 +210,25 @@ test('buildAgyTerminalCommand 本机与远程都包在登录 shell 里并绑定�
     rows: 24,
   })
   assert.ok(resume.command[2].includes("'--conversation' 'resume-conv'"), resume.command[2])
+})
+
+test('buildPtyEnv 在缺失 UTF-8 locale 时兜底 en_US.UTF-8，已有时保留原值', () => {
+  assert.deepEqual(buildPtyEnv({}), {
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+    LANG: 'en_US.UTF-8',
+    LC_CTYPE: 'en_US.UTF-8',
+  })
+  assert.deepEqual(buildPtyEnv({ LANG: 'C' }), {
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+    LANG: 'en_US.UTF-8',
+    LC_CTYPE: 'en_US.UTF-8',
+  })
+  assert.deepEqual(buildPtyEnv({ LANG: 'zh_CN.UTF-8' }), {
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+  })
 })
 
 test('scanPresenceLocksLocal 只认有进程持有的锁，锁文件残留不算活跃', async () => {

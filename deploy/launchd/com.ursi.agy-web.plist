@@ -15,6 +15,8 @@
 	<dict>
 		<key>PATH</key>
 		<string>@SERVICE_PATH@</string>
+		<key>LANG</key>
+		<string>en_US.UTF-8</string>
 		<key>AGY_WEB_HOST</key>
 		<string>@BACKEND_HOST@</string>
 		<key>AGY_WEB_PORT</key>

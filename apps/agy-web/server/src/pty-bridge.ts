@@ -51,6 +51,20 @@ export interface AgyTerminalLaunch {
   cwd: string
 }
 
+/** 构造 PTY 环境变量：在 macOS launchd / 非交互 SSH 缺失 UTF-8 locale 时兜底补上 en_US.UTF-8。 */
+export function buildPtyEnv(baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {
+    TERM: 'xterm-256color',
+    COLORTERM: 'truecolor',
+  }
+  const locale = baseEnv.LC_ALL || baseEnv.LC_CTYPE || baseEnv.LANG || ''
+  if (!/utf-?8/i.test(locale)) {
+    env.LANG = 'en_US.UTF-8'
+    env.LC_CTYPE = 'en_US.UTF-8'
+  }
+  return env
+}
+
 /** 构造专职化的 agy CLI TUI 启动命令（本机与远程 ssh:// 同构）。 */
 export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): AgyTerminalLaunch {
   const existing = getAgySession(spec.sessionId)
@@ -66,9 +80,10 @@ export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): AgyTermina
   const quotedCwd = shellQuote(resolved.cwd)
   const tmuxSession = tmuxSessionNameOf(spec.sessionId)
   const paneTarget = existing?.telemetry.tmuxPane?.trim()
-  const fallbackNew = `exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${quotedCwd} -- ${quotedAgy}`
+  const quotedTmux = shellQuote(tmuxSession)
+  const fallbackNew = `tmux -u has-session -t ${quotedTmux} 2>/dev/null || tmux -u new-session -d -s ${quotedTmux} -c ${quotedCwd} -- ${quotedAgy}; tmux -u set-option -t ${quotedTmux} mouse on; exec tmux -u attach-session -t ${quotedTmux}`
   const attachBranch = paneTarget
-    ? `S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then exec tmux attach-session -t "$S"; fi; `
+    ? `S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then tmux -u set-option -t "$S" mouse on; exec tmux -u attach-session -t "$S"; fi; `
     : ''
   const script = `if command -v tmux >/dev/null 2>&1; then ${attachBranch}${fallbackNew}; else cd ${quotedCwd} && exec ${quotedAgy}; fi`
 
@@ -268,7 +283,7 @@ export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex,
         args: launch.command.slice(1),
         cols,
         rows,
-        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        env: buildPtyEnv(),
       },
       (ev) => {
         if (ev.kind === 'data' && ev.data) return ws.sendBinary(ev.data)

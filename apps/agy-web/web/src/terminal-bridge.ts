@@ -103,6 +103,7 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
     cursorStyle: 'block',
     cursorInactiveStyle: 'outline',
     drawBoldTextInBrightColors: true,
+    fastScrollSensitivity: 5,
     fontFamily: computedFont,
     fontSize: 13,
     fontWeight: '400',
@@ -111,6 +112,7 @@ export function openAgyTerminalBridge(options: AgyTerminalBridgeOptions): AgyTer
     minimumContrastRatio: options.light ? 4.5 : 3,
     scrollback: 5000,
     scrollOnUserInput: true,
+    scrollSensitivity: 1.15,
     theme: options.light ? LIGHT_THEME : DARK_THEME,
   })
 
