@@ -27,6 +27,8 @@ export interface SidebarGroupProps {
   depth?: number
   /** 是否显示折叠箭头，默认 true；false 时仅靠缩进表达父子关系。 */
   chevron?: boolean
+  /** 折叠按钮的可访问名称，缺省为「展开」/「收起」。多个分组并列时传带对象名的文案，让读屏与 AI 能区分。 */
+  toggleLabel?: string
   /** 子级。通常是 SidebarRow 或另一个 SidebarGroup。 */
   children?: ReactNode
 }
@@ -37,7 +39,7 @@ export interface SidebarGroupProps {
  *
  * 父行是 div（SidebarRow as="div"），因为 chevron 是 button，HTML 不允许 button 嵌套。
  */
-export function SidebarGroup({ open, onToggle, onClick, label, meta, trailing, active, title, onContextMenu, className, depth, chevron = true, children }: SidebarGroupProps) {
+export function SidebarGroup({ open, onToggle, onClick, label, meta, trailing, active, title, onContextMenu, className, depth, chevron = true, toggleLabel, children }: SidebarGroupProps) {
   const inherited = useContext(DepthContext)
   const level = depth ?? inherited
   return (
@@ -58,7 +60,7 @@ export function SidebarGroup({ open, onToggle, onClick, label, meta, trailing, a
               <button
                 type="button"
                 className={cx('sb-chevron', open && 'is-open')}
-                aria-label={open ? '收起' : '展开'}
+                aria-label={toggleLabel ?? (open ? '收起' : '展开')}
                 aria-expanded={open}
                 onClick={(event) => {
                   event.stopPropagation()

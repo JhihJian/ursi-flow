@@ -33,7 +33,7 @@ function RefLinkList({
   onSelect: (id: string) => void
 }) {
   return (
-    <div className="kb-link-group">
+    <div className="kb-link-group" role="group" aria-label={`${title}，共 ${items.length} 张`}>
       <div className="kb-link-group-title">
         <span>{title}</span>
         <span className="kb-link-count">{items.length}</span>
@@ -50,6 +50,7 @@ function RefLinkList({
                 type="button"
                 className={superseded ? 'kb-ref-chip kb-ref-chip--superseded' : 'kb-ref-chip'}
                 title={superseded ? `[[${item.id}]] ${item.title}（已被 ${item.supersededBy} 取代）` : `[[${item.id}]] ${item.title}`}
+                aria-label={`打开卡片 ${item.id} ${item.title}${superseded ? `（已被 ${item.supersededBy} 取代）` : ''}`}
                 onClick={() => onSelect(item.id)}
               >
                 <span className="kb-id-pill">{item.id}</span>
@@ -165,12 +166,14 @@ export function KbWorkspace() {
   const totalIssues = issueCounts.error + issueCounts.warn
 
   return (
-    <div className="kb-workspace">
-      <div className="kb-ws-toolbar">
+    <section className="kb-workspace" aria-label="知识库工作区">
+      <div className="kb-ws-toolbar" role="toolbar" aria-label="知识库工具栏">
         <div className="kb-ws-tabs" role="tablist" aria-label="工作区视图">
           <button
             type="button"
             role="tab"
+            id="kb-tab-card"
+            aria-controls="kb-ws-panel"
             aria-selected={viewMode === 'card'}
             className={viewMode === 'card' ? 'kb-tab is-active' : 'kb-tab'}
             onClick={() => setViewMode('card')}
@@ -180,6 +183,8 @@ export function KbWorkspace() {
           <button
             type="button"
             role="tab"
+            id="kb-tab-search"
+            aria-controls="kb-ws-panel"
             aria-selected={viewMode === 'search'}
             className={viewMode === 'search' ? 'kb-tab is-active' : 'kb-tab'}
             onClick={() => setViewMode('search')}
@@ -189,6 +194,8 @@ export function KbWorkspace() {
           <button
             type="button"
             role="tab"
+            id="kb-tab-check"
+            aria-controls="kb-ws-panel"
             aria-selected={viewMode === 'check'}
             className={viewMode === 'check' ? 'kb-tab is-active' : 'kb-tab'}
             onClick={() => {
@@ -199,7 +206,7 @@ export function KbWorkspace() {
           </button>
         </div>
 
-        <form className="kb-ws-quicksearch" onSubmit={handleSearchSubmit}>
+        <form className="kb-ws-quicksearch" role="search" aria-label="全文检索栏" onSubmit={handleSearchSubmit}>
           <input
             type="search"
             className="kb-input kb-ws-search-input"
@@ -231,11 +238,17 @@ export function KbWorkspace() {
         ) : null}
       </div>
 
-      <div className="kb-ws-scroll">
+      <div
+        className="kb-ws-scroll"
+        id="kb-ws-panel"
+        role="tabpanel"
+        aria-labelledby={`kb-tab-${viewMode}`}
+        aria-busy={searching || checking || loadingCard}
+      >
         {viewMode === 'search' ? (
           <section className="kb-search-panel" aria-label="全文线索检索结果">
             <div className="kb-search-controls">
-              <span className="kb-search-summary">
+              <span className="kb-search-summary" role="status">
                 {searchResult
                   ? `“${searchResult.query}” 共命中 ${searchResult.hits.length} 张卡片`
                   : '输入关键词跨标题、线索与正文检索'}
@@ -267,10 +280,16 @@ export function KbWorkspace() {
               </div>
             ) : null}
 
-            {searching ? <div className="kb-empty-state">正在检索卡片盒…</div> : null}
+            {searching ? (
+              <div className="kb-empty-state" role="status">
+                正在检索卡片盒…
+              </div>
+            ) : null}
 
             {!searching && searchResult && searchResult.hits.length === 0 ? (
-              <div className="kb-empty-state">未命中与“{searchResult.query}”相关的卡片</div>
+              <div className="kb-empty-state" role="status">
+                未命中与“{searchResult.query}”相关的卡片
+              </div>
             ) : null}
 
             {!searching && searchResult && searchResult.hits.length > 0 ? (
@@ -286,6 +305,7 @@ export function KbWorkspace() {
                         <button
                           type="button"
                           className="kb-hit-title-btn"
+                          aria-label={`打开卡片 ${hit.card.id} ${hit.card.title}`}
                           onClick={() => void selectCard(hit.card.id)}
                         >
                           <span className="kb-id-pill">{hit.card.id}</span>
@@ -320,6 +340,7 @@ export function KbWorkspace() {
                                 key={c.id}
                                 type="button"
                                 className="kb-mini-jump"
+                                aria-label={`打开同类卡片 ${c.id}`}
                                 onClick={() => void selectCard(c.id)}
                               >
                                 {c.id}
@@ -335,6 +356,7 @@ export function KbWorkspace() {
                                 key={a.id}
                                 type="button"
                                 className="kb-mini-jump"
+                                aria-label={`打开相邻卡片 ${a.id}`}
                                 onClick={() => void selectCard(a.id)}
                               >
                                 {a.id}
@@ -373,15 +395,17 @@ export function KbWorkspace() {
             ) : null}
 
             {checking ? (
-              <div className="kb-empty-state">正在执行图公理与规范校验…</div>
+              <div className="kb-empty-state" role="status">
+                正在执行图公理与规范校验…
+              </div>
             ) : checkResult ? (
               checkResult.issues.length === 0 ? (
-                <div className="kb-banner kb-banner--ok">
+                <div className="kb-banner kb-banner--ok" role="status">
                   <CheckCircle2 size={15} />
                   <span>基线校验通过，未发现错误或警告。</span>
                 </div>
               ) : (
-                <ul className="kb-issue-list">
+                <ul className="kb-issue-list" aria-label="基线校验问题">
                   {checkResult.issues.map((issue, idx) => (
                     <li
                       key={`${issue.code}-${issue.target ?? idx}-${idx}`}
@@ -394,6 +418,7 @@ export function KbWorkspace() {
                           <button
                             type="button"
                             className="kb-mini-jump"
+                            aria-label={`打开出问题的卡片 ${issue.target}`}
                             onClick={() => void selectCard(issue.target!)}
                           >
                             [[{issue.target}]]
@@ -441,6 +466,7 @@ export function KbWorkspace() {
                     key={c.id}
                     type="button"
                     className={isSuperseded(c.supersededBy) ? 'kb-ref-chip kb-ref-chip--superseded' : 'kb-ref-chip'}
+                    aria-label={`打开卡片 ${c.id} ${c.title}`}
                     onClick={() => void selectCard(c.id)}
                   >
                     <span className="kb-id-pill">{c.id}</span>
@@ -460,7 +486,9 @@ export function KbWorkspace() {
             )}
           </div>
         ) : loadingCard && cardDetail?.card.id !== selectedCardId ? (
-          <div className="kb-empty-state">加载卡片 [[{selectedCardId}]]…</div>
+          <div className="kb-empty-state" role="status">
+            加载卡片 [[{selectedCardId}]]…
+          </div>
         ) : cardError ? (
           <div className="kb-banner kb-banner--error" role="alert">
             <span>加载卡片 [[{selectedCardId}]] 失败：{cardError}</span>
@@ -545,6 +573,9 @@ export function KbWorkspace() {
                 </div>
               </div>
 
+              <span className="kb-sr-only" role="status">
+                {copyStatus ?? ''}
+              </span>
               {copyError ? (
                 <p className="kb-inline-error" role="alert">
                   复制失败：{copyError}
@@ -552,13 +583,14 @@ export function KbWorkspace() {
               ) : null}
 
               {cardDetail.card.cues.length > 0 ? (
-                <div className="kb-cues-row" aria-label="检索线索">
+                <div className="kb-cues-row" role="group" aria-label="检索线索">
                   {cardDetail.card.cues.map((cue) => (
                     <button
                       key={cue}
                       type="button"
                       className="kb-cue-chip kb-cue-chip--clickable"
                       title={`按线索“${cue}”检索`}
+                      aria-label={`按线索“${cue}”检索`}
                       onClick={() => void runSearch(cue, searchLimit)}
                     >
                       {cue}
@@ -575,7 +607,7 @@ export function KbWorkspace() {
                   <span>同类实例</span>
                 </span>
                 <div className="kb-neighbor-items">
-                  <span className="kb-congener-tab is-current">
+                  <span className="kb-congener-tab is-current" aria-current="true">
                     <span className="kb-id-pill">{cardDetail.card.id}</span>
                     <span>{cardDetail.card.title}</span>
                   </span>
@@ -586,6 +618,7 @@ export function KbWorkspace() {
                         key={item.id}
                         type="button"
                         className={sup ? 'kb-congener-tab kb-congener-tab--superseded' : 'kb-congener-tab'}
+                        aria-label={`打开同类卡片 ${item.id} ${item.title}${sup ? '（已被取代）' : ''}`}
                         onClick={() => void selectCard(item.id)}
                       >
                         <span className="kb-id-pill">{item.id}</span>
@@ -612,6 +645,7 @@ export function KbWorkspace() {
                           key={item.id}
                           type="button"
                           className={sup ? 'kb-adjacent-btn kb-adjacent-btn--superseded' : 'kb-adjacent-btn'}
+                          aria-label={`打开相邻卡片 ${item.id} ${item.title}${sup ? '（已被取代）' : ''}`}
                           onClick={() => void selectCard(item.id)}
                         >
                           <span className="kb-id-pill">{item.id}</span>
@@ -624,7 +658,7 @@ export function KbWorkspace() {
               </div>
             </nav>
 
-            <section className="kb-card-content" aria-label="卡片正文">
+            <section className="kb-card-content" aria-label={`卡片 ${cardDetail.card.id} 正文`}>
               <CardBody
                 body={cardDetail.card.body}
                 onNavigate={(id) => {
@@ -676,7 +710,7 @@ export function KbWorkspace() {
                     <span>单卡校验提示</span>
                     <span className="kb-link-count">{cardDetail.issues.length}</span>
                   </div>
-                  <ul className="kb-issue-list">
+                  <ul className="kb-issue-list" aria-label="单卡校验提示">
                     {cardDetail.issues.map((issue, idx) => (
                       <li
                         key={`${issue.code}-${idx}`}
@@ -710,7 +744,11 @@ export function KbWorkspace() {
                   <Sparkles size={14} />
                   <span>委派 Agent 延伸 / 迭代（[[{cardDetail.card.id}]]）</span>
                 </div>
-                <form className="kb-agent-form" onSubmit={(e) => void handleDispatchAgent(e)}>
+                <form
+                  className="kb-agent-form"
+                  aria-label="委派 Agent"
+                  onSubmit={(e) => void handleDispatchAgent(e)}
+                >
                   <select
                     className="kb-select"
                     aria-label="目标 Agent"
@@ -741,7 +779,7 @@ export function KbWorkspace() {
                 ) : null}
 
                 {dispatchResult ? (
-                  <div className="kb-banner kb-banner--ok">
+                  <div className="kb-banner kb-banner--ok" role="status">
                     <span>
                       已委派至 {dispatchResult.target}
                       {dispatchResult.sessionId ? `（会话 ${dispatchResult.sessionId}）` : ''}
@@ -755,6 +793,6 @@ export function KbWorkspace() {
         ) : null}
       </div>
       <CreateCardDialog />
-    </div>
+    </section>
   )
 }

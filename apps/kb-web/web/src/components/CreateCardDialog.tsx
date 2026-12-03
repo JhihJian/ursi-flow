@@ -110,7 +110,12 @@ export function CreateCardDialog() {
 
   return (
     <Dialog open={createDialogOpen} title="新建知识卡片" width={580} onClose={closeCreateDialog}>
-      <form className="kb-create-form" onSubmit={(e) => void handleSubmit(e)}>
+      <form
+        className="kb-create-form"
+        aria-label="新建知识卡片表单"
+        aria-busy={submitting}
+        onSubmit={(e) => void handleSubmit(e)}
+      >
         <div className="kb-field">
           <label className="kb-field-label" htmlFor="kb-create-relation">
             归属位置
@@ -135,6 +140,8 @@ export function CreateCardDialog() {
               <select
                 className="kb-select kb-relation-target"
                 aria-label="关联目标卡片"
+                required
+                aria-invalid={error && !targetId.trim() ? true : undefined}
                 value={targetId}
                 onChange={(e) => setTargetId(e.target.value)}
               >
@@ -157,6 +164,9 @@ export function CreateCardDialog() {
             type="text"
             className="kb-input"
             aria-label="卡片标题"
+            required
+            aria-invalid={error && !title.trim() ? true : undefined}
+            aria-describedby={error ? 'kb-create-error' : undefined}
             placeholder="简洁概括该原子知识点的核心命题"
             value={title}
             onChange={(e) => setTitle(e.target.value)}
@@ -204,6 +214,8 @@ export function CreateCardDialog() {
               <button
                 type="button"
                 role="tab"
+                id="kb-create-body-tab-edit"
+                aria-controls="kb-create-body-panel"
                 aria-selected={bodyMode === 'edit'}
                 className={bodyMode === 'edit' ? 'kb-md-tab is-active' : 'kb-md-tab'}
                 onClick={() => setBodyMode('edit')}
@@ -213,6 +225,8 @@ export function CreateCardDialog() {
               <button
                 type="button"
                 role="tab"
+                id="kb-create-body-tab-preview"
+                aria-controls="kb-create-body-panel"
                 aria-selected={bodyMode === 'preview'}
                 className={bodyMode === 'preview' ? 'kb-md-tab is-active' : 'kb-md-tab'}
                 onClick={() => setBodyMode('preview')}
@@ -226,13 +240,22 @@ export function CreateCardDialog() {
               id="kb-create-body"
               className="kb-textarea"
               aria-label="卡片正文"
+              required
+              aria-invalid={error && !body.trim() ? true : undefined}
+              aria-describedby={error ? 'kb-create-error' : undefined}
               rows={7}
               placeholder="撰写自包含的原子论述，可用 [[编号]] 引用其他卡片…"
               value={body}
               onChange={(e) => setBody(e.target.value)}
             />
           ) : (
-            <div className="kb-md-preview" aria-label="正文预览">
+            <div
+              id="kb-create-body-panel"
+              role="tabpanel"
+              aria-labelledby="kb-create-body-tab-preview"
+              className="kb-md-preview"
+              aria-label="正文预览"
+            >
               {body.trim() ? (
                 <CardBody body={body} onNavigate={() => {}} />
               ) : (
@@ -258,7 +281,7 @@ export function CreateCardDialog() {
         </div>
 
         {error ? (
-          <div className="kb-inline-error" role="alert">
+          <div id="kb-create-error" className="kb-inline-error" role="alert">
             {error}
           </div>
         ) : null}

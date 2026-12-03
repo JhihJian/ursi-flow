@@ -127,8 +127,8 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
   const totalIssues = issueCounts.error + issueCounts.warn
 
   const content = (
-    <div className="kb-sidebar">
-      <div className="kb-sb-location">
+    <section className="kb-sidebar" aria-label="知识库侧边栏">
+      <div className="kb-sb-location" role="group" aria-label="知识库位置与操作">
         <div className="kb-sb-location-row">
           <span className="kb-sb-location-path" title={locationUri || '未绑定知识库目录'}>
             {formatLocationLabel(locationUri)}
@@ -182,11 +182,18 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
         </div>
 
         {inlineSwitchOpen && !host?.listDir ? (
-          <form className="kb-sb-location-form" onSubmit={(e) => void handleInlineSubmit(e)}>
+          <form
+            className="kb-sb-location-form"
+            aria-label="绑定知识库目录"
+            onSubmit={(e) => void handleInlineSubmit(e)}
+          >
             <input
               type="text"
               className="kb-input"
               aria-label="知识库位置 URI"
+              required
+              aria-invalid={locationError ? true : undefined}
+              aria-describedby={locationError ? 'kb-location-error' : undefined}
               placeholder="/abs/path 或 file:///abs/path"
               value={locationInput}
               onChange={(e) => setLocationInput(e.target.value)}
@@ -207,7 +214,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
               </button>
             </div>
             {locationError ? (
-              <p className="kb-inline-error" role="alert">
+              <p id="kb-location-error" className="kb-inline-error" role="alert">
                 {locationError}
               </p>
             ) : null}
@@ -232,7 +239,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
       ) : null}
 
       <div className="kb-sb-meta-bar">
-        <span className="kb-sb-count">
+        <span className="kb-sb-count" role="status">
           {hasFilter ? `${filteredCards.length} / ${cards.length} 卡` : `${cards.length} 张卡片`}
         </span>
         <button
@@ -260,7 +267,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
         </button>
       </div>
 
-      <div className="kb-sb-filter">
+      <div className="kb-sb-filter" role="search" aria-label="卡片过滤">
         <input
           type="search"
           className="kb-input kb-sb-filter-input"
@@ -288,7 +295,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
         </div>
       ) : null}
 
-      <div className="kb-sb-list" role="region" aria-label="知识卡邻域列表">
+      <div className="kb-sb-list" role="region" aria-label="知识卡邻域列表" aria-busy={loadingList}>
         {loadingList && cards.length === 0 ? (
           <div className="kb-sb-empty">加载卡片索引…</div>
         ) : clusters.length === 0 ? (
@@ -329,6 +336,9 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
               <SidebarGroup
                 key={cluster.root}
                 open={isOpen}
+                toggleLabel={`${isOpen ? '收起' : '展开'}${
+                  trunkItem ? `卡片 ${trunkItem.card.id} ${trunkItem.card.title}` : `根簇 ${cluster.root}`
+                }的邻域（${cluster.items.length} 卡）`}
                 onToggle={() => toggleRoot(cluster.root)}
                 active={trunkItem ? selectedCardId === trunkItem.card.id : false}
                 className={
@@ -391,7 +401,7 @@ export function KbSidebar({ collapsed, collapse, expand, dock }: ModuleSidebarPr
           }}
         />
       ) : null}
-    </div>
+    </section>
   )
 
   if (dock === 'right') {
