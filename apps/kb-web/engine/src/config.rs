@@ -20,7 +20,7 @@ pub struct KbConfig {
 }
 
 fn default_title_max_chars() -> usize {
-    9
+    12
 }
 fn default_body_min_chars() -> usize {
     150
@@ -47,6 +47,30 @@ impl Default for KbConfig {
     }
 }
 
+fn is_cjk(c: char) -> bool {
+    matches!(c as u32,
+        0x2E80..=0x9FFF | 0xAC00..=0xD7AF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF | 0x3000..=0x303F | 0x20000..=0x2FA1F)
+}
+
+/// Title length: each CJK char counts as one; a run of non-CJK chars
+/// (an English word, split by whitespace) counts as one.
+pub fn count_title_units(title: &str) -> usize {
+    let mut n = 0;
+    let mut in_word = false;
+    for c in title.chars() {
+        if c.is_whitespace() {
+            in_word = false;
+        } else if is_cjk(c) {
+            n += 1;
+            in_word = false;
+        } else if !in_word {
+            n += 1;
+            in_word = true;
+        }
+    }
+    n
+}
+
 /// Counts `<svg` occurrences (case-insensitive) in card body.
 pub fn count_svgs(body: &str) -> usize {
     let lower = body.to_ascii_lowercase();
@@ -57,7 +81,7 @@ pub fn count_svgs(body: &str) -> usize {
 pub fn lint_card(card: &Card, graph: &CardGraph, config: &KbConfig) -> Vec<Issue> {
     let mut issues = Vec::new();
 
-    let title_len = card.title.chars().filter(|c| !c.is_whitespace()).count();
+    let title_len = count_title_units(&card.title);
     if title_len > config.title_max_chars {
         issues.push(Issue {
             level: IssueLevel::Warn,
@@ -141,7 +165,7 @@ pub fn render_agents_md(config: &KbConfig, plugin_sections: &[(String, String)])
     out.push_str("- **显式引文 `refs` 与内联 `[[id]]`**：仅填写现存卡片编号。\n\n");
 
     out.push_str("## 2. 建议篇幅规范（来自 `kb.config.json`）\n\n");
-    out.push_str(&format!("- 标题建议不超过 **{}** 字。\n", config.title_max_chars));
+    out.push_str(&format!("- 标题建议不超过 **{}** 字（英文单词按空格分隔，每词算一字）。\n", config.title_max_chars));
     out.push_str(&format!(
         "- 剥离 `<svg>...</svg>` 后的正文建议 **{}–{}** 字。\n",
         config.body_min_chars, config.body_max_chars
@@ -165,4 +189,15 @@ pub fn render_agents_md(config: &KbConfig, plugin_sections: &[(String, String)])
     }
 
     out
+}
+
+#[cfg(test)]
+mod title_tests {
+    use super::count_title_units;
+    #[test]
+    fn counts_words_and_cjk() {
+        assert_eq!(count_title_units("虚拟地址映射"), 6);
+        assert_eq!(count_title_units("FakeIP 与 DNS cache"), 4);
+        assert_eq!(count_title_units("a  b\tc"), 3);
+    }
 }

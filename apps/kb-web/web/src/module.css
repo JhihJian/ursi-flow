@@ -1160,3 +1160,47 @@
   gap: 8px;
   padding-top: 4px;
 }
+
+/* ===== 新建卡片：正文编辑/预览切换 ===== */
+
+.kb-md-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.kb-md-tabs {
+  display: inline-flex;
+  border: 1px solid var(--ws-line-strong, #cfcfcf);
+}
+
+.kb-md-tab {
+  height: 22px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: var(--ws-ink, #1a1a1a);
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.kb-md-tab.is-active {
+  background: var(--ws-ink, #1a1a1a);
+  color: var(--ws-surface, #ffffff);
+}
+
+.kb-md-preview {
+  min-height: 120px;
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--ws-line-strong, #cfcfcf);
+}
+
+.kb-md-empty {
+  margin: 0;
+  color: var(--ws-muted, #888);
+  font-size: 12px;
+}

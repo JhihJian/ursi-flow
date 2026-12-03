@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { Dialog } from '@ursi/sidebar'
 import { KbApiError } from '../api'
 import { useKb } from '../context'
+import { CardBody } from './CardBody'
 import type { ImplicitRelation, KbIssue } from '../types'
 
 type RelationKind = 'standalone' | 'adjacent' | 'congener'
@@ -34,6 +35,7 @@ export function CreateCardDialog() {
   const [cuesInput, setCuesInput] = useState('')
   const [refsInput, setRefsInput] = useState('')
   const [body, setBody] = useState('')
+  const [bodyMode, setBodyMode] = useState<'edit' | 'preview'>('edit')
   const [rationale, setRationale] = useState('')
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -51,6 +53,7 @@ export function CreateCardDialog() {
     setCuesInput('')
     setRefsInput('')
     setBody('')
+    setBodyMode('edit')
     setRationale('')
     setError(null)
     setIssues([])
@@ -193,18 +196,50 @@ export function CreateCardDialog() {
         </div>
 
         <div className="kb-field">
-          <label className="kb-field-label" htmlFor="kb-create-body">
-            卡片正文（支持 Markdown）
-          </label>
-          <textarea
-            id="kb-create-body"
-            className="kb-textarea"
-            aria-label="卡片正文"
-            rows={7}
-            placeholder="撰写自包含的原子论述，可用 [[编号]] 引用其他卡片…"
-            value={body}
-            onChange={(e) => setBody(e.target.value)}
-          />
+          <div className="kb-md-head">
+            <label className="kb-field-label" htmlFor="kb-create-body">
+              卡片正文（支持 Markdown）
+            </label>
+            <div className="kb-md-tabs" role="tablist" aria-label="正文模式">
+              <button
+                type="button"
+                role="tab"
+                aria-selected={bodyMode === 'edit'}
+                className={bodyMode === 'edit' ? 'kb-md-tab is-active' : 'kb-md-tab'}
+                onClick={() => setBodyMode('edit')}
+              >
+                编辑
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={bodyMode === 'preview'}
+                className={bodyMode === 'preview' ? 'kb-md-tab is-active' : 'kb-md-tab'}
+                onClick={() => setBodyMode('preview')}
+              >
+                预览
+              </button>
+            </div>
+          </div>
+          {bodyMode === 'edit' ? (
+            <textarea
+              id="kb-create-body"
+              className="kb-textarea"
+              aria-label="卡片正文"
+              rows={7}
+              placeholder="撰写自包含的原子论述，可用 [[编号]] 引用其他卡片…"
+              value={body}
+              onChange={(e) => setBody(e.target.value)}
+            />
+          ) : (
+            <div className="kb-md-preview" aria-label="正文预览">
+              {body.trim() ? (
+                <CardBody body={body} onNavigate={() => {}} />
+              ) : (
+                <p className="kb-md-empty">暂无内容</p>
+              )}
+            </div>
+          )}
         </div>
 
         <div className="kb-field">
