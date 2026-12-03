@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { copyText } from '@ursi/clipboard'
-import { build } from '@ursi/location'
+import { build, parse } from '@ursi/location'
 import type { EntityProvider, ItemAction, ObjectAction } from '@ursi/entity'
 import { ContextMenu, SidebarGroup, SidebarRow, type MenuState } from '@ursi/sidebar'
 import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
@@ -102,6 +102,71 @@ function openDirInFiles(
   return host.openInFiles({ uri, source, label })
 }
 
+/** 解析会话所属设备：远程 `ssh://<device>/...` 返回设备名，本机返回 `本机`。 */
+export function resolveSessionDevice(session: Pick<AgySession, 'locationUri' | 'cwd'>): string {
+  const raw = session.locationUri || session.cwd || ''
+  if (raw) {
+    try {
+      const loc = parse(raw)
+      if (loc.scheme === 'ssh' && loc.device) return loc.device
+    } catch {
+      // 非标准 URI 时回退为本机
+    }
+  }
+  return '本机'
+}
+
+/** 侧边栏会话过滤：默认隐藏外部会话（originated !== 'web'），并支持按设备、标题、目录等搜索。 */
+export function filterSidebarSessions(
+  sessions: readonly AgySession[],
+  query: string,
+  showExternal: boolean,
+): AgySession[] {
+  const visible = showExternal ? sessions : sessions.filter((s) => s.originated === 'web')
+  const q = query.trim().toLowerCase()
+  if (!q) return [...visible]
+  return visible.filter((s) => {
+    const hay = [
+      s.id,
+      s.title ?? '',
+      s.firstMessage ?? '',
+      s.latestMessage ?? '',
+      s.cwd,
+      s.projectName,
+      s.model?.modelId ?? '',
+      resolveSessionDevice(s),
+    ]
+      .join(' ')
+      .toLowerCase()
+    return hay.includes(q)
+  })
+}
+
+/** 按位置（设备 + 目录）分组侧边栏会话。 */
+export function groupSidebarSessions(sessions: readonly AgySession[]) {
+  const groups = new Map<
+    string,
+    { key: string; cwd: string; projectName: string; device: string; items: AgySession[] }
+  >()
+  for (const s of sessions) {
+    const key = s.locationUri || s.cwd || '/'
+    const cwd = s.cwd || '/'
+    const existing = groups.get(key)
+    if (existing) {
+      existing.items.push(s)
+    } else {
+      groups.set(key, {
+        key,
+        cwd,
+        projectName: s.projectName || cwd.split('/').filter(Boolean).pop() || cwd,
+        device: resolveSessionDevice(s),
+        items: [s],
+      })
+    }
+  }
+  return [...groups.values()]
+}
+
 // ---------------------------------------------------------------------------
 // 侧边栏组件：按项目目录分组展示活跃与近期会话 + 底部「+ 新建 TUI 会话」
 // ---------------------------------------------------------------------------
@@ -125,45 +190,26 @@ export function AgySidebar({
   const { select } = useWorkspace()
   const containerRef = useRef<HTMLDivElement>(null)
   const [query, setQuery] = useState('')
+  const [showExternal, setShowExternal] = useState(false)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [closedGroups, setClosedGroups] = useState<Record<string, boolean>>({})
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return sessions
-    return sessions.filter((s) => {
-      const hay = [
-        s.id,
-        s.title ?? '',
-        s.firstMessage ?? '',
-        s.latestMessage ?? '',
-        s.cwd,
-        s.projectName,
-        s.model?.modelId ?? '',
-      ]
-        .join(' ')
-        .toLowerCase()
-      return hay.includes(q)
-    })
-  }, [sessions, query])
+  const externalCount = useMemo(
+    () => sessions.filter((s) => s.originated !== 'web').length,
+    [sessions],
+  )
 
-  const grouped = useMemo(() => {
-    const groups = new Map<string, { cwd: string; projectName: string; items: AgySession[] }>()
-    for (const s of filtered) {
-      const key = s.cwd || '/'
-      const existing = groups.get(key)
-      if (existing) {
-        existing.items.push(s)
-      } else {
-        groups.set(key, {
-          cwd: key,
-          projectName: s.projectName || key.split('/').filter(Boolean).pop() || key,
-          items: [s],
-        })
-      }
-    }
-    return [...groups.values()]
-  }, [filtered])
+  const visibleActiveCount = useMemo(
+    () => activeSessions.filter((s) => showExternal || s.originated === 'web').length,
+    [activeSessions, showExternal],
+  )
+
+  const filtered = useMemo(
+    () => filterSidebarSessions(sessions, query, showExternal),
+    [sessions, query, showExternal],
+  )
+
+  const grouped = useMemo(() => groupSidebarSessions(filtered), [filtered])
 
   const handleSelectSession = useCallback(
     (s: AgySession) => {
@@ -294,7 +340,7 @@ export function AgySidebar({
         collapse={collapse}
         expand={expand}
         items={[
-          { label: '活跃', value: String(activeSessions.length) },
+          { label: '活跃', value: String(visibleActiveCount) },
         ]}
       >
         <div className="agy-sidebar-inner">
@@ -309,6 +355,15 @@ export function AgySidebar({
             />
             <button
               type="button"
+              className={`agy-icon-btn agy-ext-toggle ${showExternal ? 'is-active' : ''}`}
+              aria-pressed={showExternal}
+              title={showExternal ? '隐藏外部终端会话' : `显示外部终端会话（${externalCount}）`}
+              onClick={() => setShowExternal((prev) => !prev)}
+            >
+              外部{externalCount > 0 ? ` ${externalCount}` : ''}
+            </button>
+            <button
+              type="button"
               className="agy-icon-btn"
               title="刷新活跃会话清单"
               onClick={() => void reloadSessions()}
@@ -319,19 +374,28 @@ export function AgySidebar({
 
           <div className="agy-sidebar-list">
             {grouped.length === 0 ? (
-              <div className="agy-sidebar-empty">暂无活跃会话，点击下方按钮启动新 TUI</div>
+              <div className="agy-sidebar-empty">
+                {!showExternal && externalCount > 0 && !query.trim()
+                  ? `暂无 Web 会话（已隐藏 ${externalCount} 个外部会话）`
+                  : '暂无活跃会话，点击下方按钮启动新 TUI'}
+              </div>
             ) : (
               grouped.map((group) => {
-                const isOpen = !closedGroups[group.cwd]
+                const isOpen = !closedGroups[group.key]
                 return (
                   <SidebarGroup
-                    key={group.cwd}
+                    key={group.key}
                     label={group.projectName}
-                    title={group.cwd}
-                    trailing={<span>{group.items.length}</span>}
+                    title={`${group.device} · ${group.cwd}`}
+                    trailing={
+                      <span className="agy-group-trailing">
+                        <span className="agy-group-device">{group.device}</span>
+                        <span>{group.items.length}</span>
+                      </span>
+                    }
                     open={isOpen}
                     onToggle={() => {
-                      setClosedGroups((prev) => ({ ...prev, [group.cwd]: !prev[group.cwd] }))
+                      setClosedGroups((prev) => ({ ...prev, [group.key]: !prev[group.key] }))
                       setSelectedCwd(group.cwd)
                     }}
                     onContextMenu={(e) => handleGroupContextMenu(e, group)}
@@ -341,6 +405,7 @@ export function AgySidebar({
                       const isOutput = s.telemetry.phase.category === 'output'
                       const isSelected = activeSessionId === s.id
                       const isManagedWeb = s.originated === 'web'
+                      const device = resolveSessionDevice(s)
                       const detail = isLive
                         ? formatPhaseSummary(s.telemetry.phase)
                         : `${s.telemetry.completedTurns} 轮 · ${formatTokenCount(s.telemetry.tokens.total)}`
@@ -358,7 +423,7 @@ export function AgySidebar({
                             .filter(Boolean)
                             .join(' ')}
                           label={s.title || s.firstMessage || `会话 #${s.id.slice(0, 8)}`}
-                          meta={detail}
+                          meta={`${device} · ${detail}`}
                           trailing={
                             isManagedWeb ? (
                               <button

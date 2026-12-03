@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest'
 import {
   AGY_SESSION_KIND,
   createAgyModule,
+  filterSidebarSessions,
   formatPhaseSummary,
   formatTokenCount,
+  groupSidebarSessions,
+  resolveSessionDevice,
 } from './module'
-import { formatUsageDetail, formatUsageWindow, type AgyUsage } from './types'
+import { formatUsageDetail, formatUsageWindow, type AgySession, type AgyUsage } from './types'
 import { resolveAgyCwdFromUri } from './store'
 
 describe('agy-web module contract', () => {
@@ -76,5 +79,93 @@ describe('agy-web usage formatting', () => {
     expect(resolveAgyCwdFromUri('file:///data/dev/ursi-flow')).toBe('/data/dev/ursi-flow')
     expect(resolveAgyCwdFromUri('ssh://nm105/srv/app')).toBe('ssh://nm105/srv/app')
     expect(resolveAgyCwdFromUri(null)).toBe('')
+  })
+})
+
+function makeSession(overrides: Partial<AgySession> = {}): AgySession {
+  return {
+    id: 'sess-1',
+    agentType: 'agy',
+    kind: 'chat',
+    originated: 'web',
+    cwd: '/data/dev/ursi-flow',
+    locationUri: 'file:///data/dev/ursi-flow',
+    projectName: 'ursi-flow',
+    title: 'Test Session',
+    firstMessage: 'hello',
+    latestMessage: 'hello',
+    parentConversationId: null,
+    state: 'ready',
+    model: null,
+    telemetry: {
+      startedAt: 1000,
+      completedTurns: 1,
+      tmuxPane: null,
+      tokens: { input: 10, output: 20, cacheRead: 0, cacheWrite: 0, total: 30, contextTokens: null },
+      phase: { category: 'wait', substate: 'wait_user', since: 1000, interactionKind: 'idle' },
+    },
+    disk: null,
+    runtimes: [],
+    capabilities: { occupied: false, hasTmux: false, tmuxSession: '', canAttachTui: true },
+    ...overrides,
+  }
+}
+
+describe('agy-web sidebar device & external filtering', () => {
+  it('resolveSessionDevice 区分本机与远程设备', () => {
+    expect(resolveSessionDevice(makeSession())).toBe('本机')
+    expect(
+      resolveSessionDevice(
+        makeSession({
+          cwd: 'ssh://nm105/srv/app',
+          locationUri: 'ssh://nm105/srv/app',
+        }),
+      ),
+    ).toBe('nm105')
+  })
+
+  it('filterSidebarSessions 默认隐藏外部会话，开启后显示，并支持按设备名搜索', () => {
+    const webLocal = makeSession({ id: 'web-local', originated: 'web' })
+    const webRemote = makeSession({
+      id: 'web-remote',
+      originated: 'web',
+      cwd: 'ssh://nm105/srv/app',
+      locationUri: 'ssh://nm105/srv/app',
+      projectName: 'app',
+    })
+    const extLocal = makeSession({ id: 'ext-local', originated: null, title: 'External' })
+    const all = [webLocal, webRemote, extLocal]
+
+    expect(filterSidebarSessions(all, '', false).map((s) => s.id)).toEqual([
+      'web-local',
+      'web-remote',
+    ])
+    expect(filterSidebarSessions(all, '', true).map((s) => s.id)).toEqual([
+      'web-local',
+      'web-remote',
+      'ext-local',
+    ])
+    expect(filterSidebarSessions(all, 'nm105', false).map((s) => s.id)).toEqual(['web-remote'])
+    expect(filterSidebarSessions(all, 'External', false)).toEqual([])
+    expect(filterSidebarSessions(all, 'External', true).map((s) => s.id)).toEqual(['ext-local'])
+  })
+
+  it('groupSidebarSessions 按设备与目录分开分组并携带 device 标识', () => {
+    const localRepo = makeSession({
+      id: 's1',
+      cwd: '/data/dev/ursi-flow',
+      locationUri: 'file:///data/dev/ursi-flow',
+      projectName: 'ursi-flow',
+    })
+    const remoteRepo = makeSession({
+      id: 's2',
+      cwd: 'ssh://nm105/data/dev/ursi-flow',
+      locationUri: 'ssh://nm105/data/dev/ursi-flow',
+      projectName: 'ursi-flow',
+    })
+    const groups = groupSidebarSessions([localRepo, remoteRepo])
+    expect(groups).toHaveLength(2)
+    expect(groups[0]).toMatchObject({ projectName: 'ursi-flow', device: '本机' })
+    expect(groups[1]).toMatchObject({ projectName: 'ursi-flow', device: 'nm105' })
   })
 })
