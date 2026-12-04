@@ -61,6 +61,8 @@ export interface MetricsPoint {
 export interface DeviceMetrics {
   sample: HostMetrics | null
   error: string | null
+  /** 该设备不提供资源采样（远端不是 Linux）：界面上不显示这一节，也不报错。 */
+  unsupported?: boolean
   history: MetricsPoint[]
   /** 两次采样之间的网卡速率（字节/秒）；首轮没有上一样本时为 null。 */
   throughput: { rxBps: number; txBps: number } | null
@@ -474,6 +476,9 @@ export function createTmuxStore(
         })
       } catch (error) {
         if (!get().devices.some((item) => item.name === device)) return
+        // 远端不是 Linux（本机 macOS、BSD 设备）时没有 `/proc` 可采样，
+        // 这台设备就是没有资源面板，不该在界面上挂一条故障提示。
+        const unsupported = error instanceof ApiError && error.code === 'metrics_unsupported'
         set((current) => {
           const previous = current.metricsByDevice[device]
           return {
@@ -481,7 +486,8 @@ export function createTmuxStore(
               ...current.metricsByDevice,
               [device]: {
                 sample: previous?.sample ?? null,
-                error: toMessage(error),
+                error: unsupported ? null : toMessage(error),
+                unsupported,
                 history: previous?.history ?? [],
                 throughput: previous?.throughput ?? null,
               },

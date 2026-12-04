@@ -49,6 +49,8 @@ pub enum AppError {
     FsUnavailable(String),
     /// 上游 SSH 失败（连接不上、认证失败等），消息直接面向用户。
     Ssh(String),
+    /// 远端不是 Linux：只是没有 `/proc` 可采样，不是故障，前端当「不支持」展示。
+    MetricsUnsupported(String),
     Internal(anyhow::Error),
 }
 
@@ -63,6 +65,10 @@ impl IntoResponse for AppError {
                 (StatusCode::SERVICE_UNAVAILABLE, "fs_unavailable", message)
             }
             AppError::Ssh(message) => (StatusCode::BAD_GATEWAY, "ssh_error", message),
+            // 422 而不是 5xx：请求本身没问题，是这台设备不提供这项采样。
+            AppError::MetricsUnsupported(message) => {
+                (StatusCode::UNPROCESSABLE_ENTITY, "metrics_unsupported", message)
+            }
             AppError::Internal(error) => {
                 println!("内部错误：{error:#}");
                 (
@@ -220,9 +226,14 @@ pub async fn delete_tmux_session(
 /// 每次请求执行一轮独立的批量 ssh，服务端不保存任何采样状态。
 pub async fn get_metrics(Path(device): Path<String>) -> AppResult<Json<HostMetrics>> {
     let base = device_ssh_args(&device).await?;
-    let metrics = crate::metrics::sample(&base)
-        .await
-        .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
+    let metrics = crate::metrics::sample(&base).await.map_err(|error| {
+        let text = format!("{error:#}");
+        if text.contains("不是 Linux") {
+            AppError::MetricsUnsupported(text)
+        } else {
+            AppError::Ssh(text)
+        }
+    })?;
     Ok(Json(metrics))
 }
 

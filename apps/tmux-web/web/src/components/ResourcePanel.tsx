@@ -75,6 +75,8 @@ export function ResourcePanel() {
 function DeviceSection({ name, metrics }: { name: string; metrics?: DeviceMetrics }) {
   const sample = metrics?.sample ?? null
   const error = metrics?.error ?? null
+  // 远端不是 Linux：这台设备就是没有资源可采样，整节不出现，不留一条假故障。
+  if (metrics?.unsupported && !sample) return null
   const breakdown = sample ? memoryBreakdown(sample) : null
   const history = metrics?.history ?? []
 

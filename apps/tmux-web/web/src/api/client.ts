@@ -7,7 +7,7 @@ export interface TmuxApiOptions {
 
 export class ApiError extends Error {
   readonly status: number
-  /** 服务端错误码：`bad_request`、`device_not_found`、`ssh_error`、`fs_unavailable`、`internal`。 */
+  /** 服务端错误码：`bad_request`、`device_not_found`、`ssh_error`、`fs_unavailable`、`metrics_unsupported`、`internal`。 */
   readonly code: string
 
   constructor(message: string, status: number, code: string) {
