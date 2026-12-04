@@ -236,7 +236,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   if (error) {
     return (
       <div className="wsx-git-bar">
-        <button type="button" className="wsx-git-chip wsx-git-chip--error" onClick={retry}>
+        <button type="button" className="wsx-git-chip wsx-git-chip--error" onClick={retry} title={error}>
           git 状态获取失败，点击重试
         </button>
       </div>
