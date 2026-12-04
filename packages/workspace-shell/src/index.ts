@@ -14,5 +14,11 @@ export type {
   WorkspaceShellProps,
   WorkspaceView,
 } from './contracts'
+export type {
+  FilesHostBindings,
+  FilesOpenTarget,
+  FilesTarget,
+  TerminalHostBindings,
+} from './host'
 export type { SidebarFrameProps } from './frame'
 export type { ProfilesEditorProps, ProfilesStore, ProfilesStoreOptions } from './profiles'

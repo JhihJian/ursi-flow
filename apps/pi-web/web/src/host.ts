@@ -1,5 +1,6 @@
 import { createContext, useContext } from 'react'
 import { parse } from '@ursi/location'
+import type { FilesHostBindings } from '@ursi/workspace-shell'
 import type { CreateDirFn, DeviceOption, ListDirFn } from '@ursi/directory-picker'
 
 /** pi 模块需要的宿主能力；由组合根经工厂选项注入，组件经 React context 读取，不进 store。 */
@@ -12,17 +13,10 @@ export interface PiHost {
   devices?: () => Promise<DeviceOption[]>
   /** 设备 → ssh 命令，左栏检索时一并匹配。 */
   deviceCommandOf?: (device: string) => Promise<string | undefined> | string | undefined
-  /** 在右侧常驻 fs-web 文件管理器中打开项目目录。 */
-  openInFiles?: (target: {
-    uri: string
-    source?: string
-    label?: string
-    filePath?: string
-  }) => Promise<void>
-  /** 读取 fs-web 当前选中的目录位置 URI。 */
-  getSelectedLocation?: () => string | null
-  /** 订阅 fs-web 选中目录位置 URI 的变化。 */
-  subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
+  /** 在右侧常驻文件管理器中打开项目目录，以及文件栏选中的位置。 */
+  openInFiles?: FilesHostBindings['openInFiles']
+  getSelectedLocation?: FilesHostBindings['getSelectedLocation']
+  subscribeSelectedLocation?: FilesHostBindings['subscribeSelectedLocation']
 }
 
 /**

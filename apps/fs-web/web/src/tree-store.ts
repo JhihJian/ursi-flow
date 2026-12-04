@@ -1,14 +1,15 @@
 import { create } from 'zustand'
 import { childOf, parse, type Location } from '@ursi/location'
+import type { TerminalHostBindings } from '@ursi/workspace-shell'
 import { ApiClientError, WorkspaceApi, keyAppend, keyName, keySegments, keyToParent, makeKey } from './api.ts'
 import type { EntryDto, WorkspaceInfo } from './api.ts'
 import { readFollowEnabled, saveFollowEnabled } from './follow-path.ts'
 
-/** 宿主注入的能力：组合根决定接哪些模块，fs-web 自己不 import 任何兄弟模块。 */
-export interface FsHostBindings {
-  /** 在某位置的目录打开终端；只对 ssh 位置有意义，本机位置不显示此项。 */
-  openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
-}
+/**
+ * 宿主注入的能力：组合根决定接哪些模块，fs-web 自己不 import 任何兄弟模块。
+ * 只有「在此打开终端」一项，本机位置不显示该入口。
+ */
+export type FsHostBindings = TerminalHostBindings
 
 /** 外部模块同步过来的目标位置。 */
 export interface FollowTarget {

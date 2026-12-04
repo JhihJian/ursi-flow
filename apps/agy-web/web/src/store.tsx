@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from 'react'
 import { parse } from '@ursi/location'
+import type { FilesHostBindings } from '@ursi/workspace-shell'
 import type {
   AgyPromptOptions,
   AgySession,
@@ -179,10 +180,10 @@ export function resolveAgyCwdFromUri(uri: string | null | undefined): string {
   }
 }
 
-export interface AgyFsSelectionBindings {
-  getSelectedLocation?: () => string | null
-  subscribeSelectedLocation?: (listener: (uri: string | null) => void) => () => void
-}
+export type AgyFsSelectionBindings = Pick<
+  FilesHostBindings,
+  'getSelectedLocation' | 'subscribeSelectedLocation'
+>
 
 export function AgyProvider({
   controller,

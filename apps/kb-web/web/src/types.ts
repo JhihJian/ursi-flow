@@ -1,3 +1,4 @@
+import type { FilesHostBindings } from '@ursi/workspace-shell'
 import type { CreateDirFn, ListDirFn } from '@ursi/directory-picker'
 
 export interface KbIssue {
@@ -153,7 +154,7 @@ export interface KbAgentDispatchResult {
 export interface KbModuleHost {
   listDir?: ListDirFn
   createDir?: CreateDirFn
-  openInFiles?: (target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>
+  openInFiles?: FilesHostBindings['openInFiles']
   dispatchAgent?: (opts: KbAgentDispatchOptions) => Promise<KbAgentDispatchResult>
 }
 

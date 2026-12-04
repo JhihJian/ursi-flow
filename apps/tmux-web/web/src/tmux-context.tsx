@@ -1,18 +1,15 @@
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import { parse } from '@ursi/location'
+import type { FilesHostBindings } from '@ursi/workspace-shell'
 import { useStore, type StoreApi, type UseBoundStore } from 'zustand'
 import { TmuxApi } from './api/client'
 import { createTmuxStore, type TmuxStoreState, type TerminalState } from './store/tmux-store'
 
 /** 宿主注入给 tmux-web 的跨模块能力：文件栏联动（不 import fs-web）。 */
-export interface TmuxHostBindings {
-  /** 被动同步当前激活终端的远端工作目录（位置 URI）。 */
-  syncFilesLocation?: (target: { uri: string; source?: string; label?: string } | null) => void
-  /** 主动在文件栏打开指定目录或终端输出里的文件路径。 */
-  openInFiles?: (target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>
-  /** 读取 fs-web 当前选中的目录位置 URI（file:///... 或 ssh://<device>/...）。 */
-  getSelectedLocation?: () => string | null
-}
+export type TmuxHostBindings = Pick<
+  FilesHostBindings,
+  'syncFilesLocation' | 'openInFiles' | 'getSelectedLocation'
+>
 
 /**
  * 从 fs-web 选中的位置 URI 解析出匹配指定设备的设备内目录路径；

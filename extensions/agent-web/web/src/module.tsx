@@ -1,5 +1,10 @@
 import { useCallback, useEffect } from 'react'
-import type { ModuleSidebarProps, WorkspaceAction, WorkspaceModule } from '@ursi/workspace-shell'
+import type {
+  ModuleSidebarProps,
+  TerminalHostBindings,
+  WorkspaceAction,
+  WorkspaceModule,
+} from '@ursi/workspace-shell'
 import { SidebarFrame, useOptionalShell, useWorkspace } from '@ursi/workspace-shell'
 import { version } from '../package.json'
 import { AgentCardBoard } from './components/AgentCardBoard'
@@ -86,7 +91,7 @@ export interface AgentModuleHost {
   /** 在 fs-web 右侧文件管理器中定位目录 */
   openInFiles?: (target: { uri: string; source?: string; label?: string }) => Promise<void>
   /** 在 tmux-web 中打开该目录终端 */
-  openTerminal?: (target: { device: string; cwd: string }) => Promise<void>
+  openTerminal?: TerminalHostBindings['openTerminal']
 }
 
 export interface AgentModuleOptions {
