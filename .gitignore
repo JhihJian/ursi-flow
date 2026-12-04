@@ -25,3 +25,4 @@ node_modules
 /apps/flow-web/web/dist/
 /deploy/deploy.env
 /apps/tmux-web/web/dist/
+/apps/assistant-web/web/dist/
