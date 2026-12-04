@@ -1,5 +1,5 @@
 import { Agent, createOpenAICompatibleStreamFn, type AgentEvent } from '../core/index.ts'
-import { createBrowserTools } from '../tools/index.ts'
+import { archiveSvgToolResults, createBrowserTools } from '../tools/index.ts'
 import type { AssistantModelConfig } from '../types.ts'
 import type { MessageEndpoint } from './protocol.ts'
 import { createRemoteDomBridge } from './rpc-bridge.ts'
@@ -39,6 +39,7 @@ const agent = new Agent({
   tools,
   streamFn: createOpenAICompatibleStreamFn(currentConfig),
   batchIntervalMs: 33,
+  transformContext: (messages) => archiveSvgToolResults(messages, 2),
   beforeToolCall: async ({ toolCall, tool }) => {
     if (!tool.requiresConfirm) return { allow: true }
     const id = toolCall.id

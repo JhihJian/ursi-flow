@@ -78,6 +78,7 @@ export function createRemoteDomBridge(
     scroll: (opts) => call('scroll', opts),
     wait: (opts) => call('wait', opts),
     dispatch: (action, args) => call('dispatch', action, args),
+    presentSvg: (opts) => call('presentSvg', opts),
     dispose: () => {
       endpoint.removeEventListener('message', onMessage)
       for (const [, entry] of pending) {

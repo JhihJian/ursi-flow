@@ -12,16 +12,28 @@ import {
   type DomBridge,
   type FindMatch,
   type FindOptions,
+  type PresentSvgOptions,
+  type PresentSvgResult,
   type ReadResult,
   type ScrollOptions,
   type SnapshotOptions,
   type SnapshotResult,
+  type SvgArtifactVersion,
   type WaitOptions,
 } from './types.ts'
+import {
+  createSvgIdGenerator,
+  createSvgGallery,
+  sanitizeSvgId,
+  sanitizeSvgTitle,
+  validateSvg,
+  type SvgGallery,
+} from './svg-gallery.ts'
 
 export interface CreateDomBridgeOptions {
   root?: Element | Document
   dispatchers?: Record<string, DispatchHandler>
+  svgGallery?: SvgGallery
   defaultMaxDepth?: number
   defaultMaxItemsPerGroup?: number
 }
@@ -54,6 +66,8 @@ export function createDomBridge(options: CreateDomBridgeOptions = {}): DomBridge
   const rootNode = options.root ?? document
   const doc = rootNode instanceof Document ? rootNode : rootNode.ownerDocument
   const dispatchers = options.dispatchers ?? {}
+  const svgGallery = options.svgGallery ?? createSvgGallery()
+  const nextAutoSvgId = createSvgIdGenerator()
   const defaultMaxDepth = options.defaultMaxDepth ?? 10
   const defaultMaxItemsPerGroup = options.defaultMaxItemsPerGroup ?? 40
 
@@ -350,6 +364,41 @@ export function createDomBridge(options: CreateDomBridgeOptions = {}): DomBridge
         throw new ToolBridgeError('UNAUTHORIZED_ACTION', `未授权或未注册的动作: ${action}`)
       }
       return await handler(args)
+    },
+
+    async presentSvg(opts: PresentSvgOptions): Promise<PresentSvgResult> {
+      const svg = typeof opts.svg === 'string' ? opts.svg : ''
+      if (!svg.trim()) {
+        throw new ToolBridgeError('INVALID_ARGS', 'svg 参数必须是包含完整 <svg>…</svg> 的字符串')
+      }
+      const { width, height } = validateSvg(svg)
+      const artifactId = opts.id !== undefined ? sanitizeSvgId(opts.id) : nextAutoSvgId()
+      const history = svgGallery.get(artifactId)
+      const version = (history.length > 0 ? history[history.length - 1].version : 0) + 1
+
+      const title = sanitizeSvgTitle(opts.title)
+      const note = typeof opts.note === 'string' && opts.note.trim() ? opts.note.trim() : undefined
+      const artifact: SvgArtifactVersion = {
+        artifactId,
+        version,
+        svg,
+        ...(title ? { title } : {}),
+        ...(note ? { note } : {}),
+        width,
+        height,
+        bytes: svg.length,
+        timestamp: Date.now(),
+      }
+      const totalVersions = svgGallery.add(artifact)
+      return {
+        ok: true,
+        artifactId,
+        version,
+        width,
+        height,
+        bytes: artifact.bytes,
+        totalVersions,
+      }
     },
 
     dispose() {

@@ -97,7 +97,7 @@ describe('DomBridge & BrowserTools', () => {
     await expect(bridge.dispatch('eval_js', {})).rejects.toBeInstanceOf(ToolBridgeError)
 
     const tools = createBrowserTools(bridge)
-    expect(tools).toHaveLength(8)
+    expect(tools).toHaveLength(9)
 
     bridge.dispose()
   })

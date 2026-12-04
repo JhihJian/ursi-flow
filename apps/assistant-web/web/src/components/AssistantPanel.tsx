@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Bot, RotateCcw, Send, Settings, ShieldAlert, Square } from 'lucide-react'
 import { useAssistant } from '../context.tsx'
+import { AssistantSvgGallery } from './AssistantSvgGallery.tsx'
 
 export function AssistantPanel() {
   const {
@@ -207,6 +208,8 @@ export function AssistantPanel() {
           {error}
         </div>
       ) : null}
+
+      <AssistantSvgGallery />
 
       <form className="ast-composer" aria-label="发送消息" onSubmit={handleSubmit}>
         <textarea

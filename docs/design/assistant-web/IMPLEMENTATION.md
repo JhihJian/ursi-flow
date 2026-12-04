@@ -19,10 +19,13 @@ flowchart LR
     end
 
     subgraph Main["主线程（React + DOM）"]
-        BridgeS["DOM 桥接器（snapshot / find / read / fill / click / scroll / wait / dispatch）"]
+        BridgeS["DOM 桥接器（snapshot / find / read / fill / click / scroll / wait / dispatch / presentSvg）"]
+        Gallery["SVG 图形版本库（context store，按 id 归组历史版本）"]
         Mut["MutationObserver 惰性脏标记"]
-        UI["助理对话 UI + 确认门禁弹窗"]
+        UI["助理对话 UI + 确认门禁弹窗 + 图形卡片"]
         Mut -. "标记 stale" .-> BridgeS
+        BridgeS -- "新版本通知" --> Gallery
+        Gallery -- "订阅同步" --> UI
     end
 
     BridgeC <-- "postMessage (RPC)" --> BridgeS
@@ -77,6 +80,6 @@ flowchart LR
 | 层级 | 测试目标 | 验证的 `SPEC` 条款 |
 | --- | --- | --- |
 | **L1 `core` 纯逻辑单测** | `Agent` 状态机、`agentLoop` 多轮工具调用、`steer` 插话、`AbortSignal` 中止、`beforeToolCall` 确认与拒绝回填、SSE 跨 chunk/UTF-8 解析 | `core/SPEC.md` 第 1–5 条 |
-| **L2 `tools` DOM 适配器单测** | 8 个工具在真实受控表单与 `kb-web` 组件上的行为：紧凑快照输出、`find` 过滤、`read` 明细、React `fill` 同步、`STALE_REF` 拦截、`dispatch` 权限校验 | `tools/SPEC.md` 第 1–4 条 |
+| **L2 `tools` DOM 适配器单测** | 9 个工具在真实受控表单与 `kb-web` 组件上的行为：紧凑快照输出、`find` 过滤、`read` 明细、React `fill` 同步、`STALE_REF` 拦截、`dispatch` 权限校验、`present_svg` 解析校验与版本链、`archiveSvgToolResults` 上下文归档 | `tools/SPEC.md` 第 1–4 条 |
 | **L3 双端协议集成测试** | 通过内存 `MessageChannel` 连接 Worker RPC 与主线程桥接器，验证并发请求配对、超时、取消传播与 `delta_batch` 合批 | `core/SPEC.md` 第 3、5 条 |
 | **L4 真实浏览器 E2E** | Playwright 启动 Chromium 加载宿主页面与脚本化 Mock LLM，端到端跑通“感知 → 点击新建 → 预填表单 → 确认弹窗” | `assistant-web/SPEC.md` 第 1–4 条 |

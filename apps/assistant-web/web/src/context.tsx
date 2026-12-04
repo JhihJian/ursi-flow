@@ -16,7 +16,15 @@ import {
   type AgentMessage,
   type StreamFn,
 } from './core/index.ts'
-import { createBrowserTools, createDomBridge, type DispatchHandler } from './tools/index.ts'
+import {
+  createBrowserTools,
+  createDomBridge,
+  createSvgGallery,
+  archiveSvgToolResults,
+  type DispatchHandler,
+  type SvgArtifactVersion,
+  type SvgGallery,
+} from './tools/index.ts'
 import type {
   AssistantModelConfig,
   ModuleCapability,
@@ -61,8 +69,9 @@ function buildSystemPrompt(
   selectionSummary: string | null,
 ): string {
   const parts = [
-    '你是工作台浏览器端日常助理。你可以直接通过内置浏览器工具（snapshot、find、read、fill、click、scroll、wait、dispatch）感知并协助用户操作当前网页。',
+    '你是工作台浏览器端日常助理。你可以通过内置浏览器工具（snapshot、find、read、fill、click、scroll、wait、dispatch）感知并协助用户操作当前网页；需要展示流程图、架构图或示意图时，用 present_svg 工具生成并展示 SVG 图形。',
     '规则：填写表单时优先使用 snapshot 定位控件再用 fill 预填；除非用户明确要求提交，否则预填完成后提示用户核对。',
+    '规则：用 present_svg 展示图形时必须为每个图形指定稳定 id；用户要求修改图形时，保持同一 id 全量重新提交修正后的 SVG，界面会自动替换并保留历史版本。',
   ]
   if (activeModuleId) {
     parts.push(`当前激活模块：${activeModuleId}`)
@@ -91,6 +100,7 @@ export interface AssistantContextValue {
   isStreaming: boolean
   error: string | null
   pendingConfirm: PendingConfirm | null
+  svgArtifacts: Record<string, SvgArtifactVersion[]>
   sendPrompt: (text: string) => Promise<void>
   steer: (text: string) => void
   abort: () => void
@@ -132,6 +142,21 @@ export function AssistantProvider({
   const [isStreaming, setIsStreaming] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [pendingConfirm, setPendingConfirm] = useState<PendingConfirm | null>(null)
+  const [svgArtifacts, setSvgArtifacts] = useState<Record<string, SvgArtifactVersion[]>>({})
+
+  const svgGalleryRef = useRef<SvgGallery>(createSvgGallery())
+
+  // 图形版本库变化时同步为 React 状态；消息流与工具结果里只保存图形引用，内容从版本库取。
+  useEffect(() => {
+    const gallery = svgGalleryRef.current
+    return gallery.subscribe(() => {
+      const snapshot: Record<string, SvgArtifactVersion[]> = {}
+      for (const entry of gallery.list()) {
+        snapshot[entry.artifactId] = gallery.get(entry.artifactId)
+      }
+      setSvgArtifacts(snapshot)
+    })
+  }, [])
 
   const inferredModuleId = useMemo(() => {
     const kind = workspace?.selection?.kind
@@ -217,6 +242,7 @@ export function AssistantProvider({
   // 初始化运行时（真实浏览器优先使用 Web Worker，单测或禁用时回退直连 Agent）
   useEffect(() => {
     const bridge = createDomBridge({
+      svgGallery: svgGalleryRef.current,
       dispatchers: new Proxy(
         {},
         {
@@ -262,11 +288,15 @@ export function AssistantProvider({
     }
 
     const factory = streamFnFactory ?? createOpenAICompatibleStreamFn
+    // 多轮修改同一图形时，上下文只保留最近 2 个版本的 SVG 全文，更早版本替换为归档占位。
+    const transformContext = (messages: AgentMessage[]) =>
+      archiveSvgToolResults(messages, 2)
     const agent = new Agent({
       systemPrompt,
       tools: createBrowserTools(bridge),
       streamFn: factory(config),
       batchIntervalMs: 0,
+      transformContext,
       beforeToolCall: async ({ toolCall, tool }) => {
         if (!tool.requiresConfirm) return { allow: true }
         return new Promise((resolve) => {
@@ -352,6 +382,8 @@ export function AssistantProvider({
     setError(null)
     setStreamingText('')
     setStreamingThinking('')
+    svgGalleryRef.current.clear()
+    setSvgArtifacts({})
     if (workerRef.current) {
       workerRef.current.postMessage({ type: 'reset' } satisfies WorkerControlMessage)
     } else {
@@ -394,6 +426,7 @@ export function AssistantProvider({
       isStreaming,
       error,
       pendingConfirm,
+      svgArtifacts,
       sendPrompt,
       steer,
       abort,
@@ -411,6 +444,7 @@ export function AssistantProvider({
       isStreaming,
       error,
       pendingConfirm,
+      svgArtifacts,
       sendPrompt,
       steer,
       abort,

@@ -216,3 +216,82 @@
   display: flex;
   justify-content: flex-end;
 }
+
+.ast-svg-panel {
+  border-top: 1px solid var(--ws-line, #e5e5e5);
+  max-height: 45%;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ast-svg-panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: #555;
+}
+
+.ast-svg-card {
+  border: 1px solid var(--ws-line, #e5e5e5);
+  border-radius: 6px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #fff;
+}
+
+.ast-svg-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.ast-svg-title {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ast-svg-version {
+  font-size: 11px;
+  color: #888;
+  font-weight: 400;
+}
+
+.ast-svg-history {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  color: #666;
+}
+
+.ast-svg-history select {
+  max-width: 160px;
+  font-size: 11px;
+}
+
+.ast-svg-note {
+  font-size: 11px;
+  color: #666;
+}
+
+.ast-svg-body {
+  display: flex;
+  justify-content: center;
+  background:
+    linear-gradient(45deg, #f5f5f5 25%, transparent 25%, transparent 75%, #f5f5f5 75%),
+    linear-gradient(45deg, #f5f5f5 25%, transparent 25%, transparent 75%, #f5f5f5 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 8px 8px;
+  border-radius: 4px;
+  padding: 6px;
+}
