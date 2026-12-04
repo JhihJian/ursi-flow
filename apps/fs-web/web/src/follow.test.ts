@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { resolveFollowTargetAndFile } from './follow-path.ts'
 import { registerGitRefresh, useTreeStore } from './tree-store.ts'
-import type { WorkspaceApi, WorkspaceInfo } from './api.ts'
+import { ApiClientError, type WorkspaceApi, type WorkspaceInfo } from './api.ts'
 
 describe('resolveFollowTargetAndFile', () => {
   it('目录本身不带文件段', () => {
@@ -73,5 +73,37 @@ describe('useTreeStore follow 懒同步', () => {
     })
     expect(useTreeStore.getState().followError).toBeNull()
     expect(useTreeStore.getState().activeWorkspaceId).toBe('id-b')
+  })
+
+  it('目标目录已不存在时不报错，且不再重复请求', async () => {
+    registerGitRefresh({ refresh: async () => {}, reset: () => {} })
+    const followWorkspace = vi.fn(async () => {
+      throw new ApiClientError('not_found', 404, '路径不存在：/Users/x/data/dev/ursi-flow')
+    })
+    const api = { followWorkspace, list: vi.fn(async () => ({ entries: [] })) } as unknown as WorkspaceApi
+
+    useTreeStore.setState({
+      api,
+      workspaces: [],
+      activeWorkspaceId: null,
+      panelVisible: true,
+      followEnabled: true,
+      followTarget: null,
+      followLoading: false,
+      followError: null,
+    })
+
+    const target = { uri: 'ssh://maco/data/dev/ursi-flow', source: 'tmux', label: 'maco:ursi-flow' }
+    useTreeStore.getState().syncLocation(target)
+    await vi.waitFor(() => expect(followWorkspace).toHaveBeenCalledTimes(1))
+
+    // 目录不存在是「跟不到」，不是错误：侧栏不弹红条。
+    expect(useTreeStore.getState().followError).toBeNull()
+    expect(useTreeStore.getState().followLoading).toBe(false)
+
+    // 同一位置不再问第二次：终端可能每帧都同步过来。
+    useTreeStore.getState().syncLocation({ ...target, label: 'maco:other' })
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(followWorkspace).toHaveBeenCalledTimes(1)
   })
 })

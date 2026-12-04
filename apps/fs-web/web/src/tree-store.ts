@@ -186,6 +186,8 @@ function normalizedUriOf(root: string): string {
 }
 
 let followSeq = 0
+/** 已确认不存在的位置：终端停在被删或搬走的目录里时，别每帧都去问一次服务端。 */
+const missingTargets = new Set<string>()
 
 export const useTreeStore = create<TreeState>((set, get) => ({
   api: new WorkspaceApi('/api/fs-web'),
@@ -521,9 +523,15 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return localMatch
     }
 
+    if (missingTargets.has(targetUri)) {
+      set({ followLoading: false, followError: null })
+      return null
+    }
+
     set({ followLoading: true, followError: null })
     try {
       const workspace = await get().api.followWorkspace(target.uri, target.label)
+      missingTargets.delete(targetUri)
       if (seq !== followSeq) return null
       const replacedEphemerals = get().workspaces.filter(
         (item) => item.ephemeral && item.id !== workspace.id,
@@ -543,6 +551,14 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       return workspace
     } catch (error) {
       if (seq !== followSeq) return null
+      // 目标目录已不存在（终端停在已删除或搬走的目录里）：这不是错误，
+      // 外部模块同步过来的位置只是「想跟到那儿」，跟不到就留在原处，
+      // 也不要在侧栏弹一条用户无从处理的错误。
+      if (error instanceof ApiClientError && error.code === 'not_found') {
+        missingTargets.add(targetUri)
+        set({ followLoading: false, followError: null })
+        return null
+      }
       set({ followLoading: false, followError: messageOf(error) })
       return null
     }
