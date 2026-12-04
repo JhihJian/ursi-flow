@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import type http from 'node:http'
+import type { CollectionFrame as GenericCollectionFrame } from '@ursi/session-collection'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { homes } from '../config/registry.ts'
@@ -36,12 +37,12 @@ async function originFromQuery(url: URL): Promise<SessionOrigin | null> {
   return homeOrigin(path)
 }
 
+/** 服务端推的帧：在公共契约上补一个 `reason`，说明快照是为什么发的。 */
 export type CollectionFrame =
-  | { type: 'snapshot'; epoch: string; revision: number; reason: 'connected'; heartbeatDetected: boolean; sessions: SessionRowProjection[] }
-  | { type: 'upserted'; revision: number; sessions: SessionRowProjection[] }
-  | { type: 'removed'; revision: number; ids: string[] }
-  | { type: 'meta'; revision: number; heartbeatDetected: boolean }
-  | { type: 'heartbeat'; revision: number }
+  | (Extract<GenericCollectionFrame<SessionRowProjection>, { type: 'snapshot' }> & {
+      reason: 'connected'
+    })
+  | Exclude<GenericCollectionFrame<SessionRowProjection>, { type: 'snapshot' }>
 
 interface Subscriber {
   res: http.ServerResponse

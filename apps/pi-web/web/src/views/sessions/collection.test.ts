@@ -47,14 +47,14 @@ describe('applyFrame', () => {
     expect(applyFrame(null, { type: 'heartbeat', revision: 99 })).toBeNull()
   })
 
-  test('meta 只改 heartbeatDetected；heartbeat 什么都不动', () => {
+  test('meta 只改 heartbeatDetected；heartbeat 只推进 revision', () => {
     let c = applyFrame(null, snapshot(10, ['a']))!
     c = applyFrame(c, { type: 'meta', revision: 11, heartbeatDetected: false })!
     expect(c.heartbeatDetected).toBe(false)
-    const before = c
     c = applyFrame(c, { type: 'heartbeat', revision: 12 })!
-    expect(c).toBe(before)
+    expect(c.revision).toBe(12)
     expect(c.heartbeatDetected).toBe(false)
+    expect([...c.byId.keys()]).toEqual(['a'])
   })
 
   test('epoch 变了（服务端重启）下一帧快照直接整份替换，不用客户端做什么', () => {

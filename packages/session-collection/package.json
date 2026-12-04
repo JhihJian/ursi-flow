@@ -1,0 +1,21 @@
+{
+  "name": "@ursi/session-collection",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "活跃会话集合流的帧合并：snapshot / upserted / removed 与 revision 门限，纯函数，前端与 Node 服务端共用。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

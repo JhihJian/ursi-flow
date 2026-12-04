@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { Listing, SessionsApi } from '../api'
+import type { Listing, SessionRow, SessionsApi } from '../api'
 import { parseCollectionFrame } from '../api'
-import { applyFrame, type Collection } from '../collection'
+import { applyFrame, type Collection as GenericCollection } from '../collection'
 
 /** 流断了退回轮询的周期；与 `since` 快路径配合，没变化时只传几十个字节。 */
 const POLL_INTERVAL_MS = 15_000
@@ -19,7 +19,7 @@ interface LoadOptions {
 }
 
 /** 流拿到的集合变成一份 Listing：列表的排序与筛选在下游做，这里只保证引用稳定。 */
-function listingOf(home: string, collection: Collection, source: 'stream' | 'poll'): SessionsListing {
+function listingOf(home: string, collection: GenericCollection<SessionRow>, source: 'stream' | 'poll'): SessionsListing {
   return {
     home,
     sessions: [...collection.byId.values()],
@@ -43,7 +43,7 @@ export function useSessions(root: string | null, api: SessionsApi) {
   const generation = useRef(0)
   const revision = useRef<number | undefined>(undefined)
   /** 流的当前集合；轮询期间为 null，流连上拿到快照后换回。 */
-  const collection = useRef<Collection | null>(null)
+  const collection = useRef<GenericCollection<SessionRow> | null>(null)
   const streaming = useRef(false)
 
   const load = useCallback(

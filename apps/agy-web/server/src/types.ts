@@ -5,6 +5,8 @@
  * `/api/sessions` 与 `/api/sessions/events` 集合流。
  */
 
+import type { CollectionFrame as GenericCollectionFrame } from '@ursi/session-collection'
+
 export type OutputSubstate = 'thinking' | 'talking' | 'tool_calling'
 export type WaitSubstate = 'wait_tool' | 'wait_user' | 'wait_llm'
 
@@ -96,16 +98,9 @@ export interface AgySessionEntity {
   } | null
 }
 
+/** 服务端推的帧：在公共契约上补一个 `reason`，说明快照是为什么发的。 */
 export type CollectionFrame =
-  | {
-      type: 'snapshot'
-      epoch: string
-      revision: number
+  | (Extract<GenericCollectionFrame<AgySessionEntity>, { type: 'snapshot' }> & {
       reason: 'connected'
-      heartbeatDetected: boolean
-      sessions: AgySessionEntity[]
-    }
-  | { type: 'upserted'; revision: number; sessions: AgySessionEntity[] }
-  | { type: 'removed'; revision: number; ids: string[] }
-  | { type: 'meta'; revision: number; heartbeatDetected: boolean }
-  | { type: 'heartbeat'; revision: number }
+    })
+  | Exclude<GenericCollectionFrame<AgySessionEntity>, { type: 'snapshot' }>

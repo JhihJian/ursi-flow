@@ -17,6 +17,7 @@
     "@ursi/location": "*",
     "@ursi/pty-relay": "*",
     "@ursi/resource-engine": "*",
+    "@ursi/session-collection": "*",
     "@ursi/sqlite-query": "*",
     "@ursi/terminal-channel": "*"
   }

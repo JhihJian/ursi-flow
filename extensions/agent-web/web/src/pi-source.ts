@@ -1,4 +1,10 @@
 import { basename, parse } from '@ursi/location'
+import {
+  applyFrame as applyGenericFrame,
+  parseFrame,
+  type Collection,
+  type CollectionFrame,
+} from '@ursi/session-collection'
 import type { AgentCarrier, AgentSessionCardModel, AgentSessionPhase, AgentSessionTokens } from './types'
 
 /**
@@ -54,25 +60,9 @@ export interface PiRawSession {
   }
 }
 
-export type PiCollectionFrame =
-  | {
-      type: 'snapshot'
-      epoch: string
-      revision: number
-      heartbeatDetected: boolean
-      sessions: AgentSessionCardModel[]
-    }
-  | { type: 'upserted'; revision: number; sessions: AgentSessionCardModel[] }
-  | { type: 'removed'; revision: number; ids: string[] }
-  | { type: 'meta'; revision: number; heartbeatDetected: boolean }
-  | { type: 'heartbeat'; revision: number }
+export type PiCollectionFrame = CollectionFrame<AgentSessionCardModel>
 
-export interface PiCollectionState {
-  epoch: string
-  revision: number
-  byId: Map<string, AgentSessionCardModel>
-  heartbeatDetected: boolean
-}
+export type PiCollectionState = Collection<AgentSessionCardModel>
 
 function toLocationUri(cwd: string): { uri: string; projectName: string } {
   if (!cwd || !cwd.trim()) {
@@ -204,82 +194,12 @@ export function toPiSessionCard(raw: PiRawSession): AgentSessionCardModel {
 }
 
 export function parsePiCollectionFrame(rawText: string): PiCollectionFrame | null {
-  let payload: Record<string, unknown>
-  try {
-    payload = JSON.parse(rawText) as Record<string, unknown>
-  } catch {
-    return null
-  }
-  const revision = Number(payload.revision ?? 0)
-  const mapSessions = (list: unknown): AgentSessionCardModel[] =>
-    Array.isArray(list) ? list.map((item) => toPiSessionCard(item as PiRawSession)) : []
-
-  switch (payload.type) {
-    case 'snapshot':
-      return {
-        type: 'snapshot',
-        epoch: String(payload.epoch ?? ''),
-        revision,
-        heartbeatDetected: payload.heartbeatDetected === true,
-        sessions: mapSessions(payload.sessions),
-      }
-    case 'upserted':
-      return {
-        type: 'upserted',
-        revision,
-        sessions: mapSessions(payload.sessions),
-      }
-    case 'removed':
-      return {
-        type: 'removed',
-        revision,
-        ids: Array.isArray(payload.ids) ? payload.ids.map(String) : [],
-      }
-    case 'meta':
-      return {
-        type: 'meta',
-        revision,
-        heartbeatDetected: payload.heartbeatDetected === true,
-      }
-    case 'heartbeat':
-      return { type: 'heartbeat', revision }
-    default:
-      return null
-  }
+  return parseFrame(rawText, (item) => toPiSessionCard(item as PiRawSession))
 }
 
 export function applyPiCollectionFrame(
   current: PiCollectionState | null,
   frame: PiCollectionFrame,
 ): PiCollectionState | null {
-  if (frame.type === 'snapshot') {
-    return {
-      epoch: frame.epoch,
-      revision: frame.revision,
-      byId: new Map(frame.sessions.map((card) => [card.sessionId, card])),
-      heartbeatDetected: frame.heartbeatDetected,
-    }
-  }
-  if (!current || frame.revision <= current.revision) return current
-  const byId = new Map(current.byId)
-  let heartbeatDetected = current.heartbeatDetected
-  switch (frame.type) {
-    case 'upserted':
-      for (const card of frame.sessions) byId.set(card.sessionId, card)
-      break
-    case 'removed':
-      for (const id of frame.ids) byId.delete(id)
-      break
-    case 'meta':
-      heartbeatDetected = frame.heartbeatDetected
-      break
-    case 'heartbeat':
-      break
-  }
-  return {
-    epoch: current.epoch,
-    revision: frame.revision,
-    byId,
-    heartbeatDetected,
-  }
+  return applyGenericFrame(current, frame, { idOf: (card) => card.sessionId })
 }
