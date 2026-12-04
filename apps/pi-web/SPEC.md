@@ -74,7 +74,7 @@ references:
 - `server/src/shared/`：pi home 校验、SDK 按需加载、原子写与乐观锁、JSONC、frontmatter。
 - `server/src/config/`：home 注册表、运行时候选快照（`runtime-options.ts`），以及 settings / skills / agents / mcp / models / plugins 的文件级读写与路由。
 - `server/src/sessions/`：活跃会话实体注册表（`registry.ts`）、界面发起来源清单（`origins.ts`）、删除与集合流路由（不 import `runtime`）。
-- `server/src/runtime/`：PTY + `tmux` 终端桥接（`pty-bridge.ts`）、远程位置与资源引擎适配（`remote.ts`）、无头一次性任务（`session-task.ts`）、跨进程心跳读取与合流（`live-sessions.ts`）、标准实体路由（`entity-routes.ts`）与运行时路由（`routes.ts`）。
+- `server/src/runtime/`：`pi` TUI 的启动命令与运行态登记（`pty-bridge.ts`，PTY 与 WebSocket 的骨架来自 `@ursi/pty-relay`）、远程位置与资源引擎适配（`remote.ts`）、无头一次性任务（`session-task.ts`）、跨进程心跳读取与合流（`live-sessions.ts`）、标准实体路由（`entity-routes.ts`）与运行时路由（`routes.ts`）。
 - `extension/pi-session-heartbeat.ts`：内置 pi 会话心跳扩展，将会话阶段、Token 与宿主进程信息原子写入 `<home>/state/running-sessions/<sessionId>.json`。
 - `web/src/module.tsx`、`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：模块工厂（导出 `commands` 与 `entityProvider`）、唯一侧栏、常驻双页面容器与状态栏。
 - `web/src/pi-store.ts`、`pi-nav.tsx`、`host.ts`：全局唯一 Home 状态真源、页面与工作目录状态、宿主注入能力。

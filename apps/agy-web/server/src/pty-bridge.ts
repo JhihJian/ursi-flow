@@ -1,7 +1,5 @@
-import { createHash } from 'node:crypto'
-import type http from 'node:http'
 import { homedir } from 'node:os'
-import type { Duplex } from 'node:stream'
+import { createPtyRelay } from '@ursi/pty-relay'
 import { AGY_BIN } from './config.ts'
 import {
   endDetachedLocalSession,
@@ -17,7 +15,6 @@ import {
 } from './live-sessions.ts'
 import { getResourceEngine, shellQuote } from './remote.ts'
 
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 let cachedTmuxAvailable: boolean | null = null
 
 async function runTmux(args: string[], cwdUri = `file://${homedir()}`): Promise<boolean> {
@@ -115,226 +112,82 @@ setSessionExitHook(({ sessionId, wasManagedWeb, locationUri }) => {
 })
 
 // ---------------------------------------------------------------------------
-// RFC 6455 WebSocket 编解码器
+// PTY 桥接：终端本体交给 @ursi/pty-relay，这里只回答 agy 自己的问题
 // ---------------------------------------------------------------------------
 
-export function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
-  const len = payload.length
-  const header =
-    len < 126
-      ? Buffer.from([0x80 | opcode, len])
-      : len < 65536
-        ? (() => { const b = Buffer.allocUnsafe(4); b[0] = 0x80 | opcode; b[1] = 126; b.writeUInt16BE(len, 2); return b })()
-        : (() => { const b = Buffer.allocUnsafe(10); b[0] = 0x80 | opcode; b[1] = 127; b.writeBigUInt64BE(BigInt(len), 2); return b })()
-  return Buffer.concat([header, payload])
+export const TERMINAL_PATH_PATTERN = /^\/api\/sessions\/([^/]+)\/terminal$/
+
+/** 中继交还给回调的业务上下文：启动期算出的位置与受管 tmux 会话名。 */
+interface AgyRelayData {
+  locationUri: string
+  tmuxSession: string | null
 }
 
-export const encodeWsText = (text: string): Buffer => encodeWsFrame(0x01, Buffer.from(text, 'utf8'))
-export const encodeWsBinary = (data: Buffer): Buffer => encodeWsFrame(0x02, data)
-
-export interface DecodedWsFrame { opcode: number; payload: Buffer }
-
-export function decodeWsFrames(buffer: Buffer): { frames: DecodedWsFrame[]; remainder: Buffer } {
-  const frames: DecodedWsFrame[] = []
-  let offset = 0
-  while (offset + 2 <= buffer.length) {
-    const opcode = buffer[offset] & 0x0f
-    const masked = (buffer[offset + 1] & 0x80) !== 0
-    let payloadLen = buffer[offset + 1] & 0x7f
-    let headerLen = 2
-    if (payloadLen === 126) {
-      if (offset + 4 > buffer.length) break
-      payloadLen = buffer.readUInt16BE(offset + 2)
-      headerLen = 4
-    } else if (payloadLen === 127) {
-      if (offset + 10 > buffer.length) break
-      const bigLen = buffer.readBigUInt64BE(offset + 2)
-      if (bigLen > BigInt(16 * 1024 * 1024)) return { frames, remainder: Buffer.alloc(0) }
-      payloadLen = Number(bigLen)
-      headerLen = 10
-    }
-    const maskLen = masked ? 4 : 0
-    const total = headerLen + maskLen + payloadLen
-    if (offset + total > buffer.length) break
-    const payload = Buffer.from(buffer.subarray(offset + headerLen + maskLen, offset + total))
-    if (masked) {
-      const mask = buffer.subarray(offset + headerLen, offset + headerLen + 4)
-      for (let i = 0; i < payload.length; i += 1) payload[i] ^= mask[i & 3]
-    }
-    frames.push({ opcode, payload })
-    offset += total
-  }
-  return { frames, remainder: buffer.subarray(offset) }
-}
-
-const clampDim = (v: number, fb: number) => (Number.isFinite(v) ? Math.max(2, Math.min(500, Math.floor(v))) : fb)
-
-function acceptWebSocket(socket: Duplex, secKey: string) {
-  const acceptKey = createHash('sha1').update(secKey + WS_GUID).digest('base64')
-  socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${acceptKey}\r\n\r\n`)
-  const send = (frame: Buffer) => {
-    if (!socket.destroyed && socket.writable) try { socket.write(frame) } catch { /* ignore */ }
-  }
-  return {
-    send,
-    sendText: (obj: unknown) => send(encodeWsText(JSON.stringify(obj))),
-    sendBinary: (data: Buffer) => send(encodeWsBinary(data)),
-    close: () => {
-      if (socket.destroyed) return
-      try { socket.end(encodeWsFrame(0x08, Buffer.alloc(0))) } catch { socket.destroy() }
-    },
-  }
-}
-
-export function handleTerminalUpgrade(req: http.IncomingMessage, socket: Duplex, head: Buffer): void {
-  const url = new URL(req.url ?? '/', 'http://localhost')
-  const match = url.pathname.match(/^\/api\/sessions\/([^/]+)\/terminal$/)
-  const secKey = req.headers['sec-websocket-key']
-  if (!match || typeof secKey !== 'string' || !secKey) {
-    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    return
-  }
-
-  const sessionId = decodeURIComponent(match[1])
-  const cols = clampDim(Number(url.searchParams.get('cols') ?? '100'), 100)
-  const rows = clampDim(Number(url.searchParams.get('rows') ?? '30'), 30)
-  const q = (k: string) => url.searchParams.get(k)
-
-  let launch: AgyTerminalLaunch
-  try {
-    launch = buildAgyTerminalCommand({
-      sessionId,
-      isNew: q('new') === '1',
-      cwd: q('cwd') ?? '',
-      cols,
-      rows,
-      model: q('model'),
-      mode: q('mode'),
-      effort: q('effort'),
-      initialPrompt: q('prompt'),
-    })
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
-    socket.write(`HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${msg}`)
-    socket.destroy()
-    return
-  }
-
-  const ws = acceptWebSocket(socket, secKey)
-  const existing = getAgySession(sessionId)
-  registerLocalSession({
-    id: sessionId,
-    kind: 'chat',
-    cwd: launch.locationUri,
-    title: existing?.title ?? null,
-    firstMessage: q('prompt') ?? existing?.firstMessage ?? null,
-    model: q('model'),
-    mode: q('mode'),
-    effort: q('effort'),
-    startedAt: existing?.telemetry.startedAt ?? Date.now(),
-    updatedAt: Date.now(),
-    pid: process.pid,
-    status: 'idle',
-  })
-  retainLocalSessionPty(sessionId)
-  ws.sendText({ type: 'meta', sessionId, tmuxSession: launch.tmuxSession, cwd: launch.locationUri })
-
-  let clientDetached = false
-  let ptyReleased = false
-  const releasePty = () => {
-    if (ptyReleased) return
-    ptyReleased = true
-    releaseLocalSessionPty(sessionId)
-  }
-  let ptyHandle: { write: (d: Buffer | string) => void; resize: (c: number, r: number) => void; close: () => void } | null = null
-  let incomingBuf: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
-
-  const processIncoming = (chunk: Buffer) => {
-    incomingBuf = incomingBuf.length > 0 ? Buffer.concat([incomingBuf, chunk]) : chunk
-    const { frames, remainder } = decodeWsFrames(incomingBuf)
-    incomingBuf = remainder
-    for (const frame of frames) {
-      if (frame.opcode === 0x08) {
-        clientDetached = true
-        releasePty()
-        ptyHandle?.close()
-        ws.close()
-        return
-      }
-      if (frame.opcode === 0x09) {
-        ws.send(encodeWsFrame(0x0a, frame.payload))
-        continue
-      }
-      if (frame.opcode === 0x01 || frame.opcode === 0x02) {
-        try {
-          const msg = JSON.parse(frame.payload.toString('utf8')) as { type?: string; data?: string; cols?: number; rows?: number }
-          if (msg.type === 'input' && typeof msg.data === 'string' && msg.data.length <= 65536) {
-            ptyHandle?.write(msg.data)
-          } else if (msg.type === 'resize') {
-            ptyHandle?.resize(clampDim(Number(msg.cols ?? cols), cols), clampDim(Number(msg.rows ?? rows), rows))
-          }
-        } catch { /* ignore */ }
-      }
-    }
-  }
-
-  const cleanup = () => {
-    clientDetached = true
-    releasePty()
-    ptyHandle?.close()
-  }
-  socket.on('data', processIncoming)
-  socket.on('close', cleanup)
-  socket.on('error', cleanup)
-
-  void getResourceEngine()
-    .openPty(
-      launch.locationUri,
-      {
-        command: launch.command[0],
-        args: launch.command.slice(1),
-        cols,
-        rows,
-        env: buildPtyEnv(),
-      },
-      (ev) => {
-        if (ev.kind === 'data' && ev.data) return ws.sendBinary(ev.data)
-        if (ev.kind === 'exit') {
-          releasePty()
-          if (!clientDetached) {
-            void killManagedTmuxSession(sessionId, null, launch.locationUri)
-            void removeHeartbeatFile(sessionId, launch.locationUri)
-            removeLocalSession(sessionId)
-          } else {
-            endDetachedLocalSession(sessionId)
-          }
-          ws.sendText({ type: 'closed', message: `Antigravity TUI 会话已结束 (exit code ${ev.exitCode ?? 0})` })
-          ws.close()
-        } else if (ev.kind === 'error') {
-          releasePty()
-          ws.sendText({ type: 'error', message: ev.error ?? 'PTY 异常' })
-          removeLocalSession(sessionId)
-          ws.close()
-        }
-      },
-    )
-    .then((handle) => {
-      if (clientDetached || socket.destroyed) {
-        releasePty()
-        return handle.close()
-      }
-      ptyHandle = handle
-      if (incomingBuf.length > 0) processIncoming(Buffer.alloc(0))
-    })
-    .catch((err) => {
-      releasePty()
-      const msg = err instanceof Error ? err.message : String(err)
-      ws.sendText({
-        type: 'error',
-        message: `启动 ${launch.kind === 'ssh' ? `远程设备 ${launch.device} 上的 ` : ''}Antigravity TUI 失败：${msg}`,
+export const terminalRelay = createPtyRelay<AgyRelayData>(TERMINAL_PATH_PATTERN, {
+  engine: () => getResourceEngine(),
+  hooks: {
+    launch({ sessionId, size, url }) {
+      const q = (key: string): string | null => url.searchParams.get(key)
+      const launch = buildAgyTerminalCommand({
+        sessionId,
+        isNew: q('new') === '1',
+        cwd: q('cwd') ?? '',
+        cols: size.cols,
+        rows: size.rows,
+        model: q('model'),
+        mode: q('mode'),
+        effort: q('effort'),
+        initialPrompt: q('prompt'),
       })
+      return {
+        locationUri: launch.locationUri,
+        command: launch.command,
+        env: buildPtyEnv(),
+        meta: {
+          type: 'meta',
+          sessionId,
+          tmuxSession: launch.tmuxSession,
+          cwd: launch.locationUri,
+        },
+        data: { locationUri: launch.locationUri, tmuxSession: launch.tmuxSession },
+      }
+    },
+    onOpen({ sessionId, url, data }, handle) {
+      void handle
+      const existing = getAgySession(sessionId)
+      registerLocalSession({
+        id: sessionId,
+        kind: 'chat',
+        cwd: data.locationUri,
+        title: existing?.title ?? null,
+        firstMessage: url.searchParams.get('prompt') ?? existing?.firstMessage ?? null,
+        model: url.searchParams.get('model'),
+        mode: url.searchParams.get('mode'),
+        effort: url.searchParams.get('effort'),
+        startedAt: existing?.telemetry.startedAt ?? Date.now(),
+        updatedAt: Date.now(),
+        pid: process.pid,
+        status: 'idle',
+      })
+      retainLocalSessionPty(sessionId)
+    },
+    onExit({ sessionId, data }) {
+      releaseLocalSessionPty(sessionId)
+      void killManagedTmuxSession(sessionId, null, data.locationUri)
+      void removeHeartbeatFile(sessionId, data.locationUri)
       removeLocalSession(sessionId)
-      ws.close()
-    })
-}
+    },
+    onDetachedExit({ sessionId }) {
+      // 页面早走了，TUI 才退出：只结束本地登记，不再改页面状态。
+      releaseLocalSessionPty(sessionId)
+      endDetachedLocalSession(sessionId)
+    },
+    onError({ sessionId }) {
+      releaseLocalSessionPty(sessionId)
+      removeLocalSession(sessionId)
+    },
+    onDetach({ sessionId }) {
+      releaseLocalSessionPty(sessionId)
+    },
+  },
+})

@@ -1,7 +1,7 @@
 import http from 'node:http'
 import { AGY_HOME, HOST, PORT, STATIC_DIR } from './config.ts'
 import { startLiveSessionSync } from './live-sessions.ts'
-import { handleTerminalUpgrade, isTmuxAvailable } from './pty-bridge.ts'
+import { isTmuxAvailable, terminalRelay } from './pty-bridge.ts'
 import { closeAllSseClients, createStaticHandler, handleApiRequest, sendError } from './routes.ts'
 
 export function createAgyServer() {
@@ -25,9 +25,7 @@ export function createAgyServer() {
     })
   })
 
-  server.on('upgrade', (req, socket, head) => {
-    handleTerminalUpgrade(req, socket, head)
-  })
+  server.on('upgrade', terminalRelay)
 
   return server
 }

@@ -30,7 +30,7 @@ import {
   syncAgySessions,
   tmuxSessionNameOf,
 } from '../src/live-sessions.ts'
-import { buildAgyTerminalCommand, buildPtyEnv, decodeWsFrames, encodeWsText } from '../src/pty-bridge.ts'
+import { buildAgyTerminalCommand, buildPtyEnv } from '../src/pty-bridge.ts'
 import { abortAgySessionTask, buildAgyPrintArgs, startAgySessionTask } from '../src/task-runner.ts'
 
 test('extractCleanUserPrompt 剥离 <USER_REQUEST> 与附加元数据标签', () => {
@@ -532,14 +532,8 @@ test('buildAgyPrintArgs 与 startAgySessionTask 支持无头 prompt() 结构化�
   assert.equal(runningTask.state, 'cancelled')
 })
 
-test('tmuxSessionNameOf 与 WebSocket 帧编解码正确工作', () => {
+test('tmuxSessionNameOf 生成确定性的短会话名', () => {
   assert.equal(tmuxSessionNameOf('08b7c068-68b6-4ba5-a317-5a180592c8e4'), 'agy-08b7c068-68b')
-
-  const encoded = encodeWsText('{"type":"input","data":"ls\\r"}')
-  const decoded = decodeWsFrames(encoded)
-  assert.equal(decoded.frames.length, 1)
-  assert.equal(decoded.frames[0].opcode, 1)
-  assert.equal(decoded.frames[0].payload.toString('utf8'), '{"type":"input","data":"ls\\r"}')
 })
 
 test('agy-session-heartbeat 插件在各生命周期 Hook 下产出 v2 心跳文件并可被服务端读取', async () => {

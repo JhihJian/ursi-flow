@@ -16,6 +16,8 @@
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@ursi/entity": "*",
     "@ursi/location": "*",
-    "@ursi/resource-engine": "*"
+    "@ursi/pty-relay": "*",
+    "@ursi/resource-engine": "*",
+    "@ursi/terminal-channel": "*"
   }
 }

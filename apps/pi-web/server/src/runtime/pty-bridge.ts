@@ -1,9 +1,7 @@
-import { createHash } from 'node:crypto'
-import type http from 'node:http'
 import { basename, dirname, join } from 'node:path'
-import type { Duplex } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { build, parse } from '@ursi/location'
+import { createPtyRelay } from '@ursi/pty-relay'
 import { homes } from '../config/registry.ts'
 import { defaultHomeIfValid, HomeError } from '../shared/pi-home.ts'
 import {
@@ -16,7 +14,8 @@ import { detectPlugin } from './live-sessions.ts'
 import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome, shellQuote } from './remote.ts'
 
 /**
- * RFC 6455 WebSocket 升级与帧编解码 + PTY 桥接。
+ * Pi TUI 的终端桥接。WS 握手、帧编解码与 PTY 生命周期归 `@ursi/pty-relay`，
+ * 这里只回答 pi 自己的问题：启动命令怎么拼、会话身份怎么登记、退出后清什么。
  *
  * 1. 每个会话绑定确定性的 tmux 会话名 `pi-<id前12位>`，目录取自会话实体（远程是 ssh:// URI）。
  * 2. PTY 一律经 `@ursi/resource-engine.openPty` 打开：本机 file:// 与远程 ssh:// 同一条路径。
@@ -26,7 +25,6 @@ import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome, shellQuote } f
  * 4. 启动失败以 error 帧回给页面并撤登记，服务进程不退出。
  */
 
-const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const PI_BIN = process.env.PI_BIN?.trim() || 'pi'
 const REPO_EXTENSION_PATH = fileURLToPath(
   new URL('../../extension/pi-session-heartbeat.ts', import.meta.url),
@@ -222,323 +220,86 @@ export async function killManagedTmuxSessionWhere(
 }
 
 // ---------------------------------------------------------------------------
-// RFC 6455 WebSocket 编解码器
+// PTY 桥接：终端本体交给 @ursi/pty-relay，这里只回答 pi 自己的问题
 // ---------------------------------------------------------------------------
 
-export function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
-  const len = payload.length
-  let header: Buffer
-  if (len < 126) {
-    header = Buffer.allocUnsafe(2)
-    header[0] = 0x80 | opcode
-    header[1] = len
-  } else if (len < 65536) {
-    header = Buffer.allocUnsafe(4)
-    header[0] = 0x80 | opcode
-    header[1] = 126
-    header.writeUInt16BE(len, 2)
-  } else {
-    header = Buffer.allocUnsafe(10)
-    header[0] = 0x80 | opcode
-    header[1] = 127
-    header.writeBigUInt64BE(BigInt(len), 2)
-  }
-  return Buffer.concat([header, payload])
+export const TERMINAL_PATH_PATTERN = /^\/api\/sessions\/([^/]+)\/terminal$/
+
+/** 中继交还给回调的业务上下文：启动期算出的 home、位置与会话文件。 */
+interface PiRelayData {
+  homePath: string
+  locationUri: string
+  tmuxSession: string | null
 }
 
-export function encodeWsText(text: string): Buffer {
-  return encodeWsFrame(0x01, Buffer.from(text, 'utf8'))
-}
-
-export function encodeWsBinary(data: Buffer): Buffer {
-  return encodeWsFrame(0x02, data)
-}
-
-export interface DecodedWsFrame {
-  opcode: number
-  payload: Buffer
-}
-
-export function decodeWsFrames(buffer: Buffer): {
-  frames: DecodedWsFrame[]
-  remainder: Buffer
-} {
-  const frames: DecodedWsFrame[] = []
-  let offset = 0
-
-  while (offset + 2 <= buffer.length) {
-    const byte0 = buffer[offset]
-    const byte1 = buffer[offset + 1]
-    const opcode = byte0 & 0x0f
-    const masked = (byte1 & 0x80) !== 0
-    let payloadLen = byte1 & 0x7f
-    let headerLen = 2
-
-    if (payloadLen === 126) {
-      if (offset + 4 > buffer.length) break
-      payloadLen = buffer.readUInt16BE(offset + 2)
-      headerLen = 4
-    } else if (payloadLen === 127) {
-      if (offset + 10 > buffer.length) break
-      const bigLen = buffer.readBigUInt64BE(offset + 2)
-      if (bigLen > BigInt(16 * 1024 * 1024)) {
-        return { frames, remainder: Buffer.alloc(0) }
-      }
-      payloadLen = Number(bigLen)
-      headerLen = 10
-    }
-
-    const maskLen = masked ? 4 : 0
-    const totalFrameLen = headerLen + maskLen + payloadLen
-    if (offset + totalFrameLen > buffer.length) break
-
-    const payloadStart = offset + headerLen + maskLen
-    const payload = Buffer.from(buffer.subarray(payloadStart, payloadStart + payloadLen))
-
-    if (masked) {
-      const maskKey = buffer.subarray(offset + headerLen, offset + headerLen + 4)
-      for (let i = 0; i < payload.length; i += 1) {
-        payload[i] ^= maskKey[i & 3]
-      }
-    }
-
-    frames.push({ opcode, payload })
-    offset += totalFrameLen
-  }
-
-  return {
-    frames,
-    remainder: buffer.subarray(offset),
-  }
-}
-
-function clampDim(value: number, fallback: number): number {
-  if (!Number.isFinite(value)) return fallback
-  return Math.max(2, Math.min(500, Math.floor(value)))
-}
-
-interface WsClient {
-  sendText: (obj: unknown) => void
-  sendBinary: (data: Buffer) => void
-  close: () => void
-}
-
-/** 完成 RFC 6455 握手后给 socket 套一层收发工具。 */
-function acceptWebSocket(socket: Duplex, secKey: string): WsClient {
-  const acceptKey = createHash('sha1').update(secKey + WS_GUID).digest('base64')
-  socket.write(
-    [
-      'HTTP/1.1 101 Switching Protocols',
-      'Upgrade: websocket',
-      'Connection: Upgrade',
-      `Sec-WebSocket-Accept: ${acceptKey}`,
-      '\r\n',
-    ].join('\r\n'),
-  )
-  const send = (frame: Buffer) => {
-    if (socket.destroyed || !socket.writable) return
-    try {
-      socket.write(frame)
-    } catch {
-      // ignore
-    }
-  }
-  return {
-    sendText: (obj) => send(encodeWsText(JSON.stringify(obj))),
-    sendBinary: (data) => send(encodeWsBinary(data)),
-    close: () => {
-      if (socket.destroyed) return
-      try {
-        socket.end(encodeWsFrame(0x08, Buffer.alloc(0)))
-      } catch {
-        socket.destroy()
+export const terminalRelay = createPtyRelay<PiRelayData>(TERMINAL_PATH_PATTERN, {
+  engine: () => getResourceEngine(),
+  hooks: {
+    async launch({ sessionId, size, url }) {
+      // 解析远程 home 要走一次 ssh，期间对端可能已断开：中继自己会复查。
+      const launch = await buildPiTerminalCommand({
+        sessionId,
+        isNew: url.searchParams.get('new') === '1',
+        home: url.searchParams.get('home'),
+        cwd: url.searchParams.get('cwd') ?? '',
+        cols: size.cols,
+        rows: size.rows,
+        model: url.searchParams.get('model'),
+        thinkingLevel: url.searchParams.get('thinkingLevel'),
+        initialPrompt: url.searchParams.get('prompt'),
+      })
+      return {
+        locationUri: launch.locationUri,
+        command: launch.command,
+        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        meta: {
+          type: 'meta',
+          sessionId,
+          tmuxSession: launch.tmuxSession,
+          cwd: launch.locationUri,
+          homePath: launch.homePath,
+        },
+        data: {
+          homePath: launch.homePath,
+          locationUri: launch.locationUri,
+          tmuxSession: launch.tmuxSession,
+        },
       }
     },
-  }
-}
-
-export async function handleTerminalUpgrade(
-  req: http.IncomingMessage,
-  socket: Duplex,
-  head: Buffer,
-): Promise<void> {
-  const url = new URL(req.url ?? '/', 'http://localhost')
-  const match = url.pathname.match(/^\/api\/sessions\/([^/]+)\/terminal$/)
-  const secKey = req.headers['sec-websocket-key']
-
-  if (!match || typeof secKey !== 'string' || !secKey) {
-    socket.write('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    return
-  }
-  // 解析远程 home 要走一次 ssh，期间对端可能已断开
-  const alive = () => !socket.destroyed && socket.writable
-
-  const sessionId = decodeURIComponent(match[1])
-  const isNew = url.searchParams.get('new') === '1'
-  const cols = clampDim(Number(url.searchParams.get('cols') ?? '100'), 100)
-  const rows = clampDim(Number(url.searchParams.get('rows') ?? '30'), 30)
-  const requestedCwd = url.searchParams.get('cwd')
-  const requestedHome = url.searchParams.get('home')
-  const model = url.searchParams.get('model')
-  const thinkingLevel = url.searchParams.get('thinkingLevel')
-  const initialPrompt = url.searchParams.get('prompt')
-
-  let launch: PiTerminalLaunch
-  try {
-    launch = await buildPiTerminalCommand({
-      sessionId,
-      isNew,
-      home: requestedHome,
-      cwd: requestedCwd ?? '',
-      cols,
-      rows,
-      model,
-      thinkingLevel,
-      initialPrompt,
-    })
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
-    socket.write(
-      `HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain; charset=utf-8\r\nConnection: close\r\n\r\n${message}`,
-    )
-    socket.destroy()
-    return
-  }
-
-  const ws = acceptWebSocket(socket, secKey)
-  const existing = getEntity(sessionId)
-  if (!existing || existing.originated === 'web' || isNew) {
-    markWebOriginated(sessionId)
-  }
-  syncRuntime({
-    sessionId,
-    instanceId: tuiInstanceIdOf(sessionId),
-    homePath: launch.homePath,
-    kind: 'chat',
-    filePath: existing?.filePath ?? null,
-    cwd: launch.locationUri,
-    title: existing?.title ?? null,
-    firstMessage: initialPrompt ?? existing?.firstMessage ?? null,
-    toState: 'ready',
-    ...(model ? { model: { provider: '', modelId: model, thinkingLevel: thinkingLevel ?? '' } } : {}),
-  })
-
-  ws.sendText({
-    type: 'meta',
-    sessionId,
-    tmuxSession: launch.tmuxSession,
-    cwd: launch.locationUri,
-    homePath: launch.homePath,
-  })
-
-  let clientDetached = false
-  let ptyHandle: { write: (d: Buffer | string) => void; resize: (c: number, r: number) => void; close: () => void } | null = null
-  let incomingBuf: Buffer = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
-
-  const processIncoming = (chunk: Buffer) => {
-    incomingBuf = incomingBuf.length > 0 ? Buffer.concat([incomingBuf, chunk]) : chunk
-    const { frames, remainder } = decodeWsFrames(incomingBuf)
-    incomingBuf = remainder
-
-    for (const frame of frames) {
-      if (frame.opcode === 0x08) {
-        clientDetached = true
-        ptyHandle?.close()
-        ws.close()
-        return
-      }
-      if (frame.opcode === 0x09) {
-        if (!socket.destroyed && socket.writable) {
-          try {
-            socket.write(encodeWsFrame(0x0a, frame.payload))
-          } catch {
-            // ignore
-          }
-        }
-        continue
-      }
-      if (frame.opcode === 0x01 || frame.opcode === 0x02) {
-        try {
-          const parsed = JSON.parse(frame.payload.toString('utf8')) as {
-            type?: string
-            data?: string
-            cols?: number
-            rows?: number
-          }
-          if (parsed.type === 'input' && typeof parsed.data === 'string' && parsed.data.length <= 65536) {
-            ptyHandle?.write(parsed.data)
-          } else if (parsed.type === 'resize') {
-            ptyHandle?.resize(
-              clampDim(Number(parsed.cols ?? cols), cols),
-              clampDim(Number(parsed.rows ?? rows), rows),
-            )
-          }
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
-  const cleanup = () => {
-    clientDetached = true
-    ptyHandle?.close()
-  }
-  socket.on('close', cleanup)
-  socket.on('error', cleanup)
-
-  void getResourceEngine()
-    .openPty(
-      launch.locationUri,
-      {
-        command: launch.command[0],
-        args: launch.command.slice(1),
-        cols,
-        rows,
-        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
-      },
-      (ev) => {
-        if (ev.kind === 'data' && ev.data) {
-          ws.sendBinary(ev.data)
-          return
-        }
-        if (ev.kind === 'exit') {
-          if (!clientDetached) {
-            // 用户在 TUI 内退出 pi：收掉受管 tmux 会话、心跳残留与运行时登记
-            void killManagedTmuxSessionWhere(sessionId, launch.locationUri)
-            void removeHeartbeatFile(launch.homePath, sessionId, launch.locationUri)
-            detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
-          }
-          ws.sendText({
-            type: 'closed',
-            message: `${launch.kind === 'ssh' ? '远程 ' : ''}Pi TUI 会话已结束 (exit code ${ev.exitCode ?? 0})`,
-          })
-          ws.close()
-          return
-        }
-        if (ev.kind === 'error') {
-          ws.sendText({ type: 'error', message: ev.error ?? 'PTY 异常' })
-          detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
-          ws.close()
-        }
-      },
-    )
-    .then((handle) => {
-      if (clientDetached || socket.destroyed) {
-        handle.close()
-        return
-      }
-      ptyHandle = handle
-      if (incomingBuf.length > 0) processIncoming(Buffer.alloc(0))
-    })
-    .catch((err) => {
-      const msg = err instanceof Error ? err.message : String(err)
-      ws.sendText({
-        type: 'error',
-        message: `启动${launch.kind === 'ssh' ? `远程设备 ${launch.device} 上的 ` : ''} Pi TUI 失败：${msg}`,
+    onOpen({ sessionId, url, data }, handle) {
+      void handle
+      const existing = getEntity(sessionId)
+      const isNew = url.searchParams.get('new') === '1'
+      if (!existing || existing.originated === 'web' || isNew) markWebOriginated(sessionId)
+      const model = url.searchParams.get('model')
+      const thinkingLevel = url.searchParams.get('thinkingLevel')
+      syncRuntime({
+        sessionId,
+        instanceId: tuiInstanceIdOf(sessionId),
+        homePath: data.homePath,
+        kind: 'chat',
+        filePath: existing?.filePath ?? null,
+        cwd: data.locationUri,
+        title: existing?.title ?? null,
+        firstMessage: url.searchParams.get('prompt') ?? existing?.firstMessage ?? null,
+        toState: 'ready',
+        ...(model ? { model: { provider: '', modelId: model, thinkingLevel: thinkingLevel ?? '' } } : {}),
       })
+    },
+    onExit({ sessionId, data }) {
+      // 用户在 TUI 内退出 pi：收掉受管 tmux 会话、心跳残留与运行时登记
+      void killManagedTmuxSessionWhere(sessionId, data.locationUri)
+      void removeHeartbeatFile(data.homePath, sessionId, data.locationUri)
       detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
-      ws.close()
-    })
-}
+    },
+    onDetachedExit({ sessionId, data }) {
+      // 页面早走了，TUI 才退出：同样清干净，但不再改登记（页面已不在看）。
+      void killManagedTmuxSessionWhere(sessionId, data.locationUri)
+      void removeHeartbeatFile(data.homePath, sessionId, data.locationUri)
+      detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
+    },
+    onError({ sessionId }) {
+      detachRuntime(sessionId, tuiInstanceIdOf(sessionId))
+    },
+  },
+})

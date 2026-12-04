@@ -3,51 +3,12 @@ import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import {
-  buildPiTerminalCommand,
-  decodeWsFrames,
-  encodeWsBinary,
-  encodeWsFrame,
-  encodeWsText,
-  tmuxSessionNameOf,
-} from '../src/runtime/pty-bridge.ts'
+import { buildPiTerminalCommand, tmuxSessionNameOf } from '../src/runtime/pty-bridge.ts'
 
 describe('pty-bridge', () => {
   test('tmuxSessionNameOf 生成确定性的短会话名', () => {
     assert.equal(tmuxSessionNameOf('abc12345-6789-0000-1111-222233334444'), 'pi-abc12345-678')
     assert.equal(tmuxSessionNameOf('hello/world!@#'), 'pi-helloworld')
-  })
-
-  test('RFC 6455 WebSocket 文本与二进制帧编解码往返', () => {
-    const textFrame = encodeWsText('{"type":"meta","sessionId":"s1"}')
-    const binFrame = encodeWsBinary(Buffer.from('hello pty'))
-    const combined = Buffer.concat([textFrame, binFrame])
-
-    const decoded = decodeWsFrames(combined)
-    assert.equal(decoded.remainder.length, 0)
-    assert.equal(decoded.frames.length, 2)
-    assert.equal(decoded.frames[0].opcode, 0x01)
-    assert.equal(decoded.frames[0].payload.toString('utf8'), '{"type":"meta","sessionId":"s1"}')
-    assert.equal(decoded.frames[1].opcode, 0x02)
-    assert.equal(decoded.frames[1].payload.toString('utf8'), 'hello pty')
-  })
-
-  test('RFC 6455 解码带 mask 的客户端帧', () => {
-    const payload = Buffer.from('{"type":"input","data":"ls\\n"}', 'utf8')
-    const mask = Buffer.from([0x12, 0x34, 0x56, 0x78])
-    const maskedPayload = Buffer.from(payload)
-    for (let i = 0; i < maskedPayload.length; i += 1) {
-      maskedPayload[i] ^= mask[i & 3]
-    }
-    const header = Buffer.from([0x81, 0x80 | payload.length])
-    const frame = Buffer.concat([header, mask, maskedPayload])
-
-    const decoded = decodeWsFrames(frame)
-    assert.equal(decoded.frames.length, 1)
-    assert.equal(decoded.frames[0].payload.toString('utf8'), payload.toString('utf8'))
-
-    const ping = encodeWsFrame(0x09, Buffer.from('hi'))
-    assert.equal(decodeWsFrames(ping).frames[0].opcode, 0x09)
   })
 
   test('buildPiTerminalCommand 组装 --session-id、--model、--thinking 与 home 环境变量', async () => {

@@ -53,6 +53,8 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 
 ### 专职化 TUI 终端封装
 
+PTY 与 WebSocket 的骨架来自 `@ursi/pty-relay`，本模块只负责拼 `agy` 的启动命令与维护活跃会话登记。
+
 #### 验收
 
 - 所有终端会话以 `conversationId` 寻址（新建会话时支持传 `new` 或由 `POST /api/sessions` 预建会话分配标识）：

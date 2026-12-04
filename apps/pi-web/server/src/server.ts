@@ -9,10 +9,10 @@ import { homes } from './config/registry.ts'
 import { detachRuntime } from './sessions/registry.ts'
 import { setBeforeDeleteHook } from './sessions/routes.ts'
 import {
-  handleTerminalUpgrade,
   isTmuxAvailable,
   killManagedTmuxSessionWhere,
   removeHeartbeatFile,
+  terminalRelay,
   tuiInstanceIdOf,
 } from './runtime/pty-bridge.ts'
 import { startHeartbeatSync } from './runtime/live-sessions.ts'
@@ -72,14 +72,7 @@ const server = http.createServer((req, res) => {
   })
 })
 
-server.on('upgrade', (req, socket, head) => {
-  handleTerminalUpgrade(req, socket, head).catch((err) => {
-    if (socket.destroyed) return
-    socket.write('HTTP/1.1 500 Internal Server Error\r\nConnection: close\r\n\r\n')
-    socket.destroy()
-    console.warn(`[pi-web] 终端升级失败：${err instanceof Error ? err.message : String(err)}`)
-  })
-})
+server.on('upgrade', terminalRelay)
 
 server.listen(PORT, HOST, () => {
   console.log(`pi-web 监听 ${HOST}:${PORT}`)

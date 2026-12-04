@@ -1,0 +1,24 @@
+{
+  "name": "@ursi/pty-relay",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "PTY 与 WebSocket 之间的中继骨架：RFC 6455 握手与帧编解码、控制帧路由、PTY 生命周期。启动命令与会话语义由调用方决定。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ursi/terminal-channel": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

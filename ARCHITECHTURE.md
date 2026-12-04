@@ -15,6 +15,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [目录选择组件](packages/directory-picker/SPEC.md) | 共享 UI 包 `DirCompleter`：双栏选目录器，左栏设备列表带检索，右栏路径输入即时联想。输入与结果都是位置 URI，进入目录后以服务端规范化过的位置为基底；切分与过滤来自 `@ursi/location/listing`。数据由调用方注入 `listDir`、可选的 `createDir` 与 `devices`，包不发请求；注入 `createDir` 时可顺手新建文件夹，不注入则没有入口。没有登记设备时退化为单栏。fs-web、todo-web、flow-web、pi-web 都用它，数据源一律是 fs-web 的 `browse`。 |
 | [侧栏共用组件](packages/sidebar/SPEC.md) | 共享 UI 包：列表行 `SidebarRow`（主标签 + 说明，一种布局，只开 click / contextmenu / ref 三个口子，业务状态由调用方拼进 className）、分组 `SidebarGroup`（父行 + 子级树，管折叠、缩进、参考线，open 受控）与右键菜单 `ContextMenu`（收编七份拷贝，四份违反样式契约的 `position: fixed`；portal 进调用方指定的不滚动容器，坐标相对容器）。不做树组件。todo、ssh、fs、pi、flow 的侧边栏与 todo 工作区已接入，仓库里不再有本地 `ContextMenu` 实现。 |
 | [终端通道契约](packages/terminal-channel/SPEC.md) | 纯函数包 `@ursi/terminal-channel`：浏览器终端层与 PTY 宿主之间的帧格式（二进制帧是原始输出，文本帧是 `input` / `resize` / `meta` / `error` / `closed` 控制消息）、尺寸夹取与输入分片。没有 WebSocket、没有 xterm、没有 Node 与 DOM，前端与 Node 服务端引同一份，Rust 侧按同一份 schema 手写解析。 |
+| [PTY 中继](packages/pty-relay/SPEC.md) | Node 包 `@ursi/pty-relay`：RFC 6455 握手与帧编解码、升级请求校验、控制帧路由与 PTY 生命周期，把一条 PTY 接到一条 WebSocket 上。启动命令、会话身份与退出清理由调用方经 `launch` 与 `hooks` 决定。pi-web 与 agy-web 的服务端共用，不再各写一份。 |
 | [浏览器终端层](packages/terminal/SPEC.md) | 共享 UI 包 `@ursi/terminal`：xterm 初始化与主题、WebGL 与 DOM 的渲染器降级、稳定列行与 DPR 修复、选中即复制与 `Ctrl/Cmd+C`、OSC 52 与 OSC 7、可点击的 URL 与文件路径、写入合并与同步更新区间、内嵌搜索面板。只管终端不管哪个 CLI：WS 地址与启动参数由调用方经 `connect` 交出去。tmux-web、pi-web、agy-web 共用。 |
 | [fs-web 文件管理器](apps/fs-web/SPEC.md) | 工作区的文件资源管理器：持有设备注册表与目录清单，并通过 `@ursi/resource-engine` 抽象接口统一提供本机与 SSH 远程目录浏览、文件编辑、Git 状态管理与命令执行。 |
 | [SUMM-Todo 看板](apps/todo-web/SPEC.md) | 独立的待办 Web 看板，读写 SUMM-Todo 本机 SQLite 库，展示项目、任务和周期统计。 |
@@ -58,7 +59,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | 主题 | 设计文档 |
 | --- | --- |
 | 位置契约 | [URI 形态、基座边界与分步落地](docs/design/location/URI-CONTRACT.md) |
-| 终端 | [通道帧格式](packages/terminal-channel/SPEC.md) · [浏览器终端层](packages/terminal/SPEC.md) |
+| 终端 | [通道帧格式](packages/terminal-channel/SPEC.md) · [浏览器终端层](packages/terminal/SPEC.md) · [PTY 中继](packages/pty-relay/SPEC.md) |
 | 实体卡片契约与交汇台 | [公共实体与动作契约](packages/entity/SPEC.md) · [crossing-web 规格](apps/crossing-web/SPEC.md) |
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [全局任务关系图](docs/design/todo-web/GLOBAL-GRAPH.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |

@@ -15,7 +15,9 @@
   "dependencies": {
     "@ursi/entity": "*",
     "@ursi/location": "*",
+    "@ursi/pty-relay": "*",
     "@ursi/resource-engine": "*",
-    "@ursi/sqlite-query": "*"
+    "@ursi/sqlite-query": "*",
+    "@ursi/terminal-channel": "*"
   }
 }
