@@ -1,0 +1,21 @@
+{
+  "name": "@ursi/http-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Node 服务的 HTTP 小工具：JSON 响应与错误形状、带上限的请求体读取、带单页回退的静态产物托管。各模块不再各写一份。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

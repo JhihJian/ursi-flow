@@ -3,8 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createApiHandler } from './api.ts'
 import { defaultStateDir } from './config.ts'
-import { sendJson } from './http-util.ts'
-import { createStaticHandler } from './static.ts'
+import { createStaticHandler, sendJson } from '@ursi/http-server'
 
 /**
  * flow-web 服务端：托管静态页面 + 同源 /api（Flow 列表、运行、确认与运行日志）。

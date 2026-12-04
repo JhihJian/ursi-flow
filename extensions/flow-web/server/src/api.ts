@@ -13,7 +13,7 @@ import { EngineError } from 'ursi-flow'
 import type { FlowVariables } from 'ursi-flow'
 import { FlowHomeError, pathsOf, readSettings, writeSettings } from './config.ts'
 import { listFlows, readFlow } from './flows.ts'
-import { readBody, sendError, sendJson } from './http-util.ts'
+import { readBody, sendError, sendJson } from '@ursi/http-server'
 import { createRunService } from './runs.ts'
 
 /**

@@ -2,7 +2,8 @@ import http from 'node:http'
 import { AGY_HOME, HOST, PORT, STATIC_DIR } from './config.ts'
 import { startLiveSessionSync } from './live-sessions.ts'
 import { isTmuxAvailable, terminalRelay } from './pty-bridge.ts'
-import { closeAllSseClients, createStaticHandler, handleApiRequest, sendError } from './routes.ts'
+import { createStaticHandler, sendError } from '@ursi/http-server'
+import { closeAllSseClients, handleApiRequest } from './routes.ts'
 
 export function createAgyServer() {
   const serveStatic = createStaticHandler(STATIC_DIR)

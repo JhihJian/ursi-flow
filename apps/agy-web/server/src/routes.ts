@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto'
 import type http from 'node:http'
-import path from 'node:path'
 import {
   buildEntityUri,
   parseEntityUri,
@@ -37,33 +36,16 @@ import {
   taskCapacity,
   type StartAgyTaskOptions,
 } from './task-runner.ts'
+import { readJsonBody as readJsonShared, sendError, sendJson } from '@ursi/http-server'
 import type { AgySessionEntity, CollectionFrame } from './types.ts'
 
-export function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  const payload = JSON.stringify(body)
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(payload),
-    'Cache-Control': 'no-store',
-  })
-  res.end(payload)
-}
-
-export function sendError(res: http.ServerResponse, status: number, code: string, message: string, details: Record<string, unknown> = {}): void {
-  sendJson(res, status, { error: { code, message, ...(Object.keys(details).length > 0 ? { details } : {}) } })
-}
-
 async function readJsonBody<T>(req: http.IncomingMessage): Promise<T> {
-  const chunks: Buffer[] = []
-  let total = 0
-  for await (const chunk of req) {
-    const buf = chunk as Buffer
-    if ((total += buf.length) > BODY_LIMIT) throw new AgyError(`请求体超过 ${BODY_LIMIT} 字节上限`, 413, 'payload_too_large')
-    chunks.push(buf)
+  try {
+    return await readJsonShared<T>(req, BODY_LIMIT)
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new AgyError('请求体不是合法的 JSON', 400, 'bad_json')
+    throw new AgyError((error as Error).message, 413, 'payload_too_large')
   }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {} as T
-  try { return JSON.parse(raw) as T } catch { throw new AgyError('请求体不是合法的 JSON', 400, 'bad_json') }
 }
 
 // ---------------------------------------------------------------------------
@@ -347,46 +329,4 @@ export async function handleApiRequest(req: http.IncomingMessage, res: http.Serv
     else sendError(res, 500, 'internal', err instanceof Error ? err.message : String(err))
   }
   return true
-}
-
-// ---------------------------------------------------------------------------
-// 静态页面托管
-// ---------------------------------------------------------------------------
-
-const MIME: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
-}
-
-export function createStaticHandler(staticDir: string) {
-  const staticRootUri = `file://${staticDir}`
-  return async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
-    const url = new URL(req.url ?? '/', 'http://localhost')
-    let pathname = '/'
-    try { pathname = decodeURIComponent(url.pathname) } catch { res.writeHead(400).end('bad request'); return }
-    const rawSegments = pathname.split('/').filter((s) => s.length > 0 && s !== '.')
-    if (rawSegments.some((s) => s === '..')) { res.writeHead(403).end('forbidden'); return }
-
-    const engine = getResourceEngine()
-    let segments = rawSegments.length > 0 ? rawSegments : ['index.html']
-    try {
-      if ((await engine.stat(staticRootUri, segments)).type === 'dir') segments = [...segments, 'index.html']
-    } catch {
-      segments = ['index.html']
-    }
-    try {
-      const { data: content } = await engine.download(staticRootUri, segments)
-      const ext = path.extname(segments[segments.length - 1] ?? '')
-      res.writeHead(200, { 'Content-Type': MIME[ext] ?? 'application/octet-stream', 'Content-Length': content.length, 'Cache-Control': 'no-cache' })
-      res.end(content)
-    } catch {
-      res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' }).end('not found')
-    }
-  }
 }

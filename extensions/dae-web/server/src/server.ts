@@ -3,9 +3,9 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createConsoleHandler } from './console.ts'
 import { createConfigService } from './daemon-config.ts'
-import { isLoopback, sendError, sendJson } from './http-util.ts'
+import { createStaticHandler, sendError, sendJson } from '@ursi/http-server'
+import { isLoopback } from './http-util.ts'
 import { createDaeClient } from './proxy.ts'
-import { createStaticHandler } from './static.ts'
 
 /**
  * dae-web 服务端：托管构建产物，转发 /api/* 给 dae native API（注入 Bearer token），

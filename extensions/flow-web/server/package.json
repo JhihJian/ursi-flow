@@ -9,11 +9,17 @@
   "description": "flow-web 服务端：托管静态页面，并提供 flow home 扫描、Flow 详情、运行、确认与运行日志的同源 API",
   "scripts": {
     "start": "node src/main.ts",
-    "test": "node --test src/*.test.ts"
+    "test": "node --test src/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
     "@ursi/entity": "*",
+    "@ursi/http-server": "*",
     "@ursi/location": "*",
     "ursi-flow": "file:../../ursi-flow"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
   }
 }

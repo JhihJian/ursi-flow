@@ -15,6 +15,7 @@
   "dependencies": {
     "@earendil-works/pi-coding-agent": "^1.6.0",
     "@ursi/entity": "*",
+    "@ursi/http-server": "*",
     "@ursi/location": "*",
     "@ursi/pty-relay": "*",
     "@ursi/resource-engine": "*",

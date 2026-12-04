@@ -1,6 +1,6 @@
 import type http from 'node:http'
 import { ConfigError, type ConfigService } from './daemon-config.ts'
-import { readBody, sendError, sendJson } from './http-util.ts'
+import { readBody, sendError, sendJson } from '@ursi/http-server'
 
 /**
  * /console/* 是本服务对配置页的封装：

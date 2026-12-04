@@ -1,7 +1,4 @@
-import { existsSync } from 'node:fs'
-import { readFile, stat } from 'node:fs/promises'
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
   buildEntityUri,
@@ -13,19 +10,19 @@ import {
   type EntityUri,
   type ObjectStatus,
 } from '@ursi/entity'
+import { readJsonBody as readJson, sendError, sendJson } from '@ursi/http-server'
 import { RouterStoreError, type RouterStateStore } from './store.ts'
 import type { RouterPresetRule, RouterTicket, RouterTicketStage } from './types.ts'
 
-const MIME_BY_EXT: Record<string, string> = {
-  '.html': 'text/html; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.mjs': 'text/javascript; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.json': 'application/json; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.png': 'image/png',
-  '.ico': 'image/x-icon',
-  '.woff2': 'font/woff2',
+
+async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
+  try {
+    return await readJson<Record<string, unknown>>(req, 2 * 1024 * 1024)
+  } catch (error) {
+    throw error instanceof SyntaxError
+      ? new RouterStoreError(400, 'bad_request', '请求体不是合法的 JSON 对象')
+      : new RouterStoreError(413, 'bad_request', '请求体超过 2MB 上限')
+  }
 }
 
 const VALID_STAGES = new Set<RouterTicketStage>([
@@ -35,51 +32,6 @@ const VALID_STAGES = new Set<RouterTicketStage>([
   'closed',
 ])
 
-export function sendJson(res: ServerResponse, status: number, payload: unknown): void {
-  const body = JSON.stringify(payload)
-  res.writeHead(status, {
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Length': Buffer.byteLength(body),
-    'Cache-Control': 'no-store',
-  })
-  res.end(body)
-}
-
-export function sendError(
-  res: ServerResponse,
-  status: number,
-  code: string,
-  message: string,
-): void {
-  sendJson(res, status, {
-    error: { code, message },
-  })
-}
-
-async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-  const chunks: Buffer[] = []
-  let total = 0
-  const maxBytes = 2 * 1024 * 1024
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-    total += buf.length
-    if (total > maxBytes) {
-      throw new RouterStoreError(400, 'bad_request', '请求体超过 2MB 上限')
-    }
-    chunks.push(buf)
-  }
-  const raw = Buffer.concat(chunks).toString('utf8').trim()
-  if (!raw) return {}
-  try {
-    const parsed = JSON.parse(raw) as unknown
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('JSON 根必须是对象')
-    }
-    return parsed as Record<string, unknown>
-  } catch {
-    throw new RouterStoreError(400, 'bad_request', '请求体不是合法的 JSON 对象')
-  }
-}
 
 export function createApiHandler(deps: { store: RouterStateStore }) {
   const { store } = deps
@@ -380,67 +332,3 @@ export function createApiHandler(deps: { store: RouterStateStore }) {
   }
 }
 
-export function createStaticHandler(staticDir: string) {
-  const resolvedRoot = path.resolve(staticDir)
-  return async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (req.method !== 'GET' && req.method !== 'HEAD') {
-      sendError(res, 405, 'bad_request', '仅支持 GET / HEAD')
-      return
-    }
-    if (!existsSync(resolvedRoot)) {
-      sendError(res, 404, 'not_found', '前端静态产物尚未构建')
-      return
-    }
-
-    const url = new URL(req.url ?? '/', 'http://localhost')
-    const decoded = decodeURIComponent(url.pathname)
-    const candidate = path.resolve(resolvedRoot, `.${decoded}`)
-    if (candidate !== resolvedRoot && !candidate.startsWith(`${resolvedRoot}${path.sep}`)) {
-      sendError(res, 403, 'bad_request', '禁止越界访问')
-      return
-    }
-
-    let targetFile = candidate
-    try {
-      const st = await stat(targetFile)
-      if (st.isDirectory()) {
-        targetFile = path.join(targetFile, 'index.html')
-      }
-      const fileStat = await stat(targetFile)
-      if (!fileStat.isFile()) {
-        sendError(res, 404, 'not_found', '静态资源不存在')
-        return
-      }
-      const ext = path.extname(targetFile).toLowerCase()
-      const mime = MIME_BY_EXT[ext] ?? 'application/octet-stream'
-      const content = await readFile(targetFile)
-      res.writeHead(200, {
-        'Content-Type': mime,
-        'Content-Length': content.length,
-        'Cache-Control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
-      })
-      if (req.method === 'HEAD') {
-        res.end()
-        return
-      }
-      res.end(content)
-    } catch {
-      const fallback = path.join(resolvedRoot, 'index.html')
-      if (existsSync(fallback)) {
-        const html = await readFile(fallback)
-        res.writeHead(200, {
-          'Content-Type': 'text/html; charset=utf-8',
-          'Content-Length': html.length,
-          'Cache-Control': 'no-store',
-        })
-        if (req.method === 'HEAD') {
-          res.end()
-          return
-        }
-        res.end(html)
-        return
-      }
-      sendError(res, 404, 'not_found', '未找到请求的资源')
-    }
-  }
-}
