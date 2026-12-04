@@ -10,13 +10,9 @@
  */
 import { relative, sep } from 'node:path'
 import { build, parse } from '@ursi/location'
-import { ResourceEngine, ResourceEngineError } from '@ursi/resource-engine'
-
-let defaultEngine: ResourceEngine | null = null
-function getEngine(): ResourceEngine {
-  if (!defaultEngine) defaultEngine = new ResourceEngine()
-  return defaultEngine
-}
+import { ResourceEngineError } from '@ursi/resource-engine'
+import type { ResourceEngine } from '@ursi/resource-engine'
+import { getResourceEngine } from '../runtime/remote.ts'
 
 function toRootUri(root: string): { rootUri: string; rootPath: string } {
   if (root.startsWith('file://') || root.startsWith('ssh://')) {
@@ -33,7 +29,7 @@ function toRootUri(root: string): { rootUri: string; rootPath: string } {
 export async function deleteSessionFile({
   path,
   root,
-  engine = getEngine(),
+  engine = getResourceEngine(),
 }: {
   path: string
   root: string

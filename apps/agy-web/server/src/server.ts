@@ -1,6 +1,7 @@
 import http from 'node:http'
 import { AGY_HOME, HOST, PORT, STATIC_DIR } from './config.ts'
 import { startLiveSessionSync } from './live-sessions.ts'
+import { shutdownResourceEngine } from './remote.ts'
 import { isTmuxAvailable, terminalRelay } from './pty-bridge.ts'
 import { createStaticHandler, sendError } from '@ursi/http-server'
 import { closeAllSseClients, handleApiRequest } from './routes.ts'
@@ -48,10 +49,13 @@ if (import.meta.url === `file://${process.argv[1]}`) {
     process.on(sig, () => {
       if (shuttingDown) return
       shuttingDown = true
-      stopSync()
-      closeAllSseClients()
-      server.close(() => process.exit(0))
-      setTimeout(() => process.exit(0), 1200).unref()
+      void (async () => {
+        stopSync()
+        closeAllSseClients()
+        await shutdownResourceEngine()
+        server.close(() => process.exit(0))
+        setTimeout(() => process.exit(0), 1200).unref()
+      })()
     })
   }
 }

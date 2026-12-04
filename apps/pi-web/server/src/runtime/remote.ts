@@ -90,6 +90,13 @@ export function getResourceEngine(): ResourceEngine {
   return sharedEngine
 }
 
+export async function shutdownResourceEngine(): Promise<void> {
+  if (sharedEngine) {
+    await sharedEngine.shutdown()
+    sharedEngine = null
+  }
+}
+
 export async function resolveRemotePiHome(device: string): Promise<string> {
   const now = Date.now()
   const cached = remoteHomeCache.get(device)

@@ -15,6 +15,7 @@ import {
   tuiInstanceIdOf,
 } from './runtime/pty-bridge.ts'
 import { startHeartbeatSync } from './runtime/live-sessions.ts'
+import { shutdownResourceEngine } from './runtime/remote.ts'
 import './config/routes.ts'
 import './sessions/routes.ts'
 import './runtime/routes.ts'
@@ -88,6 +89,7 @@ for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     shuttingDown = true
     void (async () => {
       stopHeartbeatSync()
+      await shutdownResourceEngine()
       server.close(() => process.exit(0))
       setTimeout(() => process.exit(0), 1500).unref()
     })()
