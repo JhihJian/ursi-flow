@@ -43,6 +43,11 @@
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}
 
+	# 构建产物带内容 hash 可永久缓存；入口 HTML 不缓存，否则浏览器留旧 index.html
+	# 引用已被新构建删掉的资产，页面静默空白。
+	header /assets/* Cache-Control "public, max-age=31536000, immutable"
+	header / Cache-Control "no-cache"
+
 	# 静态产物走单独的 handle，压缩只作用于这里，不干涉 SSE。
 	handle {
 		root * @ROOT@/apps/shell-web/dist
