@@ -24,3 +24,14 @@ test('分区与需求一致', () => {
   for (const id of regionIdsFromSource(read('web/src/TmuxSidebar.tsx'))) ids.add(id)
   expect([...check(ids, doc)]).toEqual([])
 })
+
+/**
+ * 侧栏标题必须是模块名「终端」，不能是当前设备名。
+ * 折叠后整节只剩这一行标题，标题被设备名顶掉时用户就再也找不回终端模块了。
+ */
+test('侧栏标题固定为「终端」，当前设备放在摘要项里', () => {
+  const source = read('web/src/TmuxSidebar.tsx')
+  expect(source).toContain('title="终端"')
+  expect(source).not.toContain("title={activeTab?.device")
+  expect(source).toContain("label: '设备'")
+})

@@ -40,6 +40,59 @@ export function terminalKey(device: string, tmuxSession: string | null): string 
   return `${device}/${tmuxSession ?? 'main'}`
 }
 
+/** 落盘的标签形状：只保留重开所需的最小信息，运行态（state、window 列表）不存。 */
+interface StoredTerminal {
+  key: string
+  device: string
+  tmuxSession: string | null
+  cwd?: string
+}
+
+interface StoredTabs {
+  tabs: StoredTerminal[]
+  activeKey: string | null
+}
+
+/**
+ * 打开的标签集合需要跨卸载存活：模块折叠即卸载，store 随之销毁，
+ * 而远端 tmux 会话仍在跑。不记住标签的话，用户切走再切回会看到一片空白，
+ * 只能凭记忆重新从侧栏找回同一个会话。
+ */
+function readStoredTabs(storageKey: string): StoredTabs | null {
+  try {
+    const raw = window.localStorage.getItem(storageKey)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Partial<StoredTabs>
+    const tabs = Array.isArray(parsed.tabs)
+      ? parsed.tabs.filter(
+          (tab): tab is StoredTerminal =>
+            typeof tab?.key === 'string' &&
+            typeof tab?.device === 'string' &&
+            (tab.tmuxSession === null || typeof tab.tmuxSession === 'string'),
+        )
+      : []
+    const activeKey =
+      typeof parsed.activeKey === 'string' && tabs.some((tab) => tab.key === parsed.activeKey)
+        ? parsed.activeKey
+        : (tabs[0]?.key ?? null)
+    return { tabs, activeKey }
+  } catch {
+    return null
+  }
+}
+
+function writeStoredTabs(storageKey: string, tabs: TerminalTab[], activeKey: string | null): void {
+  try {
+    const payload: StoredTabs = {
+      tabs: tabs.map(({ key, device, tmuxSession, cwd }) => ({ key, device, tmuxSession, cwd })),
+      activeKey,
+    }
+    window.localStorage.setItem(storageKey, JSON.stringify(payload))
+  } catch {
+    // 隐私模式或配额满：记不住标签不影响当前会话可用。
+  }
+}
+
 /** 单台设备的 tmux 会话列表状态：sessions 为 null 表示远端无 tmux，error 为查询失败原因。 */
 export interface SessionsState {
   loading: boolean
@@ -202,6 +255,8 @@ export function createTmuxStore(
 ): UseBoundStore<StoreApi<TmuxStoreState>> {
   const { api } = deps
   const storageKey = deps.storageKey ?? 'tmux.terminal-light'
+  /** 标签集合另存一个键：亮暗偏好是用户设置，标签是工作现场，生命周期不同。 */
+  const tabsKey = `${storageKey}.tabs`
   /** 在途采样：上一轮没回来时不叠加新请求（ssh 最慢可能到 15s 超时）。 */
   const metricsInFlight = new Set<string>()
 
@@ -214,11 +269,15 @@ export function createTmuxStore(
     }
   }
 
+  // 上一次的标签集合：折叠卸载前的现场，重新展开时原样恢复。
+  const restored = readStoredTabs(tabsKey)
+
   return create<TmuxStoreState>((set, get) => ({
     devices: [],
-    activeDevice: null,
-    terminals: [],
-    activeTerminalKey: null,
+    activeDevice: restored?.tabs.find((tab) => tab.key === restored.activeKey)?.device ?? null,
+    // 恢复出来的标签一律从 connecting 起：真正的连接由挂载后的 TerminalPane 重建。
+    terminals: (restored?.tabs ?? []).map((tab) => ({ ...tab, state: 'connecting' as const })),
+    activeTerminalKey: restored?.activeKey ?? null,
     sessionFormOpen: false,
     sessionsByDevice: {},
     windowsByTab: {},
@@ -276,26 +335,33 @@ export function createTmuxStore(
         set({ activeTerminalKey: key, activeDevice: device, sessionFormOpen: false })
         return
       }
+      const nextTabs = [...terminals, { key, device, tmuxSession, cwd, state: 'connecting' as const }]
       set({
-        terminals: [...terminals, { key, device, tmuxSession, cwd, state: 'connecting' }],
+        terminals: nextTabs,
         activeTerminalKey: key,
         activeDevice: device,
         sessionFormOpen: false,
         notice: null,
       })
+      writeStoredTabs(tabsKey, nextTabs, key)
     },
 
-    activateTerminal: (key) => set({ activeTerminalKey: key }),
+    activateTerminal: (key) => {
+      set({ activeTerminalKey: key })
+      writeStoredTabs(tabsKey, get().terminals, key)
+    },
 
     closeTerminal: (key) => {
       const { terminals, activeTerminalKey } = get()
       const next = nextActiveKey(terminals, new Set([key]), activeTerminalKey)
       get().dropTmuxWindows(key)
+      const nextTabs = terminals.filter((tab) => tab.key !== key)
       set({
-        terminals: terminals.filter((tab) => tab.key !== key),
+        terminals: nextTabs,
         activeTerminalKey: next,
         sessionFormOpen: false,
       })
+      writeStoredTabs(tabsKey, nextTabs, next)
     },
 
     setTerminalState: (key, state) =>
@@ -442,10 +508,10 @@ export function createTmuxStore(
       )
       if (closed.size > 0) {
         for (const key of closed) get().dropTmuxWindows(key)
-        set({
-          terminals: terminals.filter((tab) => !closed.has(tab.key)),
-          activeTerminalKey: nextActiveKey(terminals, closed, activeTerminalKey),
-        })
+        const nextTabs = terminals.filter((tab) => !closed.has(tab.key))
+        const nextActive = nextActiveKey(terminals, closed, activeTerminalKey)
+        set({ terminals: nextTabs, activeTerminalKey: nextActive })
+        writeStoredTabs(tabsKey, nextTabs, nextActive)
       }
     },
 

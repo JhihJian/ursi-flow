@@ -13,7 +13,10 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
   const refreshDevices = useTmuxStore((state) => state.refreshDevices)
   const activeTab = terminals.find((tab) => tab.key === activeTerminalKey)
 
+  // 标题恒为「终端」：它是模块名，也是折叠后找回这一节的唯一线索。
+  // 当前设备与会话名放进摘要项，别顶掉标题，否则打开会话后整节在侧栏里认不出来。
   const items = [
+    ...(activeTab ? [{ label: '设备', value: activeTab.device }] : []),
     ...(activeTab ? [{ label: '会话', value: activeTab.tmuxSession ?? 'ssh-main' }] : []),
     { label: '状态', value: STATE_LABEL[activeTab?.state ?? 'closed'] ?? '未连接' },
     ...(terminals.length > 1 ? [{ label: '标签', value: String(terminals.length) }] : []),
@@ -23,7 +26,7 @@ export function TmuxSidebar({ collapsed, collapse, expand }: ModuleSidebarProps)
     <div className="tmux-embed tmux-embed-col" ref={setContainer}>
       <TmuxContainerProvider value={container}>
         <SidebarFrame
-          title={activeTab?.device ?? '终端'}
+          title="终端"
           collapsed={collapsed}
           collapse={collapse}
           expand={expand}

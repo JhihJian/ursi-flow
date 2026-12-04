@@ -139,3 +139,78 @@ test('resolveSelectedCwdForDevice 仅在 fs-web 选中位置匹配当前设备�
   expect(resolveSelectedCwdForDevice('nm105', () => 'file:///data/dev/ursi-flow')).toBeUndefined()
   expect(resolveSelectedCwdForDevice('nm105', () => null)).toBeUndefined()
 })
+
+// ---- 标签集合跨卸载存活 ----
+// 模块声明 keepMounted: false，切走模块即卸载工作区。远端 tmux 会话还在跑，
+// 用户切回来必须看到同一批标签，而不是一片空白后自己重新找会话。
+
+function memoryStorage(): Storage {
+  const map = new Map<string, string>()
+  return {
+    get length() {
+      return map.size
+    },
+    clear: () => map.clear(),
+    getItem: (key) => map.get(key) ?? null,
+    key: (index) => [...map.keys()][index] ?? null,
+    removeItem: (key) => void map.delete(key),
+    setItem: (key, value) => void map.set(key, value),
+  }
+}
+
+function withStorage<T>(run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'window')
+  const storage = memoryStorage()
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    value: { localStorage: storage },
+  })
+  try {
+    return run()
+  } finally {
+    if (original) Object.defineProperty(globalThis, 'window', original)
+    else Reflect.deleteProperty(globalThis, 'window')
+  }
+}
+
+test('打开的标签与当前标签写入存储，重建 store 后原样恢复', () => {
+  withStorage(() => {
+    const api = fakeApi()
+    const first = createTmuxStore({ api, storageKey: 'tmux.test' })
+    first.getState().openTerminal('nm105', 'ces')
+    first.getState().openTerminal('nm105', 'pi-abc')
+    first.getState().activateTerminal('nm105/ces')
+
+    // 模拟模块卸载后重新挂载：同一个 storageKey 新建一份 store。
+    const revived = createTmuxStore({ api, storageKey: 'tmux.test' })
+    const state = revived.getState()
+    expect(state.terminals.map((tab) => tab.key)).toEqual(['nm105/ces', 'nm105/pi-abc'])
+    expect(state.activeTerminalKey).toBe('nm105/ces')
+    expect(state.activeDevice).toBe('nm105')
+    // 恢复的标签一律从 connecting 起，真正的连接由挂载后的终端面板重建。
+    expect(state.terminals.every((tab) => tab.state === 'connecting')).toBe(true)
+  })
+})
+
+test('关闭标签同步落盘：切回来时不会再冒出已关掉的标签', () => {
+  withStorage(() => {
+    const api = fakeApi()
+    const first = createTmuxStore({ api, storageKey: 'tmux.test' })
+    first.getState().openTerminal('nm105', 'ces')
+    first.getState().openTerminal('nm105', 'pi-abc')
+    first.getState().closeTerminal('nm105/ces')
+
+    const revived = createTmuxStore({ api, storageKey: 'tmux.test' })
+    expect(revived.getState().terminals.map((tab) => tab.key)).toEqual(['nm105/pi-abc'])
+    expect(revived.getState().activeTerminalKey).toBe('nm105/pi-abc')
+  })
+})
+
+test('存储里是坏数据时当作没有标签，不影响模块可用', () => {
+  withStorage(() => {
+    window.localStorage.setItem('tmux.test.tabs', '{不是 JSON')
+    const store = createTmuxStore({ api: fakeApi(), storageKey: 'tmux.test' })
+    expect(store.getState().terminals).toEqual([])
+    expect(store.getState().activeTerminalKey).toBeNull()
+  })
+})
