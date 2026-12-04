@@ -71,6 +71,8 @@ export interface TerminalBridge {
   hasSelection: () => boolean
   /** 当前渲染器：webgl 表示 GPU 渲染，dom 表示降级。 */
   getRenderer: () => 'webgl' | 'dom'
+  /** 面板从 hidden 恢复可见时，重排并重绘整个视口。 */
+  refresh: () => void
   dispose: () => void
 }
 
@@ -240,6 +242,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
       getSelection: () => '',
       hasSelection: () => false,
       getRenderer: () => renderer?.kind ?? 'dom',
+      refresh: () => undefined,
       dispose: () => undefined,
     }
   }
@@ -324,6 +327,11 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
     getSelection: () => terminal.getSelection(),
     hasSelection: () => terminal.hasSelection(),
     getRenderer: () => renderer?.kind ?? 'dom',
+    refresh() {
+      fitter.fitNow()
+      renderer?.repairDevicePixelRatio()
+      renderer?.refresh()
+    },
     dispose() {
       if (disposed) return
       disposed = true

@@ -183,9 +183,16 @@ export function TerminalPane({
     }
   }, [tab.key, tab.device, tab.tmuxSession, tab.cwd, api, store])
 
-  // 激活时聚焦终端：首次打开与切标签都靠这里。
+  // 激活时先重排并完整重绘，再把键盘焦点交还给终端。
+  // 非激活标签仍会持续接收 PTY 输出，WebGL/DOM 在 hidden 状态下可能只更新 buffer，
+  // 切回来必须显式刷新，否则连接正常但画面可能停在空白帧。
   useEffect(() => {
-    if (active) bridgeRef.current?.focus()
+    if (!active) return
+    const frame = requestAnimationFrame(() => {
+      bridgeRef.current?.refresh()
+      bridgeRef.current?.focus()
+    })
+    return () => cancelAnimationFrame(frame)
   }, [active, searchAddon])
 
   useEffect(() => {

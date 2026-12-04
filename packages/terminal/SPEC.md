@@ -18,7 +18,7 @@ references:
 
 ### 建桥
 
-`openTerminalBridge(options)` 在给定挂载点上开一个 xterm，量出列行后调 `connect` 建连，返回桥接句柄。卸下时 `dispose()` 断开 socket、释放渲染器与 addon、清掉全局监听。
+`openTerminalBridge(options)` 在给定挂载点上开一个 xterm，量出列行后调 `connect` 建连，返回桥接句柄。卸下时 `dispose()` 断开 socket、释放渲染器与 addon、清掉全局监听。面板从隐藏状态恢复可见时，调用句柄的 `refresh()` 重新 fit、修复 DPR 并完整重绘视口，再交还输入焦点。
 
 #### 验收
 
