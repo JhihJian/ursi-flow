@@ -17,7 +17,7 @@ export interface TerminalTarget {
 
 /** 一个打开的终端标签：同一 (设备, tmux 会话) 只允许一个标签。 */
 export interface TerminalTab extends TerminalTarget {
-  /** 稳定标识：`{device}/{tmuxSession ?? 'main'}`，不含 cwd。 */
+  /** 稳定标识：`{device}/{tmuxSession ?? '__default__'}`，不含 cwd。 */
   key: string
   /** 终端生命周期：openTerminal 置 connecting，TerminalPane 按 WS/事件推进，卸载落 closed。 */
   state: TerminalState
@@ -37,7 +37,7 @@ export type TerminalState =
   | 'closed'
 
 export function terminalKey(device: string, tmuxSession: string | null): string {
-  return `${device}/${tmuxSession ?? 'main'}`
+  return `${device}/${tmuxSession ?? '__default__'}`
 }
 
 /** 落盘的标签形状：只保留重开所需的最小信息，运行态（state、window 列表）不存。 */
@@ -63,7 +63,7 @@ function readStoredTabs(storageKey: string): StoredTabs | null {
     const raw = window.localStorage.getItem(storageKey)
     if (!raw) return null
     const parsed = JSON.parse(raw) as Partial<StoredTabs>
-    const tabs = Array.isArray(parsed.tabs)
+    const parsedTabs = Array.isArray(parsed.tabs)
       ? parsed.tabs.filter(
           (tab): tab is StoredTerminal =>
             typeof tab?.key === 'string' &&
@@ -71,10 +71,12 @@ function readStoredTabs(storageKey: string): StoredTabs | null {
             (tab.tmuxSession === null || typeof tab.tmuxSession === 'string'),
         )
       : []
-    const activeKey =
-      typeof parsed.activeKey === 'string' && tabs.some((tab) => tab.key === parsed.activeKey)
-        ? parsed.activeKey
-        : (tabs[0]?.key ?? null)
+    const tabs = parsedTabs.map((tab) => ({ ...tab, key: terminalKey(tab.device, tab.tmuxSession) }))
+    const activeStoredKey = typeof parsed.activeKey === 'string' ? parsed.activeKey : null
+    const activeTab = tabs.find(
+      (tab, index) => tab.key === activeStoredKey || parsedTabs[index]?.key === activeStoredKey,
+    )
+    const activeKey = activeTab?.key ?? tabs[0]?.key ?? null
     return { tabs, activeKey }
   } catch {
     return null
@@ -257,8 +259,11 @@ export function createTmuxStore(
   const storageKey = deps.storageKey ?? 'tmux.terminal-light'
   /** 标签集合另存一个键：亮暗偏好是用户设置，标签是工作现场，生命周期不同。 */
   const tabsKey = `${storageKey}.tabs`
-  /** 在途采样：上一轮没回来时不叠加新请求（ssh 最慢可能到 15s 超时）。 */
-  const metricsInFlight = new Set<string>()
+  /** 同一时刻同一设备只允许一轮采样；token 用于阻止设备移除后旧响应回写。 */
+  const metricsInFlight = new Map<string, number>()
+  const requestSequence = { value: 0 }
+  const sessionRequests = new Map<string, number>()
+  const windowRequests = new Map<string, number>()
 
   const readLight = (): boolean => {
     try {
@@ -300,8 +305,11 @@ export function createTmuxStore(
       const activeExists =
         currentActive !== null && devices.some((device) => device.name === currentActive)
       const nextActive = activeExists ? currentActive : null
+      const names = new Set(devices.map((device) => device.name))
+      for (const name of sessionRequests.keys()) {
+        if (!names.has(name)) sessionRequests.delete(name)
+      }
       set((state) => {
-        const names = new Set(devices.map((device) => device.name))
         const sessionsByDevice: Record<string, SessionsState> = {}
         for (const [name, value] of Object.entries(state.sessionsByDevice)) {
           if (names.has(name)) sessionsByDevice[name] = value
@@ -377,6 +385,8 @@ export function createTmuxStore(
     refreshTmuxSessions: async (device) => {
       const target = device ?? get().activeDevice
       if (target === null) return
+      const requestId = ++requestSequence.value
+      sessionRequests.set(target, requestId)
       set((current) => ({
         sessionsByDevice: {
           ...current.sessionsByDevice,
@@ -389,6 +399,7 @@ export function createTmuxStore(
       }))
       try {
         const { sessions } = await api.listTmuxSessions(target)
+        if (sessionRequests.get(target) !== requestId) return
         set((current) => ({
           sessionsByDevice: {
             ...current.sessionsByDevice,
@@ -396,6 +407,7 @@ export function createTmuxStore(
           },
         }))
       } catch (error) {
+        if (sessionRequests.get(target) !== requestId) return
         set((current) => ({
           sessionsByDevice: {
             ...current.sessionsByDevice,
@@ -410,6 +422,8 @@ export function createTmuxStore(
     },
 
     refreshTmuxWindows: async (tabKey, device, session) => {
+      const requestId = ++requestSequence.value
+      windowRequests.set(tabKey, requestId)
       const current = get().windowsByTab[tabKey]
       // 已有列表时保留旧数据做占位，避免每次轮询闪烁。
       set((state) => ({
@@ -421,7 +435,7 @@ export function createTmuxStore(
       try {
         const { windows } = await api.listTmuxWindows(device, session)
         // 标签可能已在拉取期间关闭，别给死标签写状态。
-        if (!get().terminals.some((tab) => tab.key === tabKey)) return
+        if (windowRequests.get(tabKey) !== requestId || !get().terminals.some((tab) => tab.key === tabKey)) return
         set((state) => ({
           windowsByTab: {
             ...state.windowsByTab,
@@ -429,7 +443,7 @@ export function createTmuxStore(
           },
         }))
       } catch (error) {
-        if (!get().terminals.some((tab) => tab.key === tabKey)) return
+        if (windowRequests.get(tabKey) !== requestId || !get().terminals.some((tab) => tab.key === tabKey)) return
         set((state) => ({
           windowsByTab: {
             ...state.windowsByTab,
@@ -481,8 +495,9 @@ export function createTmuxStore(
         const hasWin = tabKey in state.windowsByTab
         const hasOsc = tabKey in state.oscCwdByTab
         if (!hasWin && !hasOsc) return state
-        const nextWindows = hasWin ? { ...state.windowsByTab } : state.windowsByTab
+      const nextWindows = hasWin ? { ...state.windowsByTab } : state.windowsByTab
         const nextOsc = hasOsc ? { ...state.oscCwdByTab } : state.oscCwdByTab
+        windowRequests.delete(tabKey)
         if (hasWin) delete nextWindows[tabKey]
         if (hasOsc) delete nextOsc[tabKey]
         return { windowsByTab: nextWindows, oscCwdByTab: nextOsc }
@@ -517,11 +532,11 @@ export function createTmuxStore(
 
     refreshMetrics: async (device) => {
       if (metricsInFlight.has(device)) return
-      metricsInFlight.add(device)
+      const requestId = ++requestSequence.value
+      metricsInFlight.set(device, requestId)
       try {
         const sample = await api.getMetrics(device)
-        // 请求期间设备从清单里消失时不回写，避免留下无法清理的条目。
-        if (!get().devices.some((item) => item.name === device)) return
+        if (metricsInFlight.get(device) !== requestId || !get().devices.some((item) => item.name === device)) return
         set((current) => {
           const previous = current.metricsByDevice[device]
           const through = throughputBetween(previous?.sample ?? null, sample)
@@ -541,8 +556,7 @@ export function createTmuxStore(
           }
         })
       } catch (error) {
-        if (!get().devices.some((item) => item.name === device)) return
-        // 远端不是 Linux（本机 macOS、BSD 设备）时没有 `/proc` 可采样，
+        if (metricsInFlight.get(device) !== requestId || !get().devices.some((item) => item.name === device)) return
         // 这台设备就是没有资源面板，不该在界面上挂一条故障提示。
         const unsupported = error instanceof ApiError && error.code === 'metrics_unsupported'
         set((current) => {
@@ -561,13 +575,16 @@ export function createTmuxStore(
           }
         })
       } finally {
-        metricsInFlight.delete(device)
+        if (metricsInFlight.get(device) === requestId) metricsInFlight.delete(device)
       }
     },
 
-    retainMetrics: (devices) =>
+    retainMetrics: (devices) => {
+      const keep = new Set(devices)
+      for (const device of metricsInFlight.keys()) {
+        if (!keep.has(device)) metricsInFlight.delete(device)
+      }
       set((current) => {
-        const keep = new Set(devices)
         const next: Record<string, DeviceMetrics> = {}
         let changed = false
         for (const [device, value] of Object.entries(current.metricsByDevice)) {
@@ -575,7 +592,8 @@ export function createTmuxStore(
           else changed = true
         }
         return changed ? { metricsByDevice: next } : {}
-      }),
+      })
+    },
 
     setResourcesOpen: (open) => set({ resourcesOpen: open }),
     toggleResources: () => set((state) => ({ resourcesOpen: !state.resourcesOpen })),

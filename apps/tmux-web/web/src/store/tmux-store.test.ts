@@ -22,6 +22,13 @@ function fakeApi(overrides: Partial<TmuxApi> = {}): TmuxApi {
   } as unknown as TmuxApi
 }
 
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((next) => {
+    resolve = next
+  })
+  return { promise, resolve }
+}
 test('killTmuxSession 移除默认 ssh-main 会话时关闭对应默认标签并清理 window 状态', async () => {
   const api = fakeApi({
     listTmuxSessions: vi.fn(async () => ({ sessions: [{ name: 'work', attached: 0, created: 1 }] })),
@@ -30,14 +37,45 @@ test('killTmuxSession 移除默认 ssh-main 会话时关闭对应默认标签并
 
   store.getState().openTerminal('nm105', null)
   store.getState().openTerminal('nm105', 'work')
-  store.getState().setTabOscCwd('nm105/main', '/srv/app')
+  store.getState().setTabOscCwd('nm105/__default__', '/srv/app')
 
   await store.getState().killTmuxSession('nm105', 'ssh-main')
 
   expect(api.killTmuxSession).toHaveBeenCalledWith('nm105', 'ssh-main')
   expect(store.getState().terminals.map((t) => t.key)).toEqual(['nm105/work'])
   expect(store.getState().activeTerminalKey).toBe('nm105/work')
-  expect(store.getState().oscCwdByTab['nm105/main']).toBeUndefined()
+  expect(store.getState().oscCwdByTab['nm105/__default__']).toBeUndefined()
+})
+
+test('refreshTmuxSessions 只接受最后一轮响应', async () => {
+  const first = deferred<{ sessions: { name: string; attached: number; created: number }[] }>()
+  const second = deferred<{ sessions: { name: string; attached: number; created: number }[] }>()
+  const listTmuxSessions = vi
+    .fn()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(() => second.promise)
+  const store = createTmuxStore({ api: fakeApi({ listTmuxSessions }) })
+
+  const oldRequest = store.getState().refreshTmuxSessions('nm105')
+  const newRequest = store.getState().refreshTmuxSessions('nm105')
+  second.resolve({ sessions: [{ name: 'new', attached: 0, created: 2 }] })
+  await newRequest
+  first.resolve({ sessions: [{ name: 'old', attached: 0, created: 1 }] })
+  await oldRequest
+
+  expect(store.getState().sessionsByDevice.nm105.sessions?.[0]?.name).toBe('new')
+})
+test('默认终端 key 与真实名为 main 的 tmux 会话不冲突', () => {
+  const api = fakeApi()
+  const store = createTmuxStore({ api })
+
+  store.getState().openTerminal('nm105', null)
+  store.getState().openTerminal('nm105', 'main')
+
+  expect(store.getState().terminals.map((tab) => tab.key)).toEqual([
+    'nm105/__default__',
+    'nm105/main',
+  ])
 })
 
 test('killTmuxSession 移除具名会话时关闭对应标签并刷新会话列表', async () => {

@@ -14,7 +14,8 @@
 | --- | --- | --- |
 | 400 | `bad_request` | 设备名、tmux 会话名、window 名或 cwd 不合法，请求未被转发 |
 | 404 | `device_not_found` | 设备名合法，但 fs-web 的连接表里没有这台设备 |
-| 502 | `ssh_error` | 上游 SSH 失败（连不上、认证失败、tmux 自身报错等），消息里附 stderr |
+| 409 | `terminal_in_use` | 同一设备的同一 tmux 会话已有终端 WebSocket |
+| 502 | `ssh_error` | 资源引擎或远端 agent 执行失败，消息里附远端 stderr |
 | 503 | `fs_unavailable` | fs-web 不可达、超时、回非 2xx |
 | 500 | `internal` | 服务自身错误，响应体固定为「内部错误」 |
 
@@ -50,11 +51,11 @@
 
 ## tmux 会话
 
-服务端不维护会话注册表：WS 握手即启动一条全新 OpenSSH 子进程并 attach 到远端 tmux，会话的创建、列表、保活全部由远端 tmux 承担。按设备寻址的接口先从 fs-web 取该设备的 ssh 参数（见上节），再拼成一次 ssh 调用。
+服务端不维护会话注册表：WS 握手通过资源引擎打开一条 PTY 流并 attach 到远端 tmux，会话的创建、列表、保活全部由远端 tmux 承担。服务端只维护终端租约，保证同一设备的同一 tmux 会话同时只有一条终端 WS。按设备寻址的接口先从 fs-web 取该设备的 ssh 参数，再交给资源引擎复用连接执行。
 
 ### `GET /devices/{device}/tmux-sessions`
 
-经 ssh 在远端执行 `tmux ls` 并解析（ssh 参数附加 `tmux ls -F '...'` 执行一次）。批量调用以 `-o BatchMode=yes` 运行，要求密钥 / agent 免交互认证：需要交互密码的远端在这里直接返回认证失败，交互密码仍可在终端会话里输入。每轮先 `command -v tmux` 显式探测：tmux 不存在时由远端脚本打印固定标记，服务端据此返回 `null`（不依赖找不到命令时的退出码）。返回：
+经资源引擎发送 `Exec` 请求在远端执行 `tmux ls` 并解析。资源引擎负责设备连接复用、远端 agent 和错误传递；tmux 不存在时由远端脚本打印固定标记，服务端据此返回 `null`。
 
 ```json
 {"sessions": [{"name": "ssh-main", "attached": 1, "created": 1700000000}]}
@@ -62,19 +63,19 @@
 
 - 远端无 tmux：`{"sessions": null}`，前端据此列出 Linux（apt/dnf）与 macOS（brew）安装命令。
 - 有 tmux 但无会话（exit 1）：`{"sessions": []}`。
-- SSH 失败（不可达、认证失败、主机密钥问题等，ssh 退出码 255）：502 `ssh_error`，错误消息附 OpenSSH 自身 stderr，不再笼统报“tmux ls 异常退出”。
+- 资源引擎或远端 agent 失败：502 `ssh_error`，错误消息附远端 stderr。
 
 ### `DELETE /devices/{device}/tmux-sessions/{name}`
 
-移除远端 tmux 会话：经 ssh 在远端执行 `tmux kill-session -t <name>`（批量调用，`BatchMode=yes`）。会话内进程随之结束；前端把打开中的对应标签一并关闭。返回 `{"success": true}`。
+移除远端 tmux 会话：经资源引擎发送 `Exec` 请求执行 `tmux kill-session -t <name>`。会话内进程随之结束；前端把打开中的对应标签一并关闭。返回 `{"success": true}`。
 
 - 会话名与终端 WS 同一白名单（ASCII 字母数字下划线连字符，1–64），非法返回 400 `bad_request`。
 - 会话不存在等 tmux 自身失败：502 `ssh_error`，消息附 tmux 的 stderr（如 `can't find session`）。
-- SSH 失败（退出码 255）：502 `ssh_error`，消息附 OpenSSH 自身 stderr。
+- 资源引擎或远端 agent 失败：502 `ssh_error`，消息附远端 stderr。
 
 ### `GET /devices/{device}/tmux-sessions/{name}/windows`
 
-列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：远端执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}|{pane_current_path}|{pane_id}'`；若远端存在 `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/state/running-sessions/*.json`，在同一轮 SSH 内读取并按 `tmuxPane == pane_id`（过滤超时/已退出进程、主会话优先于 subagent）附带 `pi_session`。返回：
+列出一个 tmux 会话内的 window（tmux 状态栏里的「标签」）：资源引擎执行 `tmux list-windows -t <name> -F '{window_index}|{window_name}|{window_active}|{window_panes}|{pane_id}|{pane_current_path}'`；若远端存在 `${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/state/running-sessions/*.json`，在同一轮读取并按 `tmuxPane == pane_id` 附带 `pi_session`。
 
 ```json
 {
@@ -100,7 +101,7 @@
 
 - 远端无 tmux：`{"windows": null}`，前端不渲染 window 条。
 - 会话不存在（exit 1）：`{"windows": []}`。
-- SSH 失败（退出码 255）：502 `ssh_error`，消息附 OpenSSH 自身 stderr。
+- 资源引擎或远端 agent 失败：502 `ssh_error`，消息附远端 stderr。
 
 ### `POST /devices/{device}/tmux-sessions/{name}/windows`
 
@@ -116,7 +117,7 @@
 
 ### `GET /devices/{device}/terminal?tmux_session=<name>&cwd=<path>&cols=<n>&rows=<n>`
 
-WebSocket 升级请求，启动一条全新 OpenSSH 子进程并 attach：
+WebSocket 升级请求，通过资源引擎打开一条新的远端 PTY 流并 attach：
 
 - 不带 `tmux_session`：执行 `tmux -u new -A -s ssh-main`（默认会话，不存在则新建；`-u` 强制 UTF-8）。
 - 带 `tmux_session`：执行 `tmux -u new -A -s <name>`。会话名服务端白名单校验（ASCII 字母数字下划线连字符，1–64），非法返回 400 `bad_request` 后拒绝升级。
@@ -129,25 +130,25 @@ WebSocket 升级请求，启动一条全新 OpenSSH 子进程并 attach：
   - `cwd` 指向的目录不存在时 tmux 不报错，shell 落在登录目录；回退 shell 同理（`cd` 失败静默）。终端照常可用。
   - `cwd` 只在握手时生效一次：已打开的终端 WS 不会因再次传 `cwd` 而换目录。
 - `cols`/`rows`（可选）：PTY 初始尺寸，取自前端终端面板实际大小，2–500，缺省或非法回退 80×24。
-- ssh 以 `ssh -tt` 运行，强制分配远端 PTY；`StrictHostKeyChecking=accept-new` 首次连接自动接受主机密钥。本地 PTY 显式设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，并在宿主进程缺失 UTF-8 locale 时兜底 `LANG=en_US.UTF-8`、`LC_CTYPE=en_US.UTF-8`。
-- 认证失败、主机不可达等错误原样经 WS 下发（OpenSSH 自身 stderr 输出），由前端红色内联显示。
+- 资源引擎负责连接复用、远端 agent、PTY 输入输出与取消；PTY 环境设置 `TERM=xterm-256color`、`COLORTERM=truecolor`，并在宿主进程缺失 UTF-8 locale 时兜底 `LANG=en_US.UTF-8`、`LC_CTYPE=en_US.UTF-8`。
+- 认证失败、主机不可达等错误由资源引擎返回，经 WS 下发，由前端红色内联显示。
 - 远端无 tmux 时由远端侧一行启动命令回退普通 shell：终端内黄色提示首行说明已回退、次行给出 Debian/Ubuntu `sudo apt install tmux`、Fedora/RHEL `sudo dnf install tmux` 与 macOS `brew install tmux`；服务端不解析输出。
 
 **帧协议**：
 
 - 客户端 → 服务端：文本帧 JSON
   - `{"type":"input","data":"..."}`：写入 PTY stdin，单帧最长 64KiB，超长丢弃。
-  - `{"type":"resize","cols":110,"rows":32}`：经本地 PTY 的 ioctl 调整窗口尺寸并触发 `SIGWINCH`，随 ssh `-tt` 同步到远端，2–500，超界忽略。
+  - `{"type":"resize","cols":110,"rows":32}`：经资源引擎调整远端 PTY 尺寸，2–500，超界忽略。
   - 其他类型与非法 JSON 忽略。
 - 服务端 → 客户端：
   - 二进制帧：终端原始字节流（stdout/stderr 合并）。
   - 文本帧 JSON 事件：`{"type":"error","message":"..."}` 与 `{"type":"closed","message":"ssh 已退出，exit code 0"}`。发送后服务端关闭 WS 并终止子进程；远端 tmux 会话不受影响，重连即恢复。
 
-WS 断开即终止 ssh 子进程，服务端无任何会话状态；持久性完全由远端 tmux 承担。
+WS 断开即取消资源引擎 PTY 流，服务端释放终端租约；远端 tmux 会话不受影响，持久性完全由远端 tmux 承担。
 
 ## 设备资源采样
 
-服务端不缓存采样：每次请求就是一轮独立的批量 ssh（不分配 PTY）。远端先读两次 `/proc/stat` 算 CPU 使用率，再逐行输出 `key value`，随后在 ssh 通道上做一次问答应答量出网络往返延迟。
+服务端不缓存采样：每次请求经资源引擎发送一轮独立的 `Exec`（不分配交互 PTY），远端先读两次 `/proc/stat` 算 CPU 使用率，再逐行输出指标；设备连接的 ping 由资源引擎复用通道测量。
 
 ### `GET /devices/{device}/metrics`
 
@@ -185,12 +186,12 @@ WS 断开即终止 ssh 子进程，服务端无任何会话状态；持久性完
 - `disk`：`df -kP /` 的总量与已用；`df` 不可用时为 `null`。
 - `uptime_secs`：`/proc/uptime` 第一列。
 - `net_rx_bytes` / `net_tx_bytes`：所有非 `lo` 网卡的累计字节数，速率由调用方按两次采样的差值除以时间得到。
-- `latency_ms`：在 ssh 通道上做一次一问一答的往返耗时（毫秒，一位小数），不含 ssh 握手；4 秒内没有应答时为 `null`。
+- `latency_ms`：资源引擎复用通道的往返耗时（毫秒），由设备 ping 结果提供；不可用时为 `null`。
 - `processes`：`ps -eo pid=,pmem=,rss=,comm= --sort=-rss` 的前 5 行（按常驻内存降序）；`ps` 不支持或失败时为空数组。
 - `cores`：`nproc`，缺失时回退 `getconf _NPROCESSORS_ONLN`，仍取不到按 1 计。
 - `sampled_at`：服务端采样时刻（RFC 3339，毫秒精度）。
 
-整轮采样 15 秒超时，同样以 `-o BatchMode=yes` 批量执行，需要免交互认证。SSH 失败（不可达、认证失败）或远端缺少 `/proc` 数据返回 502 `ssh_error`，消息里附 ssh 自身的 stderr（截断到 400 字符）。
+整轮采样 15 秒超时。资源引擎或远端 agent 失败，或远端缺少 `/proc` 数据时返回 502 `ssh_error`，消息里附远端 stderr（截断到 400 字符）。
 
 ## 健康检查
 

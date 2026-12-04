@@ -1,12 +1,15 @@
-use std::sync::OnceLock;
+use std::collections::HashSet;
+use std::sync::Arc;
 
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Deserialize;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex};
+use ursi_resource_core::types::ResourceTarget;
+use ursi_resource_core::ResourceEngine;
 
 use crate::devices::is_valid_device;
 use crate::fs_client::{FsClient, FsError};
@@ -21,21 +24,11 @@ use crate::session::{
 /// 本服务没有自己的存储。
 pub struct AppState {
     pub fs: FsClient,
+    pub resources: Arc<ResourceEngine>,
+    pub terminal_leases: Arc<Mutex<HashSet<(String, String)>>>,
 }
 
-static APP: OnceLock<AppState> = OnceLock::new();
-
-/// 初始化全局状态，重复初始化视为程序错误。
-pub fn init_app(fs: FsClient) {
-    if APP.set(AppState { fs }).is_err() {
-        panic!("app state 重复初始化");
-    }
-}
-
-/// 处理器里直接取全局状态；未初始化时 panic 属于程序缺陷。
-pub fn app_state() -> &'static AppState {
-    APP.get().expect("app state 未初始化")
-}
+pub type AppStateRef = Arc<AppState>;
 
 pub type AppResult<T> = Result<T, AppError>;
 
@@ -47,10 +40,12 @@ pub enum AppError {
     DeviceNotFound(String),
     /// fs-web 未配置或不可达，设备相关操作暂时做不了。
     FsUnavailable(String),
-    /// 上游 SSH 失败（连接不上、认证失败等），消息直接面向用户。
+    /// 资源引擎或远端 agent 执行失败（连接、认证、tmux 等）。
     Ssh(String),
     /// 远端不是 Linux：只是没有 `/proc` 可采样，不是故障，前端当「不支持」展示。
     MetricsUnsupported(String),
+    /// 同一设备的同一 tmux 会话只能挂一条终端 WS。
+    TerminalInUse(String),
     Internal(anyhow::Error),
 }
 
@@ -66,9 +61,12 @@ impl IntoResponse for AppError {
             }
             AppError::Ssh(message) => (StatusCode::BAD_GATEWAY, "ssh_error", message),
             // 422 而不是 5xx：请求本身没问题，是这台设备不提供这项采样。
-            AppError::MetricsUnsupported(message) => {
-                (StatusCode::UNPROCESSABLE_ENTITY, "metrics_unsupported", message)
-            }
+            AppError::MetricsUnsupported(message) => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "metrics_unsupported",
+                message,
+            ),
+            AppError::TerminalInUse(message) => (StatusCode::CONFLICT, "terminal_in_use", message),
             AppError::Internal(error) => {
                 println!("内部错误：{error:#}");
                 (
@@ -103,25 +101,35 @@ fn fs_error(error: FsError) -> AppError {
 
 /// 按设备名取 ssh 参数：先校验设备名，不合法直接 400 且不问 fs-web；再问 fs-web。
 /// 所有按设备名寻址的处理器都从这里进。
-async fn device_ssh_args(device: &str) -> AppResult<Vec<String>> {
+async fn device_ssh_args(state: &AppState, device: &str) -> AppResult<Vec<String>> {
     if !is_valid_device(device) {
         return Err(bad_request(format!("非法设备名：{device}")));
     }
-    app_state().fs.ssh_args(device).await.map_err(fs_error)
+    state.fs.ssh_args(device).await.map_err(fs_error)
+}
+
+fn resource_target(device: &str, ssh_args: &[String]) -> ResourceTarget {
+    ResourceTarget {
+        root: "/".to_string(),
+        device: Some(device.to_string()),
+        ssh_args: ssh_args.to_vec(),
+    }
 }
 
 /// `GET /api/devices`：转发 fs-web 的设备清单，供前端刷新用（前端不直接打 fs-web）。
-pub async fn get_devices() -> AppResult<Json<DevicesResponse>> {
-    let devices = app_state().fs.list_devices().await.map_err(fs_error)?;
+pub async fn get_devices(State(_state): State<AppStateRef>) -> AppResult<Json<DevicesResponse>> {
+    let devices = _state.fs.list_devices().await.map_err(fs_error)?;
     Ok(Json(DevicesResponse { devices }))
 }
 
 /// `GET /api/devices/{device}/tmux-sessions`：列出远端 tmux 会话。
 pub async fn get_tmux_sessions(
+    State(state): State<AppStateRef>,
     Path(device): Path<String>,
 ) -> AppResult<Json<crate::models::TmuxSessionsResponse>> {
-    let base = device_ssh_args(&device).await?;
-    let sessions = crate::session::list_tmux_sessions(&base)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    let sessions = crate::session::list_tmux_sessions(&state.resources, &target)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(crate::models::TmuxSessionsResponse { sessions }))
@@ -139,13 +147,15 @@ fn window_index(index: u32) -> AppResult<u32> {
 
 /// `GET /api/devices/{device}/tmux-sessions/{name}/windows`：列出会话内的 window。
 pub async fn get_tmux_windows(
+    State(state): State<AppStateRef>,
     Path((device, name)): Path<(String, String)>,
 ) -> AppResult<Json<crate::models::TmuxWindowsResponse>> {
     if !valid_tmux_session(&name) {
         return Err(bad_request(format!("非法 tmux 会话名：{name}")));
     }
-    let base = device_ssh_args(&device).await?;
-    let windows = crate::session::list_tmux_windows(&base, &name)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    let windows = crate::session::list_tmux_windows(&state.resources, &target, &name)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(crate::models::TmuxWindowsResponse { windows }))
@@ -153,6 +163,7 @@ pub async fn get_tmux_windows(
 
 /// `POST /api/devices/{device}/tmux-sessions/{name}/windows`：新建 window。
 pub async fn post_tmux_window(
+    State(state): State<AppStateRef>,
     Path((device, name)): Path<(String, String)>,
     request: Option<Json<crate::models::CreateTmuxWindowRequest>>,
 ) -> AppResult<Json<SuccessResponse>> {
@@ -170,8 +181,9 @@ pub async fn post_tmux_window(
     {
         return Err(bad_request(format!("非法 window 名：{window_name}")));
     }
-    let base = device_ssh_args(&device).await?;
-    crate::session::new_tmux_window(&base, &name, &window_name)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    crate::session::new_tmux_window(&state.resources, &target, &name, &window_name)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(SuccessResponse { success: true }))
@@ -179,14 +191,16 @@ pub async fn post_tmux_window(
 
 /// `POST /api/devices/{device}/tmux-sessions/{name}/windows/{index}/select`：切换当前 window。
 pub async fn select_tmux_window(
+    State(state): State<AppStateRef>,
     Path((device, name, index)): Path<(String, String, u32)>,
 ) -> AppResult<Json<SuccessResponse>> {
     if !valid_tmux_session(&name) {
         return Err(bad_request(format!("非法 tmux 会话名：{name}")));
     }
     window_index(index)?;
-    let base = device_ssh_args(&device).await?;
-    crate::session::select_tmux_window(&base, &name, index)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    crate::session::select_tmux_window(&state.resources, &target, &name, index)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(SuccessResponse { success: true }))
@@ -194,14 +208,16 @@ pub async fn select_tmux_window(
 
 /// `DELETE /api/devices/{device}/tmux-sessions/{name}/windows/{index}`：关闭 window。
 pub async fn delete_tmux_window(
+    State(state): State<AppStateRef>,
     Path((device, name, index)): Path<(String, String, u32)>,
 ) -> AppResult<Json<SuccessResponse>> {
     if !valid_tmux_session(&name) {
         return Err(bad_request(format!("非法 tmux 会话名：{name}")));
     }
     window_index(index)?;
-    let base = device_ssh_args(&device).await?;
-    crate::session::kill_tmux_window(&base, &name, index)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    crate::session::kill_tmux_window(&state.resources, &target, &name, index)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(SuccessResponse { success: true }))
@@ -210,13 +226,15 @@ pub async fn delete_tmux_window(
 /// `DELETE /api/devices/{device}/tmux-sessions/{name}`：移除远端 tmux 会话。
 /// 服务端不维护会话，会话存活状态以远端 tmux 为准。
 pub async fn delete_tmux_session(
+    State(state): State<AppStateRef>,
     Path((device, name)): Path<(String, String)>,
 ) -> AppResult<Json<SuccessResponse>> {
     if !valid_tmux_session(&name) {
         return Err(bad_request(format!("非法 tmux 会话名：{name}")));
     }
-    let base = device_ssh_args(&device).await?;
-    crate::session::kill_tmux_session(&base, &name)
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    crate::session::kill_tmux_session(&state.resources, &target, &name)
         .await
         .map_err(|error| AppError::Ssh(format!("{error:#}")))?;
     Ok(Json(SuccessResponse { success: true }))
@@ -224,16 +242,22 @@ pub async fn delete_tmux_session(
 
 /// `GET /api/devices/{device}/metrics`：采样远端设备资源。
 /// 每次请求执行一轮独立的批量 ssh，服务端不保存任何采样状态。
-pub async fn get_metrics(Path(device): Path<String>) -> AppResult<Json<HostMetrics>> {
-    let base = device_ssh_args(&device).await?;
-    let metrics = crate::metrics::sample(&base).await.map_err(|error| {
-        let text = format!("{error:#}");
-        if text.contains("不是 Linux") {
-            AppError::MetricsUnsupported(text)
-        } else {
-            AppError::Ssh(text)
-        }
-    })?;
+pub async fn get_metrics(
+    State(state): State<AppStateRef>,
+    Path(device): Path<String>,
+) -> AppResult<Json<HostMetrics>> {
+    let base = device_ssh_args(&state, &device).await?;
+    let target = resource_target(&device, &base);
+    let metrics = crate::metrics::sample(&state.resources, &target)
+        .await
+        .map_err(|error| {
+            let text = format!("{error:#}");
+            if text.contains("不是 Linux") {
+                AppError::MetricsUnsupported(text)
+            } else {
+                AppError::Ssh(text)
+            }
+        })?;
     Ok(Json(metrics))
 }
 
@@ -260,15 +284,16 @@ fn initial_size(query: &TerminalQuery) -> (u32, u32) {
 
 /// `GET /api/devices/{device}/terminal`：终端 WebSocket。
 ///
-/// 升级即启动 ssh 子进程（本地 PTY），执行 tmux 启动命令（无 tmux 回退普通 shell）。
-/// 认证失败、主机不可达等错误由 OpenSSH 原样输出到终端，并以 `{"type":"closed"}`
-/// 文本帧收尾。WS 关闭即终止子进程；远端 tmux 会话不受影响。
+/// 升级即通过资源引擎打开远端 PTY，执行 tmux 启动命令（无 tmux 回退普通 shell）。
+/// 认证失败、主机不可达等错误由资源引擎返回，并以 `{"type":"closed"}`
+/// 文本帧收尾。WS 关闭会取消资源引擎流；远端 tmux 会话不受影响。
 pub async fn get_terminal_ws(
+    State(state): State<AppStateRef>,
     Path(device): Path<String>,
     Query(query): Query<TerminalQuery>,
     ws: WebSocketUpgrade,
 ) -> AppResult<Response> {
-    let base = device_ssh_args(&device).await?;
+    let base = device_ssh_args(&state, &device).await?;
     let tmux_session = match &query.tmux_session {
         Some(name) => {
             if !valid_tmux_session(name) {
@@ -288,10 +313,22 @@ pub async fn get_terminal_ws(
         }
     };
 
+    let lease_key = (device.clone(), tmux_session.clone());
+    {
+        let mut leases = state.terminal_leases.lock().await;
+        if !leases.insert(lease_key.clone()) {
+            return Err(AppError::TerminalInUse(format!(
+                "设备 {device} 的 tmux 会话 {tmux_session} 已有终端连接"
+            )));
+        }
+    }
+
     let (event_tx, event_rx) = mpsc::channel::<WsEvent>(EVENT_CAPACITY);
     let (input_tx, input_rx) = mpsc::channel::<ControlMessage>(INPUT_CAPACITY);
+    let target = resource_target(&device, &base);
     tokio::spawn(crate::session::run_terminal(
-        base,
+        Arc::clone(&state.resources),
+        target,
         Some(tmux_session),
         cwd,
         cols,
@@ -300,7 +337,11 @@ pub async fn get_terminal_ws(
         event_tx,
     ));
 
-    Ok(ws.on_upgrade(move |socket| run_ws_socket(socket, event_rx, input_tx)))
+    let leases = Arc::clone(&state.terminal_leases);
+    Ok(ws.on_upgrade(move |socket| async move {
+        run_ws_socket(socket, event_rx, input_tx).await;
+        leases.lock().await.remove(&lease_key);
+    }))
 }
 
 async fn run_ws_socket(
@@ -392,10 +433,21 @@ mod tests {
     async fn error_body(error: AppError) -> (StatusCode, serde_json::Value) {
         let response = error.into_response();
         let status = response.status();
-        let bytes = to_bytes(response.into_body(), 4096).await.expect("读响应体失败");
-        (status, serde_json::from_slice(&bytes).expect("响应体不是 JSON"))
+        let bytes = to_bytes(response.into_body(), 4096)
+            .await
+            .expect("读响应体失败");
+        (
+            status,
+            serde_json::from_slice(&bytes).expect("响应体不是 JSON"),
+        )
     }
 
+    #[tokio::test]
+    async fn terminal_in_use_maps_to_conflict() {
+        let (status, body) = error_body(AppError::TerminalInUse("已占用".into())).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(body["code"], "terminal_in_use");
+    }
     /// fs-web 的两种失败必须落成契约里的状态码与错误码。
     #[tokio::test]
     async fn fs_errors_map_to_503_and_404() {
@@ -403,7 +455,8 @@ mod tests {
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(body["code"], "fs_unavailable");
 
-        let (status, body) = error_body(fs_error(FsError::DeviceNotFound("没有 nm105".into()))).await;
+        let (status, body) =
+            error_body(fs_error(FsError::DeviceNotFound("没有 nm105".into()))).await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["code"], "device_not_found");
     }

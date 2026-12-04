@@ -8,6 +8,9 @@ mod session;
 use axum::routing::{delete, get, post};
 use axum::Router;
 use std::path::PathBuf;
+use std::sync::Arc;
+
+use ursi_resource_core::ResourceEngine;
 
 fn static_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("TMUX_WEB_STATIC_DIR") {
@@ -23,7 +26,7 @@ fn static_dir() -> PathBuf {
 async fn main() -> anyhow::Result<()> {
     let fs = fs_client::FsClient::from_env();
     println!("fs-web: {}", fs.base_url());
-    app::init_app(fs);
+    let resources = Arc::new(ResourceEngine::new(None));
 
     let app = Router::new()
         .route("/api/health", get(|| async { "ok" }))
@@ -50,7 +53,12 @@ async fn main() -> anyhow::Result<()> {
         )
         .route("/api/devices/{device}/metrics", get(app::get_metrics))
         .route("/api/devices/{device}/terminal", get(app::get_terminal_ws))
-        .fallback_service(spa_static::spa_router(&static_dir()));
+        .fallback_service(spa_static::spa_router(&static_dir()))
+        .with_state(Arc::new(app::AppState {
+            fs,
+            resources,
+            terminal_leases: Arc::new(tokio::sync::Mutex::new(std::collections::HashSet::new())),
+        }));
 
     let port = std::env::var("PORT")
         .ok()

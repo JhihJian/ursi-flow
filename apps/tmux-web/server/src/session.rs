@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
-use std::process::Stdio;
+use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
 use bytes::Bytes;
-use portable_pty::{native_pty_system, CommandBuilder, PtySize};
 use serde::Deserialize;
-use tokio::process::Command;
 use tokio::select;
 use tokio::sync::mpsc;
+use ursi_resource_core::protocol::{Request, Response};
+use ursi_resource_core::types::{ResourceTarget, StreamEvent, StreamHandle};
+use ursi_resource_core::ResourceEngine;
 
 use crate::models::{TmuxPiSession, TmuxSession, TmuxWindow};
 
@@ -74,38 +75,13 @@ pub enum ControlMessage {
     Resize { cols: u32, rows: u32 },
 }
 
-/// 终端用参数：`-tt` 强制分配远端 PTY。
-/// `StrictHostKeyChecking=accept-new` 首连自动接受主机密钥。
-/// 不加 `-q`：连接失败等诊断信息必须原样透传到终端。
-///
-/// `base` 是 fs-web 给出的设备 ssh 参数（已去掉首词 `ssh` 与 `-t`/`-tt`）。
-fn terminal_ssh_args(base: &[String], remote_script: &str) -> Vec<String> {
-    let mut args = base.to_vec();
-    args.push("-tt".into());
-    args.push("-o".into());
-    args.push("StrictHostKeyChecking=accept-new".into());
-    args.push(remote_script.into());
-    args
-}
-
-/// 批量执行用参数：不分配 PTY，stdin/stdout 为普通管道。
-/// `BatchMode=yes`：批量调用没人能回答密码提示，让认证立即失败而不阻塞整个采样轮。
-pub fn batch_ssh_args(base: &[String], remote_script: &str) -> Vec<String> {
-    let mut args = base.to_vec();
-    args.push("-o".into());
-    args.push("BatchMode=yes".into());
-    args.push("-o".into());
-    args.push("StrictHostKeyChecking=accept-new".into());
-    args.push(remote_script.into());
-    args
-}
-
-/// 终端任务：在本地 PTY 中启动 ssh 子进程、泵数据。
+/// 终端任务：通过资源引擎打开远端 PTY 并泵数据。
 /// 建立或运行失败经 event_tx 发 Error；子进程退出发 Closed。
-/// 随调用方（WS 循环）取消而结束，PTY 与子进程随之释放。
 /// `cwd` 是远端初始目录（设备内绝对路径），调用方必须先过 [`valid_cwd`]。
+#[allow(clippy::too_many_arguments)]
 pub async fn run_terminal(
-    base: Vec<String>,
+    resources: Arc<ResourceEngine>,
+    target: ResourceTarget,
     tmux_session: Option<String>,
     cwd: Option<String>,
     cols: u32,
@@ -113,8 +89,17 @@ pub async fn run_terminal(
     mut input_rx: mpsc::Receiver<ControlMessage>,
     event_tx: mpsc::Sender<WsEvent>,
 ) {
-    if let Err(error) =
-        run_terminal_inner(&base, tmux_session, cwd, cols, rows, &mut input_rx, &event_tx).await
+    if let Err(error) = run_terminal_inner(
+        &resources,
+        &target,
+        tmux_session,
+        cwd,
+        cols,
+        rows,
+        &mut input_rx,
+        &event_tx,
+    )
+    .await
     {
         let _ = event_tx
             .send(WsEvent::Error {
@@ -176,8 +161,10 @@ fn pty_env_overrides(
     envs
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_terminal_inner(
-    base: &[String],
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
     tmux_session: Option<String>,
     cwd: Option<String>,
     cols: u32,
@@ -187,63 +174,30 @@ async fn run_terminal_inner(
 ) -> Result<()> {
     let name = tmux_session.unwrap_or_else(|| DEFAULT_TMUX_SESSION.to_string());
     let remote_script = remote_terminal_script(&name, cwd.as_deref());
-    let args = terminal_ssh_args(base, &remote_script);
-
-    // portable-pty：分配本地 PTY（初始尺寸即终端面板尺寸）并在其中启动 ssh。
-    // ssh -tt 要求 stdin 是终端，PTY 由这里提供。
-    let pty_system = native_pty_system();
-    let pair = pty_system
-        .openpty(PtySize {
-            rows: rows.min(MAX_ROWS) as u16,
-            cols: cols.min(MAX_COLS) as u16,
-            pixel_width: 0,
-            pixel_height: 0,
-        })
-        .context("分配 PTY 失败")?;
-
-    let mut cmd = CommandBuilder::new("ssh");
-    cmd.args(&args);
-    // 远端 shell 与 tmux 依赖正确的终端类型与 UTF-8 locale；服务进程常无 TERM/LANG（nohup/launchd），显式兜底。
-    for (k, v) in pty_env_overrides(
+    let env = pty_env_overrides(
         std::env::var("LC_ALL").ok().as_deref(),
         std::env::var("LC_CTYPE").ok().as_deref(),
         std::env::var("LANG").ok().as_deref(),
-    ) {
-        cmd.env(k, v);
-    }
-    let mut child = pair
-        .slave
-        .spawn_command(cmd)
-        .context("启动 ssh 子进程失败：需要本机安装 ssh")?;
-    drop(pair.slave); // 主端持有即可，从端关闭避免占用。
+    )
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), value.to_string()))
+    .collect();
+    let mut stream = resources
+        .stream(
+            target,
+            Request::PtyOpen {
+                cwd: "/".to_string(),
+                command: "sh".to_string(),
+                args: vec!["-lc".to_string(), remote_script],
+                cols: cols.clamp(2, MAX_COLS) as u16,
+                rows: rows.clamp(2, MAX_ROWS) as u16,
+                env,
+            },
+        )
+        .await
+        .context("打开资源引擎 PTY 失败")?;
 
-    // portable-pty 返回阻塞式 std IO，读端交给阻塞线程桥接为通道。
-    // master 需要 resize，包进 Mutex 以满足跨 await 的 Send 约束；resize 不跨 await 持锁。
-    let reader = pair.master.try_clone_reader().context("克隆 PTY 读端失败")?;
-    let mut writer = pair.master.take_writer().context("取 PTY 写端失败")?;
-    let master = std::sync::Arc::new(std::sync::Mutex::new(pair.master));
-
-    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(32);
-    // 阻塞读线程：PTY 输出 → tokio 通道；WS 关闭时 out_tx 发送失败，线程退出。
-    std::thread::spawn(move || {
-        let mut reader = reader;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if out_tx.blocking_send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-
-    let result = pump(&mut child, &mut writer, &master, &mut out_rx, input_rx, event_tx).await;
-    // WS 断开时杀掉 ssh 子进程；远端 tmux 会话不受影响。
-    let _ = child.kill();
-    let _ = child.wait();
+    let result = pump(&mut stream, input_rx, event_tx).await;
     match result {
         Ok(message) => {
             let _ = event_tx.send(WsEvent::Closed { message }).await;
@@ -253,62 +207,38 @@ async fn run_terminal_inner(
     }
 }
 
-/// 数据泵：本地 PTY 与 WS 之间的双向转发。
-/// 输出经读线程桥接的 tokio 通道，与 WS 输入在 select 中对等竞争。
+/// 数据泵：资源引擎 PTY 与 WS 之间的双向转发。
 async fn pump(
-    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
-    writer: &mut Box<dyn std::io::Write + Send>,
-    master: &std::sync::Arc<std::sync::Mutex<Box<dyn portable_pty::MasterPty + Send>>>,
-    out_rx: &mut mpsc::Receiver<Vec<u8>>,
+    stream: &mut StreamHandle,
     input_rx: &mut mpsc::Receiver<ControlMessage>,
     event_tx: &mpsc::Sender<WsEvent>,
 ) -> Result<String> {
     loop {
         select! {
-            data = out_rx.recv() => {
-                match data {
-                    Some(bytes) => {
+            event = stream.events.recv() => {
+                match event {
+                    Some(StreamEvent::PtyData(bytes)) => {
                         event_tx
                             .send(WsEvent::Data(Bytes::from(bytes)))
                             .await
                             .map_err(|_| anyhow!("WS 已关闭"))?;
                     }
-                    // PTY EOF：子进程必然已退出（读端读到 EIO）。等一下再收尾，避免丢尾部输出。
-                    None => {
-                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                        if child.try_wait()?.is_some() {
-                            while let Ok(data) = out_rx.try_recv() {
-                                event_tx
-                                    .send(WsEvent::Data(Bytes::from(data)))
-                                    .await
-                                    .map_err(|_| anyhow!("WS 已关闭"))?;
-                            }
-                            let status = child.wait();
-                            let code = status.ok().map(|s| s.exit_code()).unwrap_or(1u32);
-                            return Ok(format!("ssh 已退出，exit code {code}"));
-                        }
+                    Some(StreamEvent::PtyExit(code)) => {
+                        return Ok(format!("终端已退出，exit code {}", code.unwrap_or(0)));
                     }
+                    Some(StreamEvent::Error(message)) => return Err(anyhow!(message)),
+                    Some(_) => {}
+                    None => return Ok("PTY 输入通道已关闭".into()),
                 }
             }
             control = input_rx.recv() => {
                 match control {
                     Some(ControlMessage::Input(data)) => {
-                        writer
-                            .write_all(data.into_bytes().as_slice())
-                            .context("PTY 写入失败")?;
-                        writer.flush().context("PTY flush 失败")?;
+                        stream.write(data.into_bytes()).context("PTY 写入失败")?;
                     }
                     Some(ControlMessage::Resize { cols, rows }) => {
-                        let _ = master
-                            .lock()
-                            .map(|m| {
-                                m.resize(PtySize {
-                                    rows: rows.min(MAX_ROWS) as u16,
-                                    cols: cols.min(MAX_COLS) as u16,
-                                    pixel_width: 0,
-                                    pixel_height: 0,
-                                })
-                            });
+                        stream.resize(cols.min(MAX_COLS) as u16, rows.min(MAX_ROWS) as u16)
+                            .context("PTY 调整尺寸失败")?;
                     }
                     None => return Ok("WS 输入通道已关闭".into()),
                 }
@@ -317,49 +247,47 @@ async fn pump(
     }
 }
 
-/// 在远端执行一条命令，收集 stdout、stderr 与退出码。
-/// stderr 用于区分「ssh 自己连不上」与「远端命令退出码异常」，只报退出码会让排查走错方向。
-async fn exec_collect(base: &[String], remote_script: &str) -> Result<(String, String, i32)> {
-    // tmux ls 无交互输出，不需要 PTY，直接 ssh 批量执行。
-    let args = batch_ssh_args(base, remote_script);
-    let output = tokio::time::timeout(
+/// 经资源引擎执行一条远端命令，收集 stdout、stderr 与退出码。
+async fn exec_collect(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+    remote_script: &str,
+) -> Result<(String, String, i32)> {
+    let response = tokio::time::timeout(
         CONNECT_TIMEOUT,
-        Command::new("ssh")
-            .args(&args)
-            .stdin(Stdio::null())
-            .stderr(Stdio::piped())
-            // 超时分支会丢掉 future，不杀子进程会在超时后留下悬挂的 ssh。
-            .kill_on_drop(true)
-            .output(),
+        resources.dispatch(
+            target,
+            Request::Exec {
+                cwd: "/".to_string(),
+                command: "sh".to_string(),
+                args: vec!["-lc".to_string(), remote_script.to_string()],
+                timeout_ms: Some(CONNECT_TIMEOUT.as_millis() as u64),
+            },
+        ),
     )
     .await
-    .map_err(|_| anyhow!("连接超时"))?
-    .context("启动 ssh 子进程失败")?;
-    let code = output.status.code().unwrap_or(-1);
-    Ok((
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-        code,
-    ))
+    .map_err(|_| anyhow!("连接超时"))??;
+    match response {
+        Response::Exec(output) => Ok((output.stdout, output.stderr, output.exit_code)),
+        other => Err(anyhow!("资源引擎返回了意外响应：{other:?}")),
+    }
 }
 
 /// 移除远端 tmux 会话（`tmux kill-session -t <name>`）。
 /// 名称必须先过白名单：远端脚本用单引号拼接，白名单外的字符一律拒绝。
-pub async fn kill_tmux_session(base: &[String], name: &str) -> Result<()> {
+pub async fn kill_tmux_session(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+    name: &str,
+) -> Result<()> {
     if !valid_tmux_session(name) {
         return Err(anyhow!("非法 tmux 会话名：{name}"));
     }
     let script = format!("{TMUX_PATH_PREFIX}tmux kill-session -t '{name}'");
-    let (_out, err, code) = exec_collect(base, &script).await?;
+    let (_out, err, code) = exec_collect(resources, target, &script).await?;
     let detail = err.trim();
     match code {
         0 => Ok(()),
-        // 255 是 ssh 自身的失败（不可达、认证失败），原样返回它的 stderr。
-        255 => Err(anyhow!(if detail.is_empty() {
-            "ssh 连接失败（exit 255）".to_string()
-        } else {
-            format!("ssh 连接失败：{detail}")
-        })),
         _ => Err(anyhow!(if detail.is_empty() {
             format!("移除 tmux 会话失败（exit {code}）")
         } else {
@@ -397,7 +325,12 @@ fn pick_pi_sessions_by_pane(
 ) -> HashMap<String, TmuxPiSession> {
     let mut grouped: HashMap<String, Vec<HeartbeatRecord>> = HashMap::new();
     for beat in beats {
-        let Some(pane) = beat.tmux_pane.as_deref().map(str::trim).filter(|p| p.starts_with('%')) else {
+        let Some(pane) = beat
+            .tmux_pane
+            .as_deref()
+            .map(str::trim)
+            .filter(|p| p.starts_with('%'))
+        else {
             continue;
         };
         if let (Some(now_ms), Some(updated_at)) = (remote_now_ms, beat.updated_at) {
@@ -426,7 +359,12 @@ fn pick_pi_sessions_by_pane(
             right_root
                 .cmp(&left_root)
                 .then_with(|| right_running.cmp(&left_running))
-                .then_with(|| right.updated_at.unwrap_or(0).cmp(&left.updated_at.unwrap_or(0)))
+                .then_with(|| {
+                    right
+                        .updated_at
+                        .unwrap_or(0)
+                        .cmp(&left.updated_at.unwrap_or(0))
+                })
         });
         let subagents = list
             .iter()
@@ -449,8 +387,8 @@ fn pick_pi_sessions_by_pane(
     matched
 }
 
-/// 解析 `tmux list-windows -F '#{window_index}|#{window_name}|#{window_active}|#{window_panes}|#{pane_current_path}|#{pane_id}'`
-/// 及随附的远端 Pi 心跳块。
+/// 解析 `tmux list-windows -F '#{window_index}|#{window_name}|#{window_active}|#{window_panes}|#{pane_id}|#{pane_current_path}'`
+/// 及随附的远端 Pi 心跳块。pane id 放在路径前，路径中的竖线会被 splitn 保留。
 fn parse_tmux_windows(out: &str) -> Vec<TmuxWindow> {
     enum Section {
         Windows,
@@ -521,15 +459,15 @@ fn parse_tmux_windows(out: &str) -> Vec<TmuxWindow> {
                     continue;
                 };
                 let panes = parts.next().and_then(|s| s.parse().ok()).unwrap_or(1);
-                let cwd = parts
-                    .next()
-                    .map(str::trim)
-                    .filter(|path| path.starts_with('/'))
-                    .map(str::to_string);
                 let pane_id = parts
                     .next()
                     .map(str::trim)
                     .filter(|id| id.starts_with('%'))
+                    .map(str::to_string);
+                let cwd = parts
+                    .next()
+                    .map(str::trim)
+                    .filter(|path| path.starts_with('/'))
                     .map(str::to_string);
                 windows.push(TmuxWindow {
                     index,
@@ -559,18 +497,17 @@ fn parse_tmux_windows(out: &str) -> Vec<TmuxWindow> {
 /// 列出一个 tmux 会话内的 window（终端内 tmux 状态栏里的「标签」）。
 /// 远端没有 tmux 时返回 None（前端不渲染 window 条）。
 pub async fn list_tmux_windows(
-    base: &[String],
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
     session: &str,
 ) -> Result<Option<Vec<TmuxWindow>>> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
-    // 竖线分隔字段；window 名可能含空格但不含竖线。window_active 输出 0 或 1。
-    // 若远端装有 pi-session-heartbeat，在同一条 ssh 调用里顺带读取 running-sessions 并按 pane_id 匹配。
     let script = format!(
-        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then if tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}|#{{pane_current_path}}|#{{pane_id}}' 2>/dev/null; then __pi_dir=\"${{PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}/state/running-sessions\"; if [ -d \"$__pi_dir\" ]; then printf '__pi_meta__%s\\n' \"$(date +%s 2>/dev/null || echo 0)\"; printf '__pi_pids__\\n'; ps -axo pid= 2>/dev/null; printf '__pi_pids_end__\\n'; for __f in \"$__pi_dir\"/*.json; do [ -f \"$__f\" ] || continue; printf '__pi_beat__\\n'; cat \"$__f\" 2>/dev/null; printf '\\n__pi_beat_end__\\n'; done; fi; true; else exit $?; fi; else echo {NO_TMUX_MARKER}; fi"
+        "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then if tmux list-windows -t '{session}' -F '#{{window_index}}|#{{window_name}}|#{{window_active}}|#{{window_panes}}|#{{pane_id}}|#{{pane_current_path}}' 2>/dev/null; then __pi_dir=\"${{PI_CODING_AGENT_DIR:-$HOME/.pi/agent}}/state/running-sessions\"; if [ -d \"$__pi_dir\" ]; then printf '__pi_meta__%s\\n' \"$(date +%s 2>/dev/null || echo 0)\"; printf '__pi_pids__\\n'; ps -axo pid= 2>/dev/null; printf '__pi_pids_end__\\n'; for __f in \"$__pi_dir\"/*.json; do [ -f \"$__f\" ] || continue; printf '__pi_beat__\\n'; cat \"$__f\" 2>/dev/null; printf '\\n__pi_beat_end__\\n'; done; fi; true; else exit $?; fi; else echo {NO_TMUX_MARKER}; fi"
     );
-    let (out, err, code) = exec_collect(base, &script).await?;
+    let (out, err, code) = exec_collect(resources, target, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
         return Ok(None);
     }
@@ -617,19 +554,27 @@ async fn window_op_result(code: i32, stderr: &str, action: &str) -> Result<()> {
 
 /// 切换会话的当前 window（`tmux select-window -t session:index`）。
 /// 作用于远端 tmux server：正在 attach 的终端立即收到新画面。
-pub async fn select_tmux_window(base: &[String], session: &str, index: u32) -> Result<()> {
+pub async fn select_tmux_window(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+    session: &str,
+    index: u32,
+) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
-    let script = format!(
-        "{TMUX_PATH_PREFIX}tmux select-window -t '{session}:{index}'"
-    );
-    let (_out, err, code) = exec_collect(base, &script).await?;
+    let script = format!("{TMUX_PATH_PREFIX}tmux select-window -t '{session}:{index}'");
+    let (_out, err, code) = exec_collect(resources, target, &script).await?;
     window_op_result(code, &err, "切换 window").await
 }
 
 /// 新建 window（`tmux new-window -t session:`，PWD 取会话当前路径，名称可空）。
-pub async fn new_tmux_window(base: &[String], session: &str, name: &str) -> Result<()> {
+pub async fn new_tmux_window(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+    session: &str,
+    name: &str,
+) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
@@ -641,22 +586,23 @@ pub async fn new_tmux_window(base: &[String], session: &str, name: &str) -> Resu
     } else {
         format!(" -n '{name}'")
     };
-    let script = format!(
-        "{TMUX_PATH_PREFIX}tmux new-window{name_flag} -t '{session}:'"
-    );
-    let (_out, err, code) = exec_collect(base, &script).await?;
+    let script = format!("{TMUX_PATH_PREFIX}tmux new-window{name_flag} -t '{session}:'");
+    let (_out, err, code) = exec_collect(resources, target, &script).await?;
     window_op_result(code, &err, "新建 window").await
 }
 
 /// 关闭 window（`tmux kill-window -t session:index`），其中窗格与进程一并结束。
-pub async fn kill_tmux_window(base: &[String], session: &str, index: u32) -> Result<()> {
+pub async fn kill_tmux_window(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+    session: &str,
+    index: u32,
+) -> Result<()> {
     if !valid_tmux_session(session) {
         return Err(anyhow!("非法 tmux 会话名：{session}"));
     }
-    let script = format!(
-        "{TMUX_PATH_PREFIX}tmux kill-window -t '{session}:{index}'"
-    );
-    let (_out, err, code) = exec_collect(base, &script).await?;
+    let script = format!("{TMUX_PATH_PREFIX}tmux kill-window -t '{session}:{index}'");
+    let (_out, err, code) = exec_collect(resources, target, &script).await?;
     window_op_result(code, &err, "关闭 window").await
 }
 
@@ -672,14 +618,14 @@ const TMUX_PATH_PREFIX: &str = r#"PATH="/opt/homebrew/bin:/usr/local/bin:$PATH";
 
 /// 列出远端 tmux 会话。远端没有 tmux 时返回 None（前端据此展示安装指引）。
 /// tmux 无会话（exit 1）是正常空态。
-pub async fn list_tmux_sessions(base: &[String]) -> Result<Option<Vec<TmuxSession>>> {
-    // tmux 的 -F 格式串不解析 \t 转义（输出字面反斜杠），用竖线做字段分隔。
-    // 竖线不在会话名白名单里，不会冲突。tmux 缺失由 else 分支显式标记，
-    // 不依赖 command -v 失败时的退出码。
+pub async fn list_tmux_sessions(
+    resources: &ResourceEngine,
+    target: &ResourceTarget,
+) -> Result<Option<Vec<TmuxSession>>> {
     let script = format!(
         "{TMUX_PATH_PREFIX}if command -v tmux >/dev/null 2>&1; then tmux ls -F '#{{session_name}}|#{{session_attached}}|#{{session_created}}' 2>/dev/null; else echo {NO_TMUX_MARKER}; fi",
     );
-    let (out, err, code) = exec_collect(base, &script).await?;
+    let (out, err, code) = exec_collect(resources, target, &script).await?;
     if out.lines().any(|line| line.trim() == NO_TMUX_MARKER) {
         return Ok(None);
     }
@@ -732,8 +678,14 @@ mod tests {
 
     #[test]
     fn terminal_script_without_cwd_is_unchanged() {
-        assert_eq!(remote_terminal_script("ssh-main", None), legacy_terminal_script("ssh-main"));
-        assert_eq!(remote_terminal_script("dev-1", None), legacy_terminal_script("dev-1"));
+        assert_eq!(
+            remote_terminal_script("ssh-main", None),
+            legacy_terminal_script("ssh-main")
+        );
+        assert_eq!(
+            remote_terminal_script("dev-1", None),
+            legacy_terminal_script("dev-1")
+        );
     }
 
     #[test]
@@ -748,8 +700,12 @@ mod tests {
         ));
         // 分流顺序：先探 tmux，再探会话，都没有才回退 shell。
         let tmux_at = script.find("if command -v tmux").expect("缺 tmux 探测");
-        let has_at = script.find("tmux -u has-session -t 'ssh-main'").expect("缺会话探测");
-        let cd_at = script.find("cd '/srv/app' 2>/dev/null; exec $SHELL").expect("缺回退分支");
+        let has_at = script
+            .find("tmux -u has-session -t 'ssh-main'")
+            .expect("缺会话探测");
+        let cd_at = script
+            .find("cd '/srv/app' 2>/dev/null; exec $SHELL")
+            .expect("缺回退分支");
         assert!(tmux_at < has_at && has_at < cd_at);
         // 回退 shell 时也要落在该目录，与有 tmux 时一致。
         // 提示文本与无 cwd 版本逐字相同，且 printf 只包一层（不能再包成 `printf 'printf ...'`）。
@@ -761,7 +717,10 @@ mod tests {
             start..end
         };
         assert_eq!(script.matches("printf '").count(), 1);
-        assert_eq!(&script[notice_range(&script)], &legacy_terminal_script("ssh-main")[notice_range(&legacy_terminal_script("ssh-main"))]);
+        assert_eq!(
+            &script[notice_range(&script)],
+            &legacy_terminal_script("ssh-main")[notice_range(&legacy_terminal_script("ssh-main"))]
+        );
     }
 
     #[test]
@@ -790,7 +749,10 @@ mod tests {
         assert!(!valid_cwd("/a\\b"), "反斜杠");
         assert!(!valid_cwd("/a\nb"), "换行");
         assert!(!valid_cwd("/a\0b"), "NUL");
-        assert!(!valid_cwd(&format!("/{}", "a".repeat(MAX_CWD_BYTES))), "超长");
+        assert!(
+            !valid_cwd(&format!("/{}", "a".repeat(MAX_CWD_BYTES))),
+            "超长"
+        );
     }
 
     /// 校验通过的 cwd 一定能在 sh 里安全地拼成单引号字面量：
@@ -809,8 +771,8 @@ mod tests {
     #[test]
     fn parse_tmux_windows_extracts_pane_current_path_and_pi_sessions() {
         let out = "\
-0|zsh|1|2|/srv/my app|%3
-1|vim|0|1||%4
+0|zsh|1|2|%3|/srv/my app
+1|vim|0|1|%4|/tmp/a|b
 2|old|0|1
 __pi_meta__2000
 __pi_pids__
@@ -847,7 +809,7 @@ __pi_beat_end__
         assert_eq!(pi.name.as_deref(), Some("work"));
         assert_eq!(pi.subagents, 1);
 
-        assert_eq!(windows[1].cwd, None);
+        assert_eq!(windows[1].cwd.as_deref(), Some("/tmp/a|b"));
         assert_eq!(windows[1].pane_id.as_deref(), Some("%4"));
         assert_eq!(windows[1].pi_session, None);
         assert_eq!(windows[2].cwd, None);
