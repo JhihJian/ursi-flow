@@ -14,9 +14,17 @@ interface TestContext {
   server: import('node:http').Server
 }
 
+/**
+ * 建临时目录并返回 realpath：macOS 的 `os.tmpdir()` 给 `/var/...`，
+ * 服务端 realpath 后是 `/private/var/...`，两边不一致会让路径断言假失败。
+ */
+async function realTmpDir(prefix: string): Promise<string> {
+  return fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), prefix)))
+}
+
 /** 起临时目录 + 真实 HTTP 服务，用 fetch 走完整链路。 */
 async function withServer(fn: (ctx: TestContext) => Promise<void>): Promise<void> {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-test-'))
+  const root = await realTmpDir('fs-web-test-')
   const server = await createServer([{ id: 't', label: 'test', provider: 'file', root }])
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const address = server.address()
@@ -113,7 +121,7 @@ test('路径越界与非法段被拒绝', wrap(async () => {
 
 test('软链跳出 root 被拒绝', wrap(async (ctx) => {
   const { root } = ctx
-  const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-out-'))
+  const outside = await realTmpDir('fs-web-out-')
   try {
     await fs.writeFile(path.join(outside, 'secret.txt'), 'no')
     await fs.symlink(outside, path.join(root, 'link'))
@@ -600,8 +608,8 @@ async function withStateServer(
   seed?: Array<{ id: string; label: string; provider: 'file'; root: string }>,
   fixedStateFile?: string,
 ): Promise<void> {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-state-'))
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-root-'))
+  const dir = await realTmpDir('fs-web-state-')
+  const root = await realTmpDir('fs-web-root-')
   const stateFile = fixedStateFile ?? path.join(dir, 'nested', 'workspaces.json')
   const server = await createServer(
     seed ?? [{ id: 'seed', label: 'seed', provider: 'file', root }],
@@ -637,7 +645,7 @@ interface WorkspaceJson {
 }
 
 test('workspaces-add 成功：返回 ready 条目且 label 默认取目录名', wrap(async (ctx) => {
-  const extra = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-extra-'))
+  const extra = await realTmpDir('fs-web-extra-')
   try {
     await fs.writeFile(path.join(extra, 'inner.txt'), 'x')
     const { status, json } = await post('workspaces-add', { root: extra })
@@ -723,8 +731,8 @@ test('workspaces-rename 可单独设置/清除 description', wrap(async (ctx) =>
 }))
 
 test('workspaces-rename description 落盘验证', async () => {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-desc-'))
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-descroot-'))
+  const dir = await realTmpDir('fs-web-desc-')
+  const root = await realTmpDir('fs-web-descroot-')
   const stateFile = path.join(dir, 'nested', 'workspaces.json')
   const server = await createServer([{ id: 't', label: 'test', provider: 'file', root }], {
     stateFile,
@@ -750,7 +758,7 @@ test('workspaces-rename description 落盘验证', async () => {
 })
 
 test('workspaces-remove 从清单移除且不动文件系统', wrap(async (ctx) => {
-  const extra = await fs.mkdtemp(path.join(os.tmpdir(), 'fs-web-extra-'))
+  const extra = await realTmpDir('fs-web-extra-')
   try {
     const marker = path.join(extra, 'keep.txt')
     await fs.writeFile(marker, 'data')
