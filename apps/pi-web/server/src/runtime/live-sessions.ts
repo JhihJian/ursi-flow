@@ -4,13 +4,8 @@ import { build, parse } from '@ursi/location'
 import { ResourceEngineError } from '@ursi/resource-engine'
 import { detectPlugin } from '../config/builtin-plugins.ts'
 import { homes } from '../config/registry.ts'
-import {
-  defaultTelemetry,
-  noteHeartbeatSync,
-  syncProcessRuntimes,
-  type SessionPhase,
-  type SessionTokens,
-} from '../sessions/registry.ts'
+import type { SessionPhase, SessionTokens } from '@ursi/session-contract'
+import { defaultTelemetry, noteHeartbeatSync, syncProcessRuntimes } from '../sessions/registry.ts'
 import {
   getResourceEngine,
   isRemoteEnabled,

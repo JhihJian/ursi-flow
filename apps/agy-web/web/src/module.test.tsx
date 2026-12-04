@@ -39,7 +39,7 @@ describe('agy-web module contract', () => {
         since: 1000,
         metrics: { inputTokens: 12000, outputTps: 45.6, streamingOutputTokens: 200 },
       }),
-    ).toBe('OUTPUT · talking · 45.6 t/s')
+    ).toBe('输出中 · 45.6 t/s')
 
     expect(
       formatPhaseSummary({
@@ -48,7 +48,7 @@ describe('agy-web module contract', () => {
         since: 1000,
         toolName: 'run_command',
       }),
-    ).toBe('WAIT · run_command')
+    ).toBe('执行 run_command')
   })
 })
 

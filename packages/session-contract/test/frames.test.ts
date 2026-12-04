@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { applyFrame, parseFrame, type Collection, type CollectionFrame } from '../src/index.ts'
+import { applyFrame, parseFrame, type Collection, type CollectionFrame } from '../src/frames.ts'
 
 interface Row {
   id: string

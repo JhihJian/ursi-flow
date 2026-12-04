@@ -1,3 +1,4 @@
+import type { SessionPhase, SessionTokens } from '@ursi/session-contract'
 import type { CollectionFrame } from './collection'
 
 export type SessionFormat = 'pi'
@@ -16,35 +17,7 @@ export interface SessionCapabilities {
   occupied: boolean
 }
 
-export type SessionPhase =
-  | {
-      category: 'output'
-      substate: 'thinking' | 'talking' | 'tool_calling'
-      since: number
-      toolName?: string | null
-      metrics: {
-        inputTokens: number
-        outputTps: number | null
-        streamingOutputTokens: number
-      }
-    }
-  | {
-      category: 'wait'
-      substate: 'wait_tool' | 'wait_user' | 'wait_llm'
-      since: number
-      toolName?: string | null
-      toolDetail?: string | null
-      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
-    }
-
-export interface SessionTokens {
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  total: number
-  contextTokens: number | null
-}
+export type { SessionPhase, SessionTokens }
 
 export interface SessionTelemetry {
   startedAt: number

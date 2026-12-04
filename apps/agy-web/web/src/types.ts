@@ -1,35 +1,9 @@
-export type OutputSubstate = 'thinking' | 'talking' | 'tool_calling'
-export type WaitSubstate = 'wait_tool' | 'wait_user' | 'wait_llm'
+import type { SessionPhase, SessionTokens } from '@ursi/session-contract'
 
-export type AgySessionPhase =
-  | {
-      category: 'output'
-      substate: OutputSubstate
-      since: number
-      toolName?: string | null
-      metrics: {
-        inputTokens: number
-        outputTps: number | null
-        streamingOutputTokens: number
-      }
-    }
-  | {
-      category: 'wait'
-      substate: WaitSubstate
-      since: number
-      toolName?: string | null
-      toolDetail?: string | null
-      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
-    }
+export { formatPhaseSummary, formatTokenCount } from '@ursi/session-contract'
 
-export interface AgySessionTokens {
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  total: number
-  contextTokens: number | null
-}
+export type AgySessionPhase = SessionPhase
+export type AgySessionTokens = SessionTokens
 
 export interface AgyRuntimeFact {
   instanceId: string
@@ -192,44 +166,4 @@ export function formatUsageDetail(usage: AgyUsage): string {
   return lines.join('\n')
 }
 
-export function formatTokenCount(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return '0'
-  if (count >= 1_000_000) {
-    const m = count / 1_000_000
-    return `${m >= 10 ? m.toFixed(1) : m.toFixed(2).replace(/\.?0+$/, '')}M`
-  }
-  if (count >= 1_000) {
-    const k = count / 1_000
-    return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')}k`
-  }
-  return String(Math.round(count))
-}
 
-export function formatPhaseSummary(phase: AgySessionPhase): string {
-  if (phase.category === 'output') {
-    const tps =
-      phase.metrics.outputTps !== null && Number.isFinite(phase.metrics.outputTps)
-        ? ` · ${phase.metrics.outputTps.toFixed(1)} t/s`
-        : ''
-    switch (phase.substate) {
-      case 'thinking':
-        return `OUTPUT · thinking${tps}`
-      case 'tool_calling':
-        return `OUTPUT · tool_calling${phase.toolName ? ` (${phase.toolName})` : ''}${tps}`
-      case 'talking':
-      default:
-        return `OUTPUT · talking${tps}`
-    }
-  }
-  switch (phase.substate) {
-    case 'wait_tool':
-      return `WAIT · ${phase.toolName ?? 'tool'}`
-    case 'wait_llm':
-      return 'WAIT · llm'
-    case 'wait_user':
-    default:
-      return phase.interactionKind && phase.interactionKind !== 'idle'
-        ? `WAIT · user (${phase.interactionKind})`
-        : 'IDLE'
-  }
-}

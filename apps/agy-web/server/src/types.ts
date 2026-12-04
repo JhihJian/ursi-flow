@@ -5,40 +5,14 @@
  * `/api/sessions` 与 `/api/sessions/events` 集合流。
  */
 
-import type { CollectionFrame as GenericCollectionFrame } from '@ursi/session-collection'
+import type {
+  CollectionFrame as GenericCollectionFrame,
+  SessionPhase as SessionPhaseBase,
+  SessionTokens as SessionTokensBase,
+} from '@ursi/session-contract'
 
-export type OutputSubstate = 'thinking' | 'talking' | 'tool_calling'
-export type WaitSubstate = 'wait_tool' | 'wait_user' | 'wait_llm'
-
-export type SessionPhase =
-  | {
-      category: 'output'
-      substate: OutputSubstate
-      since: number
-      toolName?: string | null
-      metrics: {
-        inputTokens: number
-        outputTps: number | null
-        streamingOutputTokens: number
-      }
-    }
-  | {
-      category: 'wait'
-      substate: WaitSubstate
-      since: number
-      toolName?: string | null
-      toolDetail?: string | null
-      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
-    }
-
-export interface SessionTokens {
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  total: number
-  contextTokens: number | null
-}
+export type SessionPhase = SessionPhaseBase
+export type SessionTokens = SessionTokensBase
 
 export interface SessionRuntimeFact {
   instanceId: string

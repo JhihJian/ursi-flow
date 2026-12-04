@@ -9,41 +9,18 @@ export type AgentType = 'pi' | 'agy' | (string & {})
 
 export type AgentCarrier = 'web' | 'cli' | 'task' | 'subagent'
 
-export type OutputSubstate = 'thinking' | 'talking' | 'tool_calling'
-export type WaitSubstate = 'wait_tool' | 'wait_user' | 'wait_llm'
+import {
+  formatOutputTps,
+  formatTokenCount,
+  type SessionPhase,
+  type SessionTokens,
+} from '@ursi/session-contract'
 
-export type AgentSessionPhase =
-  | {
-      category: 'output'
-      substate: OutputSubstate
-      since: number
-      toolName?: string | null
-      metrics: {
-        /** 当前回合/上下文的输入 Token 数 */
-        inputTokens: number
-        /** 实时输出速率（tokens/s）；冷启动尚未稳定时为 null */
-        outputTps: number | null
-        /** 当前正在流式输出的估算 Token 数 */
-        streamingOutputTokens: number
-      }
-    }
-  | {
-      category: 'wait'
-      substate: WaitSubstate
-      since: number
-      toolName?: string | null
-      toolDetail?: string | null
-      interactionKind?: 'idle' | 'confirm' | 'select' | 'input' | 'editor' | 'custom'
-    }
+export type { OutputSubstate, SessionPhase, SessionTokens, WaitSubstate } from '@ursi/session-contract'
+export { formatOutputTps, formatTokenCount } from '@ursi/session-contract'
 
-export interface AgentSessionTokens {
-  input: number
-  output: number
-  cacheRead: number
-  cacheWrite: number
-  total: number
-  contextTokens: number | null
-}
+export type AgentSessionPhase = SessionPhase
+export type AgentSessionTokens = SessionTokens
 
 export interface AgentSessionCardModel {
   /** 全局唯一卡片键：`<agentType>:<sessionId>` */
@@ -80,20 +57,6 @@ export interface AgentSessionCardModel {
   occupied: boolean
 }
 
-/** 格式化 Token 数量：12400 -> "12.4k"，950 -> "950"，1250000 -> "1.25M"。 */
-export function formatTokenCount(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return '0'
-  if (count >= 1_000_000) {
-    const m = count / 1_000_000
-    return `${m >= 10 ? m.toFixed(1) : m.toFixed(2).replace(/\.?0+$/, '')}M`
-  }
-  if (count >= 1_000) {
-    const k = count / 1_000
-    return `${k >= 100 ? Math.round(k) : k.toFixed(1).replace(/\.0$/, '')}k`
-  }
-  return String(Math.round(count))
-}
-
 /** 格式化 Output 状态下的 I/O TPS 指标串：`In: 12.4k tok | Out: 48.2 t/s`。 */
 export function formatIoTps(metrics: {
   inputTokens: number
@@ -103,10 +66,10 @@ export function formatIoTps(metrics: {
   const inPart = `In: ${formatTokenCount(metrics.inputTokens)} tok`
   const outPart =
     metrics.outputTps !== null && Number.isFinite(metrics.outputTps)
-      ? `Out: ${metrics.outputTps.toFixed(1)} t/s`
+      ? `Out: ${formatOutputTps(metrics.outputTps)}`
       : metrics.streamingOutputTokens > 0
         ? `Out: ↓${formatTokenCount(metrics.streamingOutputTokens)} tok`
-        : 'Out: -- t/s'
+        : `Out: ${formatOutputTps(null)}`
   return `${inPart} | ${outPart}`
 }
 

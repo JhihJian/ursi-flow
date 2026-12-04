@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import type http from 'node:http'
-import type { CollectionFrame as GenericCollectionFrame } from '@ursi/session-collection'
+import type { CollectionFrame as GenericCollectionFrame } from '@ursi/session-contract'
 import { HANDLED, route } from '../http/router.ts'
 import { HomeError, resolveRequestedHome } from '../shared/pi-home.ts'
 import { homes } from '../config/registry.ts'

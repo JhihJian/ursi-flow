@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { build } from '@ursi/location'
+import { formatPhaseSummary, formatTokenCount } from '@ursi/session-contract'
 import { usePiHost } from '../../host'
 import { usePi } from '../../pi-store'
 import { usePiNav } from '../../pi-nav'
 import { useSessionsController } from '../sessions/sessions-context'
-import type { SessionPhase, SessionRow } from '../sessions/api'
+import type { SessionRow } from '../sessions/api'
 import { createApiClient, type ChatOptions } from '../config/api/client'
 import {
   openPiTerminalBridge,
@@ -22,32 +23,6 @@ export interface PiTerminalTab {
   thinkingLevel?: string
   initialPrompt?: string
   status: 'connecting' | 'live' | 'ended' | 'error'
-}
-
-function formatTokenCount(count: number): string {
-  if (!Number.isFinite(count) || count <= 0) return '0'
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`
-  return String(Math.round(count))
-}
-
-function formatPhaseSummary(phase: SessionPhase): string {
-  if (phase.category === 'output') {
-    const tps = phase.metrics.outputTps !== null ? ` · ${phase.metrics.outputTps.toFixed(1)} t/s` : ''
-    if (phase.substate === 'thinking') return `思考中${tps}`
-    if (phase.substate === 'tool_calling') {
-      return `调用 ${phase.toolName ?? 'tool'}${tps}`
-    }
-    return `输出中${tps}`
-  }
-  if (phase.substate === 'wait_tool') {
-    return `执行 ${phase.toolName ?? 'tool'}`
-  }
-  if (phase.substate === 'wait_llm') return '等待模型'
-  if (phase.interactionKind && phase.interactionKind !== 'idle') {
-    return `等待确认 (${phase.interactionKind})`
-  }
-  return '空闲等待输入'
 }
 
 function PiTerminalPane({

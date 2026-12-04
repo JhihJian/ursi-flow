@@ -1,9 +1,9 @@
 {
-  "name": "@ursi/session-collection",
+  "name": "@ursi/session-contract",
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "活跃会话集合流的帧合并：snapshot / upserted / removed 与 revision 门限，纯函数，前端与 Node 服务端共用。",
+  "description": "活跃会话的公共契约：阶段与 Token 用量类型、集合流帧合并（纯函数）、数字写法。pi-web、agy-web 与 agent-web 共用。",
   "exports": {
     ".": "./src/index.ts"
   },

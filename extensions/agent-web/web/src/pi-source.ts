@@ -4,7 +4,7 @@ import {
   parseFrame,
   type Collection,
   type CollectionFrame,
-} from '@ursi/session-collection'
+} from '@ursi/session-contract'
 import type { AgentCarrier, AgentSessionCardModel, AgentSessionPhase, AgentSessionTokens } from './types'
 
 /**

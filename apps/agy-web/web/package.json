@@ -22,6 +22,7 @@
     "@ursi/directory-picker": "*",
     "@ursi/entity": "*",
     "@ursi/location": "*",
+    "@ursi/session-contract": "*",
     "@ursi/sidebar": "*",
     "@ursi/terminal": "*",
     "@ursi/workspace-shell": "*",
