@@ -33,6 +33,8 @@
     "packages/directory-picker",
     "packages/sidebar",
     "packages/location",
+    "packages/terminal-channel",
+    "packages/terminal",
     "packages/entity",
     "packages/resource-engine",
     "vendor/dev-demand/packages/*"
@@ -43,11 +45,13 @@
     "build:shell-web": "npm run build -w @ursi/shell-web",
     "build:ursi-flow": "cd extensions/ursi-flow && npm run build",
     "dev:shell-web": "npm run dev -w @ursi/shell-web",
-    "test": "npm run test:location && npm run test:entity && npm run test -w @ursi/resource-engine && npm run test -w @ursi/sidebar && npm run test -w @ursi/clipboard && node --test apps/fs-web/server/test/*.test.ts",
+    "test": "npm run test:location && npm run test:terminal-channel && npm run test:entity && npm run test -w @ursi/resource-engine && npm run test -w @ursi/sidebar && npm run test -w @ursi/clipboard && node --test apps/fs-web/server/test/*.test.ts",
     "test:directory-picker": "npm run test -w @ursi/directory-picker",
     "test:entity": "npm run test -w @ursi/entity",
     "test:flow-web": "npm run test -w @ursi/flow-web && npm run test -w @ursi/flow-web-server",
     "test:location": "npm run test -w @ursi/location",
+    "test:terminal-channel": "npm run test -w @ursi/terminal-channel",
+    "test:terminal": "npm run test -w @ursi/terminal",
     "test:pi-web": "npm run test -w @ursi/pi-web-server && npm run test -w @ursi/pi-web",
     "test:agy-web": "npm run test -w @ursi/agy-web-server && npm run test -w @ursi/agy-web",
     "test:kb-web": "cargo test --manifest-path apps/kb-web/Cargo.toml && npm run test -w @ursi/kb-web",
@@ -58,6 +62,6 @@
     "test:sidebar": "npm run test -w @ursi/sidebar",
     "test:todo-web": "npm run test -w @ursi/todo-web",
     "test:ursi-flow": "cd extensions/ursi-flow && npm test",
-    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/entity && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/dae-web && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pi-web && npm run typecheck -w @ursi/agy-web && npm run typecheck -w @ursi/kb-web && npm run typecheck -w @ursi/router-web && npm run typecheck -w @ursi/router-web-server && npm run typecheck -w @ursi/trigger-web && npm run typecheck -w @ursi/tmux-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi/review-web && npm run typecheck -w @ursi/sandbox-web && npm run typecheck -w @ursi/agent-web && npm run typecheck -w @ursi/crossing-web"
+    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/terminal-channel && npm run typecheck -w @ursi/terminal && npm run typecheck -w @ursi/entity && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/dae-web && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pi-web && npm run typecheck -w @ursi/agy-web && npm run typecheck -w @ursi/kb-web && npm run typecheck -w @ursi/router-web && npm run typecheck -w @ursi/router-web-server && npm run typecheck -w @ursi/trigger-web && npm run typecheck -w @ursi/tmux-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi/review-web && npm run typecheck -w @ursi/sandbox-web && npm run typecheck -w @ursi/agent-web && npm run typecheck -w @ursi/crossing-web"
   }
 }

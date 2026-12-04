@@ -1,0 +1,119 @@
+/*
+ * @ursi/terminal：终端面板里那几件浮层与提示的共用样式。
+ * 只覆盖库里自己渲染的节点（搜索框、链接提示、事件条），终端本体的配色由 JS 主题负责。
+ * 颜色消费调用方的 --ws-* 变量并给出中性回退，不定义自己的变量体系，也不写全局选择器。
+ */
+
+/* 终端内搜索：浮在右上角。 */
+.ursi-terminal-search {
+  position: absolute;
+  top: 4px;
+  right: 16px;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 4px;
+  background: var(--ursi-terminal-surface, #fff);
+  border: 1px solid var(--ursi-terminal-line, #e5e5e5);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+}
+
+.ursi-terminal-search input {
+  width: 160px;
+  border: none;
+  outline: none;
+  font-family: inherit;
+  font-size: 12px;
+  color: inherit;
+  background: transparent;
+}
+
+.ursi-terminal-search-status {
+  min-width: 44px;
+  opacity: 0.6;
+  font-size: 11px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.ursi-terminal-search button {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font-size: 13px;
+  line-height: 1;
+  opacity: 0.7;
+  padding: 2px 4px;
+}
+
+.ursi-terminal-search button.active {
+  background: var(--ursi-terminal-line, #e5e5e5);
+  opacity: 1;
+}
+
+.ursi-terminal-search button:hover {
+  opacity: 1;
+}
+
+/* 链接悬停提示：贴住面板左下角。 */
+.ursi-terminal-link-tooltip {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  z-index: 20;
+  max-width: 80%;
+  padding: 4px 8px;
+  border: 1px solid var(--ursi-terminal-line, #e5e5e5);
+  border-bottom: 0;
+  border-left: 0;
+  background: var(--ursi-terminal-surface, #fff);
+  opacity: 0.8;
+  font-size: 11px;
+  line-height: 16px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+/* 服务端事件条：贴底一条，不遮挡终端内容也不算占位。 */
+.ursi-terminal-banner {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 15;
+  padding: 4px 16px;
+  border-top: 1px solid var(--ursi-terminal-line, #e5e5e5);
+  background: var(--ursi-terminal-surface, #fff);
+  font-size: 11px;
+  opacity: 0.8;
+  overflow-wrap: anywhere;
+}
+
+.ursi-terminal-banner.is-error {
+  border-top-color: var(--ursi-terminal-danger, #b06060);
+  color: var(--ursi-terminal-danger, #b06060);
+  opacity: 1;
+}
+
+.ursi-terminal-banner.is-ok {
+  border-top-color: var(--ursi-terminal-ok, #4a6b3f);
+  color: var(--ursi-terminal-ok, #4a6b3f);
+  opacity: 1;
+}
+
+/* 渲染器标识：贴在右下角，只在需要观测降级时用。 */
+.ursi-terminal-renderer {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  z-index: 12;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  opacity: 0.55;
+  pointer-events: none;
+}

@@ -83,9 +83,11 @@ export function buildAgyTerminalCommand(spec: AgyTerminalLaunchSpec): AgyTermina
   const tmuxSession = tmuxSessionNameOf(spec.sessionId)
   const paneTarget = existing?.telemetry.tmuxPane?.trim()
   const quotedTmux = shellQuote(tmuxSession)
-  const fallbackNew = `tmux -u has-session -t ${quotedTmux} 2>/dev/null || tmux -u new-session -d -s ${quotedTmux} -c ${quotedCwd} -- ${quotedAgy}; tmux -u set-option -t ${quotedTmux} mouse on; exec tmux -u attach-session -t ${quotedTmux}`
+  const tmuxOpts = (target: string) =>
+    `tmux -u set-option -t ${target} mouse on; tmux -u set-option -t ${target} set-clipboard on; tmux -u set-option -t ${target} allow-passthrough on 2>/dev/null`
+  const fallbackNew = `tmux -u has-session -t ${quotedTmux} 2>/dev/null || tmux -u new-session -d -s ${quotedTmux} -c ${quotedCwd} -- ${quotedAgy}; ${tmuxOpts(quotedTmux)}; exec tmux -u attach-session -t ${quotedTmux}`
   const attachBranch = paneTarget
-    ? `S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then tmux -u set-option -t "$S" mouse on; exec tmux -u attach-session -t "$S"; fi; `
+    ? `S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then ${tmuxOpts('"$S"')}; exec tmux -u attach-session -t "$S"; fi; `
     : ''
   const script = `if command -v tmux >/dev/null 2>&1; then ${attachBranch}${fallbackNew}; else cd ${quotedCwd} && exec ${quotedAgy}; fi`
 

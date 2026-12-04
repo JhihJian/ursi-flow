@@ -1,0 +1,22 @@
+{
+  "name": "@ursi/terminal-channel",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "终端通道契约：浏览器终端层与 PTY 宿主之间的帧格式（控制帧、事件帧、尺寸夹取），只有类型与纯函数。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

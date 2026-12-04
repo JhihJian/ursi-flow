@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { isCopyShortcut } from './copy-shortcut'
+import { isCopyShortcut } from '../src/copy-shortcut'
 
 function key(overrides: Partial<{ key: string; ctrlKey: boolean; metaKey: boolean; altKey: boolean; shiftKey: boolean }> = {}) {
   return { key: 'c', ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...overrides }

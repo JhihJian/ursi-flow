@@ -137,7 +137,7 @@ export function TerminalSearch({
 
   return (
     <div
-      className="tmux-search"
+      className="ursi-terminal-search"
       data-terminal-search-root
       onKeyDown={(event) => {
         event.stopPropagation()
@@ -176,7 +176,7 @@ export function TerminalSearch({
       >
         .*
       </button>
-      <span className="tmux-search-status">{status}</span>
+      <span className="ursi-terminal-search-status">{status}</span>
       <button type="button" title="上一个（Shift+Enter）" onClick={() => find('previous')}>
         ↑
       </button>

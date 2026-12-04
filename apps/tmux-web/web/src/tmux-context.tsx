@@ -2,7 +2,6 @@ import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import { parse } from '@ursi/location'
 import { useStore, type StoreApi, type UseBoundStore } from 'zustand'
 import { TmuxApi } from './api/client'
-import type { TerminalEvent } from './terminal/bridge'
 import { createTmuxStore, type TmuxStoreState, type TerminalState } from './store/tmux-store'
 
 /** 宿主注入给 tmux-web 的跨模块能力：文件栏联动（不 import fs-web）。 */
@@ -173,7 +172,7 @@ export function useTmuxContainer(): HTMLElement | null {
   return useContext(ContainerContext)
 }
 
-/** 把 WS 事件映射到 store 的终端生命周期：closed 事件即 ended，不是卸载。 */
-export function terminalStateTo(event: TerminalEvent): TerminalState {
-  return event.kind === 'error' ? 'error' : 'ended'
+/** 把宿主事件映射到 store 的终端生命周期：closed 事件即 ended，不是卸载。 */
+export function terminalStateTo(event: 'error' | 'closed'): TerminalState {
+  return event === 'error' ? 'error' : 'ended'
 }

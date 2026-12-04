@@ -12,6 +12,7 @@ import {
   resolveAgyCwdFromUri,
   useAgyStore,
 } from './store'
+import '@ursi/terminal/style.css'
 import {
   agyTerminalBackground,
   openAgyTerminalBridge,

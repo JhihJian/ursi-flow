@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { createTerminalWriteBatcher } from './terminal-bridge'
+import { createTerminalWriteBatcher, decodeOsc52Payload } from '../src/bridge'
 
 const enc = (s: string) => new TextEncoder().encode(s)
 const dec = (b: Uint8Array) => new TextDecoder().decode(b)
@@ -104,5 +104,17 @@ describe('createTerminalWriteBatcher', () => {
     expect(cancelled).toContain(42)
     batcher.flush()
     expect(writes).toEqual(['123456789'])
+  })
+})
+
+describe('decodeOsc52Payload', () => {
+  it('正确解码 ASCII 与 UTF-8 中文/Emoji 的 OSC 52 载荷', () => {
+    const b64 = (s: string) => btoa(String.fromCharCode(...new TextEncoder().encode(s)))
+    expect(decodeOsc52Payload(`c;${b64('hello world')}`)).toBe('hello world')
+    expect(decodeOsc52Payload(`;${b64('复制测试 🚀')}`)).toBe('复制测试 🚀')
+    expect(decodeOsc52Payload('c;?')).toBeNull()
+    expect(decodeOsc52Payload('c;')).toBeNull()
+    expect(decodeOsc52Payload('invalid')).toBeNull()
+    expect(decodeOsc52Payload('c;!!!not-base64!!!')).toBeNull()
   })
 })

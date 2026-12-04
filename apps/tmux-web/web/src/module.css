@@ -4,6 +4,12 @@
  */
 
 .tmux-embed {
+  /* @ursi/terminal 的浮层样式消费这四个变量：搜索框、链接提示、事件条的底与线。 */
+  --ursi-terminal-surface: #ffffff;
+  --ursi-terminal-line: #e5e5e5;
+  --ursi-terminal-danger: #b43c3c;
+  --ursi-terminal-ok: #3d7a4a;
+
   --tmux-black: #000000;
   --tmux-gray-900: #1a1a1a;
   --tmux-gray-600: #666666;
@@ -591,87 +597,6 @@
 /* Chromium 会在 xterm 隐藏的输入框上画出原生光标，重绘时看起来像旧光标残留。 */
 .tmux-embed .xterm .xterm-helper-textarea {
   caret-color: transparent;
-}
-
-/* 终端内搜索：浮在右上角，出版物风格。 */
-.tmux-search {
-  position: absolute;
-  top: var(--tmux-space-xs);
-  right: var(--tmux-space-md);
-  z-index: 10;
-  display: flex;
-  align-items: center;
-  gap: var(--tmux-space-xs);
-  padding: 2px var(--tmux-space-xs);
-  background: var(--tmux-white);
-  border: 1px solid var(--tmux-gray-200);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
-}
-
-.tmux-search input {
-  width: 160px;
-  border: none;
-  outline: none;
-  font-family: var(--tmux-font-mono);
-  font-size: 12px;
-  color: var(--tmux-gray-900);
-  background: transparent;
-}
-
-.tmux-search-status {
-  min-width: 44px;
-  color: var(--tmux-gray-400);
-  font-size: 11px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
-
-.tmux-search button {
-  border: none;
-  background: transparent;
-  cursor: pointer;
-  font-size: 13px;
-  line-height: 1;
-  color: var(--tmux-gray-600);
-  padding: 2px 4px;
-}
-
-.tmux-search button.active {
-  background: var(--tmux-gray-200);
-  color: var(--tmux-gray-900);
-}
-
-.tmux-search button:hover {
-  color: var(--tmux-black);
-}
-
-/* 链接悬停提示：贴住面板左下角。 */
-.tmux-link-tooltip {
-  position: absolute;
-  bottom: 0;
-  left: 0;
-  z-index: 20;
-  max-width: 80%;
-  padding: 4px var(--tmux-space-sm);
-  border: 1px solid var(--tmux-gray-200);
-  border-bottom: 0;
-  border-left: 0;
-  background: var(--tmux-white);
-  color: var(--tmux-gray-600);
-  font-size: 11px;
-  line-height: 16px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  pointer-events: none;
-}
-
-.tmux-terminal-surface:not(.light) .tmux-link-tooltip {
-  border-color: var(--tmux-terminal-line);
-  /* 第一行给不认 color-mix 的浏览器兜底。 */
-  background: rgb(26 26 26 / 0.92);
-  background: color-mix(in srgb, var(--tmux-terminal-bg) 92%, transparent);
-  color: var(--tmux-gray-400);
 }
 
 /* 服务端事件条：贴底一条，不遮挡终端内容也不算占位。 */

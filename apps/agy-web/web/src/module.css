@@ -478,6 +478,11 @@
   display: flex;
   flex-direction: column;
   font-family: var(--agy-font-mono);
+  /* @ursi/terminal 的浮层（搜索、链接提示、事件条）从这四个变量取色。 */
+  --ursi-terminal-surface: var(--agy-surface);
+  --ursi-terminal-line: var(--agy-border);
+  --ursi-terminal-danger: #b06060;
+  --ursi-terminal-ok: #4a6b3f;
 }
 
 .agy-terminal-host {

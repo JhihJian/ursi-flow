@@ -3,11 +3,16 @@ import { build } from '@ursi/location'
 import { copyText } from '@ursi/clipboard'
 import { useOptionalShell } from '@ursi/workspace-shell'
 import { ContextMenu, type MenuState } from '@ursi/sidebar'
+import {
+  openTerminalBridge,
+  terminalBackground,
+  TerminalSearch,
+  type SearchAddon,
+  type TerminalBridge,
+  type TerminalBridgeState,
+} from '@ursi/terminal'
+import '@ursi/terminal/style.css'
 import { WindowBar } from './WindowBar'
-import type { SearchAddon } from '@xterm/addon-search'
-import { openTerminalBridge, type TerminalBridge } from '../terminal/bridge'
-import { TerminalSearch } from '../terminal/search'
-import { terminalBackground } from '../terminal/theme'
 import {
   useTmuxContainer,
   useTmuxController,
@@ -16,6 +21,14 @@ import {
   terminalStateTo,
 } from '../tmux-context'
 import { resolveTabCwd, type TerminalTab } from '../store/tmux-store'
+
+/** 宿主状态与 store 的终端生命周期同名，只有连接中的文案不同。 */
+const STATE_TO_STORE: Record<TerminalBridgeState, 'connecting' | 'live' | 'ended' | 'error'> = {
+  connecting: 'connecting',
+  live: 'live',
+  ended: 'ended',
+  error: 'error',
+}
 
 /**
  * 一个终端标签对应的 xterm 面板。所有打开的标签常驻挂载（非激活的 visibility 隐藏，
@@ -45,7 +58,6 @@ export function TerminalPane({
   const shellRef = useRef(shell)
   shellRef.current = shell
   const hostRef = useRef<HTMLDivElement>(null)
-  const tooltipRef = useRef<HTMLDivElement>(null)
   const bridgeRef = useRef<TerminalBridge | null>(null)
   const lastSearchKey = useRef(0)
   const terminalLight = useTmuxStore((state) => state.terminalLight)
@@ -101,9 +113,8 @@ export function TerminalPane({
   // 建桥生命周期只跟标签身份绑定：同一标签的亮暗切换、激活切换都不重建、不重连。
   // cwd 是身份的一部分（打开后不变，openTerminal 对已打开标签只激活），所以也在依赖里。
   useEffect(() => {
-    const host = hostRef.current
-    const tooltip = tooltipRef.current
-    if (!host || !tooltip) return
+    const hostEl = hostRef.current
+    if (!hostEl) return
     setEnded(null)
     setFailed(null)
     setSearchOpen(false)
@@ -112,17 +123,18 @@ export function TerminalPane({
     let bridge: TerminalBridge
     try {
       bridge = openTerminalBridge({
-        host,
-        tooltip,
-        target: { device: tab.device, tmuxSession: tab.tmuxSession, cwd: tab.cwd },
+        host: hostEl,
         light: store.getState().terminalLight,
-        api,
+        // 终端地址由本模块自己拼：设备名与 tmux 会话名是 tmux-web 的领域，不进公共库。
+        connect: (size) =>
+          new WebSocket(api.terminalWsUrl(tab.device, tab.tmuxSession ?? undefined, size.cols, size.rows, tab.cwd)),
         onState: (state) => {
-          store.getState().setTerminalState(tab.key, state)
+          store.getState().setTerminalState(tab.key, STATE_TO_STORE[state])
         },
         onEvent: (event) => {
-          store.getState().setTerminalState(tab.key, terminalStateTo(event))
-          if (event.kind === 'error') setFailed(event.message)
+          if (event.type !== 'error' && event.type !== 'closed') return
+          store.getState().setTerminalState(tab.key, terminalStateTo(event.type))
+          if (event.type === 'error') setFailed(event.message)
           else setEnded(event.message)
         },
         onCopyResult: handleCopyResult,
@@ -212,7 +224,6 @@ export function TerminalPane({
       {/* window 条只跟激活标签走：非激活面板隐藏时也用不着展示。 */}
       {active ? <WindowBar tab={tab} /> : null}
       <div className="tmux-terminal-host" ref={hostRef} />
-      <div className="tmux-link-tooltip" ref={tooltipRef} style={{ display: 'none' }} />
       <TerminalSearch
         open={searchOpen}
         light={terminalLight}
@@ -223,7 +234,9 @@ export function TerminalPane({
       {copied ? (
         <div
           className={
-            copied === 'ok' ? 'tmux-banner tmux-banner-copied' : 'tmux-banner tmux-banner-error'
+            copied === 'ok'
+              ? 'tmux-banner tmux-banner-copied'
+              : 'tmux-banner tmux-banner-error'
           }
         >
           {copied === 'ok' ? '已复制选中内容' : '复制失败，浏览器未允许写入剪贴板'}

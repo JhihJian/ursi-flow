@@ -158,6 +158,8 @@ test('buildAgyTerminalCommand 本机与远程都包在登录 shell 里并绑定�
   const tmuxSession = tmuxSessionNameOf('new-local-conv')
   assert.ok(script.includes(`tmux -u new-session -d -s '${tmuxSession}'`), script)
   assert.ok(script.includes(`tmux -u set-option -t '${tmuxSession}' mouse on`), script)
+  assert.ok(script.includes(`tmux -u set-option -t '${tmuxSession}' set-clipboard on`), script)
+  assert.ok(script.includes(`tmux -u set-option -t '${tmuxSession}' allow-passthrough on`), script)
   assert.ok(script.includes(`exec tmux -u attach-session -t '${tmuxSession}'`), script)
   assert.ok(script.includes("-c '/data/dev/ursi-flow'"))
   assert.ok(script.includes("'agy' '--model' 'pro' '--mode' 'auto' '--effort' 'medium'"), script)

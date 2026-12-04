@@ -25,6 +25,8 @@ export function openExternalUrl(url: string): void {
 }
 
 export interface LinkTooltip {
+  /** 提示条节点，调用方负责在 dispose 时摘掉。 */
+  element: HTMLElement
   show(url: string): void
   hide(): void
 }
@@ -40,6 +42,7 @@ export function createLinkTooltip(element: HTMLElement): LinkTooltip {
     element.style.display = 'none'
   }
   return {
+    element,
     show(url: string) {
       hoverToken += 1
       const token = hoverToken

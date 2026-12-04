@@ -11,6 +11,7 @@ import {
   piTerminalBackground,
   type PiTerminalBridge,
 } from '../../terminal-bridge'
+import '@ursi/terminal/style.css'
 
 export interface PiTerminalTab {
   sessionId: string
