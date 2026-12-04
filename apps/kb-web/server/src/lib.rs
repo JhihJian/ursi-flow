@@ -21,7 +21,6 @@ use kb_engine::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
-use tower_http::services::{ServeDir, ServeFile};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -97,9 +96,7 @@ pub fn build_router(state: AppState, static_dir: Option<&Path>) -> Router {
         .with_state(state);
 
     if let Some(dir) = static_dir {
-        let index_file = dir.join("index.html");
-        let spa = ServeDir::new(dir).fallback(ServeFile::new(index_file));
-        api.fallback_service(spa)
+        api.fallback_service(spa_static::spa_router(dir))
     } else {
         api
     }

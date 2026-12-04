@@ -1,11 +1,8 @@
 use anyhow::Result;
-use axum::{
-    routing::{delete, get, post, put},
-    Router,
-};
+use axum::routing::{delete, get, post, put};
+use axum::Router;
 use std::path::PathBuf;
 use todo_web_server::{db, handlers};
-use tower_http::services::{ServeDir, ServeFile};
 
 fn static_dir() -> PathBuf {
     if let Ok(dir) = std::env::var("TODO_WEB_STATIC_DIR") {
@@ -25,7 +22,6 @@ async fn main() -> Result<()> {
     drop(conn);
     println!("Database connected: {}", db_path.display());
 
-    let index = static_dir().join("index.html");
     let app = Router::new()
         .route("/api/health", get(|| async { "ok" }))
         .route("/api/projects", get(handlers::get_projects))
@@ -46,7 +42,7 @@ async fn main() -> Result<()> {
         .route("/api/entity/objects", get(handlers::get_entity_objects))
         .route("/api/entity/resolve", post(handlers::post_entity_resolve))
         .route("/api/entity/relations", post(handlers::post_entity_relation))
-        .fallback_service(ServeDir::new(static_dir()).fallback(ServeFile::new(index)));
+        .fallback_service(spa_static::spa_router(&static_dir()));
 
     let port = std::env::var("PORT")
         .ok()
