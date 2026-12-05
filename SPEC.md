@@ -12,11 +12,19 @@ references:
 
 ursi-flow 把可重复的工作过程写成以 `FLOW.md` 为入口的包。[ursi-flow](apps/ursi-flow/SPEC.md) 是这部分能力的交付包：其中的 [Flow Core](apps/ursi-flow/core/SPEC.md) 是无状态推进 SDK，[Flow Executor](apps/ursi-flow/executor/SPEC.md) 定义执行器的两个方法，[Flow Runtime](apps/ursi-flow/runtime/SPEC.md) 的引擎读 FLOW.md、逐步调用执行器、按回执选边并产出最终结果，过程写成日志实体与文件存储。包自带命令行，装上就能执行一个 Flow 包。
 
-[Flow 工作台](apps/flow-web/SPEC.md) 用浏览器浏览 flow home 里的包、启动运行、回答人工确认并查看过程日志。独立的 [SUMM-Todo 看板](apps/todo-web/SPEC.md) 读取本机待办库，用于查看和维护项目与任务。[dae 路由观察台](apps/dae-web/SPEC.md) 读取本机 dae 的代理状态，用于查看连接走向与路由判决。[tmux 终端](apps/tmux-web/SPEC.md) 在浏览器中提供远端 PTY 终端与 tmux 会话，不持有设备数据，设备清单经 fs-web 消费。[fs-web 文件管理器](apps/fs-web/SPEC.md) 浏览与编辑本机及远程目录，目录身份统一用位置 URI（`file:///abs`、`ssh://<设备>/abs`），它持有设备注册表（连接表），是[位置契约](packages/location/SPEC.md)里的设备清单。[Pi Web](apps/pi-web/SPEC.md) 是浏览器里的 pi 工作台：配置、对话与会话浏览共用一个进程与一套领域模型，一份 pi home 决定整套能力，会话只有一个身份，历史、运行中与一次性任务都是同一实体的不同状态。
+[Flow 工作台](apps/flow-web/SPEC.md) 用浏览器浏览 flow home 里的包、启动运行、回答人工确认并查看过程日志。独立的 [SUMM-Todo 看板](apps/todo-web/SPEC.md) 读取本机待办库，用于查看和维护项目与任务。[dae 路由观察台](apps/dae-web/SPEC.md) 读取本机 dae 的代理状态，用于查看连接走向与路由判决。[tmux 终端](apps/tmux-web/SPEC.md) 在浏览器中提供远端 PTY 终端与 tmux 会话，不持有设备数据，设备清单经 fs-web 消费。[fs-web 文件管理器](apps/fs-web/SPEC.md) 浏览与编辑本机及远程目录，目录身份统一用位置 URI（`file:///abs`、`ssh://<设备>/abs`），它持有设备注册表（连接表），是[位置契约](packages/location/SPEC.md)里的设备清单。[Pi Web](apps/pi-web/SPEC.md) 是浏览器里的 pi 工作台：配置、对话与会话浏览共用一个进程与一套领域模型，一份 pi home 决定整套能力，会话只有一个身份，历史、运行中与一次性任务都是同一实体的不同状态。[白板](apps/draw-web/SPEC.md) 用开源画板编辑器承载画布，画布按集合组织，数据落在自己的 sqlite 库里。
 
 模块职责、调用关系和设计文档见[架构与设计索引](ARCHITECHTURE.md)。
 
 ## 关键功能与验收
+
+### 组织与编辑白板
+
+#### 验收
+
+- 独立构建并启动的白板监听 `0.0.0.0:8100`，侧栏按集合分组列出画布，可新建、改名、删除集合与画布，删除非空集合连同其画布一起删。
+- 打开画布后是可用的 Excalidraw 编辑器，改动自动保存，切走再回来或刷新后仍是上一次保存的内容。
+- 编辑器按需加载，字体与图标由工作台本地提供，不访问外部站点。
 
 ### 查看本机待办看板
 

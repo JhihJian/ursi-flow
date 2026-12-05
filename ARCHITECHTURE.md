@@ -30,6 +30,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [Agent 观察台](apps/agent-web/SPEC.md) | 活跃 Agent 会话的全局卡片列表（`@ursi/agent-web`）：无独立后端进程，定义跨 Agent（`pi`、`agy` 等）的活跃会话卡片契约，在主工作区平铺展示 Agent 类型、标题与用户意图缩写、项目位置 URI、开始时间、完成轮次、Token 用量以及细粒度实时状态（`output(thinking/talking/tool_calling)` 附带 `In: X tok \| Out: Y t/s`，`wait(wait_tool/wait_user/wait_llm)`），通过组合根接入 `pi-web`、`agy-web`、`fs-web` 与 `tmux-web`。 |
 | [kb-web 卡片盒知识库](apps/kb-web/SPEC.md) | Agent 优先的纯文本 Markdown 卡片盒知识库（Git 托管，无数据库、无向量库，卡片平铺为 `{编号}-{标题}.md`）。底层 `kb-core` 定义长期不变的不可变原子知识卡、两段式隐含关系编码（`D[A-Z]*[a-z]?`：`congener` 实例与 `adjacent` 一位相邻）及严格 $O(1)$ 相邻/图公理内核；`kb-engine` 以 5 接口微内核 SDK 守护版本基线与不可变事务，开放可替换 `SearchProvider` 与命名空间隔离的 `KbPlugin` 插件协议；`kb-cli` 与 `kb-server` 做极薄协议适配，`kb-web` 提供全景脉络阅读工作台与只读 `commands` 契约。 |
 | [trigger-web 外部工单接入台](apps/trigger-web/SPEC.md) | 外部平台适配器与工作单接入台（`@ursi/trigger-web`）：承接 `Source & Trigger` 职责，对接 GitHub Issues/PR，校准位置契约 URI（`file://` / `ssh://`）后一键经 `todo.commands.enqueueTask` 加入 `todo-web` 跟踪或送入 `router-web`。 |
+| [draw-web 白板](apps/draw-web/SPEC.md) | 工作台里的白板（`@ursi/draw-web`）：画布由开源 Excalidraw 编辑器承载，集合按需组织画布。零依赖 Node 服务把集合与画布存进 `$URSI_HOME/draw-web/draw.db`，画布场景整块存成 JSON 文本，服务端不解析它的内部结构，升级白板格式不动服务端。字体与素材留在 npm 包里，前端把 `EXCALIDRAW_ASSET_PATH` 指向服务端的 `/fonts/` 前缀，编辑器与宿主都不访问外部站点。以 `draw` 模块接入工作区外壳，选中类型 `draw.board`，保存走单通道防抖并在切画布前冲掉未落盘的改动。 |
 | [router-web 任务路由与把关台](apps/router-web/SPEC.md) | AI 任务路由、知识丰富与 Plannotator 批注把关台（`@ursi/router-web` + `@ursi/router-web-server`）：融合 `dsh-superagent` 的 `Eval & Mandate` 与 `plannotator` 的行内框选批注返工表面。通过 `kb-web` 极简单一检索抽象 `search()` 召回真知并丰富为结构化 Mandate，经 `agent-web` 统一派发给 `agy` / `pi` 执行，执行报告与 Diff 在同一张 Ticket 上经人工框选 Redline/Comment 返工或 `Approve` 闭环回写 `todo-web`。 |
 | [ursi-flow](apps/ursi-flow/SPEC.md) | 交付包：装配一次运行并提供 `ursi-flow` 命令行，把 `FLOW.md` 推到最终结果。包内含 `core`、`executor`、`runtime` 三个模块。 |
 | [Flow Core](apps/ursi-flow/core/SPEC.md) | 无状态推进 SDK，从 `FLOW.md` 或当前 JSON 快照和回执生成待办。解析、变量和路由规则供引擎复用。 |
@@ -66,6 +67,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | 实体卡片契约与交汇台 | [公共实体与动作契约](packages/entity/SPEC.md) · [crossing-web 规格](apps/crossing-web/SPEC.md) |
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [全局任务关系图](docs/design/todo-web/GLOBAL-GRAPH.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
+| draw-web 白板 | [HTTP 契约](apps/draw-web/server/HTTP.md) · [模块说明](apps/draw-web/README.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |
 | 资源引擎 | [模块结构](docs/design/resource-engine/STRUCTURE.md) · [实现过程：条款到测试用例](docs/design/resource-engine/IMPLEMENTATION.md) |
 | Agy Web | [功能与验收规格](apps/agy-web/SPEC.md) · [HTTP 与 WebSocket 接口契约](apps/agy-web/HTTP.md) |

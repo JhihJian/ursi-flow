@@ -33,6 +33,7 @@ FS_PORT="${FS_PORT:-8199}"
 REVIEW_PORT="${REVIEW_PORT:-8097}"
 KB_PORT="${KB_PORT:-8098}"
 ROUTER_PORT="${ROUTER_PORT:-8099}"
+DRAW_PORT="${DRAW_PORT:-8100}"
 # launchd 单元里的 PATH：后台代理不继承登录 shell 的环境。
 SERVICE_PATH="${SERVICE_PATH:-/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
 
@@ -50,8 +51,9 @@ SERVICES=(
   review-web
   kb-web
   router-web
+  draw-web
 )
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT")
+BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT" "$DRAW_PORT")
 
 REV=""
 NO_BUILD=0
@@ -104,7 +106,7 @@ systemd_units() {
 TEMPLATE_VARS=(
   ROOT NODE CADDY ENTRY_CONFIG URSI_HOME SERVICE_PATH ENTRY_ADDR BACKEND_HOST
   TODO_PORT SSH_PORT FLOW_PORT PI_WEB_PORT AGY_WEB_PORT FS_PORT REVIEW_PORT
-  KB_PORT ROUTER_PORT
+  KB_PORT ROUTER_PORT DRAW_PORT
 )
 
 # 单元与 Caddyfile 里的 @VAR@ 占位符渲染。
@@ -278,6 +280,7 @@ build() {
     agy-web    "npm --prefix \"\$ROOT\" run build -w @ursi/agy-web" \
     kb-web     "npm --prefix \"\$ROOT\" run build -w @ursi/kb-web" \
     router-web "npm --prefix \"\$ROOT\" run build -w @ursi/router-web" \
+    draw-web   "npm --prefix \"\$ROOT\" run build -w @ursi/draw-web" \
     ursi-flow  "build_ursi_flow"
   # fs-web 依赖的原生模块，产物不入库，必须在发布树里构建。
   npm --prefix "$ROOT/packages/resource-engine" run build:native
@@ -320,7 +323,7 @@ install_cli() {
 
 render_config() {
   mkdir -p "$SERVICE_DIR" "$(dirname "$ENTRY_CONFIG")"
-  mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,kb,kb-web,router-web,pi-web/sessions}
+  mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,kb,kb-web,router-web,draw-web,pi-web/sessions}
   # 日志目录只服务 launchd：systemd 侧走 journal。
   if [ "$SUPERVISOR" = launchd ]; then mkdir -p "$URSI_HOME/logs"; fi
   migrate_state
@@ -366,6 +369,7 @@ smoke() {
     /api/review/health \
     /api/kb-web/health \
     /api/router-web/health \
+    /api/draw-web/health \
     /api/fs-web/workspaces; do
     wait_http "$base$path"
     echo "ok $path"

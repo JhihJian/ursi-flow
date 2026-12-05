@@ -22,6 +22,7 @@ SERVICES=(
   review-web
   kb-web
   router-web
+  draw-web
 )
 DATA_DIRS=(
   "$URSI_HOME/todo"
@@ -29,6 +30,7 @@ DATA_DIRS=(
   "$URSI_HOME/fs-web"
   "$URSI_HOME/kb-web"
   "$URSI_HOME/router-web"
+  "$URSI_HOME/draw-web"
   "$URSI_HOME/pi-web"
 )
 

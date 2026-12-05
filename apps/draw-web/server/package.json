@@ -1,0 +1,23 @@
+{
+  "name": "@ursi/draw-web-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "description": "draw-web 服务端：白板集合与画布的增删改查，画布场景落 sqlite，字体资源取自 excalidraw 包",
+  "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
+    "@ursi/http-server": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

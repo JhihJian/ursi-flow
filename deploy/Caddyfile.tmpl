@@ -39,6 +39,11 @@
 		uri replace /api/router-web /api
 		reverse_proxy @BACKEND_HOST@:@ROUTER_PORT@
 	}
+	# 白板：集合与画布接口，以及 excalidraw 的字体素材（字体带 immutable 缓存，同样走这个前缀）。
+	handle /api/draw-web/* {
+		uri replace /api/draw-web /api
+		reverse_proxy @BACKEND_HOST@:@DRAW_PORT@
+	}
 	handle /api/* {
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}

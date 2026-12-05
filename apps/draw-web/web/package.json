@@ -1,0 +1,38 @@
+{
+  "name": "@ursi/draw-web",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "exports": {
+    "./module": "./src/module.tsx",
+    "./module.css": "./src/module.css"
+  },
+  "scripts": {
+    "build": "npm run typecheck && vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
+    "@ursi/sidebar": "*",
+    "@ursi/workspace-shell": "*",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.3",
+    "@types/node": "^24.0.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^5.2.0",
+    "jsdom": "^27.4.0",
+    "typescript": "~5.7.3",
+    "vite": "~6.4.5",
+    "vitest": "^4.1.12"
+  }
+}

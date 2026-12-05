@@ -21,6 +21,7 @@
     "@ursi/agy-web": "*",
     "@ursi/assistant-web": "*",
     "@ursi/crossing-web": "*",
+    "@ursi/draw-web": "*",
     "@ursi/entity": "*",
     "@ursi/fs-web": "*",
     "@ursi/kb-web": "*",

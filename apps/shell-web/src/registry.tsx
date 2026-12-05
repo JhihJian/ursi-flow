@@ -2,6 +2,7 @@ import type { WorkspaceModule, WorkspaceProfile, WorkspaceView } from '@ursi/wor
 import { ProfilesEditor, createProfilesStore, useProfiles, useWorkspace } from '@ursi/workspace-shell'
 import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
+import { createDrawModule } from '@ursi/draw-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
 import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
@@ -18,6 +19,7 @@ import {
   type EntityUri,
 } from '@ursi/entity'
 import '@ursi/sidebar/style.css'
+import '@ursi/draw-web/module.css'
 import '@ursi/crossing-web/module.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
@@ -63,6 +65,7 @@ const SOURCES: Record<string, string> = {
   'router': '@ursi/router-web/module',
   'crossing-web': '@ursi/crossing-web/module',
   'assistant': '@ursi/assistant-web/module',
+  'draw': '@ursi/draw-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -515,6 +518,9 @@ const crossingModule = createCrossingModule({
   },
 })
 
+/** 白板模块：集合与画布的数据都在 draw-web 自己的库，组合根只给它接口前缀。 */
+const drawModule = createDrawModule({ apiBaseUrl: '/api/draw-web' })
+
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
   todoModule,
@@ -523,6 +529,7 @@ const MODULES: WorkspaceModule[] = [
   tmux,
   piModule,
   agyModule,
+  drawModule,
 ]
 
 /** 浏览器端工作台助理：始终停靠在右侧常驻边栏，自动加载激活模块的技能与授权只读能力。 */
@@ -628,9 +635,10 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
  * 其余模块（知识库、Agents）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy'] },
+  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'draw'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
   { id: 'agents', title: 'Agents', modules: ['pi', 'agy'] },
+  { id: 'draw', title: '白板', modules: ['draw'] },
 ]
 
 /** profile 配置存在这里；编辑页与外壳读同一份快照，改配置不会重建编辑组件本身。 */

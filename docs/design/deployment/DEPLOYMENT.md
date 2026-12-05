@@ -27,7 +27,7 @@
 | --- | --- | --- |
 | `URSI_HOME` | `$HOME/.ursi` | 运行数据、渲染配置的唯一根目录 |
 | `ENTRY_ADDR` | `:8095` | Caddy 入口监听地址，端口冲突时改这里 |
-| `BACKEND_HOST` | `127.0.0.1` | 九个后端的监听地址 |
+| `BACKEND_HOST` | `127.0.0.1` | 十个后端的监听地址 |
 | `TODO_PORT` | `8090` | todo-web |
 | `SSH_PORT` | `8091` | tmux-web（变量名保留旧名） |
 | `FLOW_PORT` | `8094` | flow-web |
@@ -37,6 +37,7 @@
 | `REVIEW_PORT` | `8097` | review-web |
 | `KB_PORT` | `8098` | kb-web（卡片盒知识库） |
 | `ROUTER_PORT` | `8099` | router-web（任务路由与把关台） |
+| `DRAW_PORT` | `8100` | draw-web（白板：集合与画布） |
 | `RUNS_RETENTION_DAYS` | `30` | flow-web 运行日志保留天数 |
 | `JOURNAL_RETENTION_DAYS` | `14` | systemd 用户日志保留天数（macOS 忽略） |
 | `JOURNAL_MAX_SIZE` | `512M` | systemd 用户日志上限（macOS 忽略） |
@@ -58,7 +59,7 @@
 
 ### 后端收敛到回环，另留 dae 观察台一个入口
 
-- 九个后端只服务入口，绑 `BACKEND_HOST`。Node 服务用各自的 `*_HOST` 变量，三个 Rust 服务用 `HOST`（默认 `0.0.0.0`，独立启动行为不变），部署时统一传回环地址。
+- 十个后端只服务入口，绑 `BACKEND_HOST`。Node 服务用各自的 `*_HOST` 变量，三个 Rust 服务用 `HOST`（默认 `0.0.0.0`，独立启动行为不变），部署时统一传回环地址。
 - dae-web 单独监听：它的配置写操作只认 `req.socket.remoteAddress` 是真实回环对端（`apps/dae-web/server/src/server.ts:38`），经反代后所有来源都变成回环地址，这道限制会失效。它本来也不在工作区里，独立成门没有损失。
 
 ### 运行期写入只有一个根目录
@@ -75,9 +76,10 @@
 | `$URSI_HOME/kb/` | 结构化 Markdown 知识库 Git 仓库（用户与 Agent 维护）。根目录 `AGENTS.md` 由代码生成，随每次确认入盒一起提交 | 纯文本，很小，卸载时保留 |
 | `$URSI_HOME/kb-web/` | 知识库绑定目录配置（`config.json`）与提交幂等回执记录（`idempotency/`） | 体积很小 |
 | `$URSI_HOME/router-web/` | 路由工单、批注与执行器预设规则 | 随工单增长，MB 级 |
+| `$URSI_HOME/draw-web/draw.db` | 白板集合与画布（场景 JSON 整块存 sqlite） | 随画布数量与图片增长，MB 级 |
 | `$URSI_HOME/pi-web/` | pi home 清单、扫描索引、侧栏偏好、模型目录缓存 | 索引与缓存可重建，清单与偏好不可 |
 | `$URSI_HOME/deploy/` | 渲染出的入口配置、本机覆盖 `deploy.env`、发布锁目录 `.lock`（含持有者 pid，退出自动清）与版本记录 `releases.log` | 固定四个文件 |
-| `$URSI_HOME/logs/` | 仅 macOS：八个 launchd 代理的 stdout/stderr | 固定八个文件，需要人工清理 |
+| `$URSI_HOME/logs/` | 仅 macOS：十一个 launchd 代理的 stdout/stderr | 固定十一个文件，需要人工清理 |
 
 各模块的状态位置由环境变量指定，单元里统一指向 `URSI_HOME`，因此换目录只需要改一个值：`URSI_DATA_DIR`、`FLOW_WEB_HOME`、`FLOW_WEB_STATE`、`FS_WEB_STATE`、`PI_WEB_STATE`。
 
@@ -91,7 +93,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 - 代理必须带 `LimitLoadToSessionType=Background`。没有图形登录会话时 `gui/` 域不存在，只有 Background 类型的代理能装进 `user/` 域并常驻，否则 `bootstrap` 直接失败。
 - launchd 代理不继承登录 shell 的环境，环境变量要显式写在 plist 里（含 `PATH`）；stdout/stderr 落到 `$URSI_HOME/logs/*.log`，因为 macOS 没有 journald。
 
-没有 root 时不装 LaunchDaemon：十个服务都以登录用户身份运行，读该用户的 `~/.ssh`、`~/.pi/agent` 与 `~/.gemini/antigravity-cli`，装成 root 服务反而要重新处理归属。代价是整机重启后要等该用户登录一次才会加载代理，脚本预检对没有图形会话的主机给出这条警告。
+没有 root 时不装 LaunchDaemon：十一个服务都以登录用户身份运行，读该用户的 `~/.ssh`、`~/.pi/agent` 与 `~/.gemini/antigravity-cli`，装成 root 服务反而要重新处理归属。代价是整机重启后要等该用户登录一次才会加载代理，脚本预检对没有图形会话的主机给出这条警告。
 
 `~/.gemini/antigravity-cli` 是第二个在 `URSI_HOME` 之外的运行目录：它是 agy CLI 的 home，agy-web 只读其中的 `presence/`、`conversation_summaries.db` 与 `brain/`，写入一律归 agy CLI 与它的心跳插件。与 `~/.pi/agent` 同理保持原位。
 
@@ -101,7 +103,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 
 发布期间先停服务再构建，避免旧进程读到半成品静态产物。单机自用场景下，接受每次发布一到两分钟的中断，停服时长等于构建时长。
 
-只构建被服务的产物。`shell-web` 的模块导出指向各包的 `src/module.tsx`（见各 `web/package.json` 的 `exports`），构建时直接从源码编译，因此不需要预先构建各模块自己的 `web/dist`；那些页面只在单独打开对应后端端口时才有用，不进入发布流程。例外是 `@ursi-sandbox-web/module.css`：它的 exports 指向 `dist/module.css`（Tailwind 产物），发布脚本先跑一次 `npm run build:css` 再构 `shell-web`。pi-web、agy-web、kb-web、router-web 的页面是独立 vite 应用，由各自服务端托管 `web/dist`，发布脚本逐个构建。
+只构建被服务的产物。`shell-web` 的模块导出指向各包的 `src/module.tsx`（见各 `web/package.json` 的 `exports`），构建时直接从源码编译，因此不需要预先构建各模块自己的 `web/dist`；那些页面只在单独打开对应后端端口时才有用，不进入发布流程。例外是 `@ursi-sandbox-web/module.css`：它的 exports 指向 `dist/module.css`（Tailwind 产物），发布脚本先跑一次 `npm run build:css` 再构 `shell-web`。pi-web、agy-web、kb-web、router-web、draw-web 的页面是独立 vite 应用，由各自服务端托管 `web/dist`，发布脚本逐个构建。draw-web 的编辑器按需分块，只在打开画布时下载，字体走 `/api/draw-web/fonts/` 从 npm 包里直读，不进构建产物。
 
 ## 运行拓扑
 
@@ -120,6 +122,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | `kb-mcp` | 无 | `~/.local/bin/kb-mcp`，由 `deploy.sh` 软链指向发布树里的 `apps/kb-web/target/release/kb-mcp`（Rust stdio MCP） | 同 kb-web，不经 HTTP |
 | `kb` skill | 无 | `~/.agents/skills/kb`，由 `deploy.sh` 软链指向发布树里的 `apps/kb-web/cli/skill/kb`，教 Agent 用 `kb` 添加知识 | 无 |
 | router-web | `BACKEND_HOST:ROUTER_PORT` | `node src/server.ts` | `$URSI_HOME/router-web`（路由工单与预设规则） |
+| draw-web | `BACKEND_HOST:DRAW_PORT` | `node src/server.ts` | `$URSI_HOME/draw-web/draw.db`（集合与画布） |
 | dae-web | 独立端口，默认 `8092` | `node server/src/server.ts` | 无（dae 默认在 `127.0.0.1:9527`） |
 
 后端之间只有一条互相调用的边：tmux-web / agy-web / pi-web 向 fs-web 查询设备清单与连接参数，默认连 `http://127.0.0.1:8199/api/fs-web`（单元内按 `FS_WEB_HOST=BACKEND_HOST`、`FS_WEB_PORT=FS_PORT` 渲染）。fs-web 没起来时各服务照常启动，涉及设备的操作报 503 `fs_unavailable`。systemd 单元只加 `After=` 不加 `Requires=`。
@@ -137,6 +140,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 | `/api/review/*` | review-web | 换成 `/api` |
 | `/api/kb-web/*` | kb-web | 换成 `/api` |
 | `/api/router-web/*` | router-web | 换成 `/api` |
+| `/api/draw-web/*` | draw-web | 换成 `/api` |
 | `/api/*` | todo-web | 保留（todo-web 自身就是 `/api`） |
 
 带 `uri replace` 的几家不能一律用 `handle_path`：那几个服务端路由是 `/api/...`，工作台传入的前缀只是宿主约定，`vite.config.ts` 里的开发代理同样改写回 `/api`。
@@ -185,6 +189,10 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 		uri replace /api/router-web /api
 		reverse_proxy @BACKEND_HOST@:@ROUTER_PORT@
 	}
+	handle /api/draw-web/* {
+		uri replace /api/draw-web /api
+		reverse_proxy @BACKEND_HOST@:@DRAW_PORT@
+	}
 	handle /api/* {
 		reverse_proxy @BACKEND_HOST@:@TODO_PORT@
 	}
@@ -210,27 +218,27 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 1. 预检：Node 大版本、Caddy 与 cargo 可执行、服务管理器可用（systemd 用户实例或 launchd 用户域）；linger 未开启、macOS 无图形会话或构建盘剩余不足 2GB 时给出警告。预检不过就退出，此时服务还在跑。
 2. 检出（仅在传入 `--rev <rev>` 时）：`git checkout --detach <rev>` 并 `git submodule update --init`；缺省直接部署当前目录（若存在 `.gitmodules` 且子模块未初始化则补拉一次）。
 3. 停止全部服务（`systemctl --user stop` 或 `launchctl bootout`）。从这里开始中断，停服时长等于构建时长。
-4. 根目录 `npm ci`（首次或锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css`、`npm run build:shell-web`，以及 pi-web、agy-web、kb-web、router-web 四个独立 vite 应用的 `build`。
+4. 根目录 `npm ci`（首次或锁文件变化时）、`apps/ursi-sandbox/web` 的 `build:css`、`npm run build:shell-web`，以及 pi-web、agy-web、kb-web、router-web、draw-web 五个独立 vite 应用的 `build`。
 5. `cd apps/ursi-flow && npm ci && npm run build`（flow-web 从包入口取引擎与执行器）。
 6. `packages/resource-engine` 的 `build:native`（fs-web 依赖的 `.node` 原生模块与 `ursi-agent`，产物不入库）。
 7. `cargo build --release`（`apps/todo-web`、`apps/tmux-web`、`apps/review-web`）。
-8. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与十个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
+8. 建立 `URSI_HOME` 子目录，渲染 Caddy 配置与十一个服务单元，`caddy validate` 通过后装载并启动（systemd：`daemon-reload` 与 `enable --now`；launchd：`bootstrap`）。
 9. 冒烟。
 10. 记录：把版本追加到 `$URSI_HOME/deploy/releases.log`，只保留最近 20 条。
 
 从第 3 步起任一步失败，脚本自动回滚：检出 `releases.log` 里上一条不同的版本，重走构建、渲染、启动，然后以非零退出。没有上一版记录时服务保持停止，修好后重跑。两个 `deploy.sh` 同时运行会被 `$URSI_HOME/deploy/.lock` 拒绝。
 
-冒烟项：入口 `/` 返回 200；`/api/health`、`/api/tmux-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/agy/api/health`、`/api/review/health`、`/api/kb-web/health`、`/api/router-web/health`、`/api/fs-web/workspaces` 返回 200；九个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
+冒烟项：入口 `/` 返回 200；`/api/health`、`/api/tmux-web/health`、`/api/flow-web/flows`、`/api/pi/api/health`、`/api/agy/api/health`、`/api/review/health`、`/api/kb-web/health`、`/api/router-web/health`、`/api/draw-web/health`、`/api/fs-web/workspaces` 返回 200；十个后端只监听 `BACKEND_HOST`（Linux 用 `ss -ltnH` 查，macOS 用 `lsof -nP -iTCP`）。
 
 手动回滚：`deploy/deploy.sh --rev <上一版>`，上一版从 `releases.log` 取。回滚是完整发布，耗时与正常发布相同，数据目录不动。发布前有数据迁移时要确认它向后兼容，否则回滚会撞上已迁移的数据。
 
 ### 中断窗口里会丢什么
 
-切换就是重启十个单元。进行中的请求、SSE 流与 WebSocket 都会断，客户端重连即可：tmux 会话在独立的 tmux server 里，不随单元重启丢失。会丢且不可恢复的是 pi-web 与 flow-web 子进程里的在飞工作：pi 对话正在生成的回复、flow 正在推进的运行。单元默认 `KillMode=control-group`，停服时连子进程一起结束。pi 会话文件已落盘的部分不丢，重开发消息即可；flow 运行日志写到 `~/.ursi/flow-web/runs`，未完成的运行停在最后一 个事件。发布前先看一眼这两个模块没有在跑的任务。
+切换就是重启十一个单元。进行中的请求、SSE 流与 WebSocket 都会断，客户端重连即可：tmux 会话在独立的 tmux server 里，不随单元重启丢失。会丢且不可恢复的是 pi-web 与 flow-web 子进程里的在飞工作：pi 对话正在生成的回复、flow 正在推进的运行。单元默认 `KillMode=control-group`，停服时连子进程一起结束。pi 会话文件已落盘的部分不丢，重开发消息即可；flow 运行日志写到 `~/.ursi/flow-web/runs`，未完成的运行停在最后一 个事件。发布前先看一眼这两个模块没有在跑的任务。
 
 ## 服务管理
 
-十个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-tmux-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-agy-web`、`ursi-fs-web`、`ursi-review-web`、`ursi-kb-web`、`ursi-router-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
+十一个服务，Linux 是 systemd 用户单元 `ursi-entry`、`ursi-todo-web`、`ursi-tmux-web`、`ursi-flow-web`、`ursi-pi-web`、`ursi-agy-web`、`ursi-fs-web`、`ursi-review-web`、`ursi-kb-web`、`ursi-router-web`、`ursi-draw-web`，macOS 是对应的 launchd 代理 `com.ursi.*`。dae-web 用自己的单元，不在脚本管理范围内。公共约定：
 
 - 模板里用 `@ROOT@`、`@NODE@`、`@CADDY@`、`@URSI_HOME@`、`@SERVICE_PATH@`、端口与监听地址占位符，安装时渲染成软链路径，仓库或数据根移动后重跑脚本即可。
 - 常驻策略等价：systemd 是 `Restart=always`、`RestartSec=2`，launchd 是 `KeepAlive` 加 `ThrottleInterval 2`。`WorkingDirectory` 指到各自的服务根（`apps/*/server` 或 Cargo 清单所在目录）；`WorkingDirectory` 不对，`node src/main.ts` 与静态目录解析都会失效。
@@ -283,7 +291,7 @@ WantedBy=default.target
 
 ## 备份
 
-`$URSI_HOME/todo/todo.db` 与 `$URSI_HOME/fs-web/devices.db` 两个 SQLite 库用 `sqlite3 ... ".backup"` 取一致性快照，`$URSI_HOME/flow-web`、`$URSI_HOME/fs-web`、`$URSI_HOME/pi-web`、`$URSI_HOME/kb-web`、`$URSI_HOME/router-web` 直接打包，`$URSI_HOME/kb` 是 Git 仓库、有自己的远端时不用重复备份。`$URSI_HOME/deploy/deploy.env` 是本机唯一的配置覆盖，一起打包。备份写到主机之外，避免和源数据抢同一块盘；本地临时中转可以放 `$URSI_HOME/backups`，用 `prune.sh` 或人工清理。`~/.pi/agent` 含 `auth.json`，按密钥材料单独处理。
+`$URSI_HOME/todo/todo.db` 与 `$URSI_HOME/fs-web/devices.db` 两个 SQLite 库用 `sqlite3 ... ".backup"` 取一致性快照，`$URSI_HOME/flow-web`、`$URSI_HOME/fs-web`、`$URSI_HOME/pi-web`、`$URSI_HOME/kb-web`、`$URSI_HOME/router-web`、`$URSI_HOME/draw-web` 直接打包，`$URSI_HOME/kb` 是 Git 仓库、有自己的远端时不用重复备份。`$URSI_HOME/deploy/deploy.env` 是本机唯一的配置覆盖，一起打包。备份写到主机之外，避免和源数据抢同一块盘；本地临时中转可以放 `$URSI_HOME/backups`，用 `prune.sh` 或人工清理。`~/.pi/agent` 含 `auth.json`，按密钥材料单独处理。
 
 ## 卸载
 
@@ -291,11 +299,11 @@ WantedBy=default.target
 
 | 用法 | 行为 |
 | --- | --- |
-| `uninstall.sh` | 停止并移除十个服务单元（按当前系统选 systemd 或 launchd），删除 `$URSI_HOME/deploy` 下的渲染配置；结束时提示软链与发布树的清理命令，不自动删 |
+| `uninstall.sh` | 停止并移除十一个服务单元（按当前系统选 systemd 或 launchd），删除 `$URSI_HOME/deploy` 下的渲染配置；结束时提示软链与发布树的清理命令，不自动删 |
 | `uninstall.sh --purge-build` | 另删 `node_modules`、Rust `target`、各 `web/dist` |
 | `uninstall.sh --purge-data --yes` | 另删 `$URSI_HOME` 下的运行数据目录 |
 
-`--purge-data` 删除 `todo`、`flow-web`、`fs-web`、`kb-web`、`router-web`、`pi-web`，保留 `$URSI_HOME/flow`（用户编写的 Flow 包）、`$URSI_HOME/ssh`（旧连接库，留给人工核对后自行删除）与 `$URSI_HOME/backups`。`~/.pi/agent` 与 CLI 共用，任何参数下都不删除，脚本只移除 `~/.local/bin/kb` 与 `~/.agents/skills/kb` 软链。`current` 软链与发布树本身不在脚本处理范围内：`rm ~/.local/opt/ursi-flow/current`，`git worktree remove --force /data/dev/ursi-flow-worktrees/release`。
+`--purge-data` 删除 `todo`、`flow-web`、`fs-web`、`kb-web`、`router-web`、`draw-web`、`pi-web`，保留 `$URSI_HOME/flow`（用户编写的 Flow 包）、`$URSI_HOME/ssh`（旧连接库，留给人工核对后自行删除）与 `$URSI_HOME/backups`。`~/.pi/agent` 与 CLI 共用，任何参数下都不删除，脚本只移除 `~/.local/bin/kb` 与 `~/.agents/skills/kb` 软链。`current` 软链与发布树本身不在脚本处理范围内：`rm ~/.local/opt/ursi-flow/current`，`git worktree remove --force /data/dev/ursi-flow-worktrees/release`。
 
 ## 首次部署
 

@@ -2,6 +2,7 @@ target/
 /data/
 node_modules
 /apps/shell-web/dist/
+/apps/draw-web/web/dist/
 /apps/fs-web/web/dist/
 /apps/todo-web/server/target/
 /apps/todo-web/web/dist/
