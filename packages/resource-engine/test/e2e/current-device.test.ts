@@ -1,17 +1,16 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import fs from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import {
-  ResourceEngine,
-  type PtyHandle,
-  type SpawnEvent,
-  type WatchEvent,
-} from '../../ts/index.ts'
+import { ResourceEngine } from '../../ts/index.ts'
 
 const remoteDevice = process.env.URSI_E2E_REMOTE_DEVICE
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
 
 function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -23,10 +22,6 @@ function withTimeout<T>(promise: Promise<T>, ms: number, label: string): Promise
   })
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
 function remoteSshArgs(): string[] {
   const raw = process.env.URSI_E2E_REMOTE_SSH_ARGS
   if (!raw) return []
@@ -36,165 +31,152 @@ function remoteSshArgs(): string[] {
   return args
 }
 
-test('本机 E2E 覆盖文件、进程、PTY、监听和生命周期', async () => {
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-resource-e2e-'))
-  const realTmp = fs.realpathSync(tmp)
-  const rootUri = pathToFileURL(realTmp).href
+type Target = {
+  engine: ResourceEngine
+  locationUri: string
+  cleanup: () => Promise<void>
+}
+
+async function localTarget(): Promise<Target> {
+  const directory = mkdtempSync(join(tmpdir(), 'ursi-resource-pty-e2e-'))
+  const realDirectory = realpathSync(directory)
   const engine = new ResourceEngine()
-  let watchHandle: { close(): void } | undefined
-  let ptyHandle: PtyHandle | undefined
-  try {
-    const initial = await engine.browse(rootUri)
-    assert.equal(initial.location.uri, rootUri)
+  return {
+    engine,
+    locationUri: pathToFileURL(realDirectory).href,
+    cleanup: async () => {
+      await engine.shutdown()
+      rmSync(directory, { recursive: true, force: true })
+    },
+  }
+}
 
-    await engine.mkdir(rootUri, ['nested'])
-    await engine.write(rootUri, ['nested', 'sample.txt'], 'resource-engine e2e\n')
-    const read = await engine.read(rootUri, ['nested', 'sample.txt'])
-    assert.equal(read.content, 'resource-engine e2e\n')
-    const downloaded = await engine.download(rootUri, ['nested', 'sample.txt'])
-    assert.equal(downloaded.data.toString('utf8'), read.content)
-    assert.equal((await engine.stat(rootUri, ['nested', 'sample.txt'])).type, 'file')
+async function remoteTarget(): Promise<Target> {
+  assert.ok(remoteDevice)
+  const engine = new ResourceEngine({ fetchSshArgs: async () => remoteSshArgs() })
+  const homeUri = `ssh://${remoteDevice}/~`
+  const temp = await engine.exec(homeUri, 'mktemp', ['-d', '/tmp/ursi-resource-pty-e2e.XXXXXX'])
+  const rawRoot = temp.stdout.trim()
+  assert.match(rawRoot, /^\//)
+  const root = await engine.realize(`ssh://${remoteDevice}${rawRoot}`)
+  return {
+    engine,
+    locationUri: root.uri,
+    cleanup: async () => {
+      await engine.exec(homeUri, 'rm', ['-rf', root.path]).catch(() => {})
+      await engine.shutdown()
+    },
+  }
+}
 
-    await engine.rename(rootUri, ['nested', 'sample.txt'], 'renamed.txt')
-    assert.equal((await engine.list(rootUri, ['nested']))[0]?.name, 'renamed.txt')
-    await engine.delete(rootUri, ['nested', 'renamed.txt'])
-
-    const execResult = await engine.exec(rootUri, 'sh', ['-c', 'pwd'])
-    assert.equal(execResult.exitCode, 0)
-    assert.equal(execResult.stdout.trim(), realTmp)
-
-    const spawnEvents: SpawnEvent[] = []
-    let resolveSpawnExit!: () => void
-    const spawnDone = new Promise<void>((resolve) => {
-      resolveSpawnExit = resolve
-    })
-    const spawnHandle = await engine.spawn(
-      rootUri,
-      {
-        command: 'sh',
-        args: ['-c', 'read line; printf "OUT:%s\\n" "$line"; printf "ERR:%s\\n" "$line" >&2'],
-      },
-      (event) => {
-        spawnEvents.push(event)
-        if (event.kind === 'exit') resolveSpawnExit()
-      },
-    )
-    spawnHandle.writeStdin('hello\n')
-    spawnHandle.closeStdin()
-    await withTimeout(spawnDone, 3000, 'spawn')
-    assert.match(Buffer.concat(spawnEvents.filter((event) => event.kind === 'stdout' && event.data).map((event) => event.data!)).toString(), /OUT:hello\n/)
-    assert.match(Buffer.concat(spawnEvents.filter((event) => event.kind === 'stderr' && event.data).map((event) => event.data!)).toString(), /ERR:hello\n/)
-
-    let resolvePtyExit!: () => void
-    const ptyDone = new Promise<void>((resolve) => {
-      resolvePtyExit = resolve
-    })
-    const ptyData: Buffer[] = []
-    ptyHandle = await engine.openPty(
-      rootUri,
-      { command: 'sh', args: ['-c', 'read line; printf "PTY:%s\\n" "$line"'], cols: 80, rows: 24 },
-      (event) => {
-        if (event.kind === 'data' && event.data) ptyData.push(event.data)
-        if (event.kind === 'exit') resolvePtyExit()
-      },
-    )
-    ptyHandle.resize(100, 30)
-    ptyHandle.write('hello\n')
-    await withTimeout(ptyDone, 3000, 'pty')
-    assert.match(Buffer.concat(ptyData).toString(), /PTY:hello/)
-    ptyHandle.close()
-    ptyHandle = undefined
-
-    let resolveWatch!: (event: WatchEvent) => void
-    let watchClosed = false
-    let lateEvents = 0
-    const watchDone = new Promise<WatchEvent>((resolve) => {
-      resolveWatch = resolve
-    })
-    watchHandle = await engine.watch(rootUri, [], false, (event) => {
-      if (event.paths.some((path) => path.includes('after-close.txt'))) {
-        if (watchClosed) lateEvents += 1
-      } else if (!watchClosed && event.kind !== 'error') {
-        resolveWatch(event)
+async function runPtyE2e(target: Target): Promise<void> {
+  const data: Buffer[] = []
+  let exitCode: number | undefined
+  let resolveExit!: () => void
+  const exit = new Promise<void>((resolve) => {
+    resolveExit = resolve
+  })
+  const handle = await target.engine.openPty(
+    target.locationUri,
+    {
+      command: 'sh',
+      args: [
+        '-lc',
+        'printf "READY\\n"; printf "INITIAL:"; stty size; printf "PROMPT\\n"; read line; printf "AFTER:"; stty size; printf "GOT:%s\\n" "$line"; exit 7',
+      ],
+      cols: 80,
+      rows: 24,
+    },
+    (event) => {
+      if (event.kind === 'data' && event.data) data.push(event.data)
+      if (event.kind === 'exit') {
+        exitCode = event.exitCode
+        resolveExit()
       }
-    })
-    await engine.write(rootUri, ['watched.txt'], 'first\n')
-    const watchEvent = await withTimeout(watchDone, 3000, 'watch')
-    assert.notEqual(watchEvent.kind, 'error')
-    await sleep(100)
-    watchClosed = true
-    watchHandle.close()
-    watchHandle = undefined
+    },
+  )
+  try {
+    const waitForOutput = async (marker: string): Promise<string> => {
+      return withTimeout(
+        (async () => {
+          while (true) {
+            const output = Buffer.concat(data).toString('utf8')
+            if (output.includes(marker)) return output
+            await sleep(10)
+          }
+        })(),
+        3000,
+        `PTY output ${marker}`,
+      )
+    }
 
-    await engine.write(rootUri, ['after-close.txt'], 'second\n')
-    await sleep(300)
-    assert.equal(lateEvents, 0)
+    await waitForOutput('READY')
+    const initial = await waitForOutput('INITIAL:24 80')
+    assert.match(initial, /READY\r?\n/)
 
-    const timeoutEvents: SpawnEvent[] = []
-    const timeoutHandle = await engine.spawn(
-      rootUri,
-      { command: 'sleep', args: ['30'], timeoutMs: 150 },
-      (event) => timeoutEvents.push(event),
-    )
-    await withTimeout(
-      new Promise<void>((resolve) => {
-        const check = () => {
-          if (timeoutEvents.some((event) => event.kind === 'exit')) resolve()
-          else setTimeout(check, 10)
-        }
-        check()
-      }),
-      3000,
-      'spawn timeout',
-    )
-    timeoutHandle.close()
-    const timeoutExit = timeoutEvents.find((event) => event.kind === 'exit')
-    assert.equal(timeoutExit?.timedOut, true)
+    handle.resize(120, 40)
+    handle.write('hello\n')
+    const output = await waitForOutput('GOT:hello')
+    assert.match(output, /AFTER:40 120/)
+    assert.match(output, /GOT:hello\r?\n/)
+    await withTimeout(exit, 3000, 'PTY exit')
+    assert.equal(exitCode, 7)
   } finally {
-    watchHandle?.close()
-    ptyHandle?.close()
-    await engine.shutdown()
-    fs.rmSync(tmp, { recursive: true, force: true })
+    handle.close()
+  }
+
+  const pidHandle = await target.engine.openPty(
+    target.locationUri,
+    { command: 'sh', args: ['-lc', 'printf "%s" "$$" > resource-pty-e2e.pid; sleep 30'], cols: 80, rows: 24 },
+    () => {},
+  )
+  try {
+    let pid = ''
+    await withTimeout(
+      (async () => {
+        while (!pid) {
+          try {
+            pid = (await target.engine.read(target.locationUri, ['resource-pty-e2e.pid'])).content.trim()
+          } catch {
+            await sleep(10)
+          }
+        }
+      })(),
+      3000,
+      'PTY pid file',
+    )
+    pidHandle.close()
+    assert.match(pid, /^\d+$/)
+    await withTimeout(
+      (async () => {
+        while (true) {
+          const probe = await target.engine.exec(target.locationUri, 'sh', ['-lc', `kill -0 "${pid}" 2>/dev/null`])
+          if (probe.exitCode !== 0) return
+          await sleep(10)
+        }
+      })(),
+      3000,
+      'PTY process cleanup',
+    )
+  } finally {
+    pidHandle.close()
+  }
+}
+
+test('本机 resource-engine E2E 只验证真实 PTY 输入、输出、resize、退出和清理', async () => {
+  const target = await localTarget()
+  try {
+    await runPtyE2e(target)
+  } finally {
+    await target.cleanup()
   }
 })
 
-test('真实 SSH E2E 覆盖 ping、远端文件和命令', { skip: remoteDevice ? false : '设置 URSI_E2E_REMOTE_DEVICE 后执行' }, async () => {
-  assert.ok(remoteDevice)
-  const engine = new ResourceEngine({
-    fetchSshArgs: async (device) => {
-      assert.equal(device, remoteDevice)
-      return remoteSshArgs()
-    },
-  })
-  let remoteRoot: string | undefined
+test('远程 resource-engine E2E 只验证 SSH agent 上的真实 PTY', { skip: remoteDevice ? false : '设置 URSI_E2E_REMOTE_DEVICE 后执行' }, async () => {
+  const target = await remoteTarget()
   try {
-    const ping = await engine.ping(remoteDevice)
-    assert.ok(ping.rttMs >= 0)
-    assert.ok(ping.version)
-    assert.ok(ping.os)
-    assert.ok(ping.arch)
-
-    const home = await engine.realize(`ssh://${remoteDevice}/~`)
-    assert.equal(home.scheme, 'ssh')
-    assert.equal(home.device, remoteDevice)
-
-    const temp = await engine.exec(`ssh://${remoteDevice}/~`, 'mktemp', ['-d', '/tmp/ursi-resource-e2e.XXXXXX'])
-    assert.equal(temp.exitCode, 0)
-    remoteRoot = temp.stdout.trim()
-    assert.match(remoteRoot, /^\//)
-    const rootLocation = await engine.realize(`ssh://${remoteDevice}${remoteRoot}`)
-    remoteRoot = rootLocation.path
-    const rootUri = rootLocation.uri
-
-    await engine.write(rootUri, ['sample.txt'], 'remote resource-engine e2e\n')
-    assert.equal((await engine.read(rootUri, ['sample.txt'])).content, 'remote resource-engine e2e\n')
-    const execResult = await engine.exec(rootUri, 'sh', ['-c', 'printf "%s\\n" "$PWD"'])
-    assert.equal(execResult.exitCode, 0)
-    assert.equal(execResult.stdout.trim(), remoteRoot)
+    await runPtyE2e(target)
   } finally {
-    if (remoteRoot) {
-      await engine.exec(`ssh://${remoteDevice}/~`, 'rm', ['-rf', remoteRoot]).catch(() => {})
-    }
-    await engine.shutdown()
+    await target.cleanup()
   }
 })

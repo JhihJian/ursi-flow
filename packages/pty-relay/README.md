@@ -10,7 +10,7 @@ npm run typecheck
 npm run test:e2e:device
 ```
 
-`test:e2e:device` 不会被默认 `npm test` 执行。它会启动真实 HTTP Upgrade，使用真实 `resource-engine.openPty` 验证输入、resize、ping/pong、退出、断开清理和错误处理。
+默认 `npm test` 包含协议单测和 fake engine 普通测试，专门验证 launch 失败、PTY error、注入参数和调用顺序。`test:e2e:device` 不会被默认测试执行，它通过真实 HTTP Upgrade、独立 WebSocket 客户端和真实 `resource-engine.openPty` 验证 relay 的外部行为，包括输入、resize、ping/pong、退出和断开清理。测试使用文件与进程状态观察清理结果，不导入 relay 的内部帧解析工具。
 
 配置远程设备后，会用同一条流程额外验证 SSH agent 上的 PTY：
 
