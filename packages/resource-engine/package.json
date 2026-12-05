@@ -12,6 +12,7 @@
   "scripts": {
     "build:native": "bash scripts/build.sh",
     "test": "node --test test/*.test.ts",
+    "test:e2e:device": "node --test test/e2e/current-device.test.ts",
     "test:rust": "cargo test --workspace",
     "typecheck": "tsc --noEmit"
   },

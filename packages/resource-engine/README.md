@@ -8,7 +8,7 @@
 - `agent/`（`ursi-agent`）：远端无状态 stdio 代理二进制（`--version` / `--stdio`），复用 `core` 的本机实现
 - `napi/`（`ursi-resource-napi`）：`napi-rs` 原生绑定，编译为 `native/ursi-resource.<platform>.node`
 - `ts/index.ts`：TypeScript 封装与 `@ursi/location` 适配层，所有方法以位置 URI 为入口
-- `test/`：TS 封装层的契约测试（本机位置，不依赖远程设备）
+- `test/`：TS 封装层的契约测试与可选设备 E2E 测试
 - `bench/bench.ts`：性能基准（本机位置），改动前后对照用
 - `scripts/build.sh`：构建 `.node` 扩展与当前平台 `ursi-agent`，并按需从 Release 下载缺失的跨平台 `ursi-agent` 产物（可通过 `URSI_AGENT_AUTO_DOWNLOAD=0` 关闭、`URSI_AGENT_RELEASE_BASE_URL` 覆盖地址）
 
@@ -28,8 +28,17 @@ DTO（`core/src/types.rs`）同时是 bincode 帧的编码形状与 N-API 返回
 cd packages/resource-engine
 cargo test --workspace   # Rust 侧
 npm test                  # TS 封装层
+npm run test:e2e:device   # 可选：当前设备本机资源 E2E
 node --experimental-strip-types bench/bench.ts   # 性能基准
 bash scripts/build.sh     # .node 扩展与各平台 ursi-agent
+```
+
+本机 E2E 不会被 `npm test` 自动执行。它使用真实原生模块，覆盖本机文件、命令、PTY、目录监听和生命周期。配置 `URSI_E2E_REMOTE_DEVICE` 后会额外执行真实 SSH E2E；`URSI_E2E_REMOTE_SSH_ARGS` 是 JSON 字符串数组，需包含目标主机名，例如：
+
+```sh
+URSI_E2E_REMOTE_DEVICE=localhost \
+URSI_E2E_REMOTE_SSH_ARGS='["localhost","-o","BatchMode=yes"]' \
+npm run test:e2e:device
 ```
 
 改协议（`core/src/protocol.rs`）后必须重跑 `build.sh` 并重新发布各平台 `ursi-agent`：对端 agent 与本机 `.node` 的指纹不一致时，引擎会自动上传替换，但 `native/` 里得先有对应平台的产物。
