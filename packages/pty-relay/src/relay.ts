@@ -120,19 +120,10 @@ async function run(
 
   const launchContext: PtyRelayContext<undefined> = { sessionId, size, url, ws, data: undefined }
 
-  let launchSpec: PtyLaunchSpec<never>
-  try {
-    launchSpec = await options.hooks.launch(launchContext)
-  } catch (error) {
-    ws.sendText({ type: 'error', message: error instanceof Error ? error.message : String(error) })
-    ws.close()
-    return
-  }
-
-  if (launchSpec.meta) ws.sendText(launchSpec.meta)
-
-  const context: PtyRelayContext<never> = { ...launchContext, data: launchSpec.data }
   let detached = false
+  let serverClosing = false
+  let detachNotified = false
+  let context: PtyRelayContext<never> | null = null
   let handle: PtyHandle | null = null
   let incoming = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
 
@@ -145,14 +136,26 @@ async function run(
     handle = null
   }
 
+  const notifyDetach = (): void => {
+    if (!context || detachNotified) return
+    detachNotified = true
+    options.hooks.onDetach?.(context)
+  }
+
+  const markDetached = (): void => {
+    if (serverClosing) return
+    detached = true
+    closeHandle()
+    notifyDetach()
+  }
+
   const processIncoming = (chunk: Buffer): void => {
     incoming = incoming.length > 0 ? Buffer.concat([incoming, chunk]) : chunk
     const { frames, remainder } = decodeWsFrames(incoming)
     incoming = remainder
     for (const frame of frames) {
       if (frame.opcode === OPCODE.close) {
-        detached = true
-        closeHandle()
+        markDetached()
         ws.close()
         return
       }
@@ -181,29 +184,48 @@ async function run(
   }
 
   const cleanup = (): void => {
-    if (detached) return
-    detached = true
-    closeHandle()
-    options.hooks.onDetach?.(context)
+    if (serverClosing) return
+    markDetached()
   }
-  socket.on('data', processIncoming)
   socket.on('close', cleanup)
   socket.on('error', cleanup)
+  socket.on('data', processIncoming)
 
+  let launchSpec: PtyLaunchSpec<never>
+  try {
+    launchSpec = await options.hooks.launch(launchContext)
+  } catch (error) {
+    serverClosing = true
+    ws.sendText({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    ws.close()
+    return
+  }
+
+  if (launchSpec.meta) ws.sendText(launchSpec.meta)
+
+  const activeContext: PtyRelayContext<never> = { ...launchContext, data: launchSpec.data }
+  context = activeContext
+  if (detached || socket.destroyed) {
+    notifyDetach()
+    closeHandle()
+    return
+  }
   const onPtyEvent = (event: PtyEvent): void => {
     if (event.kind === 'data' && event.data) {
       ws.sendBinary(event.data)
       return
     }
     if (event.kind === 'exit') {
-      if (detached) options.hooks.onDetachedExit?.(context, event.exitCode)
-      else options.hooks.onExit?.(context, event.exitCode)
+      if (detached) options.hooks.onDetachedExit?.(activeContext, event.exitCode)
+      else options.hooks.onExit?.(activeContext, event.exitCode)
+      serverClosing = true
       ws.sendText({ type: 'closed', message: `终端会话已结束 (exit code ${event.exitCode ?? 0})` })
       ws.close()
       return
     }
     if (event.kind === 'error') {
-      options.hooks.onError?.(context, event.error ?? 'PTY 异常')
+      options.hooks.onError?.(activeContext, event.error ?? 'PTY 异常')
+      serverClosing = true
       ws.sendText({ type: 'error', message: event.error ?? 'PTY 异常' })
       ws.close()
     }
@@ -222,7 +244,8 @@ async function run(
       onPtyEvent,
     )
   } catch (error) {
-    options.hooks.onError?.(context, error instanceof Error ? error.message : String(error))
+    options.hooks.onError?.(activeContext, error instanceof Error ? error.message : String(error))
+    serverClosing = true
     ws.sendText({
       type: 'error',
       message: `启动终端失败：${error instanceof Error ? error.message : String(error)}`,
@@ -232,10 +255,12 @@ async function run(
   }
 
   if (detached || socket.destroyed) {
+    if (socket.destroyed) markDetached()
     closeHandle()
     return
   }
-  options.hooks.onOpen?.(context, handle)
+  options.hooks.onOpen?.(activeContext, handle)
+  socket.resume()
   // 握手带过来的字节（head）可能已经包含完整帧，补处理一次。
   if (incoming.length > 0) processIncoming(Buffer.alloc(0))
 }

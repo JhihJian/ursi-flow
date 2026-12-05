@@ -12,6 +12,7 @@
   },
   "scripts": {
     "test": "node --test test/*.test.ts",
+    "test:e2e:device": "node --test test/e2e/relay-resource-engine.test.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

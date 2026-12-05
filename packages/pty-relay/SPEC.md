@@ -43,7 +43,8 @@ references:
 #### 验收
 
 - 页面先断、PTY 后退出时走 `onDetachedExit`，不走 `onExit`。
-- `onDetach` 在页面断开时只触发一次，且已断开时不再重复触发。
+- `onDetach` 在页面断开时只触发一次；服务端因 PTY 正常退出主动关闭 WebSocket 时不算页面断开。
+- `launch` 等待期间页面断开时，不启动 PTY；若已经算出业务上下文，仍按页面断开回调一次。
 - `launch` 算出的业务上下文（`data`）原样出现在其余所有回调里。
 
 ### 帧编解码
