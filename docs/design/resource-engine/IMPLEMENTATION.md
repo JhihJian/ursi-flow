@@ -68,7 +68,7 @@ packages/resource-engine/test/contract/
 | C2 | `C2-write-conflict` | 读取得版本标记；另一方先写；再用旧标记写，得 `conflict`，文件保持另一方内容 |
 | C3 | `C3-too-large`、`C3-binary`、`C3-exists`、`C3-not-dir` | 超限文件 `read` 得 `too_large`；二进制 `read` 得 `binary`；对已有名字 `mkdir` 得 `exists`；对文件执行 `list` 得 `not_dir` |
 | C4 | `C4-exec-result`、`C4-exec-timeout` | `exec` 返回正确的退出码、stdout、stderr；`sleep 30` 配 1 秒超时，在约 1 秒内返回，且之后系统中没有该进程 |
-| C5 | `C5-pty` | 开 PTY，写入 `echo hi\n` 收到 `hi`；`resize` 后 `stty size` 反映新尺寸；输入 `exit` 后收到 `exit` 事件 |
+| C5 | `C5-pty`、`C5-pty-backlog` | 开 PTY，写入 `echo hi\n` 收到 `hi`；`resize` 后 `stty size` 反映新尺寸；输入 `exit` 后收到 `exit` 事件。对端停止读取时灌满 PTY 写端，`resize` 仍立即生效（子进程恢复后 `stty size` 是新尺寸），积压继续写完（Linux 上 `head -c` 恰好读到灌入的字节数），进程正常退出 |
 | C6 | `C6-watch-events`、`C6-watch-cancel` | 创建、修改、删除文件，各自在 2 秒内收到对应事件；取消后再改文件，3 秒内无事件 |
 | C7 | `C7-error-table` | 触发表中每个错误码，断言 `code` 与 `status` 对应关系与 SPEC 一致，且错误对象只含 `code`、`status`、`message` |
 | C8 | `C8-spawn-io`、`C8-spawn-kill-timeout` | `spawn` 实时分离输出 stdout 与 stderr，支持 `writeStdin` / `closeStdin` 与 `env` 透传；`kill()` 立即终止进程组并触发 `exit`；超时触发 `exit` 且 `timedOut: true`，无残留进程 |

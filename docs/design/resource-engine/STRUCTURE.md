@@ -111,6 +111,7 @@ flowchart LR
 - **`ssh.rs` 与 `mux.rs` 分工。** `ssh.rs` 管怎么建管道，`mux.rs` 管管道建好后怎么跑请求。`mux.rs` 不关心管道来源，所以 `core` 与 `agent` 都能用它。
 - **三类入口。** `dispatch_sync` 用于本机纯同步文件操作；`dispatch` 是一次请求一次响应；`stream` 用于 PTY、`spawn` 与 watch，返回事件接收端、写回端与取消函数。远程一律异步。
 - **协议定义只有一处。** DTO 与 `Request` 是本机路径、远程路径和 JS 之间唯一的数据形状，没有逐层转换。
+- **PTY 写端非阻塞。** master 设 `O_NONBLOCK`，读端用 `poll` 等数据，写端写不完就进有界队列并由独立线程 `poll(POLLOUT)` 排空。子进程停止读取（`Ctrl-S` / `SIGSTOP`）时不会冻住整条流的控制路径，`resize` 照常生效。Linux 的 tty 输入队列约 12 KiB 后出现 `WouldBlock`，macOS 则直接丢弃并响铃，两个平台走同一条代码。
 
 ## 新增一个能力
 
