@@ -18,7 +18,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [Node HTTP 小工具](packages/http-server/SPEC.md) | Node 包 `@ursi/http-server`：JSON 响应与错误形状、带上限的请求体读取、带单页回退与越界守卫的静态产物托管。`sendJson` 原本五份拷贝、静态处理器四份，承载的却是跨模块的接口形状。pi-web、agy-web、router-web、dae-web、flow-web 的服务端共用。 |
 | [会话契约](packages/session-contract/SPEC.md) | 纯函数包 `@ursi/session-contract`：活跃会话的阶段与 Token 用量类型（原本五份副本）、集合流帧合并规则（原本四份拷贝）、Token 与阶段文案的写法。pi-web、agy-web、agent-web 共用。 |
 | [PTY 中继](packages/pty-relay/SPEC.md) | Node 包 `@ursi/pty-relay`：RFC 6455 握手与帧编解码、升级请求校验、控制帧路由与 PTY 生命周期，把一条 PTY 接到一条 WebSocket 上。启动命令、会话身份与退出清理由调用方经 `launch` 与 `hooks` 决定。pi-web 与 agy-web 的服务端共用，不再各写一份。 |
-| [浏览器终端层](packages/terminal/SPEC.md) | 共享 UI 包 `@ursi/terminal`：xterm 初始化与主题、WebGL 与 DOM 的渲染器降级、稳定列行与 DPR 修复、选中即复制与 `Ctrl/Cmd+C`、OSC 52 与 OSC 7、可点击的 URL 与文件路径、写入合并与同步更新区间、内嵌搜索面板。只管终端不管哪个 CLI：WS 地址与启动参数由调用方经 `connect` 交出去。tmux-web、pi-web、agy-web 共用。 |
+| [浏览器终端层](packages/terminal/SPEC.md) | 共享 UI 包 `@ursi/terminal`（6 文件精简内核，只使用公开 API）：提供声明式 `<TerminalView />` 与底层 `openTerminalBridge`，内置自包含样式（`data-theme` 亮暗主题与 `visibility` 多标签保活）、WebGL 自动降级 DOM、自适应列行、同帧与 DEC 2026 写入合并、选中即复制与 `Ctrl/Cmd+C`、OSC 52 与 OSC 7、轻量 URL/路径识别以及内嵌 `Ctrl/Cmd+F` 搜索栏。只管终端不管哪个 CLI：WS 地址与启动参数由业务宿主经 `connect` 传入。`tmux-web`、`pi-web`、`agy-web` 均已直接接入 `<TerminalView />`。 |
 | [fs-web 文件管理器](apps/fs-web/SPEC.md) | 工作区的文件资源管理器：持有设备注册表与目录清单，并通过 `@ursi/resource-engine` 抽象接口统一提供本机与 SSH 远程目录浏览、文件编辑、Git 状态管理与命令执行。 |
 | [SUMM-Todo 看板](apps/todo-web/SPEC.md) | 独立的待办 Web 看板，读写 SUMM-Todo 本机 SQLite 库，展示项目、任务和周期统计。 |
 | [tmux 终端](apps/tmux-web/SPEC.md) | 独立的浏览器远端终端，服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，WebSocket 桥接终端与远端 PTY，浏览器侧终端层来自 [浏览器终端层](packages/terminal/SPEC.md)，帧格式来自 [终端通道契约](packages/terminal-channel/SPEC.md)。不持有连接表，经 fs-web 的 HTTP 路由消费设备清单与 ssh 参数，可按 [工作区接入设计](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) 作为一栏接入 shell-web。 |
@@ -62,7 +62,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | 主题 | 设计文档 |
 | --- | --- |
 | 位置契约 | [URI 形态、基座边界与分步落地](docs/design/location/URI-CONTRACT.md) |
-| 终端 | [通道帧格式](packages/terminal-channel/SPEC.md) · [浏览器终端层](packages/terminal/SPEC.md) · [PTY 中继](packages/pty-relay/SPEC.md) |
+| 终端 | [通道帧格式](packages/terminal-channel/SPEC.md) · [浏览器终端层](packages/terminal/SPEC.md) · [实现方案与测试映射](docs/design/terminal/IMPLEMENTATION.md) · [PTY 中继](packages/pty-relay/SPEC.md) |
 | 活跃会话 | [阶段、用量与集合流契约](packages/session-contract/SPEC.md) |
 | 实体卡片契约与交汇台 | [公共实体与动作契约](packages/entity/SPEC.md) · [crossing-web 规格](apps/crossing-web/SPEC.md) |
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [全局任务关系图](docs/design/todo-web/GLOBAL-GRAPH.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |

@@ -214,31 +214,9 @@
 .pi-tui-pane {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  font-family: var(--pt-font-mono);
-  /* @ursi/terminal 的浮层（搜索、链接提示、事件条）从这四个变量取色。 */
-  --ursi-terminal-surface: var(--pt-bg, #ffffff);
-  --ursi-terminal-line: var(--pt-border, #e5e5e5);
-  --ursi-terminal-danger: #b06060;
-  --ursi-terminal-ok: #4a6b3f;
-}
-
-.pi-tui-host {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
   padding: 6px 8px;
-  overflow: hidden;
-}
-
-.pi-tui-banner {
-  padding: 4px 10px;
-  border-top: 1px solid var(--pt-border);
-  background: #262626;
-  color: #e5e5e5;
+  box-sizing: border-box;
   font-family: var(--pt-font-mono);
-  font-size: 11px;
 }
 
 .pi-tui-empty-stage {

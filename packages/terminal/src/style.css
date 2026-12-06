@@ -1,8 +1,75 @@
-/*
- * @ursi/terminal：终端面板里那几件浮层与提示的共用样式。
- * 只覆盖库里自己渲染的节点（搜索框、链接提示、事件条），终端本体的配色由 JS 主题负责。
- * 颜色消费调用方的 --ws-* 变量并给出中性回退，不定义自己的变量体系，也不写全局选择器。
- */
+@import '@xterm/xterm/css/xterm.css';
+
+:where(.ursi-terminal) {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.ursi-terminal,
+.ursi-terminal[data-theme='dark'] {
+  --ut-surface: #262626;
+  --ut-ink: #e5e5e5;
+  --ut-muted: #a3a3a3;
+  --ut-line: rgba(255, 255, 255, 0.14);
+  --ut-danger: #d9827c;
+  --ut-ok: #8fb87a;
+}
+
+.ursi-terminal[data-theme='light'] {
+  --ut-surface: #ffffff;
+  --ut-ink: #1a1a1a;
+  --ut-muted: #666666;
+  --ut-line: #e5e5e5;
+  --ut-danger: #9c3a34;
+  --ut-ok: #4a6b3f;
+}
+
+.ursi-terminal-stage {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+/* 严禁在此节点设置 padding：FitAddon 从 parentElement 读盒尺寸且不扣 parent padding。 */
+.ursi-terminal-host {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.ursi-terminal .xterm {
+  height: 100%;
+}
+
+.ursi-terminal .xterm .xterm-viewport {
+  background-color: transparent;
+  overflow-y: scroll;
+}
+
+.ursi-terminal .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
+  border-radius: 4px;
+}
+
+.ursi-terminal .xterm .xterm-helpers {
+  left: 0;
+}
+
+.ursi-terminal .xterm .xterm-helper-textarea {
+  caret-color: transparent;
+}
 
 /* 终端内搜索：浮在右上角。 */
 .ursi-terminal-search {
@@ -14,9 +81,10 @@
   align-items: center;
   gap: 4px;
   padding: 2px 4px;
-  background: var(--ursi-terminal-surface, #fff);
-  border: 1px solid var(--ursi-terminal-line, #e5e5e5);
-  box-shadow: 0 2px 8px rgb(0 0 0 / 0.12);
+  color: var(--ut-ink);
+  background: var(--ut-surface);
+  border: 1px solid var(--ut-line);
+  box-shadow: 0 2px 8px rgb(0 0 0 / 0.16);
 }
 
 .ursi-terminal-search input {
@@ -31,7 +99,7 @@
 
 .ursi-terminal-search-status {
   min-width: 44px;
-  opacity: 0.6;
+  color: var(--ut-muted);
   font-size: 11px;
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -40,6 +108,7 @@
 .ursi-terminal-search button {
   border: none;
   background: transparent;
+  color: var(--ut-ink);
   cursor: pointer;
   font-size: 13px;
   line-height: 1;
@@ -48,7 +117,7 @@
 }
 
 .ursi-terminal-search button.active {
-  background: var(--ursi-terminal-line, #e5e5e5);
+  background: var(--ut-line);
   opacity: 1;
 }
 
@@ -64,11 +133,12 @@
   z-index: 20;
   max-width: 80%;
   padding: 4px 8px;
-  border: 1px solid var(--ursi-terminal-line, #e5e5e5);
+  border: 1px solid var(--ut-line);
   border-bottom: 0;
   border-left: 0;
-  background: var(--ursi-terminal-surface, #fff);
-  opacity: 0.8;
+  color: var(--ut-ink);
+  background: var(--ut-surface);
+  opacity: 0.92;
   font-size: 11px;
   line-height: 16px;
   white-space: nowrap;
@@ -85,35 +155,37 @@
   left: 0;
   z-index: 15;
   padding: 4px 16px;
-  border-top: 1px solid var(--ursi-terminal-line, #e5e5e5);
-  background: var(--ursi-terminal-surface, #fff);
+  border-top: 1px solid var(--ut-line);
+  color: var(--ut-muted);
+  background: var(--ut-surface);
   font-size: 11px;
-  opacity: 0.8;
   overflow-wrap: anywhere;
 }
 
 .ursi-terminal-banner.is-error {
-  border-top-color: var(--ursi-terminal-danger, #b06060);
-  color: var(--ursi-terminal-danger, #b06060);
-  opacity: 1;
+  border-top-color: var(--ut-danger);
+  color: var(--ut-danger);
 }
 
 .ursi-terminal-banner.is-ok {
-  border-top-color: var(--ursi-terminal-ok, #4a6b3f);
-  color: var(--ursi-terminal-ok, #4a6b3f);
-  opacity: 1;
+  border-top-color: var(--ut-ok);
+  color: var(--ut-ok);
 }
 
-/* 渲染器标识：贴在右下角，只在需要观测降级时用。 */
+/* 渲染器标识：右上角展示 WebGL/DOM 降级状态。 */
 .ursi-terminal-renderer {
   position: absolute;
-  right: 6px;
-  bottom: 6px;
-  z-index: 12;
-  padding: 1px 5px;
-  border-radius: 3px;
-  font-size: 10px;
-  letter-spacing: 0.04em;
-  opacity: 0.55;
+  top: 6px;
+  right: 14px;
+  z-index: 5;
   pointer-events: none;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid var(--ut-line);
+  background: var(--ut-surface);
+  color: var(--ut-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  letter-spacing: 0.02em;
+  opacity: 0.82;
 }

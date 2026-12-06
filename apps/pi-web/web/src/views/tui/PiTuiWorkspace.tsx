@@ -8,10 +8,10 @@ import { useSessionsController } from '../sessions/sessions-context'
 import type { SessionRow } from '../sessions/api'
 import { createApiClient, type ChatOptions } from '../config/api/client'
 import {
-  openPiTerminalBridge,
-  piTerminalBackground,
-  type PiTerminalBridge,
-} from '../../terminal-bridge'
+  TerminalView,
+  type TerminalSize,
+  type TerminalViewHandle,
+} from '@ursi/terminal'
 import '@ursi/terminal/style.css'
 
 export interface PiTerminalTab {
@@ -23,100 +23,6 @@ export interface PiTerminalTab {
   thinkingLevel?: string
   initialPrompt?: string
   status: 'connecting' | 'live' | 'ended' | 'error'
-}
-
-function PiTerminalPane({
-  tab,
-  active,
-  apiBaseUrl,
-  light,
-  onBridgeReady,
-  onStatusChange,
-}: {
-  tab: PiTerminalTab
-  active: boolean
-  apiBaseUrl: string
-  light: boolean
-  onBridgeReady: (sessionId: string, bridge: PiTerminalBridge | null) => void
-  onStatusChange: (sessionId: string, status: PiTerminalTab['status']) => void
-}) {
-  const hostRef = useRef<HTMLDivElement>(null)
-  const bridgeRef = useRef<PiTerminalBridge | null>(null)
-  const [banner, setBanner] = useState<string | null>(null)
-
-  useEffect(() => {
-    const hostEl = hostRef.current
-    if (!hostEl) return
-
-    const buildWsUrl = (cols: number, rows: number) => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const prefix = apiBaseUrl.replace(/\/+$/, '')
-      const params = new URLSearchParams({
-        cols: String(cols),
-        rows: String(rows),
-      })
-      if (tab.isNew) params.set('new', '1')
-      if (tab.homePath) params.set('home', tab.homePath)
-      if (tab.cwd) params.set('cwd', tab.cwd)
-      if (tab.model) params.set('model', tab.model)
-      if (tab.thinkingLevel) params.set('thinkingLevel', tab.thinkingLevel)
-      if (tab.initialPrompt) params.set('prompt', tab.initialPrompt)
-      return `${proto}//${window.location.host}${prefix}/api/sessions/${encodeURIComponent(tab.sessionId)}/terminal?${params.toString()}`
-    }
-
-    let bridge: PiTerminalBridge
-    try {
-      bridge = openPiTerminalBridge({
-        host: hostEl,
-        wsUrl: buildWsUrl,
-        light,
-        onState: (state, msg) => {
-          onStatusChange(tab.sessionId, state)
-          if (state === 'ended' || state === 'error') {
-            setBanner(msg ?? (state === 'error' ? '终端连接异常' : '会话已结束'))
-          } else {
-            setBanner(null)
-          }
-        },
-      })
-    } catch (err) {
-      onStatusChange(tab.sessionId, 'error')
-      setBanner(err instanceof Error ? err.message : String(err))
-      return
-    }
-
-    bridgeRef.current = bridge
-    onBridgeReady(tab.sessionId, bridge)
-
-    return () => {
-      bridgeRef.current = null
-      onBridgeReady(tab.sessionId, null)
-      bridge.dispose()
-    }
-    // 仅在 tab.sessionId 变化时建立一次 WS
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.sessionId, apiBaseUrl])
-
-  useEffect(() => {
-    bridgeRef.current?.setTheme(light)
-  }, [light])
-
-  useEffect(() => {
-    if (active) bridgeRef.current?.focus()
-  }, [active])
-
-  return (
-    <div
-      className={`pi-tui-pane${light ? ' is-light' : ' is-dark'}`}
-      style={{
-        background: piTerminalBackground(light),
-        visibility: active ? 'visible' : 'hidden',
-      }}
-    >
-      <div className="pi-tui-host" ref={hostRef} />
-      {banner ? <div className="pi-tui-banner">{banner}</div> : null}
-    </div>
-  )
 }
 
 export function PiTuiWorkspace({
@@ -167,14 +73,35 @@ export function PiTuiWorkspace({
     })
   }, [storageKey])
 
-  const bridgesRef = useRef<Map<string, PiTerminalBridge>>(new Map())
+  const terminalHandlesRef = useRef<Map<string, TerminalViewHandle>>(new Map())
 
-  const handleBridgeReady = useCallback(
-    (sessionId: string, bridge: PiTerminalBridge | null) => {
-      if (bridge) bridgesRef.current.set(sessionId, bridge)
-      else bridgesRef.current.delete(sessionId)
+  const handleTerminalReady = useCallback(
+    (sessionId: string, handle: TerminalViewHandle | null) => {
+      if (handle) terminalHandlesRef.current.set(sessionId, handle)
+      else terminalHandlesRef.current.delete(sessionId)
     },
     [],
+  )
+
+  const connectTab = useCallback(
+    (tab: PiTerminalTab, size: TerminalSize) => {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+      const prefix = apiBaseUrl.replace(/\/+$/, '')
+      const params = new URLSearchParams({
+        cols: String(size.cols),
+        rows: String(size.rows),
+      })
+      if (tab.isNew) params.set('new', '1')
+      if (tab.homePath) params.set('home', tab.homePath)
+      if (tab.cwd) params.set('cwd', tab.cwd)
+      if (tab.model) params.set('model', tab.model)
+      if (tab.thinkingLevel) params.set('thinkingLevel', tab.thinkingLevel)
+      if (tab.initialPrompt) params.set('prompt', tab.initialPrompt)
+      return new WebSocket(
+        `${proto}//${window.location.host}${prefix}/api/sessions/${encodeURIComponent(tab.sessionId)}/terminal?${params.toString()}`,
+      )
+    },
+    [apiBaseUrl],
   )
 
   // 拉取当前 home 的模型与默认目录
@@ -302,9 +229,9 @@ export function PiTuiWorkspace({
   const sendTuiCommand = useCallback(
     (cmdText: string) => {
       if (!activeSessionId) return
-      const bridge = bridgesRef.current.get(activeSessionId)
-      bridge?.sendInput(cmdText)
-      bridge?.focus()
+      const handle = terminalHandlesRef.current.get(activeSessionId)
+      handle?.sendInput(cmdText)
+      handle?.focus()
     },
     [activeSessionId],
   )
@@ -570,14 +497,14 @@ export function PiTuiWorkspace({
         ) : null}
 
         {tabs.map((tab) => (
-          <PiTerminalPane
+          <TerminalView
             key={tab.sessionId}
-            tab={tab}
+            className="pi-tui-pane"
             active={tab.sessionId === activeSessionId && !isExternalReadOnly}
-            apiBaseUrl={apiBaseUrl}
             light={terminalLight}
-            onBridgeReady={handleBridgeReady}
-            onStatusChange={updateTabStatus}
+            connect={(size) => connectTab(tab, size)}
+            onReady={(handle) => handleTerminalReady(tab.sessionId, handle)}
+            onState={(state) => updateTabStatus(tab.sessionId, state)}
           />
         ))}
       </div>

@@ -475,54 +475,9 @@
 .agy-terminal-pane {
   position: absolute;
   inset: 0;
-  display: flex;
-  flex-direction: column;
-  font-family: var(--agy-font-mono);
-  /* @ursi/terminal 的浮层（搜索、链接提示、事件条）从这四个变量取色。 */
-  --ursi-terminal-surface: var(--agy-surface);
-  --ursi-terminal-line: var(--agy-border);
-  --ursi-terminal-danger: #b06060;
-  --ursi-terminal-ok: #4a6b3f;
-}
-
-.agy-terminal-host {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
+  box-sizing: border-box;
   padding: 6px 8px;
-  overflow: hidden;
-}
-
-.agy-terminal-banner {
-  padding: 4px 10px;
-  border-top: 1px solid var(--agy-border);
-  background: #262626;
-  color: #e5e5e5;
   font-family: var(--agy-font-mono);
-  font-size: 11px;
-}
-
-.agy-terminal-renderer {
-  position: absolute;
-  top: 6px;
-  right: 12px;
-  z-index: 2;
-  pointer-events: none;
-  padding: 1px 6px;
-  border-radius: 3px;
-  font-family: var(--agy-font-mono);
-  font-size: 10px;
-  line-height: 1.5;
-  letter-spacing: 0.02em;
-  color: rgba(229, 229, 229, 0.7);
-  background: rgba(38, 38, 38, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-}
-
-.agy-terminal-pane.is-light .agy-terminal-renderer {
-  color: rgba(26, 26, 26, 0.72);
-  background: rgba(245, 245, 245, 0.82);
-  border: 1px solid rgba(0, 0, 0, 0.1);
 }
 
 .agy-empty-stage {

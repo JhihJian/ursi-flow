@@ -1,0 +1,158 @@
+body {
+  margin: 0;
+  font-family: "SF Mono", "Menlo", "Monaco", "DejaVu Sans Mono", monospace;
+  font-size: 13px;
+  color: #1a1a1a;
+  background: #f5f5f5;
+}
+
+.pv-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  padding: 16px;
+  gap: 12px;
+  box-sizing: border-box;
+}
+
+.pv-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+}
+
+.pv-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.pv-title {
+  margin: 0 8px 0 0;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.pv-btn {
+  padding: 4px 10px;
+  border: 1px solid #d4d4d4;
+  background: #ffffff;
+  color: #1a1a1a;
+  font-family: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.pv-btn:hover {
+  border-color: #1a1a1a;
+}
+
+.pv-btn.is-active {
+  background: #1a1a1a;
+  color: #ffffff;
+  border-color: #1a1a1a;
+}
+
+.pv-btn.is-danger {
+  color: #9c3a34;
+  border-color: #e0b2ae;
+}
+
+.pv-main {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 1fr 280px;
+  gap: 12px;
+}
+
+.pv-stage {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  border: 1px solid #d4d4d4;
+}
+
+.pv-pane {
+  position: absolute;
+  inset: 0;
+  padding: 6px 8px;
+}
+
+.pv-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: 11px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+  opacity: 0.8;
+}
+
+.pv-sidebar {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #ffffff;
+  border: 1px solid #e5e5e5;
+  padding: 10px;
+  gap: 8px;
+}
+
+.pv-sidebar h2 {
+  margin: 0;
+  font-size: 12px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #666666;
+}
+
+.pv-stats {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 8px;
+  font-size: 11px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #e5e5e5;
+}
+
+.pv-stats dt {
+  color: #666666;
+}
+
+.pv-stats dd {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-log {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.pv-log li {
+  padding: 3px 0;
+  border-bottom: 1px dashed #eeeeee;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 840px) {
+  .pv-main {
+    grid-template-columns: 1fr;
+    grid-template-rows: 1fr 200px;
+  }
+}

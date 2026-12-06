@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { build } from '@ursi/location'
 import { NewSessionForm } from './components/NewSessionForm'
 import { ResourcePanel } from './components/ResourcePanel'
@@ -35,11 +35,6 @@ function TmuxFilesSync() {
   return null
 }
 
-/** 一次终端搜索请求；key 为单调递增计数，激活的 TerminalPane 只响应比上次更新的 key。 */
-export interface SearchRequest {
-  key: number
-}
-
 /** tmux-web 工作区：会话标签栏 + 终端栈 + 资源面板；不含模块标题区。 */
 export function TmuxWorkspaceArea() {
   const [container, setContainer] = useState<HTMLDivElement | null>(null)
@@ -47,24 +42,9 @@ export function TmuxWorkspaceArea() {
   const activeTerminalKey = useTmuxStore((state) => state.activeTerminalKey)
   const sessionFormOpen = useTmuxStore((state) => state.sessionFormOpen)
   const resourcesOpen = useTmuxStore((state) => state.resourcesOpen)
-  const [searchKey, setSearchKey] = useState(0)
-  const seenSearchKey = useRef(0)
-
-  const handleSearchDone = (): void => {
-    seenSearchKey.current = searchKey
-  }
-
-  // 搜索快捷键挂工作区容器（capture）：只在终端区内拦截，不抢宿主的 Ctrl+F。
-  const handleKeyDown = (event: React.KeyboardEvent): void => {
-    if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') {
-      event.preventDefault()
-      event.stopPropagation()
-      setSearchKey((key) => key + 1)
-    }
-  }
 
   return (
-    <div className="tmux-embed tmux-embed-col" ref={setContainer} onKeyDownCapture={handleKeyDown}>
+    <div className="tmux-embed tmux-embed-col" ref={setContainer}>
       <TmuxContainerProvider value={container}>
         <TmuxFilesSync />
         <div className="tmux-main">
@@ -77,8 +57,6 @@ export function TmuxWorkspaceArea() {
                   key={tab.key}
                   tab={tab}
                   active={tab.key === activeTerminalKey}
-                  searchKey={searchKey}
-                  onSearchHandled={handleSearchDone}
                 />
               ))}
               {terminals.length === 0 ? (

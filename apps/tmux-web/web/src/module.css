@@ -4,12 +4,6 @@
  */
 
 .tmux-embed {
-  /* @ursi/terminal 的浮层样式消费这四个变量：搜索框、链接提示、事件条的底与线。 */
-  --ursi-terminal-surface: #ffffff;
-  --ursi-terminal-line: #e5e5e5;
-  --ursi-terminal-danger: #b43c3c;
-  --ursi-terminal-ok: #3d7a4a;
-
   --tmux-black: #000000;
   --tmux-gray-900: #1a1a1a;
   --tmux-gray-600: #666666;
@@ -421,23 +415,12 @@
   letter-spacing: 0.5px;
 }
 
+/* 内边距挂在 TerminalView 外层容器上，不放在 .ursi-terminal-host 内。 */
 .tmux-terminal-surface {
   display: flex;
   flex-direction: column;
   padding: var(--tmux-space-sm) var(--tmux-space-md);
   overflow: hidden;
-}
-
-/* xterm 的度量宿主：自身不留内边距，padding 全在 .tmux-terminal-surface 上，fit 时统一扣除。 */
-.tmux-terminal-host {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: hidden;
-}
-
-.tmux-terminal-surface .xterm {
-  height: 100%;
 }
 
 /* ── window 条：终端面板顶部一列 tmux window 标签 ─────────── */
@@ -572,82 +555,6 @@
 .tmux-window-pi-btn:hover {
   border-color: var(--tmux-gray-900);
   color: var(--tmux-gray-900);
-}
-
-/* 覆盖 xterm.css 的黑色视口底色：亮色主题下会漏出 1px 黑边。 */
-.tmux-embed .xterm .xterm-viewport {
-  background-color: transparent;
-}
-
-/* 始终保留滚动条槽位，避免 Linux 上滑条忽隐忽现引起列宽抖动。 */
-.tmux-embed .xterm .xterm-viewport {
-  overflow-y: scroll;
-}
-
-/* xterm 默认的方形滑块没有配置项，只能从 CSS 收圆角。 */
-.tmux-embed .xterm .xterm-scrollable-element > .xterm-scrollbar > .xterm-slider {
-  border-radius: 4px;
-}
-
-/* 显式 left:0：xterm 的 left:auto 会让浏览器把输入法候选框错位到光标之外。 */
-.tmux-embed .xterm .xterm-helpers {
-  left: 0;
-}
-
-/* Chromium 会在 xterm 隐藏的输入框上画出原生光标，重绘时看起来像旧光标残留。 */
-.tmux-embed .xterm .xterm-helper-textarea {
-  caret-color: transparent;
-}
-
-/* 服务端事件条：贴底一条，不遮挡终端内容也不算占位。 */
-.tmux-banner {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  z-index: 15;
-  padding: var(--tmux-space-xs) var(--tmux-space-md);
-  border-top: 1px solid var(--tmux-gray-200);
-  background: var(--tmux-white);
-  font-size: 11px;
-  color: var(--tmux-gray-600);
-  overflow-wrap: anywhere;
-}
-
-.tmux-banner-error {
-  border-top-color: var(--tmux-danger);
-  color: var(--tmux-danger);
-}
-
-/* 复制成功提示：与事件条同位，绿色角标、短暂展示后自动消失。 */
-.tmux-banner-copied {
-  border-top-color: var(--tmux-ok);
-  color: var(--tmux-ok);
-}
-
-.tmux-terminal-surface:not(.light) .tmux-banner {
-  border-top-color: var(--tmux-terminal-line);
-  background: var(--tmux-terminal-bg);
-  color: var(--tmux-gray-400);
-}
-
-.tmux-terminal-surface:not(.light) .tmux-banner-error {
-  border-top-color: var(--tmux-danger);
-  color: var(--tmux-danger-soft);
-}
-
-.tmux-terminal-surface:not(.light) .tmux-banner-copied {
-  color: var(--tmux-ok-soft);
-}
-
-/* 亮色终端：面板背景随主题切白，xterm 自身 theme 由 JS 设置。 */
-.tmux-terminal-surface.light {
-  background: var(--tmux-white);
-}
-
-.tmux-terminal-surface.light .xterm-viewport,
-.tmux-terminal-surface.light .xterm-screen {
-  background: var(--tmux-white);
 }
 
 .tmux-input {

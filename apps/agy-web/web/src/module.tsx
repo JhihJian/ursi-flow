@@ -13,12 +13,7 @@ import {
   useAgyStore,
 } from './store'
 import '@ursi/terminal/style.css'
-import {
-  agyTerminalBackground,
-  openAgyTerminalBridge,
-  type AgyTerminalBridge,
-  type AgyTerminalRenderer,
-} from './terminal-bridge'
+import { TerminalView, type TerminalViewHandle } from '@ursi/terminal'
 import {
   formatPhaseSummary,
   formatTokenCount,
@@ -27,7 +22,6 @@ import {
   type AgyPromptOptions,
   type AgySession,
   type AgySessionTaskResult,
-  type AgyTerminalTab,
   type AgyUsage,
 } from './types'
 
@@ -482,116 +476,6 @@ export function AgySidebar({
 }
 
 // ---------------------------------------------------------------------------
-// 单个 TUI 终端面板（常驻挂载，visibility 切换保持 PTY 尺寸与状态）
-// ---------------------------------------------------------------------------
-
-function AgyTerminalPane({
-  tab,
-  active,
-  apiBaseUrl,
-  light,
-  onBridgeReady,
-  onStatusChange,
-}: {
-  tab: AgyTerminalTab
-  active: boolean
-  apiBaseUrl: string
-  light: boolean
-  onBridgeReady: (sessionId: string, bridge: AgyTerminalBridge | null) => void
-  onStatusChange: (sessionId: string, status: AgyTerminalTab['status']) => void
-}) {
-  const hostRef = useRef<HTMLDivElement>(null)
-  const bridgeRef = useRef<AgyTerminalBridge | null>(null)
-  const [banner, setBanner] = useState<string | null>(null)
-  const [renderer, setRenderer] = useState<AgyTerminalRenderer | null>(null)
-
-  useEffect(() => {
-    const hostEl = hostRef.current
-    if (!hostEl) return
-
-    const buildWsUrl = (cols: number, rows: number) => {
-      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-      const prefix = apiBaseUrl.replace(/\/+$/, '')
-      const params = new URLSearchParams({
-        cols: String(cols),
-        rows: String(rows),
-      })
-      if (tab.isNew) params.set('new', '1')
-      if (tab.cwd) params.set('cwd', tab.cwd)
-      if (tab.model) params.set('model', tab.model)
-      if (tab.mode) params.set('mode', tab.mode)
-      if (tab.effort) params.set('effort', tab.effort)
-      if (tab.initialPrompt) params.set('prompt', tab.initialPrompt)
-      return `${proto}//${window.location.host}${prefix}/api/sessions/${encodeURIComponent(tab.sessionId)}/terminal?${params.toString()}`
-    }
-
-    let bridge: AgyTerminalBridge
-    try {
-      bridge = openAgyTerminalBridge({
-        host: hostEl,
-        wsUrl: buildWsUrl,
-        light,
-        onRendererChange: setRenderer,
-        onState: (state, msg) => {
-          onStatusChange(tab.sessionId, state)
-          if (state === 'ended' || state === 'error') {
-            setBanner(msg ?? (state === 'error' ? '终端连接异常' : '会话已结束'))
-          } else {
-            setBanner(null)
-          }
-        },
-      })
-    } catch (err) {
-      onStatusChange(tab.sessionId, 'error')
-      setBanner(err instanceof Error ? err.message : String(err))
-      return
-    }
-
-    bridgeRef.current = bridge
-    onBridgeReady(tab.sessionId, bridge)
-
-    return () => {
-      bridgeRef.current = null
-      setRenderer(null)
-      onBridgeReady(tab.sessionId, null)
-      bridge.dispose()
-    }
-    // 仅在 tab.sessionId 变化时建立一次 WS
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tab.sessionId, apiBaseUrl])
-
-  useEffect(() => {
-    bridgeRef.current?.setTheme(light)
-  }, [light])
-
-  useEffect(() => {
-    if (active) bridgeRef.current?.focus()
-  }, [active])
-
-  return (
-    <div
-      className={`agy-terminal-pane${light ? ' is-light' : ' is-dark'}`}
-      style={{
-        background: agyTerminalBackground(light),
-        visibility: active ? 'visible' : 'hidden',
-      }}
-    >
-      <div className="agy-terminal-host" ref={hostRef} />
-      {renderer ? (
-        <span
-          className="agy-terminal-renderer"
-          data-renderer={renderer}
-          title={`当前终端渲染器: ${renderer === 'webgl' ? 'WebGL2' : 'DOM'}`}
-        >
-          {renderer === 'webgl' ? 'WebGL' : 'DOM'}
-        </span>
-      ) : null}
-      {banner ? <div className="agy-terminal-banner">{banner}</div> : null}
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------
 // 主工作区：顶部会话标签栏 + Agent 控制与遥测栏 + xterm.js TUI / 快速新建引导页
 // ---------------------------------------------------------------------------
 
@@ -650,7 +534,7 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     }
   }, [refreshUsage, usageRefreshing])
 
-  const bridgesRef = useRef<Map<string, AgyTerminalBridge>>(new Map())
+  const terminalHandlesRef = useRef<Map<string, TerminalViewHandle>>(new Map())
   const [taskModalOpen, setTaskModalOpen] = useState(false)
   const hasFsSelection = Boolean(host.subscribeSelectedLocation || host.getSelectedLocation)
 
@@ -685,10 +569,10 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
     [tabs, activeSessionId],
   )
 
-  const handleBridgeReady = useCallback(
-    (sessionId: string, bridge: AgyTerminalBridge | null) => {
-      if (bridge) bridgesRef.current.set(sessionId, bridge)
-      else bridgesRef.current.delete(sessionId)
+  const handleTerminalReady = useCallback(
+    (sessionId: string, handle: TerminalViewHandle | null) => {
+      if (handle) terminalHandlesRef.current.set(sessionId, handle)
+      else terminalHandlesRef.current.delete(sessionId)
     },
     [],
   )
@@ -696,9 +580,9 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
   const sendTuiCommand = useCallback(
     (cmdText: string) => {
       if (!activeSessionId) return
-      const bridge = bridgesRef.current.get(activeSessionId)
-      bridge?.sendInput(cmdText)
-      bridge?.focus()
+      const handle = terminalHandlesRef.current.get(activeSessionId)
+      handle?.sendInput(cmdText)
+      handle?.focus()
     },
     [activeSessionId],
   )
@@ -1048,17 +932,34 @@ export function AgyWorkspace({ host }: { host: AgyModuleHost }) {
         ) : null}
 
         {tabs.map((tab) => (
-          <AgyTerminalPane
-            key={tab.sessionId}
-            tab={tab}
+          <TerminalView
+            key={`${tab.sessionId}:${apiBaseUrl}`}
+            showRenderer
+            className="agy-terminal-pane"
             active={
               tab.sessionId === activeSessionId &&
               !(activeSession && activeSession.originated !== 'web' && !activeTab)
             }
-            apiBaseUrl={apiBaseUrl}
             light={terminalLight}
-            onBridgeReady={handleBridgeReady}
-            onStatusChange={updateTabStatus}
+            connect={(size) => {
+              const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+              const prefix = apiBaseUrl.replace(/\/+$/, '')
+              const params = new URLSearchParams({
+                cols: String(size.cols),
+                rows: String(size.rows),
+              })
+              if (tab.isNew) params.set('new', '1')
+              if (tab.cwd) params.set('cwd', tab.cwd)
+              if (tab.model) params.set('model', tab.model)
+              if (tab.mode) params.set('mode', tab.mode)
+              if (tab.effort) params.set('effort', tab.effort)
+              if (tab.initialPrompt) params.set('prompt', tab.initialPrompt)
+              return new WebSocket(
+                `${proto}//${window.location.host}${prefix}/api/sessions/${encodeURIComponent(tab.sessionId)}/terminal?${params.toString()}`,
+              )
+            }}
+            onReady={(handle) => handleTerminalReady(tab.sessionId, handle)}
+            onState={(state) => updateTabStatus(tab.sessionId, state)}
           />
         ))}
       </div>

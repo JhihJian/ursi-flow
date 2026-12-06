@@ -5,15 +5,20 @@
   "type": "module",
   "description": "浏览器终端层：xterm 初始化、渲染器降级、稳定列行、主题，以及与 PTY 宿主之间的帧往来。只管终端，不管哪个 CLI。",
   "exports": {
-    ".": "./src/index.ts",
+    ".": "./src/TerminalView.tsx",
     "./style.css": "./src/style.css"
   },
+  "sideEffects": [
+    "./src/style.css"
+  ],
   "engines": {
     "node": ">=24 <25"
   },
   "scripts": {
     "test": "vitest run",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "dev": "vite --host 0.0.0.0 --port 5176 --config vite.preview.config.ts",
+    "preview": "vite --host 0.0.0.0 --port 5176 --config vite.preview.config.ts"
   },
   "dependencies": {
     "@ursi/clipboard": "*",
@@ -29,6 +34,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@testing-library/react": "^16.3.3",
     "@types/node": "^24.0.0",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",

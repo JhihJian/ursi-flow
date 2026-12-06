@@ -1,27 +1,65 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
-import { act } from 'react'
+import { act, useEffect, useRef } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { WorkspaceProvider } from '@ursi/workspace-shell'
 import { createPiModule } from './module'
 import { resolvePiCwdFromUri } from './host'
 import { useAppStore } from './pi-store'
 
-vi.mock('./terminal-bridge', () => ({
-  piTerminalBackground: (light: boolean) => (light ? '#ffffff' : '#1a1a1a'),
-  openPiTerminalBridge: (options: {
-    onState: (state: 'connecting' | 'live' | 'ended' | 'error', message?: string) => void
+vi.mock('@ursi/terminal', () => ({
+  TerminalView: ({
+    className,
+    active = true,
+    light = false,
+    onReady,
+    onState,
+  }: {
+    className?: string
+    active?: boolean
+    light?: boolean
+    onReady?: (handle: {
+      focus: () => void
+      sendInput: (data: string) => void
+      getSelection: () => string
+      hasSelection: () => boolean
+      copySelection: () => void
+      getRenderer: () => 'webgl' | 'dom'
+      refresh: () => void
+      openSearch: () => void
+    } | null) => void
+    onState?: (state: 'connecting' | 'live' | 'ended' | 'error', message?: string) => void
   }) => {
-    options.onState('live')
-    return {
-      searchAddon: {},
-      setTheme: () => {},
-      focus: () => {},
-      sendInput: () => {},
-      getSelection: () => '',
-      hasSelection: () => false,
-      dispose: () => {},
-    }
+    const onReadyRef = useRef(onReady)
+    onReadyRef.current = onReady
+    const onStateRef = useRef(onState)
+    onStateRef.current = onState
+
+    useEffect(() => {
+      const handle = {
+        focus: () => {},
+        sendInput: () => {},
+        getSelection: () => '',
+        hasSelection: () => false,
+        copySelection: () => {},
+        getRenderer: () => 'dom' as const,
+        refresh: () => {},
+        openSearch: () => {},
+      }
+      onReadyRef.current?.(handle)
+      onStateRef.current?.('live')
+      return () => {
+        onReadyRef.current?.(null)
+      }
+    }, [])
+
+    return (
+      <div
+        className={className ? `ursi-terminal ${className}` : 'ursi-terminal'}
+        data-theme={light ? 'light' : 'dark'}
+        style={{ visibility: active ? 'visible' : 'hidden' }}
+      />
+    )
   },
 }))
 

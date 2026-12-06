@@ -78,5 +78,5 @@ references:
 - `extension/pi-session-heartbeat.ts`：内置 pi 会话心跳扩展，将会话阶段、Token 与宿主进程信息原子写入 `<home>/state/running-sessions/<sessionId>.json`。
 - `web/src/module.tsx`、`pi-sidebar.tsx`、`pi-workspace.tsx`、`pi-status.tsx`：模块工厂（导出 `commands` 与 `entityProvider`）、唯一侧栏、常驻双页面容器与状态栏。
 - `web/src/pi-store.ts`、`pi-nav.tsx`、`host.ts`：全局唯一 Home 状态真源、页面与工作目录状态、宿主注入能力。
-- `web/src/views/tui/`、`terminal-bridge.ts`：原生 `pi` TUI 工作区（`PiTuiWorkspace.tsx`）、外部会话只读观察面板，以及只负责拼 WS 地址与启动参数的终端桥（终端本体来自共享的 `@ursi/terminal`）。
+- `web/src/views/tui/`：原生 `pi` TUI 工作区（`PiTuiWorkspace.tsx`，直接接入共享的 `@ursi/terminal` `<TerminalView />`）与外部会话只读观察面板。
 - `web/src/config-page.tsx`、`views/config/`、`views/sessions/`：配置页六个分区与侧栏活跃会话列表。

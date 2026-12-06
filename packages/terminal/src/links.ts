@@ -1,16 +1,42 @@
 import type { IBufferLine, ILink, ILinkProvider, Terminal } from '@xterm/xterm'
-import { extractTerminalHttpLinks } from './http-url'
-import { extractTerminalPathLinks, type ParsedPathLink } from './path-links'
-
-/**
- * 链接层移植自 orca 的 terminal-pane/links：
- * - 用同一套解析（含中文句读与句末标点处理）同时覆盖单行与跨行折断的 URL；
- * - 悬停显示完整 URL 与打开方式提示，⌘/Ctrl+点击打开新标签页。
- * 跨行是这里的关键：xterm 自带的 web-links 只看单行，长 URL 被折断后无法点击。
- */
 
 const MAX_WRAPPED_ROWS = 200
 const MAX_WRAPPED_CHARS = 20_000
+const TERMINAL_HTTP_URL_MAX_LENGTH = 2048
+
+const PROSE_URL_TERMINATOR_SOURCE = String.raw`(?![\0-\x7f])[\p{Ps}\p{Pe}\p{Pi}\p{Pf}\p{Z}\u3001\u3002\uFF0C\uFF0E\uFF01\uFF1F\uFF1A\uFF1B\uFF61\uFF64\u2026\u2025\u2014]`
+const NOT_PROSE_URL_TERMINATOR = `(?!${PROSE_URL_TERMINATOR_SOURCE})`
+const IPV6_HTTP_HOST_SOURCE = String.raw`(?:(?:${NOT_PROSE_URL_TERMINATOR}[^\s"'!*(){}|\\^<>\x60\/?#\[\]])*@)?\[[\dA-Fa-f:.]+\]`
+const IPV6_HTTP_AUTHORITY = new RegExp(String.raw`^https?:\/\/${IPV6_HTTP_HOST_SOURCE}`, 'iu')
+const PROSE_URL_TERMINATOR = new RegExp(PROSE_URL_TERMINATOR_SOURCE, 'u')
+
+const ABS_PATH_SOURCE = String.raw`/(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+`
+const REL_PATH_SOURCE = String.raw`(?:\.\.?/)+(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+|(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9._-]+`
+const PATH_REGEX = new RegExp(
+  String.raw`(^|[\s"'(\[<,:;=])((?:${ABS_PATH_SOURCE})|(?:${REL_PATH_SOURCE}))(?::(\d+)(?::(\d+))?)?`,
+  'g',
+)
+const HAS_EXT_REGEX = /\.[A-Za-z0-9]{1,12}$/
+const HAS_ALPHA_REGEX = /[A-Za-z]/
+
+export interface ParsedHttpLink {
+  url: string
+  startIndex: number
+  endIndex: number
+}
+
+export interface ParsedPathLink {
+  path: string
+  line?: number
+  column?: number
+  startIndex: number
+  endIndex: number
+}
+
+export interface TerminalLinkProviderOptions {
+  onOpenPath?: (link: ParsedPathLink) => void
+  onHoverLink?: (hint: string | null) => void
+}
 
 export function isMacPlatform(): boolean {
   return typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
@@ -24,45 +50,178 @@ export function openExternalUrl(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer')
 }
 
-export interface LinkTooltip {
-  /** 提示条节点，调用方负责在 dispose 时摘掉。 */
-  element: HTMLElement
-  show(url: string): void
-  hide(): void
+function isProseUrlTerminator(char: string): boolean {
+  return PROSE_URL_TERMINATOR.test(char)
 }
 
-/** 链接悬停提示条：定位在终端面板左下角，与 orca 的 pane-link-tooltip 一致。 */
-export function createLinkTooltip(element: HTMLElement): LinkTooltip {
-  let hideTimer: ReturnType<typeof setTimeout> | null = null
-  let hoverToken = 0
-  const hide = (): void => {
-    hoverToken += 1
-    if (hideTimer) clearTimeout(hideTimer)
-    hideTimer = null
-    element.style.display = 'none'
+function isAsciiWhitespace(code: number): boolean {
+  return code === 9 || code === 10 || code === 11 || code === 12 || code === 13 || code === 32
+}
+
+function isAsciiWordCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    code === 95 ||
+    (code >= 97 && code <= 122)
+  )
+}
+
+function isBodyTerminator(code: number): boolean {
+  return (
+    (code > 0x7f && isProseUrlTerminator(String.fromCharCode(code))) ||
+    isAsciiWhitespace(code) ||
+    code === 0x22 ||
+    code === 0x27 ||
+    code === 0x21 ||
+    code === 0x2a ||
+    code === 0x28 ||
+    code === 0x29 ||
+    code === 0x7b ||
+    code === 0x7d ||
+    code === 0x7c ||
+    code === 0x5c ||
+    code === 0x5e ||
+    code === 0x3c ||
+    code === 0x3e ||
+    code === 0x60
+  )
+}
+
+function isTrailingPunctuation(code: number): boolean {
+  return (
+    isAsciiWhitespace(code) ||
+    code === 0x22 ||
+    code === 0x27 ||
+    code === 0x3a ||
+    code === 0x2c ||
+    code === 0x2e ||
+    code === 0x21 ||
+    code === 0x3f ||
+    code === 0x7b ||
+    code === 0x7d ||
+    code === 0x7c ||
+    code === 0x5c ||
+    code === 0x5e ||
+    code === 0x7e ||
+    code === 0x5b ||
+    code === 0x5d ||
+    code === 0x28 ||
+    code === 0x29 ||
+    code === 0x3c ||
+    code === 0x3e ||
+    code === 0x60
+  )
+}
+
+function findNextSchemeIndex(lineText: string, searchStart: number): number {
+  const relativeIndex = lineText.slice(searchStart).search(/https?:\/\//i)
+  return relativeIndex === -1 ? -1 : searchStart + relativeIndex
+}
+
+function hasWordBoundary(lineText: string, startIndex: number): boolean {
+  return startIndex === 0 || !isAsciiWordCode(lineText.charCodeAt(startIndex - 1))
+}
+
+function findCandidateEnd(lineText: string, startIndex: number): number {
+  const scanEnd = Math.min(lineText.length, startIndex + TERMINAL_HTTP_URL_MAX_LENGTH + 1)
+  for (let index = startIndex; index < scanEnd; index += 1) {
+    if (isBodyTerminator(lineText.charCodeAt(index))) return index
   }
-  return {
-    element,
-    show(url: string) {
-      hoverToken += 1
-      const token = hoverToken
-      if (hideTimer) clearTimeout(hideTimer)
-      element.textContent = `${url} (${terminalLinkHint()})`
-      element.style.display = ''
-      // 鼠标停在链接上但终端继续输出时不会再触发 hover，兜底隐藏避免提示条常驻。
-      hideTimer = setTimeout(() => {
-        if (token === hoverToken) hide()
-      }, 15_000)
-    },
-    hide,
+  return scanEnd
+}
+
+function trimTrailingPunctuation(lineText: string, startIndex: number, rawEndIndex: number): number {
+  const minEndIndex =
+    startIndex +
+    (IPV6_HTTP_AUTHORITY.exec(lineText.slice(startIndex, rawEndIndex))?.[0].length ?? 0)
+  let endIndex = rawEndIndex
+  while (endIndex > minEndIndex && isTrailingPunctuation(lineText.charCodeAt(endIndex - 1))) {
+    endIndex -= 1
   }
+  return endIndex
+}
+
+function* iterateHttpCandidates(
+  lineText: string,
+): Generator<{ url: string; startIndex: number; endIndex: number }> {
+  let searchStart = 0
+  while (searchStart < lineText.length) {
+    const startIndex = findNextSchemeIndex(lineText, searchStart)
+    if (startIndex === -1) return
+    if (!hasWordBoundary(lineText, startIndex)) {
+      searchStart = startIndex + 1
+      continue
+    }
+    const rawEndIndex = findCandidateEnd(lineText, startIndex)
+    const endIndex = trimTrailingPunctuation(lineText, startIndex, rawEndIndex)
+    searchStart = Math.max(rawEndIndex, startIndex + 1)
+    if (endIndex <= startIndex || rawEndIndex - startIndex > TERMINAL_HTTP_URL_MAX_LENGTH) continue
+    yield { url: lineText.slice(startIndex, endIndex), startIndex, endIndex }
+  }
+}
+
+export function extractTerminalHttpLinks(lineText: string): ParsedHttpLink[] {
+  const links: ParsedHttpLink[] = []
+  for (const candidate of iterateHttpCandidates(lineText)) {
+    let parsed: URL
+    try {
+      parsed = new URL(candidate.url)
+    } catch {
+      continue
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue
+    links.push({
+      url: parsed.toString(),
+      startIndex: candidate.startIndex,
+      endIndex: candidate.endIndex,
+    })
+  }
+  return links
+}
+
+function isLikelyFilePath(candidate: string): boolean {
+  if (candidate.startsWith('/')) return true
+  if (candidate.startsWith('./') || candidate.startsWith('../')) return HAS_ALPHA_REGEX.test(candidate)
+  if (!HAS_ALPHA_REGEX.test(candidate)) return false
+  const slashCount = (candidate.match(/\//g) ?? []).length
+  return HAS_EXT_REGEX.test(candidate) || slashCount >= 2
+}
+
+export function extractTerminalPathLinks(
+  lineText: string,
+  occupied: Array<{ startIndex: number; endIndex: number }> = [],
+): ParsedPathLink[] {
+  const links: ParsedPathLink[] = []
+  PATH_REGEX.lastIndex = 0
+  let match: RegExpExecArray | null
+  while ((match = PATH_REGEX.exec(lineText)) !== null) {
+    const prefix = match[1] ?? ''
+    const rawPath = match[2] ?? ''
+    const lineStr = match[3]
+    const colStr = match[4]
+    if (!isLikelyFilePath(rawPath)) continue
+
+    const startIndex = match.index + prefix.length
+    const suffixLen = (lineStr ? `:${lineStr}`.length : 0) + (colStr ? `:${colStr}`.length : 0)
+    const endIndex = startIndex + rawPath.length + suffixLen
+    const overlaps = occupied.some((span) => startIndex < span.endIndex && endIndex > span.startIndex)
+    if (overlaps) continue
+
+    links.push({
+      path: rawPath,
+      ...(lineStr ? { line: Number(lineStr) } : {}),
+      ...(colStr ? { column: Number(colStr) } : {}),
+      startIndex,
+      endIndex,
+    })
+  }
+  return links
 }
 
 interface LogicalRow {
-  /** 1-based 缓冲区行号。 */
   y: number
   text: string
-  /** 每个字符所在列（0-based），末尾多一个结束列。 */
   columns: number[]
   startIndex: number
 }
@@ -81,12 +240,10 @@ function readRow(line: IBufferLine): { text: string; columns: number[] } {
     for (let index = 0; index < chars.length; index += 1) columns.push(x)
     endColumn = x + Math.max(width, 1)
   }
-  // 末尾哨兵：让半开区间的结束下标也能映射到列。
   columns.push(endColumn)
   return { text, columns }
 }
 
-/** 把光标所在行扩展成整条逻辑行（软换行由 xterm 的 isWrapped 标记）。 */
 function buildLogicalLine(terminal: Terminal, bufferLineNumber: number): LogicalRow[] | null {
   const buffer = terminal.buffer.active
   const y = bufferLineNumber - 1
@@ -116,11 +273,10 @@ function buildLogicalLine(terminal: Terminal, bufferLineNumber: number): Logical
   return rows
 }
 
-/** 逻辑行内的字符下标 → { 行, 该行内 1-based 列号 }。 */
 function toPosition(rows: LogicalRow[], index: number): { row: LogicalRow; x: number } | null {
   for (const row of rows) {
     const rowEnd = row.startIndex + row.text.length
-    if (index < row.startIndex || index > rowEnd) continue
+    if (index < row.startIndex || index >= rowEnd) continue
     const local = Math.min(index - row.startIndex, row.columns.length - 1)
     return { row, x: (row.columns[local] ?? 0) + 1 }
   }
@@ -132,15 +288,12 @@ function lastColumn(row: LogicalRow): number {
   return column + 1
 }
 
-/**
- * 终端链接提供者：同时覆盖 HTTP URL 与文件路径（单行与跨行）。
- * 对每条被查询的行只返回落在该行内的那一段，xterm 才能正确做命中高亮。
- */
 export function createTerminalLinkProvider(
   terminal: Terminal,
-  tooltip: LinkTooltip,
-  onOpenPath?: (link: ParsedPathLink) => void,
+  options: TerminalLinkProviderOptions = {},
 ): ILinkProvider {
+  const { onOpenPath, onHoverLink } = options
+
   return {
     provideLinks(bufferLineNumber, callback) {
       const rows = buildLogicalLine(terminal, bufferLineNumber)
@@ -160,19 +313,21 @@ export function createTerminalLinkProvider(
         callback(undefined)
         return
       }
+
       const links: ILink[] = []
       const httpLinks = hasHttp ? extractTerminalHttpLinks(text) : []
+
       const addSpanLink = (
         startIndex: number,
         endIndex: number,
         linkText: string,
-        tooltipText: string,
-        onActivate: (uri: string) => void,
+        label: string,
+        onActivate: () => void,
       ): void => {
+        if (endIndex <= startIndex) return
         const start = toPosition(rows, startIndex)
         const end = toPosition(rows, endIndex - 1)
         if (!start || !end) return
-        // 只保留落在当前行的那一段：起点之前的行不留链接，终点之后的行同样。
         if (bufferLineNumber < start.row.y || bufferLineNumber > end.row.y) return
         const x1 = bufferLineNumber === start.row.y ? start.x : 1
         const x2 = bufferLineNumber === end.row.y ? end.x : lastColumn(current)
@@ -180,25 +335,29 @@ export function createTerminalLinkProvider(
         links.push({
           text: linkText,
           range: { start: { x: x1, y: bufferLineNumber }, end: { x: x2, y: bufferLineNumber } },
-          activate: (event, uri) => {
-            // 终端习惯：⌘/Ctrl+点击才打开，普通点击留给选择文本。
+          activate: (event) => {
             if (!event.metaKey && !event.ctrlKey) return
             event.preventDefault()
-            onActivate(uri)
+            onActivate()
           },
-          hover: () => tooltip.show(tooltipText),
-          leave: () => tooltip.hide(),
+          hover: () => onHoverLink?.(`${label} (${terminalLinkHint()})`),
+          leave: () => onHoverLink?.(null),
         })
       }
 
       for (const parsed of httpLinks) {
-        addSpanLink(parsed.startIndex, parsed.endIndex, parsed.url, parsed.url, openExternalUrl)
+        addSpanLink(parsed.startIndex, parsed.endIndex, parsed.url, parsed.url, () =>
+          openExternalUrl(parsed.url),
+        )
       }
       if (hasSlash && onOpenPath) {
         for (const parsed of extractTerminalPathLinks(text, httpLinks)) {
-          addSpanLink(parsed.startIndex, parsed.endIndex, parsed.path, parsed.path, () => onOpenPath(parsed))
+          addSpanLink(parsed.startIndex, parsed.endIndex, parsed.path, parsed.path, () =>
+            onOpenPath(parsed),
+          )
         }
       }
+
       callback(links.length > 0 ? links : undefined)
     },
   }
