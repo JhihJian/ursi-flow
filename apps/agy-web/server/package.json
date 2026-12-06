@@ -9,6 +9,7 @@
   "scripts": {
     "start": "node src/server.ts",
     "test": "node --test test/*.test.ts",
+    "test:e2e:device": "node --test test/e2e/pty-bridge.test.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "description": "agy-web 服务端：Antigravity CLI 活跃会话探测、无头 prompt() 任务与 TUI PTY WebSocket 桥接",
