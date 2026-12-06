@@ -273,3 +273,42 @@
   font-size: 11px;
   color: var(--draw-muted);
 }
+
+/* ── LaTeX 公式入口与弹窗 ────────────────────────────── */
+
+.draw-app .draw-formula-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--draw-line);
+  border-radius: 8px;
+  background: var(--draw-bg);
+  color: var(--draw-ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 8%);
+  cursor: pointer;
+}
+
+.draw-app .draw-formula-btn:hover {
+  border-color: var(--draw-muted);
+  background: var(--draw-wash);
+}
+
+.draw-formula-dialog {
+  --draw-bg: var(--ws-surface, #ffffff);
+  --draw-line: var(--ws-line, #e2e2df);
+  --draw-ink: var(--ws-ink, #171717);
+  --draw-dim: var(--ws-dim, #525252);
+  --draw-muted: var(--ws-muted, #8a8a86);
+  --draw-mono: var(--ws-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+}
+
+.draw-formula-input {
+  font-family: var(--draw-mono);
+  line-height: 1.5;
+}

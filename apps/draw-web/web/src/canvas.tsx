@@ -1,9 +1,24 @@
-import { useCallback, useMemo } from 'react'
-import { Excalidraw, serializeAsJSON } from '@excalidraw/excalidraw'
-import type { ExcalidrawInitialDataState } from '@excalidraw/excalidraw/types'
+import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { Excalidraw, serializeAsJSON, viewportCoordsToSceneCoords } from '@excalidraw/excalidraw'
+import type {
+  AppState,
+  BinaryFiles,
+  ExcalidrawImperativeAPI,
+  ExcalidrawInitialDataState,
+  UIAppState,
+} from '@excalidraw/excalidraw/types'
 import type { OrderedExcalidrawElement } from '@excalidraw/excalidraw/element/types'
-import type { AppState, BinaryFiles } from '@excalidraw/excalidraw/types'
 import '@excalidraw/excalidraw/index.css'
+import {
+  hitTestFormulaElement,
+  insertFormulaElement,
+  isFormulaElement,
+  isPointInRotatedElementBox,
+  updateFormulaElement,
+  type FormulaImageElement,
+} from './formula-adapter.ts'
+import { FormulaDialog } from './formula-dialog.tsx'
+import { compileLatexToSvg, type CompiledFormulaSvg } from './latex-svg.ts'
 
 /**
  * 一张画布的编辑器实例。
@@ -40,6 +55,11 @@ interface StoredScene {
   files?: unknown
 }
 
+type FormulaEditorState =
+  | { mode: 'create'; initialLatex: '' }
+  | { mode: 'edit'; elementId: string; initialLatex: string }
+  | null
+
 function parseScene(scene: string): StoredScene {
   try {
     const parsed = JSON.parse(scene) as StoredScene
@@ -71,6 +91,19 @@ export default function ExcalidrawCanvas({
   onQueue,
   onError,
 }: ExcalidrawCanvasProps) {
+  const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null)
+  const [formulaState, setFormulaState] = useState<FormulaEditorState>(null)
+  const mountedRef = useRef(true)
+  const requestTokenRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestTokenRef.current += 1
+    }
+  }, [])
+
   const initialData = useMemo<ExcalidrawInitialDataState>(() => {
     const stored = parseScene(scene)
     return {
@@ -95,11 +128,136 @@ export default function ExcalidrawCanvas({
     [onQueue, onError],
   )
 
+  const openCreateFormulaDialog = useCallback(() => {
+    requestTokenRef.current += 1
+    setFormulaState({ mode: 'create', initialLatex: '' })
+  }, [])
+
+  const closeFormulaDialog = useCallback(() => {
+    requestTokenRef.current += 1
+    setFormulaState(null)
+  }, [])
+
+  const renderTopRightUI = useCallback(
+    (_isMobile: boolean, appState: UIAppState) => {
+      if (appState.viewModeEnabled) {
+        return null
+      }
+      return (
+        <button
+          type="button"
+          className="draw-formula-btn"
+          onClick={openCreateFormulaDialog}
+        >
+          插入公式
+        </button>
+      )
+    },
+    [openCreateFormulaDialog],
+  )
+
+  const handleCanvasDoubleClickCapture = useCallback(
+    (event: MouseEvent<HTMLDivElement>) => {
+      if (!api) {
+        return
+      }
+      if (!(event.target instanceof HTMLElement) || !event.target.classList.contains('excalidraw__canvas')) {
+        return
+      }
+      const appState = api.getAppState()
+      if (appState.viewModeEnabled || appState.activeTool.type !== 'selection') {
+        return
+      }
+
+      const { x: sceneX, y: sceneY } = viewportCoordsToSceneCoords(
+        { clientX: event.clientX, clientY: event.clientY },
+        appState,
+      )
+      const sceneElements = api.getSceneElements()
+      const selectedIds = Object.entries(appState.selectedElementIds)
+        .filter(([, selected]) => Boolean(selected))
+        .map(([id]) => id)
+
+      let hit: FormulaImageElement | null = null
+      if (selectedIds.length === 1) {
+        const selectedElement = sceneElements.find((element) => element.id === selectedIds[0])
+        const zoomValue = appState.zoom?.value > 0 ? appState.zoom.value : 1
+        const selectionTolerance = 10 / zoomValue
+        if (
+          isFormulaElement(selectedElement) &&
+          isPointInRotatedElementBox(sceneX, sceneY, selectedElement, selectionTolerance)
+        ) {
+          hit = selectedElement
+        }
+      }
+      if (!hit) {
+        hit = hitTestFormulaElement(sceneX, sceneY, sceneElements)
+      }
+      if (!hit) {
+        return
+      }
+
+      event.preventDefault()
+      event.stopPropagation()
+      requestTokenRef.current += 1
+      setFormulaState({
+        mode: 'edit',
+        elementId: hit.id,
+        initialLatex: hit.customData.latex,
+      })
+    },
+    [api],
+  )
+
+  const handleFormulaSubmit = useCallback(
+    async (latex: string) => {
+      if (!api || !formulaState) {
+        return
+      }
+      const current = formulaState
+      const token = ++requestTokenRef.current
+
+      let compiled: CompiledFormulaSvg
+      try {
+        compiled = await compileLatexToSvg(latex)
+      } catch (error) {
+        if (!mountedRef.current || requestTokenRef.current !== token) {
+          return
+        }
+        throw error
+      }
+
+      if (!mountedRef.current || requestTokenRef.current !== token) {
+        return
+      }
+
+      if (current.mode === 'create') {
+        const created = insertFormulaElement(api, compiled)
+        if (!created) {
+          throw new Error('插入公式元素失败')
+        }
+        setFormulaState(null)
+        return
+      }
+
+      const updated = updateFormulaElement(api, current.elementId, compiled)
+      if (!updated) {
+        onError(new Error('原公式元素已被删除，无法更新'))
+        setFormulaState(null)
+        return
+      }
+      setFormulaState(null)
+    },
+    [api, formulaState, onError],
+  )
+
   return (
-    <div className="draw-canvas">
+    <div className="draw-canvas" onDoubleClickCapture={handleCanvasDoubleClickCapture}>
       <Excalidraw
+        excalidrawAPI={setApi}
         initialData={initialData}
         onChange={handleChange}
+        renderTopRightUI={renderTopRightUI}
         langCode="zh-CN"
         autoFocus
         // 快捷键只在本模块内生效，不抢占宿主的全局按键。
@@ -117,6 +275,13 @@ export default function ExcalidrawCanvas({
           },
           tools: { image: true },
         }}
+      />
+      <FormulaDialog
+        open={formulaState !== null}
+        mode={formulaState?.mode ?? 'create'}
+        initialLatex={formulaState?.initialLatex ?? ''}
+        onSubmit={handleFormulaSubmit}
+        onClose={closeFormulaDialog}
       />
     </div>
   )
