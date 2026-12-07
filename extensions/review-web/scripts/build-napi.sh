@@ -9,7 +9,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REVIEW_WEB="$(cd "$HERE/.." && pwd)"
-PI_WEB_SERVER="$(cd "$REVIEW_WEB/../pi-web/server" && pwd)"
+PI_WEB_SERVER="$(cd "$REVIEW_WEB/../../deprecated/pi-web/server" && pwd)"
 
 case "$(uname -s)-$(uname -m)" in
   Linux-x86_64) TARGET="linux-x64-gnu" ;;

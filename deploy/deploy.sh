@@ -285,7 +285,7 @@ build() {
   # fs-web 依赖的原生模块，产物不入库，必须在发布树里构建。
   npm --prefix "$ROOT/packages/resource-engine" run build:native
   cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/apps/tmux-web/Cargo.toml"
+  cargo build --release --manifest-path "$ROOT/deprecated/tmux-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/extensions/review-web/Cargo.toml"
   cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
 }
