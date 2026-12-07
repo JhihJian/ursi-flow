@@ -1,0 +1,24 @@
+{
+  "name": "@ursi/tmux-session",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "基于 tmux 的跨本机与远程受管终端会话：确定性命名、启动命令构造、存活扫描与销毁。",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@ursi/location": "*"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "typescript": "~5.7.3"
+  }
+}

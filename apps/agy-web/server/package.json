@@ -20,7 +20,7 @@
     "@ursi/pty-relay": "*",
     "@ursi/resource-engine": "*",
     "@ursi/session-contract": "*",
-    "@ursi/sqlite-query": "*",
-    "@ursi/terminal-channel": "*"
+    "@ursi/terminal-channel": "*",
+    "@ursi/tmux-session": "*"
   }
 }

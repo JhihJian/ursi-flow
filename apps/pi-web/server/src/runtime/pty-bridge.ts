@@ -2,6 +2,13 @@ import { basename, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build, parse } from '@ursi/location'
 import { createPtyRelay } from '@ursi/pty-relay'
+import {
+  buildPtyEnv,
+  buildTmuxLaunch,
+  isTmuxAvailable as checkTmuxAvailable,
+  killTmuxSession,
+  tmuxSessionNameOf as formatTmuxSessionName,
+} from '@ursi/tmux-session'
 import { homes } from '../config/registry.ts'
 import { defaultHomeIfValid, HomeError } from '../shared/pi-home.ts'
 import {
@@ -11,7 +18,7 @@ import {
   syncRuntime,
 } from '../sessions/registry.ts'
 import { detectPlugin } from './live-sessions.ts'
-import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome, shellQuote } from './remote.ts'
+import { getResourceEngine, resolvePiCwdUri, resolveRemotePiHome } from './remote.ts'
 
 /**
  * Pi TUI 的终端桥接。WS 握手、帧编解码与 PTY 生命周期归 `@ursi/pty-relay`，
@@ -30,35 +37,12 @@ const REPO_EXTENSION_PATH = fileURLToPath(
   new URL('../../extension/pi-session-heartbeat.ts', import.meta.url),
 )
 
-const cachedTmuxAvailable = new Map<string, boolean>()
-
-function tmuxCacheKey(locationUri: string): string {
-  try {
-    const loc = parse(locationUri)
-    return loc.scheme === 'ssh' && loc.device ? `ssh:${loc.device}` : 'local'
-  } catch {
-    return 'local'
-  }
-}
-
 export async function isTmuxAvailable(locationUri = build('file', '/').uri): Promise<boolean> {
-  const key = tmuxCacheKey(locationUri)
-  const cached = cachedTmuxAvailable.get(key)
-  if (cached !== undefined) return cached
-  try {
-    const res = await getResourceEngine().exec(locationUri, 'tmux', ['-V'], 3_000)
-    const ok = res.exitCode === 0
-    cachedTmuxAvailable.set(key, ok)
-    return ok
-  } catch {
-    cachedTmuxAvailable.set(key, false)
-    return false
-  }
+  return checkTmuxAvailable(getResourceEngine(), locationUri)
 }
 
 export function tmuxSessionNameOf(sessionId: string): string {
-  const clean = sessionId.replace(/[^a-zA-Z0-9_-]/g, '')
-  return `pi-${clean.slice(0, 12) || 'session'}`
+  return formatTmuxSessionName('pi', sessionId)
 }
 
 export function tuiInstanceIdOf(sessionId: string): string {
@@ -182,23 +166,23 @@ export async function buildPiTerminalCommand(spec: PiTerminalLaunchSpec): Promis
     piCmd.push('--', spec.initialPrompt.trim())
   }
 
-  const quotedPi = ['env', `PI_CODING_AGENT_DIR=${homePath}`, ...piCmd].map(shellQuote).join(' ')
-  const quotedCwd = shellQuote(cwd)
-  const tmuxSession = tmuxSessionNameOf(spec.sessionId)
-  const paneTarget = existing?.telemetry.tmuxPane?.trim()
-
-  // 本机与远程同构：tmux 已有该会话（外部终端启动）就 attach 到它的实际会话名，否则新建受管会话
-  const script = paneTarget
-    ? `if command -v tmux >/dev/null 2>&1; then S=$(tmux list-panes -a -F '#{pane_id}|#{session_name}' 2>/dev/null | awk -F'|' -v p=${shellQuote(paneTarget)} '$1==p{print $2; exit}'); if [ -n "$S" ]; then exec tmux attach-session -t "$S"; fi; exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${quotedCwd} -- ${quotedPi}; else cd ${quotedCwd} && exec ${quotedPi}; fi`
-    : `if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s ${shellQuote(tmuxSession)} -c ${quotedCwd} -- ${quotedPi}; else cd ${quotedCwd} && exec ${quotedPi}; fi`
+  const launch = buildTmuxLaunch({
+    prefix: 'pi',
+    sessionId: spec.sessionId,
+    locationUri: resolved.locationUri,
+    cwd,
+    argv: piCmd,
+    commandEnv: { PI_CODING_AGENT_DIR: homePath },
+    tmuxPane: existing?.telemetry.tmuxPane,
+  })
 
   return {
     kind: resolved.kind,
     device: resolved.device,
-    locationUri: resolved.locationUri,
-    command: ['sh', '-lc', script],
-    tmuxSession,
-    cwd,
+    locationUri: launch.locationUri,
+    command: launch.command,
+    tmuxSession: launch.tmuxSession,
+    cwd: launch.cwd,
     homePath,
   }
 }
@@ -208,15 +192,9 @@ export async function killManagedTmuxSessionWhere(
   sessionId: string,
   locationUri: string | null | undefined,
 ): Promise<boolean> {
-  const tmuxSession = tmuxSessionNameOf(sessionId)
   const targetUri =
     locationUri && locationUri.trim() ? resolvePiCwdUri(locationUri).locationUri : build('file', '/').uri
-  try {
-    const res = await getResourceEngine().exec(targetUri, 'tmux', ['kill-session', '-t', tmuxSession], 4_000)
-    return res.exitCode === 0
-  } catch {
-    return false
-  }
+  return killTmuxSession(getResourceEngine(), 'pi', sessionId, targetUri)
 }
 
 // ---------------------------------------------------------------------------
@@ -251,7 +229,7 @@ export const terminalRelay = createPtyRelay<PiRelayData>(TERMINAL_PATH_PATTERN, 
       return {
         locationUri: launch.locationUri,
         command: launch.command,
-        env: { TERM: 'xterm-256color', COLORTERM: 'truecolor' },
+        env: buildPtyEnv(),
         meta: {
           type: 'meta',
           sessionId,

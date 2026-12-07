@@ -13,7 +13,7 @@ references:
 
 ## 功能意图
 
-Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（Antigravity 会话 ID）为唯一身份，直接复用 `agy` 原生 CLI TUI 处理多轮交互、斜杠命令、子 Agent 与工具权限确认，同时在服务端旁路直读 `~/.gemini/antigravity-cli` 的进程锁（`presence/*.lock`）、会话摘要库（`conversation_summaries.db`）与轨迹日志（`brain/<id>/.system_generated/logs/transcript.jsonl`），向工作台侧栏与 `agent-web` 观察台提供细粒度实时会话卡片流，并通过无头模式（`agy --print`）提供一次性 Agent 任务 `prompt()` 接口。
+Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（Antigravity 会话 ID）为唯一身份，直接复用 `agy` 原生 CLI TUI 处理多轮交互、斜杠命令、子 Agent 与工具权限确认，同时基于 `@ursi/tmux-session` 以 `agy-<shortId>` 受管 `tmux` 会话作为活跃终端的唯一事实源，并旁路直读 `~/.gemini/antigravity-cli` 的会话摘要库（`conversation_summaries.db`）、心跳遥测与轨迹日志（`brain/<id>/.system_generated/logs/transcript.jsonl`），向工作台侧栏与 `agent-web` 观察台提供细粒度实时会话卡片流，并通过无头模式（`agy --print`）提供一次性 Agent 任务 `prompt()` 接口。
 
 遵循「基座是契约不是服务」原则：
 
@@ -33,7 +33,7 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 1. **启动本机 agy**：在 agy 工作台选定本机目录点「新建 TUI 会话」，页面出现可交互的原生 `agy` TUI，会话立即出现在侧栏与 `agent-web`。`cwd` 不存在、`agy` 不在 PATH、用户中途关页，都只影响这一个会话，服务进程不退出。
 2. **启动远程设备的 agy**：在 fs-web 选中 `ssh://<设备>/abs/path` 目录后新建 TUI 会话，`agy` 在该设备上启动并绑定该目录。远程 `agy` 装在 `~/.local/bin`、`/opt/homebrew/bin` 等登录 shell 才有的路径下时也能启动。
 3. **从 fs-web 目录直接启动**：在 fs-web 点选任意目录（本机或远程），agy 顶栏 CWD 立刻显示该目录，点「新建 TUI 会话」就在该目录启动，不需要再选一次。选中文件时取其所在目录。
-4. **切设备快速查到活跃会话**：任意已登记设备上有 `agy` 进程持有 `presence/<id>.lock`，该会话在锁出现后 3 秒内进入 `GET /api/sessions` 与 SSE 流；进程退出后 15 秒内移除。探测不依赖心跳插件是否安装。
+4. **切设备快速查到活跃会话**：任意已登记设备上存在 `agy-<shortId>` 受管 `tmux` 会话且窗格存活，该会话在扫描出现后 3 秒内进入 `GET /api/sessions` 与 SSE 流；`agy` 退出导致 `tmux` 会话销毁后自动移除。探测不依赖心跳插件是否安装。
 5. **会话列表与状态正确**：侧栏只列有活跃进程、本服务打开中 TUI 或本服务运行中任务的会话，按项目目录与设备分组，分组与会话行均标识所属设备（本机或远程设备名），每行显示阶段（思考 / 输出 / 工具调用 / 等待工具 / 等待用户）与轮数和 Token；阶段与 Token 来自心跳时实时更新，没有心跳时显示 `等待用户` 并以 SQLite 的 `step_count` 折算轮数。外部终端启动的会话默认在侧栏隐藏（可通过侧栏开关切换显示），显示时标「外部」；web 启动的会话可一键关闭。远程会话的目录始终是 `ssh://` URI，不退化为裸路径。
 
 ## 关键功能与验收
@@ -43,13 +43,12 @@ Antigravity CLI (`agy`) 的浏览器端专职工作台：以 `conversationId`（
 #### 验收
 
 - 服务端直读 `AGY_HOME`（默认 `~/.gemini/antigravity-cli`）：
-  1. **进程锁探测（`presence/<conversationId>.lock`）**：这是「会话活跃」的唯一事实来源。本机用 `lsof +D <AGY_HOME>/presence` 一次列出所有持有锁文件的进程（Linux 与 macOS 同一条命令，耗时 200ms 内），远程设备经 `ursi-agent` 执行同一条命令。由此得到 `conversationId -> pid`，再按平台补全 `TMUX_PANE` 与进程工作目录兜底（Linux 读 `/proc/<pid>/environ` 与 `/proc/<pid>/cwd`，macOS 用 `lsof -p <pid>` 读 cwd）。锁文件存在但没有进程持有它视为陈旧，不算活跃。每 2 秒扫一次，结果整体替换。
-  2. **生命周期心跳插件合流（`plugin/agy-session-heartbeat` -> `state/running-sessions/<conversationId>.json`）**：只提供实时 `phase` 与 `tokens` 遥测，不决定会话是否活跃。提供与 `pi-session-heartbeat.ts` 同构的 v2 Antigravity 插件（通过 `hooks.json` 的 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop` 钩子原子写出），并提供 `GET /api/plugin` 与 `POST /api/plugin/install` 一键部署到 `~/.gemini/config/plugins/agy-session-heartbeat`。心跳文件里出现但锁探测里没有的会话不进活跃列表。
-  3. **元数据合并（`conversation_summaries.db`）**：只读查询 `conversation_summaries` 表，提取 `title`、`preview`、`workspace_uris`（位置契约 URI 数组，如 `["file:///data/dev/ursi-flow"]`）、`status`、`parent_conversation_id`、`step_count`、`last_modified_time`、`last_user_input_time`。
+  1. **受管 `tmux` 会话探测（`@ursi/tmux-session`）**：这是「终端会话活跃」与基础信息获取的唯一事实来源。服务端每 2 秒在本机与已登记远程设备上经 `@ursi/resource-engine` 执行 `tmux ls -F ... | grep '^agy-'`，直接读取 `session_name`、`pane_current_path`、`pane_current_command`、`@status`、`@title`、`pane_id`、`pane_pid`，并通过 `@ursi_session_id` 与 `@ursi_cwd` 还原完整会话标识与位置 URI。
+  2. **生命周期状态插件（`plugin/agy-session-heartbeat`）**：在 `SessionStart`、`PreInvocation`、`PreToolUse`、`PostToolUse`、`PostInvocation`、`Stop` 钩子中直接通过 `tmux set-option` 写入当前会话的 `@status`（`running` / `idle`）与 `@title`，不再写中间 JSON 文件。提供 `GET /api/plugin` 与 `POST /api/plugin/install` 一键部署到 `~/.gemini/config/plugins/agy-session-heartbeat`。
   4. **实时轨迹遥测（`brain/<id>/.system_generated/logs/transcript.jsonl`）**：读取活跃会话的 `transcript.jsonl`，提取首条用户提问 `firstMessage`、最新一轮用户指令 `latestMessage`（自动剥离 `<USER_REQUEST>` 等系统包装标签）、已完成回合数 `completedTurns`、模型名 `model`、累计 Token（`input`、`output`、`cacheRead`、`total`）与当前上下文水位 `contextTokens`，并推导细粒度阶段 `phase`：
      - `output`（`thinking` | `talking` | `tool_calling`）：附带 `inputTokens`、`outputTps` 与 `streamingOutputTokens`。
      - `wait`（`wait_tool` | `wait_user` | `wait_llm`）：工具执行期间展示 `toolName` 与参数摘要 `toolDetail`（如 `toolSummary`、`Path` 或 `CommandLine`）；调用 `ask_question` 时标记 `wait_user`（`interactionKind: 'select'`）。
-- `GET /api/sessions` 与 `GET /api/sessions/events`（SSE）返回与 `pi-web` 同构的会话投影列表；默认只返回当前活跃会话（有进程持有 `presence` 锁、本服务正在运行的无头任务或本服务打开中的 TUI 会话）。实体的 `cwd` 对远程会话是 `ssh://<设备>/abs/path`，`locationUri` 同值，前端所有以 `cwd` 为参数的调用都原样传回服务端。当 `agy` 进程退出（锁释放 / PTY 正常结束）或用户主动关闭会话时，服务端自动清理本地登记与残留心跳文件，并终止关联的受管 `tmux` 会话或窗格，通过 SSE `removed` 事件实时通知侧栏与终端面板移除。
+- `GET /api/sessions` 与 `GET /api/sessions/events`（SSE）返回与 `pi-web` 同构的会话投影列表；默认只返回当前活跃会话（存在存活的受管 `tmux` 会话或本服务正在运行的无头任务）。实体的 `cwd` 对远程会话是 `ssh://<设备>/abs/path`，`locationUri` 同值，前端所有以 `cwd` 为参数的调用都原样传回服务端。当 `agy` 进程退出（`tmux` 会话结束）或用户主动关闭会话时，服务端自动清理本地登记与残留心跳文件，并终止关联的受管 `tmux` 会话，通过 SSE `removed` 事件实时通知侧栏与终端面板移除。
 
 ### 专职化 TUI 终端封装
 
@@ -58,13 +57,13 @@ PTY 与 WebSocket 的骨架来自 `@ursi/pty-relay`，本模块只负责拼 `agy
 #### 验收
 
 - 所有终端会话以 `conversationId` 寻址（新建会话时支持传 `new` 或由 `POST /api/sessions` 预建会话分配标识）：
-  - 远端/本机有 `tmux` 时，每个会话映射到确定性的 tmux 会话名 `agy-<id前8位>`：
+  - 目标环境必须具备 `tmux`，每个会话由 `@ursi/tmux-session` 映射到确定性的会话名 `agy-<id前12位>`，并写入 `@ursi_session_id` 与 `@ursi_cwd` 会话选项：
     - 若该会话已在某个 tmux pane 中运行（`tmuxPane` 非空），WebSocket 直接 attach 到该进程所在的 tmux 会话，实现桌面终端与 Web 端无缝共享同一 `agy` TUI。
-    - 若该会话未在运行，执行 `tmux new-session -A -s agy-<shortId> -c <cwd> -- agy --conversation <id>`（新建会话时带 `--model`、`--mode`、`--effort` 或 `-i <initialPrompt>`），直接以 `agy` 作为窗口主进程，退出 TUI 即自动结束 tmux 会话。
-  - 本机无 `tmux` 时自动回退为直接在本机 PTY 中启动 `agy`。
+    - 若该会话未在运行，执行 `tmux -u new-session -d -s agy-<shortId> -c <cwd> -- agy ...`（新建会话时带 `--model`、`--mode`、`--effort` 或 `-i <initialPrompt>`，旧会话带 `--conversation <id>`），直接以 `agy` 作为窗口主进程，退出 TUI 即自动结束 tmux 会话。
+  - 缺少 `tmux` 时以非零退出码报错返回前端，不再静默回退无 tmux 启动。
   - PTY 一律经 `@ursi/resource-engine` 的 `openPty` 打开，本机 `file://` 与远程 `ssh://` 同一条路径，不再另起 `python3` 脚本。启动命令在本机与远端都包在登录 shell（`sh -lc`）里，使 `~/.local/bin`、`/opt/homebrew/bin` 等用户安装目录进 PATH。
-  - 启动失败（目录不存在、`agy` 不在 PATH、PTY 创建失败）以 WebSocket `error` 帧回给页面并移除该会话登记，服务进程本身不退出。
-  - 会话活跃性有两条来源，取并集：有进程持有 `presence` 锁（外部终端或 web 启动后已发过消息的 TUI），或本服务打开的 PTY 仍在。`agy` 到欢迎页时还不建会话、不拿锁，所以 web 打开的 TUI 在发出第一条消息之前靠 PTY 撑着，不能因为「还没见到锁」就撤出列表。关标签页只断开 PTY，`tmux` 里的 `agy` 继续运行，锁接管它的生死；PTY 结束时进程从未被锁探测到过才撤登记。关掉它只有一个入口：侧栏 `×` 或 `DELETE /api/sessions/:id` 杀受管 `tmux` 会话。
+  - 启动失败（目录不存在、`agy` 不在 PATH、`tmux` 缺失、PTY 创建失败）以 WebSocket `error` 帧回给页面并移除该会话登记，服务进程本身不退出。
+  - 关标签页只断开 PTY，`tmux` 里的 `agy` 继续运行，由 `tmux` 扫描接管其生死；关掉它只有一个入口：侧栏 `×` 或 `DELETE /api/sessions/:id` 杀受管 `tmux` 会话。
   - 若该会话正被外部终端进程或后台无头任务占用（`originated !== 'web'` 或 `occupied: true`），服务端与前端将其作为受保护的外部会话处理：外部会话默认在侧栏隐藏，用户开启显示开关后可见，侧栏标注「外部」徽标且不渲染强制关闭按钮 `×`，点击时主工作区展示只读观察视图（实时阶段 `phase`、模型、轮数、Token、宿主 PID、最新指令，以及查看 Brain 产物或在此目录新建 Web TUI 会话的快捷入口），防止网页端抢占会话锁或误杀外部终端正在运行的任务；当用户在原外部终端退出 `agy` 后，会话自动从侧栏移除。
 - 主工作区顶栏提供 Agent 语义快捷操作：切换/定位项目目录（`DirCompleter`）、查看实时 Token、上下文水位（支持点击发送 `/context` 与 `/compact` 压缩上下文）与阶段胶囊、一键向 TUI 发送 `Esc`（中断当前输出），以及一键在右侧 `fs-web` 文件栏打开该会话的 `brain/<id>` 产物目录。
 - 终端面板来自共享的浏览器终端层（`@ursi/terminal`，亮/暗双主题灰阶印刷色板、选中即复制与剪贴板写入、Ctrl/Cmd+F 搜索、尺寸自适应与多标签保活），本模块只负责拼 WS 地址与 `agy` 启动参数；声明 `keepMounted: true` 保证折叠或切换模块时不丢失终端状态。

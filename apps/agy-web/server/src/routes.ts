@@ -21,7 +21,6 @@ import {
   listSessionArtifacts,
   onCollectionChange,
   registerLocalSession,
-  removeHeartbeatFile,
   removeLocalSession,
   resolveCwdUri,
   syncAgySessions,
@@ -163,7 +162,7 @@ const ROUTES: Array<[string, string | RegExp, (ctx: RouteCtx) => Promise<void> |
   }],
   ['GET', /^\/api\/sessions\/([^/]+)$/, async ({ res, params }) => {
     const id = decodeURIComponent(params[0])
-    await syncAgySessions(AGY_HOME, { refreshSummaries: true })
+    await syncAgySessions()
     const session = getAgySession(id)
     if (!session) throw new AgyError(`找不到会话：${id}`, 404, 'session_not_found')
     sendJson(res, 200, { session, artifacts: await listSessionArtifacts(session) })
@@ -176,7 +175,6 @@ const ROUTES: Array<[string, string | RegExp, (ctx: RouteCtx) => Promise<void> |
     }
     abortAgySessionTask(id)
     const killedTmux = await killManagedTmuxSession(id, null, existing?.locationUri)
-    await removeHeartbeatFile(id, existing?.locationUri)
     removeLocalSession(id)
     sendJson(res, 200, { id, killedTmux, removed: true })
   }],

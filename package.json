@@ -42,6 +42,7 @@
     "packages/sqlite-query",
     "packages/terminal",
     "packages/terminal-channel",
+    "packages/tmux-session",
     "packages/workspace-shell",
     "vendor/dev-demand/packages/*"
   ],

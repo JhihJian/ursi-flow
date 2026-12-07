@@ -40,8 +40,8 @@ describe('pty-bridge', () => {
       assert.equal(result.command[0], 'sh')
       assert.equal(result.command[1], '-lc')
       const script = result.command[2]
-      assert.ok(script.startsWith("if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s 'pi-11111111-222' -c "), script)
-      assert.ok(script.includes(`-- 'env' 'PI_CODING_AGENT_DIR=${homeDir}' 'pi' '--session-id' '11111111-2222-3333-4444-555555556666'`), script)
+      assert.ok(script.includes("tmux -u new-session -d -s 'pi-11111111-222' -c "), script)
+      assert.ok(script.includes(`-- env 'PI_CODING_AGENT_DIR=${homeDir}' 'pi' '--session-id' '11111111-2222-3333-4444-555555556666'`), script)
       assert.ok(script.includes(`'--session-dir' '${join(homeDir, 'sessions')}'`), script)
       assert.ok(script.includes(`'--model' 'anthropic/claude-sonnet-4'`), script)
       assert.ok(script.includes(`'--thinking' 'high'`), script)
