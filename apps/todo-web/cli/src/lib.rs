@@ -15,39 +15,36 @@ use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
 use crate::remote::{check_remote_health, create_done_task_remote, RemoteError};
 use crate::uri::resolve_project_uri;
 
-const HELP_TEXT: &str = "\
+const HELP_CORE: &str = "\
 todo - SUMM-Todo CLI
 
 USAGE:
-  todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
-  todo queue ls [--json]
-  todo queue push
+  todo done --path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [OPTIONS]
+  todo queue <ls [--json] | push>
   todo --health
 
-COMMANDS:
-  done         Create a completed task directly
-  queue ls     List locally queued tasks waiting to be pushed
-  queue push   Push locally queued tasks to the remote API
-  --health     Check configuration and connectivity to local DB or remote API
-
-OPTIONS FOR `done`:
-  --project-path <PATH>   Project directory path or location URI (alias: --path) [required]
-  --title <TEXT>          Task title [required unless --title-file or --json]
-  --title-file <FILE>     Read task title from file ('-' for stdin)
-  --record <TEXT>         Work process record / log (alias: --log) [required unless --record-file or --json]
-  --record-file <FILE>    Read record from file ('-' for stdin; alias: --log-file)
-  --result <TEXT>         Task result [required unless --result-file or --json]
-  --result-file <FILE>    Read result from file ('-' for stdin)
-  --project-name <NAME>   Optional project name (matched before project path URI)
-  --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
-
-ENVIRONMENT:
-  URSI_DATA_DIR           Base data directory (default: $HOME/.ursi)
-  TODO_DB_PATH            Local SQLite DB path (default: $URSI_DATA_DIR/todo/todo.db)
-  TODO_API_URL            Remote todo-web server URL (switches CLI to remote mode)
-  TODO_DEVICE             Device name for ssh://<device>/... URIs (required in remote mode)
-  TODO_QUEUE_PATH         Offline queue file path (default: $URSI_DATA_DIR/todo/cli-queue.json)
+DONE OPTIONS:
+  --path, --project-path <PATH>   Project path or URI (required)
+  --project-name <NAME>           Project name
+  --title, --title-file <VAL>     Task title (file or '-' for stdin)
+  --record, --record-file <VAL>   Work log (alias: --log/--log-file)
+  --result, --result-file <VAL>   Task result (file or '-' for stdin)
+  --json <INPUT>                  JSON payload (inline, '@file', or '-')
 ";
+
+const HELP_ENV: &str = "\nENV:
+  URSI_DATA_DIR / TODO_DB_PATH    Local DB (default: ~/.ursi/todo/todo.db)
+  TODO_API_URL + TODO_DEVICE      Remote mode & ssh://<device> name
+  TODO_QUEUE_PATH                 Offline queue path
+";
+
+pub fn format_help(configured: bool) -> String {
+    if configured {
+        HELP_CORE.to_string()
+    } else {
+        format!("{HELP_CORE}{HELP_ENV}")
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct DoneJsonInput {
@@ -239,7 +236,8 @@ pub async fn run_cli<R: Read, W1: Write, W2: Write>(
             "-h" | "--help" | "help"
         )
     {
-        let _ = write!(stdout, "{HELP_TEXT}");
+        let configured = CliConfig::from_env().is_ok_and(|cfg| cfg.is_configured());
+        let _ = write!(stdout, "{}", format_help(configured));
         return 0;
     }
     if matches!(args[0].as_str(), "-V" | "--version") {
@@ -268,7 +266,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "--help" | "help")
     {
-        let _ = write!(stdout, "{HELP_TEXT}");
+        let _ = write!(stdout, "{}", format_help(config.is_configured()));
         return 0;
     }
 
@@ -282,7 +280,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 }
             },
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
