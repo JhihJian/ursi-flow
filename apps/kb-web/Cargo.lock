@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "kb-cli"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "kb-core",
@@ -570,7 +570,7 @@ dependencies = [
 
 [[package]]
 name = "kb-core"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "serde",
  "unicode-normalization",
@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "kb-engine"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "bm25-search",
  "chrono",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "kb-mcp"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "kb-core",
  "kb-engine",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "kb-server"
-version = "0.1.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "kb-core",
