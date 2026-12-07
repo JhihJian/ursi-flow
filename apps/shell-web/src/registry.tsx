@@ -4,16 +4,12 @@ import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
 import { createDrawModule } from '@ursi/draw-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
-import { createTmuxModule } from '@ursi/tmux-web/module'
-import { createPiModule } from '@ursi/pi-web/module'
-import { createAgyModule } from '@ursi/agy-web/module'
 import { createKbModule } from '@ursi/kb-web/module'
 import { createRouterModule } from '@ursi/router-web/module'
 import { createCrossingModule } from '@ursi/crossing-web/module'
 import { createAssistantModule } from '@ursi/assistant-web/module'
 import {
   buildEntityUri,
-  invokeItemAction,
   invokeObjectAction,
   tryParseEntityUri,
   type EntityUri,
@@ -22,9 +18,6 @@ import '@ursi/sidebar/style.css'
 import '@ursi/draw-web/module.css'
 import '@ursi/crossing-web/module.css'
 import '@ursi/fs-web/module.css'
-import '@ursi/tmux-web/module.css'
-import '@ursi/pi-web/module.css'
-import '@ursi/agy-web/module.css'
 import '@ursi/kb-web/module.css'
 import '@ursi/router-web/module.css'
 import '@ursi/assistant-web/module.css'
@@ -58,9 +51,6 @@ export const STORAGE_KEY = 'ursi.workspace.v4'
 const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
-  'tmux-web': '@ursi/tmux-web/module',
-  'pi': '@ursi/pi-web/module',
-  'agy': '@ursi/agy-web/module',
   'kb': '@ursi/kb-web/module',
   'router': '@ursi/router-web/module',
   'crossing-web': '@ursi/crossing-web/module',
@@ -212,67 +202,8 @@ function assertRegistry(modules: WorkspaceModule[], views: WorkspaceView[]): voi
  * 组合根是唯一同时看见多个模块的地方，跨模块的边在这里显式接线：
  * 用 import 连边，删掉文件模块会直接编译失败，不留运行期才发现的悬空调用。
  */
-/**
- * tmux-web 与 fs-web 双向注入：
- * - fs-web 的「在此打开终端」调 tmux.commands.openTerminal
- * - tmux-web 的终端 cwd 同步与路径链接跳转调 files.commands.syncLocation / openLocation
- * 设备清单归 fs-web，终端归 tmux-web。
- */
-let syncFilesLocation:
-  | ((target: { uri: string; source?: string; label?: string } | null) => void)
-  | undefined
-let openInFiles:
-  | ((target: { uri: string; source?: string; label?: string; filePath?: string }) => Promise<void>)
-  | undefined
-let getFilesSelectedLocation: (() => string | null) | undefined
-
-const tmux = createTmuxModule({
-  apiBaseUrl: '/api/tmux-web',
-  host: {
-    syncFilesLocation: (target) => syncFilesLocation?.(target),
-    openInFiles: (target) => openInFiles?.(target) ?? Promise.resolve(),
-    getSelectedLocation: () => getFilesSelectedLocation?.() ?? null,
-  },
-})
-
-/**
- * fs 自己列设备清单（选目录器用），终端由 tmux-web 提供（目录右键用）。
- * fs 不 import tmux-web，只接一个函数；tmux-web 被移除时这里编译失败。
- */
 const files = createFsModule({
   apiBaseUrl: '/api/fs-web',
-  host: { openTerminal: tmux.commands.openTerminal },
-})
-
-syncFilesLocation = files.commands.syncLocation
-openInFiles = files.commands.openLocation
-getFilesSelectedLocation = files.commands.getSelectedLocation
-
-/** Pi Web 是一个模块：配置、对话、会话共用同一份 home 与会话实体。 */
-// pi 的选 home 目录也走 fs 的 browse：仓库里只有这一份浏览实现，pi 自己的路由已删。
-// pi 进程仍只在本机跑，DirCompleter 选中 ssh 位置时 pi 侧会拒绝。
-const piModule = createPiModule({
-  apiBaseUrl: '/api/pi',
-  storageKey: 'ursi.pi',
-  host: {
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
-    devices: files.commands.listDevices,
-    deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
-    openInFiles: files.commands.openLocation,
-    getSelectedLocation: files.commands.getSelectedLocation,
-    subscribeSelectedLocation: files.commands.subscribeSelectedLocation,
-  },
-})
-
-const agyModule = createAgyModule({
-  apiBaseUrl: '/api/agy',
-  storageKey: 'ursi.agy',
-  host: {
-    openInFiles: files.commands.openLocation,
-    getSelectedLocation: files.commands.getSelectedLocation,
-    subscribeSelectedLocation: files.commands.subscribeSelectedLocation,
-  },
 })
 
 const kbModule = createKbModule({
@@ -282,14 +213,6 @@ const kbModule = createKbModule({
     listDir: files.commands.browse,
     createDir: files.commands.createDir,
     openInFiles: files.commands.openLocation,
-    dispatchAgent: async (opts) => {
-      const target = opts.target === 'agy' ? 'agy' : 'pi'
-      const res =
-        target === 'agy'
-          ? await agyModule.commands.prompt({ instruct: opts.instruct, cwd: opts.cwd, wait: opts.wait })
-          : await piModule.commands.prompt({ instruct: opts.instruct, cwd: opts.cwd })
-      return { target, sessionId: res.sessionId, answer: res.answer }
-    },
   },
 })
 
@@ -313,7 +236,6 @@ const todoModule = createTodoModule({
     createDir: files.commands.createDir,
     devices: files.commands.listDevices,
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
-    openTerminal: tmux.commands.openTerminal,
     syncFilesLocation: files.commands.syncLocation,
     openInFiles: files.commands.openLocation,
     routeTask: (target) => {
@@ -326,10 +248,6 @@ const todoModule = createTodoModule({
 const routerModule = createRouterModule({
   apiBaseUrl: '/api/router-web',
   storageKey: 'ursi.router',
-  executors: [
-    { id: 'agy', label: 'Agy Agent' },
-    { id: 'pi', label: 'Pi Agent' },
-  ],
   host: {
     contextProvider: async (query, caller) => {
       const res = await kbModule.commands.search({ query, limit: 6 })
@@ -356,29 +274,6 @@ const routerModule = createRouterModule({
         content: h.card.body,
         source: `${h.card.id}-${h.card.title}.md`,
       }))
-    },
-    executor: async (req) => {
-      const target = req.executorId === 'pi' ? 'pi' : 'agy'
-      if (req.caller) {
-        const receipt = await invokeItemAction({
-          action: target === 'pi' ? piModule.commands.entityPrompt : agyModule.commands.entityPrompt,
-          input: { caller: req.caller, instruct: req.instruction },
-          verb: 'prompt',
-          saveRelation: routerModule.commands.saveRelation,
-        })
-        return {
-          runId: `${target}:${receipt.data.sessionId}`,
-          output: receipt.data.answer ?? '',
-        }
-      }
-      const res =
-        target === 'pi'
-          ? await piModule.commands.prompt({ instruct: req.instruction })
-          : await agyModule.commands.prompt({ instruct: req.instruction, wait: true })
-      return {
-        runId: `${target}:${res.sessionId}`,
-        output: res.answer ?? '',
-      }
     },
     onTicketClosed: async (ticket) => {
       const ticketUri = buildEntityUri({
@@ -477,8 +372,6 @@ const crossingModule = createCrossingModule({
         return { cards, relations: [], missing }
       },
     },
-    agy: agyModule.entityProvider,
-    pi: piModule.entityProvider,
   },
   resolveSelectionUri: (sel): EntityUri | null => {
     if (!sel) return null
@@ -487,9 +380,6 @@ const crossingModule = createCrossingModule({
     }
     if (sel.kind === 'router.ticket') {
       return buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: sel.id })
-    }
-    if (sel.kind === 'agy.session') {
-      return buildEntityUri({ app: 'agy', entityType: 'object', kind: 'session', localId: sel.id })
     }
     return null
   },
@@ -502,12 +392,6 @@ const crossingModule = createCrossingModule({
     } else if (parsed.app === 'router' && parsed.kind === 'ticket') {
       if (shell?.enabled('router')) shell.reveal('router')
       routerModule.commands.openTicket({ ticketId: parsed.localId })
-    } else if (parsed.app === 'agy' && parsed.kind === 'session') {
-      if (shell?.enabled('agy')) shell.reveal('agy')
-      agyModule.commands.openSession({ sessionId: parsed.localId })
-    } else if (parsed.app === 'pi' && parsed.kind === 'session') {
-      if (shell?.enabled('pi')) shell.reveal('pi')
-      piModule.commands.openSession({ sessionId: parsed.localId })
     } else if (parsed.app === 'kb') {
       if (shell?.enabled('kb')) shell.reveal('kb')
     }
@@ -526,9 +410,6 @@ const MODULES: WorkspaceModule[] = [
   todoModule,
   routerModule,
   kbModule,
-  tmux,
-  piModule,
-  agyModule,
   drawModule,
 ]
 
@@ -570,36 +451,11 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     capability:
       'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices；host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation',
   },
-  { from: 'todo', to: 'tmux-web', capability: 'host.openTerminal → tmux.commands.openTerminal' },
-  {
-    from: 'tmux-web',
-    to: 'fs-web',
-    capability:
-      '前端：host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation → fs.commands.getSelectedLocation；服务端：向 fs-web 查设备清单与 ssh 参数',
-  },
-  {
-    from: 'agy',
-    to: 'fs-web',
-    capability:
-      'host.openInFiles → fs.commands.openLocation；host.getSelectedLocation / subscribeSelectedLocation → fs.commands.getSelectedLocation / subscribeSelectedLocation',
-  },
-  {
-    from: 'pi',
-    to: 'fs-web',
-    capability:
-      'host.listDir / createDir / devices → fs.commands（Pi home 选择）；host.openInFiles → fs.commands.openLocation；host.getSelectedLocation / subscribeSelectedLocation → fs.commands.getSelectedLocation / subscribeSelectedLocation',
-  },
   {
     from: 'kb',
     to: 'fs-web',
     capability:
       'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
-  },
-  {
-    from: 'kb',
-    to: 'pi / agy',
-    capability:
-      'host.dispatchAgent → pi.commands.prompt / agy.commands.prompt（支持选择 pi / agy 辅助起草与润色卡片草稿）',
   },
   {
     from: 'assistant',
@@ -619,11 +475,6 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
   },
   {
     from: 'router',
-    to: 'pi / agy',
-    capability: 'host.executor → pi.commands.prompt / agy.commands.prompt（或 entityPrompt）',
-  },
-  {
-    from: 'router',
     to: 'todo',
     capability: 'host.onTicketClosed → todo.commands.updateTaskOutcome（组合根订阅终态回写）',
   },
@@ -635,9 +486,8 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
  * 其余模块（知识库、Agents）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'draw'] },
+  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'draw'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
-  { id: 'agents', title: 'Agents', modules: ['pi', 'agy'] },
   { id: 'draw', title: '白板', modules: ['draw'] },
 ]
 

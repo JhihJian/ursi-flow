@@ -11,12 +11,6 @@ const todoSrc = fileURLToPath(new URL('../todo-web/web/src', import.meta.url))
 const todoApi = process.env.TODO_WEB_API ?? 'http://127.0.0.1:8090'
 /** fs-web 的同源 API。 */
 const fsApi = `http://${process.env.FS_WEB_HOST ?? '127.0.0.1'}:${process.env.FS_WEB_PORT ?? '8199'}`
-/** tmux-web（目录 apps/tmux-web）的同源 API；前缀在代理层重写，服务端路由保持 /api 不动。 */
-const tmuxApi = process.env.TMUX_WEB_API ?? 'http://127.0.0.1:8091'
-/** Pi Web（配置、对话运行时、会话浏览）；模块前缀剥掉后，服务端路由保持 /api 不动。 */
-const piWebApi = process.env.PI_WEB_API ?? 'http://127.0.0.1:8093'
-/** Agy Web（Antigravity CLI 活跃会话遥测、无头任务与 TUI 终端桥）。 */
-const agyWebApi = process.env.AGY_WEB_API ?? 'http://127.0.0.1:8096'
 /** kb-web 知识库把关台接口；前缀剥掉后回到服务端的 /api。 */
 const kbApi = process.env.KB_WEB_API ?? 'http://127.0.0.1:8098'
 /** router-web 任务路由与把关台接口；前缀剥掉后回到服务端的 /api。 */
@@ -41,24 +35,6 @@ const proxy = {
     target: drawApi,
     changeOrigin: false,
     rewrite: (path: string) => path.replace(/^\/api\/draw-web/, '/api'),
-  },
-  '/api/tmux-web': {
-    target: tmuxApi,
-    changeOrigin: false,
-    ws: true,
-    rewrite: (path: string) => path.replace(/^\/api\/tmux-web/, '/api'),
-  },
-  '/api/pi': {
-    target: piWebApi,
-    changeOrigin: false,
-    ws: true,
-    rewrite: (path: string) => path.replace(/^\/api\/pi/, ''),
-  },
-  '/api/agy': {
-    target: agyWebApi,
-    changeOrigin: false,
-    ws: true,
-    rewrite: (path: string) => path.replace(/^\/api\/agy/, ''),
   },
   '/api': { target: todoApi, changeOrigin: false },
 }
