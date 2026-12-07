@@ -1,5 +1,6 @@
 pub mod config;
 pub mod local;
+pub mod ops;
 pub mod queue;
 pub mod remote;
 pub mod resolver;
@@ -8,11 +9,22 @@ pub mod uri;
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
 use std::io::{Read, Write};
+use std::str::FromStr;
+use todo_core::{Priority, Status};
 
 use crate::config::{CliConfig, TargetMode};
-use crate::local::{check_local_health, create_done_task_local};
+use crate::local::{
+    check_local_health, create_done_task_local, create_project_local, delete_tasks_local,
+    get_task_local, list_projects_local, list_tasks_local, merge_tasks_local,
+    update_project_local, update_task_local,
+};
+use crate::ops::{parse_clearable, TaskFilter, TaskUpdate};
 use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
-use crate::remote::{check_remote_health, create_done_task_remote, RemoteError};
+use crate::remote::{
+    check_remote_health, create_done_task_remote, create_project_remote, delete_tasks_remote,
+    get_task_remote, list_projects_remote, list_tasks_remote, merge_tasks_remote,
+    update_project_remote, update_task_remote, RemoteError,
+};
 use crate::uri::resolve_project_uri;
 
 const HELP_TEXT: &str = "\
@@ -20,12 +32,26 @@ todo - SUMM-Todo CLI
 
 USAGE:
   todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
+  todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]
+  todo show <TASK_ID> [--json]
+  todo update <TASK_ID> [OPTIONS]
+  todo merge --into <TARGET_ID> <SOURCE_ID>... [OPTIONS]
+  todo rm <TASK_ID>... [--json-out]
+  todo project ls [--json]
+  todo project create --name <NAME> [--path <PATH>] [--description <TEXT>] [--json-out]
+  todo project update <PROJECT_ID> [--name <NAME>] [--path <PATH|none>] [--description <TEXT|none>] [--json-out]
   todo queue ls [--json]
   todo queue push
   todo --health
 
 COMMANDS:
   done         Create a completed task directly
+  ls           List tasks with optional project, status, or period filters
+  show         Show full details of a single task
+  update       Update task fields and parent_id / pre_id relations
+  merge        Merge multiple granular tasks into a target intent-level task
+  rm           Delete one or more tasks (clears dangling parent_id/pre_id links)
+  project      Manage projects (ls, create, update)
   queue ls     List locally queued tasks waiting to be pushed
   queue push   Push locally queued tasks to the remote API
   --health     Check configuration and connectivity to local DB or remote API
@@ -40,6 +66,32 @@ OPTIONS FOR `done`:
   --result-file <FILE>    Read result from file ('-' for stdin)
   --project-name <NAME>   Optional project name (matched before project path URI)
   --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
+
+OPTIONS FOR `update`:
+  --title <TEXT>          New task title
+  --status <STATUS>       pending | in_progress | done
+  --priority <PRIORITY>   high | medium | low
+  --project <ID_OR_NAME>  Assign project ('none' to clear)
+  --parent <ID>           Set parent_id ('none' to clear)
+  --pre <ID>              Set pre_id ('none' to clear)
+  --record <TEXT>         Set process record / log (alias: --log; 'none' to clear)
+  --record-file <FILE>    Read log from file ('-' for stdin; alias: --log-file)
+  --result <TEXT>         Set task result ('none' to clear)
+  --result-file <FILE>    Read result from file ('-' for stdin)
+  --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
+  --json-out              Print updated task as JSON
+
+OPTIONS FOR `merge`:
+  --into <TARGET_ID>      Target task ID to keep and merge into [required]
+  <SOURCE_ID>...          One or more source task IDs to merge and delete [required]
+  --title <TEXT>          Override target task title (recommended: intent-level summary)
+  --record <TEXT>         Override merged process record / log (alias: --log)
+  --record-file <FILE>    Read log from file ('-' for stdin; alias: --log-file)
+  --result <TEXT>         Override merged result
+  --result-file <FILE>    Read result from file ('-' for stdin)
+  --dry-run               Preview merge plan and relation redirects without writing
+  --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
+  --json-out              Print merge plan / outcome as JSON
 
 ENVIRONMENT:
   URSI_DATA_DIR           Base data directory (default: $HOME/.ursi)
@@ -83,6 +135,21 @@ fn take_value<'a>(
     iter.next()
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("Missing value for {flag}"))
+}
+
+fn read_json_payload<T: for<'de> Deserialize<'de>, R: Read>(
+    json_arg: &str,
+    stdin: &mut R,
+    stdin_used: &mut bool,
+) -> Result<T> {
+    let raw_json = if json_arg == "-" {
+        read_text_source("-", stdin, stdin_used)?
+    } else if let Some(path) = json_arg.strip_prefix('@') {
+        read_text_source(path, stdin, stdin_used)?
+    } else {
+        json_arg.to_string()
+    };
+    serde_json::from_str(&raw_json).context("Invalid JSON passed to --json")
 }
 
 fn read_text_source<R: Read>(
@@ -290,6 +357,72 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 2
             }
         },
+        "ls" => match handle_ls(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "show" => match handle_show(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "update" => match handle_update(config, &args[1..], &mut stdin, stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "merge" => match handle_merge(config, &args[1..], &mut stdin, stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "rm" => match handle_rm(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "project" => match handle_project(config, &args[1..], &mut stdin, stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
         "queue" => match handle_queue(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) => {
@@ -493,4 +626,613 @@ async fn handle_health<W: Write>(config: &CliConfig, stdout: &mut W) -> Result<(
         }
     }
     Ok(())
+}
+
+async fn handle_ls<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W) -> Result<()> {
+    let mut filter = TaskFilter::default();
+    let mut as_json = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--json" {
+            as_json = true;
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--project" => filter.project = Some(take_value(flag, inline, &mut iter)?),
+            "--status" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                filter.status = Some(Status::from_str(&raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+            "--period" => filter.period = Some(take_value(flag, inline, &mut iter)?),
+            other => bail!("Unknown option for ls: {other}"),
+        }
+    }
+
+    let tasks = match &config.mode {
+        TargetMode::LocalDb { db_path } => list_tasks_local(db_path, &filter)?,
+        TargetMode::RemoteApi { api_url, .. } => {
+            list_tasks_remote(api_url, &filter).await.map_err(anyhow::Error::from)?
+        }
+    };
+
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&tasks)?)?;
+        return Ok(());
+    }
+    if tasks.is_empty() {
+        writeln!(stdout, "No tasks found.")?;
+        return Ok(());
+    }
+    for task in &tasks {
+        let proj = task.project_id.as_deref().unwrap_or("-");
+        let parent = task.parent_id.as_deref().unwrap_or("-");
+        let pre = task.pre_id.as_deref().unwrap_or("-");
+        writeln!(
+            stdout,
+            "[{}] ({}, {}) {} | project={} parent={} pre={}",
+            task.id, task.status, task.priority, task.title, proj, parent, pre
+        )?;
+    }
+    Ok(())
+}
+
+async fn handle_show<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W) -> Result<()> {
+    let mut id: Option<String> = None;
+    let mut as_json = false;
+    for arg in args {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        } else if arg == "--json" {
+            as_json = true;
+        } else if arg.starts_with('-') {
+            bail!("Unknown option for show: {arg}");
+        } else if id.is_none() {
+            id = Some(arg.clone());
+        } else {
+            bail!("Unexpected argument for show: {arg}");
+        }
+    }
+    let id = id.ok_or_else(|| anyhow::anyhow!("Task ID is required: todo show <TASK_ID>"))?;
+
+    let task = match &config.mode {
+        TargetMode::LocalDb { db_path } => get_task_local(db_path, &id)?,
+        TargetMode::RemoteApi { api_url, .. } => {
+            get_task_remote(api_url, &id).await.map_err(anyhow::Error::from)?
+        }
+    };
+
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&task)?)?;
+        return Ok(());
+    }
+    writeln!(stdout, "id: {}", task.id)?;
+    writeln!(stdout, "title: {}", task.title)?;
+    writeln!(stdout, "status: {}", task.status)?;
+    writeln!(stdout, "priority: {}", task.priority)?;
+    writeln!(stdout, "project_id: {}", task.project_id.as_deref().unwrap_or("-"))?;
+    writeln!(stdout, "parent_id: {}", task.parent_id.as_deref().unwrap_or("-"))?;
+    writeln!(stdout, "pre_id: {}", task.pre_id.as_deref().unwrap_or("-"))?;
+    if let Some(log) = &task.log {
+        writeln!(stdout, "log:\n{log}")?;
+    }
+    if let Some(result) = &task.result {
+        writeln!(stdout, "result:\n{result}")?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UpdateJsonInput {
+    title: Option<String>,
+    status: Option<String>,
+    priority: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    project_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    parent_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pre_id: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    record: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    log: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    result: Option<Option<String>>,
+}
+
+fn deserialize_double_option<'de, D, T>(deserializer: D) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+async fn handle_update<R: Read, W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+) -> Result<()> {
+    let mut id: Option<String> = None;
+    let mut update = TaskUpdate::default();
+    let mut record_file: Option<String> = None;
+    let mut result_file: Option<String> = None;
+    let mut json_arg: Option<String> = None;
+    let mut json_out = false;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--json-out" {
+            json_out = true;
+            continue;
+        }
+        if !arg.starts_with('-') && id.is_none() {
+            id = Some(arg.clone());
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--title" => update.title = Some(take_value(flag, inline, &mut iter)?),
+            "--status" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.status = Some(Status::from_str(&raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+            "--priority" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.priority =
+                    Some(Priority::from_str(&raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+            "--project" | "--project-id" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.project_id = Some(parse_clearable(&raw));
+            }
+            "--parent" | "--parent-id" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.parent_id = Some(parse_clearable(&raw));
+            }
+            "--pre" | "--pre-id" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.pre_id = Some(parse_clearable(&raw));
+            }
+            "--record" | "--log" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.log = Some(parse_clearable(&raw));
+            }
+            "--record-file" | "--log-file" => {
+                record_file = Some(take_value(flag, inline, &mut iter)?);
+            }
+            "--result" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                update.result = Some(parse_clearable(&raw));
+            }
+            "--result-file" => {
+                result_file = Some(take_value(flag, inline, &mut iter)?);
+            }
+            "--json" => json_arg = Some(take_value(flag, inline, &mut iter)?),
+            other => bail!("Unknown option or unexpected argument for update: {other}"),
+        }
+    }
+
+    let id = id.ok_or_else(|| anyhow::anyhow!("Task ID is required: todo update <TASK_ID>"))?;
+    let mut stdin_used = false;
+    if let Some(j) = json_arg {
+        let ji: UpdateJsonInput = read_json_payload(&j, stdin, &mut stdin_used)?;
+        if update.title.is_none() {
+            update.title = ji.title;
+        }
+        if update.status.is_none() {
+            if let Some(s) = ji.status {
+                update.status = Some(Status::from_str(&s).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+        }
+        if update.priority.is_none() {
+            if let Some(p) = ji.priority {
+                update.priority = Some(Priority::from_str(&p).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+        }
+        if update.project_id.is_none() {
+            update.project_id = ji.project_id;
+        }
+        if update.parent_id.is_none() {
+            update.parent_id = ji.parent_id;
+        }
+        if update.pre_id.is_none() {
+            update.pre_id = ji.pre_id;
+        }
+        if update.log.is_none() {
+            update.log = ji.record.or(ji.log);
+        }
+        if update.result.is_none() {
+            update.result = ji.result;
+        }
+    }
+    if let Some(rf) = record_file {
+        let text = read_text_source(&rf, stdin, &mut stdin_used)?;
+        update.log = Some(if text.trim().is_empty() { None } else { Some(text) });
+    }
+    if let Some(rf) = result_file {
+        let text = read_text_source(&rf, stdin, &mut stdin_used)?;
+        update.result = Some(if text.trim().is_empty() { None } else { Some(text) });
+    }
+
+    let task = match &config.mode {
+        TargetMode::LocalDb { db_path } => update_task_local(db_path, &id, &update)?,
+        TargetMode::RemoteApi { api_url, .. } => update_task_remote(api_url, &id, &update)
+            .await
+            .map_err(anyhow::Error::from)?,
+    };
+
+    if json_out {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&task)?)?;
+    } else {
+        writeln!(
+            stdout,
+            "Updated task {} ({}) | project={} parent={} pre={}",
+            task.id,
+            task.status,
+            task.project_id.as_deref().unwrap_or("-"),
+            task.parent_id.as_deref().unwrap_or("-"),
+            task.pre_id.as_deref().unwrap_or("-")
+        )?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MergeJsonInput {
+    into: Option<String>,
+    sources: Option<Vec<String>>,
+    title: Option<String>,
+    record: Option<String>,
+    log: Option<String>,
+    result: Option<String>,
+    dry_run: Option<bool>,
+}
+
+async fn handle_merge<R: Read, W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+) -> Result<()> {
+    let mut into: Option<String> = None;
+    let mut sources: Vec<String> = Vec::new();
+    let mut title: Option<String> = None;
+    let mut record: Option<String> = None;
+    let mut record_file: Option<String> = None;
+    let mut result: Option<String> = None;
+    let mut result_file: Option<String> = None;
+    let mut dry_run = false;
+    let mut json_arg: Option<String> = None;
+    let mut json_out = false;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--dry-run" {
+            dry_run = true;
+            continue;
+        }
+        if arg == "--json-out" {
+            json_out = true;
+            continue;
+        }
+        if !arg.starts_with('-') {
+            sources.push(arg.clone());
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--into" => into = Some(take_value(flag, inline, &mut iter)?),
+            "--title" => title = Some(take_value(flag, inline, &mut iter)?),
+            "--record" | "--log" => record = Some(take_value(flag, inline, &mut iter)?),
+            "--record-file" | "--log-file" => {
+                record_file = Some(take_value(flag, inline, &mut iter)?);
+            }
+            "--result" => result = Some(take_value(flag, inline, &mut iter)?),
+            "--result-file" => result_file = Some(take_value(flag, inline, &mut iter)?),
+            "--json" => json_arg = Some(take_value(flag, inline, &mut iter)?),
+            other => bail!("Unknown option for merge: {other}"),
+        }
+    }
+
+    let mut stdin_used = false;
+    if let Some(j) = json_arg {
+        let ji: MergeJsonInput = read_json_payload(&j, stdin, &mut stdin_used)?;
+        if into.is_none() {
+            into = ji.into;
+        }
+        if sources.is_empty() {
+            if let Some(srcs) = ji.sources {
+                sources = srcs;
+            }
+        }
+        if title.is_none() {
+            title = ji.title;
+        }
+        if record.is_none() {
+            record = ji.record.or(ji.log);
+        }
+        if result.is_none() {
+            result = ji.result;
+        }
+        if !dry_run {
+            dry_run = ji.dry_run.unwrap_or(false);
+        }
+    }
+    if record.is_none() {
+        if let Some(rf) = record_file {
+            record = Some(read_text_source(&rf, stdin, &mut stdin_used)?);
+        }
+    }
+    if result.is_none() {
+        if let Some(rf) = result_file {
+            result = Some(read_text_source(&rf, stdin, &mut stdin_used)?);
+        }
+    }
+
+    let target_id = into.ok_or_else(|| anyhow::anyhow!("--into <TARGET_ID> is required"))?;
+    let outcome = match &config.mode {
+        TargetMode::LocalDb { db_path } => {
+            merge_tasks_local(db_path, &target_id, &sources, title, record, result, dry_run)?
+        }
+        TargetMode::RemoteApi { api_url, .. } => {
+            merge_tasks_remote(api_url, &target_id, &sources, title, record, result, dry_run)
+                .await
+                .map_err(anyhow::Error::from)?
+        }
+    };
+
+    if json_out {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&outcome)?)?;
+    } else {
+        let verb = if outcome.dry_run {
+            "[dry-run] Would merge"
+        } else {
+            "Merged"
+        };
+        writeln!(
+            stdout,
+            "{verb} [{}] into {} (title: '{}', redirects: {})",
+            outcome.plan.source_ids.join(", "),
+            outcome.plan.target_id,
+            outcome.plan.title,
+            outcome.plan.redirects.len()
+        )?;
+    }
+    Ok(())
+}
+
+async fn handle_rm<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W) -> Result<()> {
+    let mut ids = Vec::new();
+    let mut json_out = false;
+    for arg in args {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        } else if arg == "--json-out" {
+            json_out = true;
+        } else if arg.starts_with('-') {
+            bail!("Unknown option for rm: {arg}");
+        } else {
+            ids.push(arg.clone());
+        }
+    }
+
+    let deleted = match &config.mode {
+        TargetMode::LocalDb { db_path } => delete_tasks_local(db_path, &ids)?,
+        TargetMode::RemoteApi { api_url, .. } => delete_tasks_remote(api_url, &ids)
+            .await
+            .map_err(anyhow::Error::from)?,
+    };
+
+    if json_out {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&deleted)?)?;
+    } else {
+        writeln!(stdout, "Deleted task(s): {}", deleted.join(", "))?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ProjectJsonInput {
+    name: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    path: Option<Option<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    description: Option<Option<String>>,
+}
+
+async fn handle_project<R: Read, W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+) -> Result<()> {
+    let sub = args.first().map(String::as_str).unwrap_or("");
+    if sub == "-h" || sub == "--help" || sub.is_empty() {
+        bail!("__HELP__");
+    }
+    match sub {
+        "ls" => {
+            let as_json = args[1..].iter().any(|a| a == "--json");
+            let projects = match &config.mode {
+                TargetMode::LocalDb { db_path } => list_projects_local(db_path)?,
+                TargetMode::RemoteApi { api_url, .. } => list_projects_remote(api_url)
+                    .await
+                    .map_err(anyhow::Error::from)?,
+            };
+            if as_json {
+                writeln!(stdout, "{}", serde_json::to_string_pretty(&projects)?)?;
+                return Ok(());
+            }
+            if projects.is_empty() {
+                writeln!(stdout, "No projects found.")?;
+                return Ok(());
+            }
+            for p in &projects {
+                writeln!(
+                    stdout,
+                    "[{}] {} | path={}",
+                    p.id,
+                    p.name,
+                    p.path.as_deref().unwrap_or("-")
+                )?;
+            }
+            Ok(())
+        }
+        "create" => {
+            let mut name: Option<String> = None;
+            let mut path: Option<String> = None;
+            let mut description: Option<String> = None;
+            let mut json_arg: Option<String> = None;
+            let mut json_out = false;
+            let mut iter = args[1..].iter();
+            while let Some(arg) = iter.next() {
+                if arg == "--json-out" {
+                    json_out = true;
+                    continue;
+                }
+                let (flag, inline) = match arg.split_once('=') {
+                    Some((k, v)) => (k, Some(v)),
+                    None => (arg.as_str(), None),
+                };
+                match flag {
+                    "--name" => name = Some(take_value(flag, inline, &mut iter)?),
+                    "--path" => path = Some(take_value(flag, inline, &mut iter)?),
+                    "--description" => description = Some(take_value(flag, inline, &mut iter)?),
+                    "--json" => json_arg = Some(take_value(flag, inline, &mut iter)?),
+                    other => bail!("Unknown option for project create: {other}"),
+                }
+            }
+            let mut stdin_used = false;
+            if let Some(j) = json_arg {
+                let ji: ProjectJsonInput = read_json_payload(&j, stdin, &mut stdin_used)?;
+                if name.is_none() {
+                    name = ji.name;
+                }
+                if path.is_none() {
+                    path = ji.path.flatten();
+                }
+                if description.is_none() {
+                    description = ji.description.flatten();
+                }
+            }
+            let name = name.ok_or_else(|| anyhow::anyhow!("--name is required"))?;
+            match &config.mode {
+                TargetMode::LocalDb { db_path } => {
+                    let proj = create_project_local(db_path, &name, path, description)?;
+                    if json_out {
+                        writeln!(stdout, "{}", serde_json::to_string_pretty(&proj)?)?;
+                    } else {
+                        writeln!(stdout, "Created project {} ({})", proj.name, proj.id)?;
+                    }
+                }
+                TargetMode::RemoteApi { api_url, .. } => {
+                    let id = create_project_remote(
+                        api_url,
+                        &name,
+                        path.as_deref(),
+                        description.as_deref(),
+                    )
+                    .await
+                    .map_err(anyhow::Error::from)?;
+                    if json_out {
+                        writeln!(stdout, "{}", serde_json::json!({ "id": id, "name": name }))?;
+                    } else {
+                        writeln!(stdout, "Created project {name} ({id})")?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        "update" => {
+            let mut id: Option<String> = None;
+            let mut name: Option<String> = None;
+            let mut path: Option<Option<String>> = None;
+            let mut description: Option<Option<String>> = None;
+            let mut json_arg: Option<String> = None;
+            let mut json_out = false;
+            let mut iter = args[1..].iter();
+            while let Some(arg) = iter.next() {
+                if arg == "--json-out" {
+                    json_out = true;
+                    continue;
+                }
+                if !arg.starts_with('-') && id.is_none() {
+                    id = Some(arg.clone());
+                    continue;
+                }
+                let (flag, inline) = match arg.split_once('=') {
+                    Some((k, v)) => (k, Some(v)),
+                    None => (arg.as_str(), None),
+                };
+                match flag {
+                    "--name" => name = Some(take_value(flag, inline, &mut iter)?),
+                    "--path" => path = Some(parse_clearable(&take_value(flag, inline, &mut iter)?)),
+                    "--description" => {
+                        description = Some(parse_clearable(&take_value(flag, inline, &mut iter)?))
+                    }
+                    "--json" => json_arg = Some(take_value(flag, inline, &mut iter)?),
+                    other => bail!("Unknown option for project update: {other}"),
+                }
+            }
+            let id = id.ok_or_else(|| {
+                anyhow::anyhow!("Project ID is required: todo project update <PROJECT_ID>")
+            })?;
+            let mut stdin_used = false;
+            if let Some(j) = json_arg {
+                let ji: ProjectJsonInput = read_json_payload(&j, stdin, &mut stdin_used)?;
+                if name.is_none() {
+                    name = ji.name;
+                }
+                if path.is_none() {
+                    path = ji.path;
+                }
+                if description.is_none() {
+                    description = ji.description;
+                }
+            }
+            match &config.mode {
+                TargetMode::LocalDb { db_path } => {
+                    let proj = update_project_local(db_path, &id, name, path, description)?;
+                    if json_out {
+                        writeln!(stdout, "{}", serde_json::to_string_pretty(&proj)?)?;
+                    } else {
+                        writeln!(stdout, "Updated project {} ({})", proj.name, proj.id)?;
+                    }
+                }
+                TargetMode::RemoteApi { api_url, .. } => {
+                    update_project_remote(api_url, &id, name, path, description)
+                        .await
+                        .map_err(anyhow::Error::from)?;
+                    if json_out {
+                        writeln!(stdout, "{}", serde_json::json!({ "id": id, "updated": true }))?;
+                    } else {
+                        writeln!(stdout, "Updated project {id}")?;
+                    }
+                }
+            }
+            Ok(())
+        }
+        other => bail!("Unknown project subcommand '{other}'. Expected 'ls', 'create', or 'update'."),
+    }
 }
