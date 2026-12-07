@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 pub use card::{card_file_name, extract_mentions, format_card, parse_card, validate_file_name, Card};
 pub use graph::{CardGraph, CardLinks, GraphError, GraphMutation};
-pub use luhmann_id::{
+pub use ursi_id::{
     compare_ids, parse_id, CountingLookup, IdError, IdLookup, ImplicitRelation, Neighbors, ParsedId,
 };
 
@@ -13,11 +13,11 @@ pub fn allocate_id(
     used_ids: &HashSet<String>,
     relation: Option<&ImplicitRelation>,
 ) -> Result<String, CoreError> {
-    luhmann_id::allocate_id(used_ids, relation).map_err(CoreError::from)
+    ursi_id::allocate_id(used_ids, relation).map_err(CoreError::from)
 }
 
 pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, CoreError> {
-    luhmann_id::neighbors(existing_ids, id).map_err(CoreError::from)
+    ursi_id::neighbors(existing_ids, id).map_err(CoreError::from)
 }
 
 use std::fmt;

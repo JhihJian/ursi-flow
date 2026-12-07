@@ -4,6 +4,6 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
-luhmann-id = { path = "../../../packages/luhmann-id" }
+ursi-id = { path = "../../../packages/ursi-id" }
 serde = { version = "1", features = ["derive"] }
 unicode-normalization = "0.1"

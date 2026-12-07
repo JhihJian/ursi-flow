@@ -920,7 +920,7 @@ async fn remote_mode_query_update_relations_merge_and_delete() {
 }
 
 #[tokio::test]
-async fn luhmann_id_allocation_and_neighbors_in_local_and_remote_modes() {
+async fn ursi_id_allocation_and_neighbors_in_local_and_remote_modes() {
     let dir = TempDir::new().unwrap();
     let db_path = dir.path().join("todo.db");
     let queue_path = dir.path().join("cli-queue.json");

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use luhmann_id::{allocate_id, neighbors, ImplicitRelation, Neighbors};
+use ursi_id::{allocate_id, neighbors, ImplicitRelation, Neighbors};
 use rusqlite::Connection;
 
 use crate::error::TodoError;
@@ -16,7 +16,7 @@ fn load_used_ids(conn: &Connection, table: &str) -> Result<HashSet<String>, Todo
     Ok(used)
 }
 
-/// Allocate a task ID using the two-segment Luhmann ID algebra (`D[A-Z]*[a-z]?`).
+/// Allocate a task ID using the two-segment ursi-id algebra (`D[A-Z]*[a-z]?`).
 pub fn allocate_task_id(
     conn: &Connection,
     relation: Option<&ImplicitRelation>,
@@ -25,7 +25,7 @@ pub fn allocate_task_id(
     Ok(allocate_id(&used, relation)?)
 }
 
-/// Allocate a monotonic root Luhmann ID for a new project.
+/// Allocate a monotonic root ursi-id for a new project.
 pub fn allocate_project_id(conn: &Connection) -> Result<String, TodoError> {
     let used = load_used_ids(conn, "projects")?;
     Ok(allocate_id(&used, None)?)
@@ -57,7 +57,7 @@ mod tests {
     }
 
     #[test]
-    fn allocates_monotonic_and_relational_luhmann_ids() {
+    fn allocates_monotonic_and_relational_ursi_ids() {
         let conn = setup_db();
         let id1 = generate_id(&conn).unwrap();
         assert_eq!(id1, "1");

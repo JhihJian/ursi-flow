@@ -51,7 +51,7 @@ pub struct Neighbors {
     pub adjacents: Vec<String>,
 }
 
-/// Parses a two-segment Luhmann ID strictly matching `^[1-9]\d*[A-Z]*[a-z]?$` in a single byte scan.
+/// Parses a two-segment ursi-id strictly matching `^[1-9]\d*[A-Z]*[a-z]?$` in a single byte scan.
 pub fn parse_id(id: &str) -> Option<ParsedId> {
     let bytes = id.as_bytes();
     if bytes.is_empty() || !(b'1'..=b'9').contains(&bytes[0]) {
@@ -92,7 +92,7 @@ pub fn parse_id(id: &str) -> Option<ParsedId> {
     })
 }
 
-/// Deterministic natural ordering of valid Luhmann IDs (falls back to lexical for invalid IDs).
+/// Deterministic natural ordering of valid ursi-ids (falls back to lexical for invalid IDs).
 pub fn compare_ids(a: &str, b: &str) -> Ordering {
     match (parse_id(a), parse_id(b)) {
         (Some(pa), Some(pb)) => pa

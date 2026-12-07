@@ -19,7 +19,7 @@
 
 | 字段 | 类型 | 说明 |
 | --- | --- | --- |
-| `id` | string | 两段式卢曼编号 `D[A-Z]*[a-z]?`，由 `todo_core` 分配 |
+| `id` | string | 两段式 `ursi-id` 编号 `D[A-Z]*[a-z]?`，由 `todo_core` 分配 |
 | `title` | string | 标题，非空 |
 | `content` | string? | 正文 |
 | `project_id` | string? | 所属项目，空表示未归属 |
@@ -54,9 +54,9 @@
 | `PUT /api/projects/{id}` | 更新项目 |
 | `DELETE /api/projects/{id}` | 删除项目，任务 `project_id` 置空 |
 | `GET /api/tasks?project=&status=&period=&dates=` | 任务列表，`dates` 为逗号分隔的 `YYYY-MM-DD`，可多选 |
-| `POST /api/tasks` | 新建任务（可携带 `parent_id`、`pre_id`、`relation` 自动派生卢曼编号），返回 `{ "id": "..." }` |
+| `POST /api/tasks` | 新建任务（可携带 `parent_id`、`pre_id`、`relation` 自动派生 `ursi-id`），返回 `{ "id": "..." }` |
 | `PUT /api/tasks/{id}` | 更新任务或切换状态 |
-| `GET /api/tasks/{id}/neighbors` | 基于卢曼编号的 $O(1)$ 隐含邻域查询，返回 `{ "congeners": [...], "adjacents": [...] }` |
+| `GET /api/tasks/{id}/neighbors` | 基于 `ursi-id` 的 $O(1)$ 隐含邻域查询，返回 `{ "congeners": [...], "adjacents": [...] }` |
 | `POST /api/tasks/{id}/result/append` | 追加工作结果，返回 `{ "result": "..." }` |
 | `DELETE /api/tasks/{id}` | 删除任务 |
 | `GET /api/stats?period=daily\|weekly\|monthly\|all` | 周期统计 |

@@ -49,7 +49,7 @@ COMMANDS:
   done         Create a completed task directly
   ls           List tasks with optional project, status, or period filters
   show         Show full details of a single task
-  neighbors    Show O(1) Luhmann ID neighborhood (congeners & adjacents) for a task
+  neighbors    Show O(1) ursi-id neighborhood (congeners & adjacents) for a task
   update       Update task fields and parent_id / pre_id relations
   merge        Merge multiple granular tasks into a target intent-level task
   rm           Delete one or more tasks (clears dangling parent_id/pre_id links)
