@@ -1197,9 +1197,10 @@ async fn tree_roots_and_reindex_legacy_ids() {
     let queue_path = dir.path().join("cli-queue.json");
     let conn = setup_db(&db_path);
 
-    // Seed legacy 8-char hex IDs (including all-digit "61394678" that used to collide with root integers)
+    // Seed legacy 8-char hex IDs with foreign keys enabled (like real todo.db)
     conn.execute_batch(
-        "INSERT INTO tasks (id, title, created_at, status, priority) VALUES
+        "PRAGMA foreign_keys = ON;
+         INSERT INTO tasks (id, title, created_at, status, priority) VALUES
             ('61394678', 'Root Intent', '2026-12-01T00:00:00Z', 'done', 'medium'),
             ('abcd1234', 'Sub Step', '2026-12-01T01:00:00Z', 'done', 'medium'),
             ('ef567890', 'Second Root', '2026-12-01T02:00:00Z', 'pending', 'high');

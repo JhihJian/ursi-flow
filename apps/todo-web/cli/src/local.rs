@@ -989,6 +989,7 @@ pub fn reindex_tasks_local(db_path: &Path, dry_run: bool) -> Result<ReindexOutco
     let mut conn = open_local_conn(db_path)?;
     let task_cols = Columns::load(&conn, "tasks", &TASK_FIELDS)?;
     let tx = conn.transaction()?;
+    tx.pragma_update(None, "defer_foreign_keys", "ON")?;
     let tasks = read_all_tasks(&tx, &task_cols)?;
     let mappings = build_reindex_plan(&tasks)?;
     let total = mappings.len();
