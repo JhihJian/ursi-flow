@@ -1189,3 +1189,61 @@ async fn search_and_submit_in_local_and_remote_modes() {
     assert_eq!(final_tasks.len(), 1);
     assert_eq!(final_tasks[0]["title"], "完成登录认证重构与测试");
 }
+
+#[tokio::test]
+async fn tree_roots_and_reindex_legacy_ids() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("todo.db");
+    let queue_path = dir.path().join("cli-queue.json");
+    let conn = setup_db(&db_path);
+
+    // Seed legacy 8-char hex IDs (including all-digit "61394678" that used to collide with root integers)
+    conn.execute_batch(
+        "INSERT INTO tasks (id, title, created_at, status, priority) VALUES
+            ('61394678', 'Root Intent', '2026-12-01T00:00:00Z', 'done', 'medium'),
+            ('abcd1234', 'Sub Step', '2026-12-01T01:00:00Z', 'done', 'medium'),
+            ('ef567890', 'Second Root', '2026-12-01T02:00:00Z', 'pending', 'high');
+         UPDATE tasks SET parent_id = '61394678' WHERE id = 'abcd1234';
+         UPDATE tasks SET pre_id = '61394678' WHERE id = 'ef567890';",
+    )
+    .unwrap();
+
+    let cfg = CliConfig {
+        mode: TargetMode::LocalDb { db_path },
+        queue_path,
+        home_dir: None,
+    };
+
+    // 1. `todo ls --roots` only returns top-level tasks
+    let (code, out, err) = run_cmd(&["ls", "--roots", "--json"], "", &cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let roots: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(roots.len(), 2);
+
+    // 2. `todo tree` renders hierarchy
+    let (code, out, err) = run_cmd(&["tree"], "", &cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("[61394678] (done) Root Intent"));
+    assert!(out.contains("└─ [abcd1234] (done) Sub Step"));
+
+    // 3. `todo reindex --dry-run` previews without modifying DB
+    let (code, out, err) = run_cmd(&["reindex", "--dry-run", "--json-out"], "", &cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let dry: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["total"], 3);
+
+    // 4. Real `todo reindex` converts all legacy IDs to clean ursi-id and preserves parent_id / pre_id
+    let (code, out, err) = run_cmd(&["reindex", "--json-out"], "", &cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let outcome: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(outcome["dryRun"], false);
+    assert_eq!(outcome["total"], 3);
+
+    let (code, out, err) = run_cmd(&["tree", "--json"], "", &cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let tree: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(tree.len(), 2);
+    assert!(tree.iter().any(|n| n["id"] == "1" && n["children"][0]["id"] == "1a"));
+    assert!(tree.iter().any(|n| n["id"] == "2" && n["preId"] == "1"));
+}

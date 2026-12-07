@@ -62,13 +62,15 @@ todo done \
 
 ### 查询与整理命令（本地 / 远程双模式）
 
-- `todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]`：检索任务列表。
+- `todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--roots] [--json]`：检索任务列表（`--roots` 仅显示顶层任务并附带子任务计数）。
+- `todo tree [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--depth <N>] [--json]`：以轻量缩进树输出任务骨架（仅包含 ID、状态、标题与 `pre_id`）。
 - `todo search <QUERY> [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--limit <N>] [--json]`：基于 `bm25-search` 进行中英文加权检索，并返回 Top-K 命中及 $O(1)$ `ursi-id` 邻域。
 - `todo show <TASK_ID> [--json]`：查看单条任务的完整详情（包含 `log`、`result`、`parent_id`、`pre_id` 等）。
 - `todo neighbors <TASK_ID> [--json]`：基于 `ursi-id` 编号 `D[A-Z]*[a-z]?` 进行 $O(1)$ 隐含邻域查询（返回 `congeners` 与 `adjacents`）。
 - `todo update <TASK_ID> [OPTIONS]`：更新任务属性与关系，支持 `--title`、`--status`、`--priority`、`--project <ID_OR_NAME|none>`、`--parent <ID|none>`、`--pre <ID|none>`、`--record`/`--record-file`、`--result`/`--result-file`、`--json <INPUT>` 与 `--json-out`（关系字段传入 `none` 表示清空）。
 - `todo merge --into <TARGET_ID> <SOURCE_ID>... [--title <TEXT>] [--record <TEXT>] [--result <TEXT>] [--dry-run] [--json <INPUT>] [--json-out]`：将多个拆分过细的源任务合并到目标任务。未显式覆写时自动按条聚合 `log` 与 `result`；同时将其他任务指向源任务的 `parent_id` 与 `pre_id` 重定向至目标任务，避免断链或悬空引用。建议先使用 `--dry-run` 预览合并计划。
 - `todo submit [--dry-run] [--json-out] [INPUT]`：批量执行 `ops` JSON 事务（支持 `create`、`update`、`merge`、`rm`、`$tempId` 引用替换、防环校验及 `--dry-run` 预演）。
+- `todo reindex [--dry-run] [--json-out]`：在本地数据库模式下将所有存量任务按树形拓扑顺序原子重编为干净的 `ursi-id` 序列（同步更新 `parent_id` 与 `pre_id`）。
 - `todo rm <TASK_ID>... [--json-out]`：删除一个或多个任务，并自动清理其他任务指向被删任务的 `parent_id`/`pre_id` 引用。
 - `todo project ls [--json]`：列出全部项目。
 - `todo project create --name <NAME> [--path <PATH>] [--description <TEXT>] [--json <INPUT>] [--json-out]`：新建项目。

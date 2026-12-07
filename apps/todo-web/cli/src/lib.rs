@@ -8,6 +8,7 @@ pub mod uri;
 
 use anyhow::{bail, Context, Result};
 use serde::Deserialize;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Write};
 use std::str::FromStr;
 use todo_core::{Priority, Status};
@@ -16,10 +17,12 @@ use crate::config::{CliConfig, TargetMode};
 use crate::local::{
     check_local_health, create_done_task_local, create_project_local, delete_tasks_local,
     get_task_local, list_projects_local, list_tasks_local, merge_tasks_local,
-    neighbors_task_local, search_tasks_local, submit_ops_local, update_project_local,
-    update_task_local,
+    neighbors_task_local, reindex_tasks_local, search_tasks_local, submit_ops_local,
+    update_project_local, update_task_local,
 };
-use crate::ops::{parse_clearable, SubmitPayload, TaskFilter, TaskUpdate};
+use crate::ops::{
+    build_task_tree, parse_clearable, SubmitPayload, TaskFilter, TaskTreeNode, TaskUpdate,
+};
 use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
 use crate::remote::{
     check_remote_health, create_done_task_remote, create_project_remote, delete_tasks_remote,
@@ -34,13 +37,15 @@ todo - SUMM-Todo CLI
 
 USAGE:
   todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
-  todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]
+  todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--roots] [--json]
+  todo tree [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--depth <N>] [--json]
   todo search <QUERY> [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--limit <N>] [--json]
   todo show <TASK_ID> [--json]
   todo neighbors <TASK_ID> [--json]
   todo update <TASK_ID> [OPTIONS]
   todo merge --into <TARGET_ID> <SOURCE_ID>... [OPTIONS]
   todo submit [--dry-run] [--json-out] [INPUT]
+  todo reindex [--dry-run] [--json-out]
   todo rm <TASK_ID>... [--json-out]
   todo project ls [--json]
   todo project create --name <NAME> [--path <PATH>] [--description <TEXT>] [--json-out]
@@ -51,13 +56,15 @@ USAGE:
 
 COMMANDS:
   done         Create a completed task directly
-  ls           List tasks with optional project, status, or period filters
+  ls           List tasks with optional project, status, period, or --roots filters
+  tree         Show lightweight task hierarchy skeleton (id, status, title)
   search       BM25 search tasks and attach O(1) ursi-id neighbors
   show         Show full details of a single task
   neighbors    Show O(1) ursi-id neighborhood (congeners & adjacents) for a task
   update       Update task fields and parent_id / pre_id relations
   merge        Merge multiple granular tasks into a target intent-level task
   submit       Execute batch ops JSON (create/update/merge/rm with $tempId & --dry-run)
+  reindex      Re-allocate all existing task IDs into clean ursi-id sequences (local DB)
   rm           Delete one or more tasks (clears dangling parent_id/pre_id links)
   project      Manage projects (ls, create, update)
   queue ls     List locally queued tasks waiting to be pushed
@@ -404,6 +411,17 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 1
             }
         },
+        "tree" => match handle_tree(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
         "search" => match handle_search(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
@@ -460,6 +478,17 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
             }
         },
         "submit" => match handle_submit(config, &args[1..], &mut stdin, stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "reindex" => match handle_reindex(config, &args[1..], stdout) {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
                 let _ = write!(stdout, "{HELP_TEXT}");
@@ -713,6 +742,10 @@ async fn handle_ls<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W
             as_json = true;
             continue;
         }
+        if arg == "--roots" {
+            filter.roots_only = true;
+            continue;
+        }
         let (flag, inline) = match arg.split_once('=') {
             Some((k, v)) => (k, Some(v)),
             None => (arg.as_str(), None),
@@ -728,11 +761,33 @@ async fn handle_ls<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W
         }
     }
 
-    let tasks = match &config.mode {
+    let all_tasks = match &config.mode {
         TargetMode::LocalDb { db_path } => list_tasks_local(db_path, &filter)?,
         TargetMode::RemoteApi { api_url, .. } => {
             list_tasks_remote(api_url, &filter).await.map_err(anyhow::Error::from)?
         }
+    };
+
+    let mut child_counts: HashMap<String, usize> = HashMap::new();
+    for t in &all_tasks {
+        if let Some(pid) = &t.parent_id {
+            *child_counts.entry(pid.clone()).or_insert(0) += 1;
+        }
+    }
+
+    let tasks: Vec<_> = if filter.roots_only {
+        let ids: HashSet<&str> = all_tasks.iter().map(|t| t.id.as_str()).collect();
+        all_tasks
+            .iter()
+            .filter(|t| {
+                t.parent_id
+                    .as_deref()
+                    .map_or(true, |pid| !ids.contains(pid) || pid == t.id)
+            })
+            .cloned()
+            .collect()
+    } else {
+        all_tasks
     };
 
     if as_json {
@@ -747,11 +802,140 @@ async fn handle_ls<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W
         let proj = task.project_id.as_deref().unwrap_or("-");
         let parent = task.parent_id.as_deref().unwrap_or("-");
         let pre = task.pre_id.as_deref().unwrap_or("-");
+        let kids = child_counts.get(&task.id).copied().unwrap_or(0);
         writeln!(
             stdout,
-            "[{}] ({}, {}) {} | project={} parent={} pre={}",
-            task.id, task.status, task.priority, task.title, proj, parent, pre
+            "[{}] ({}, {}) {} | project={} parent={} pre={} children={}",
+            task.id, task.status, task.priority, task.title, proj, parent, pre, kids
         )?;
+    }
+    Ok(())
+}
+
+fn print_tree_nodes<W: Write>(
+    nodes: &[TaskTreeNode],
+    prefix: &str,
+    stdout: &mut W,
+) -> Result<()> {
+    let len = nodes.len();
+    for (idx, node) in nodes.iter().enumerate() {
+        let is_last = idx + 1 == len;
+        let branch = if prefix.is_empty() {
+            ""
+        } else if is_last {
+            "└─ "
+        } else {
+            "├─ "
+        };
+        let pre_str = node
+            .pre_id
+            .as_deref()
+            .map(|p| format!(" pre={p}"))
+            .unwrap_or_default();
+        writeln!(
+            stdout,
+            "{prefix}{branch}[{}] ({}) {}{pre_str}",
+            node.id, node.status, node.title
+        )?;
+        let next_prefix = if prefix.is_empty() {
+            "  ".to_string()
+        } else if is_last {
+            format!("{prefix}   ")
+        } else {
+            format!("{prefix}│  ")
+        };
+        print_tree_nodes(&node.children, &next_prefix, stdout)?;
+    }
+    Ok(())
+}
+
+async fn handle_tree<W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdout: &mut W,
+) -> Result<()> {
+    let mut filter = TaskFilter::default();
+    let mut max_depth: Option<usize> = None;
+    let mut as_json = false;
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--json" {
+            as_json = true;
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--project" => filter.project = Some(take_value(flag, inline, &mut iter)?),
+            "--status" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                filter.status = Some(Status::from_str(&raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+            "--depth" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                max_depth = Some(raw.parse::<usize>().context("Invalid --depth value")?);
+            }
+            other => bail!("Unknown option for tree: {other}"),
+        }
+    }
+
+    let tasks = match &config.mode {
+        TargetMode::LocalDb { db_path } => list_tasks_local(db_path, &filter)?,
+        TargetMode::RemoteApi { api_url, .. } => {
+            list_tasks_remote(api_url, &filter).await.map_err(anyhow::Error::from)?
+        }
+    };
+
+    let tree = build_task_tree(&tasks, max_depth);
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&tree)?)?;
+        return Ok(());
+    }
+    if tree.is_empty() {
+        writeln!(stdout, "No tasks found.")?;
+        return Ok(());
+    }
+    print_tree_nodes(&tree, "", stdout)?;
+    Ok(())
+}
+
+fn handle_reindex<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W) -> Result<()> {
+    let mut dry_run = false;
+    let mut json_out = false;
+    for arg in args {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        } else if arg == "--dry-run" {
+            dry_run = true;
+        } else if arg == "--json-out" {
+            json_out = true;
+        } else {
+            bail!("Unknown option for reindex: {arg}");
+        }
+    }
+
+    let TargetMode::LocalDb { db_path } = &config.mode else {
+        bail!("reindex is only supported in local DB mode to guarantee atomic primary-key migration");
+    };
+
+    let outcome = reindex_tasks_local(db_path, dry_run)?;
+    if json_out {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&outcome)?)?;
+    } else {
+        let prefix = if outcome.dry_run {
+            "[dry-run] Would reindex"
+        } else {
+            "Reindexed"
+        };
+        writeln!(stdout, "{prefix} {} task(s) to ursi-id.", outcome.total)?;
+        for m in &outcome.mappings {
+            writeln!(stdout, "  {} -> {} | {}", m.old_id, m.new_id, m.title)?;
+        }
     }
     Ok(())
 }

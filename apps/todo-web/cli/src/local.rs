@@ -12,9 +12,9 @@ use todo_core::{
 };
 
 use crate::ops::{
-    build_merge_plan, parse_clearable, resolve_opt_temp_id, resolve_project_filter,
-    resolve_temp_id, validate_no_cycles, MergeOutcome, SubmitOp, SubmitOutcome, SubmitPayload,
-    TaskFilter, TaskUpdate,
+    build_merge_plan, build_reindex_plan, parse_clearable, resolve_opt_temp_id,
+    resolve_project_filter, resolve_temp_id, validate_no_cycles, MergeOutcome, ReindexOutcome,
+    SubmitOp, SubmitOutcome, SubmitPayload, TaskFilter, TaskUpdate,
 };
 use crate::resolver::{resolve_project_id, UNKNOWN_PROJECT_ID, UNKNOWN_PROJECT_NAME};
 
@@ -982,6 +982,61 @@ pub fn submit_ops_local(
         dry_run,
         assigned_ids,
         operations_applied,
+    })
+}
+
+pub fn reindex_tasks_local(db_path: &Path, dry_run: bool) -> Result<ReindexOutcome> {
+    let mut conn = open_local_conn(db_path)?;
+    let task_cols = Columns::load(&conn, "tasks", &TASK_FIELDS)?;
+    let tx = conn.transaction()?;
+    let tasks = read_all_tasks(&tx, &task_cols)?;
+    let mappings = build_reindex_plan(&tasks)?;
+    let total = mappings.len();
+
+    if !dry_run && !mappings.is_empty() {
+        let map: HashMap<&str, &str> = mappings
+            .iter()
+            .map(|m| (m.old_id.as_str(), m.new_id.as_str()))
+            .collect();
+
+        // 第一阶段：加临时前缀，避免旧 ID 与新 ID 重叠导致主键冲突，并更新 parent_id / pre_id。
+        for task in &tasks {
+            let new_id = map
+                .get(task.id.as_str())
+                .ok_or_else(|| anyhow::anyhow!("Missing reindex mapping for {}", task.id))?;
+            let tmp_id = format!("__reindex_{new_id}");
+            let new_parent = task
+                .parent_id
+                .as_deref()
+                .and_then(|p| map.get(p).copied())
+                .map(str::to_string);
+            let new_pre = task
+                .pre_id
+                .as_deref()
+                .and_then(|p| map.get(p).copied())
+                .map(str::to_string);
+
+            tx.execute(
+                "UPDATE tasks SET id = ?1, parent_id = ?2, pre_id = ?3 WHERE id = ?4",
+                rusqlite::params![tmp_id, new_parent, new_pre, task.id],
+            )?;
+        }
+
+        // 第二阶段：去掉临时前缀，落定最终 ursi-id。
+        for m in &mappings {
+            let tmp_id = format!("__reindex_{}", m.new_id);
+            tx.execute(
+                "UPDATE tasks SET id = ?1 WHERE id = ?2",
+                rusqlite::params![m.new_id, tmp_id],
+            )?;
+        }
+        tx.commit()?;
+    }
+
+    Ok(ReindexOutcome {
+        dry_run,
+        total,
+        mappings,
     })
 }
 

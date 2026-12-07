@@ -1,13 +1,14 @@
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
-use todo_core::{Priority, Project, Status, Task};
+use std::collections::{HashMap, HashSet, VecDeque};
+use todo_core::{allocate_id, ImplicitRelation, Priority, Project, Status, Task};
 
 #[derive(Debug, Default, Clone)]
 pub struct TaskFilter {
     pub project: Option<String>,
     pub status: Option<Status>,
     pub period: Option<String>,
+    pub roots_only: bool,
 }
 
 /// 三态更新字段：`None` 不修改，`Some(None)` 清空，`Some(Some(v))` 设为新值。
@@ -378,6 +379,158 @@ pub fn validate_no_cycles(tasks: &[Task]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskTreeNode {
+    pub id: String,
+    pub title: String,
+    pub status: Status,
+    pub priority: Priority,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pre_id: Option<String>,
+    pub children: Vec<TaskTreeNode>,
+}
+
+/// 构建轻量任务骨架树；若某任务找不到其父节点，也作为顶层节点呈现。
+pub fn build_task_tree(tasks: &[Task], max_depth: Option<usize>) -> Vec<TaskTreeNode> {
+    let ids: HashSet<&str> = tasks.iter().map(|t| t.id.as_str()).collect();
+    let mut children_map: HashMap<&str, Vec<&Task>> = HashMap::new();
+    let mut roots: Vec<&Task> = Vec::new();
+
+    for task in tasks {
+        match task.parent_id.as_deref() {
+            Some(pid) if ids.contains(pid) && pid != task.id => {
+                children_map.entry(pid).or_default().push(task);
+            }
+            _ => roots.push(task),
+        }
+    }
+
+    fn build_node(
+        task: &Task,
+        children_map: &HashMap<&str, Vec<&Task>>,
+        depth: usize,
+        max_depth: Option<usize>,
+        visited: &mut HashSet<String>,
+    ) -> TaskTreeNode {
+        let mut children = Vec::new();
+        let can_descend = max_depth.map_or(true, |limit| depth < limit);
+        if can_descend && visited.insert(task.id.clone()) {
+            if let Some(kids) = children_map.get(task.id.as_str()) {
+                for kid in kids {
+                    children.push(build_node(kid, children_map, depth + 1, max_depth, visited));
+                }
+            }
+        }
+        TaskTreeNode {
+            id: task.id.clone(),
+            title: task.title.clone(),
+            status: task.status.clone(),
+            priority: task.priority.clone(),
+            project_id: task.project_id.clone(),
+            parent_id: task.parent_id.clone(),
+            pre_id: task.pre_id.clone(),
+            children,
+        }
+    }
+
+    let mut visited = HashSet::new();
+    roots
+        .into_iter()
+        .map(|r| build_node(r, &children_map, 1, max_depth, &mut visited))
+        .collect()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReindexMapping {
+    pub old_id: String,
+    pub new_id: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReindexOutcome {
+    pub dry_run: bool,
+    pub total: usize,
+    pub mappings: Vec<ReindexMapping>,
+}
+
+/// 按树形拓扑顺序将所有任务重编为干净的 `ursi-id` 序列（根任务 `1, 2, 3...`，子任务 `1a, 1b...`）。
+pub fn build_reindex_plan(tasks: &[Task]) -> Result<Vec<ReindexMapping>> {
+    validate_no_cycles(tasks)?;
+
+    let mut sorted: Vec<&Task> = tasks.iter().collect();
+    sorted.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+
+    let ids: HashSet<&str> = sorted.iter().map(|t| t.id.as_str()).collect();
+    let mut children_map: HashMap<&str, Vec<&Task>> = HashMap::new();
+    let mut roots: Vec<&Task> = Vec::new();
+
+    for task in &sorted {
+        match task.parent_id.as_deref() {
+            Some(pid) if ids.contains(pid) && pid != task.id => {
+                children_map.entry(pid).or_default().push(task);
+            }
+            _ => roots.push(task),
+        }
+    }
+
+    let mut used_ids: HashSet<String> = HashSet::with_capacity(sorted.len());
+    let mut old_to_new: HashMap<String, String> = HashMap::with_capacity(sorted.len());
+    let mut mappings: Vec<ReindexMapping> = Vec::with_capacity(sorted.len());
+    let mut queue: VecDeque<(&Task, Option<String>)> = VecDeque::new();
+
+    for r in roots {
+        queue.push_back((r, None));
+    }
+
+    while let Some((task, new_parent_id)) = queue.pop_front() {
+        if old_to_new.contains_key(&task.id) {
+            continue;
+        }
+        let new_id = match &new_parent_id {
+            Some(pid) => allocate_id(
+                &used_ids,
+                Some(&ImplicitRelation::Congener {
+                    target: pid.clone(),
+                }),
+            )
+            .or_else(|_| {
+                allocate_id(
+                    &used_ids,
+                    Some(&ImplicitRelation::Adjacent {
+                        target: pid.clone(),
+                    }),
+                )
+            })
+            .or_else(|_| allocate_id(&used_ids, None))?,
+            None => allocate_id(&used_ids, None)?,
+        };
+
+        used_ids.insert(new_id.clone());
+        old_to_new.insert(task.id.clone(), new_id.clone());
+        mappings.push(ReindexMapping {
+            old_id: task.id.clone(),
+            new_id: new_id.clone(),
+            title: task.title.clone(),
+        });
+
+        if let Some(kids) = children_map.get(task.id.as_str()) {
+            for kid in kids {
+                queue.push_back((kid, Some(new_id.clone())));
+            }
+        }
+    }
+
+    Ok(mappings)
 }
 
 #[cfg(test)]
