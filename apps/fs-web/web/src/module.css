@@ -369,13 +369,26 @@ button.wsx-git-sync-status {
   background: var(--wsx-line, var(--ws-line, #e5e5e5));
 }
 
-/* 选中态比 hover 更实：底色加深一档，名称统一转 ink，与「鼠标恰好停在这行」区分开。 */
+/* 选中态比 hover 更实：底色加深一档，无 git 状态色的名称转 ink，与「鼠标恰好停在这行」区分开。 */
 .wsx-tree-row--selected {
   background: color-mix(in srgb, var(--wsx-ink, var(--ws-ink, #1a1a1a)) 8%, transparent);
 }
 
-.wsx-tree-row--selected .wsx-tree-name {
+.wsx-tree-row--selected .wsx-tree-name:not([class*="wsx-git-tone--"]) {
   color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+/* 被 .gitignore 忽略的目录/文件（含其下展开子项）：整体淡化，悬停与选中时略微提亮以便辨认。 */
+.wsx-tree-row--ignored {
+  opacity: 0.45;
+}
+
+.wsx-tree-row--ignored:hover {
+  opacity: 0.7;
+}
+
+.wsx-tree-row--ignored.wsx-tree-row--selected {
+  opacity: 0.78;
 }
 
 .wsx-tree-row-main {
@@ -486,6 +499,31 @@ button.wsx-git-sync-status {
   line-height: 1;
   letter-spacing: 0.04em;
   font-variant-numeric: tabular-nums;
+}
+
+/* Git 变更语义色调：克制沉稳的出版物配色，同时作用于文件名与行尾状态徽标。 */
+.wsx-git-tone--modified {
+  color: #9a6700;
+}
+
+.wsx-git-tone--added {
+  color: #1a7f37;
+}
+
+.wsx-git-tone--deleted {
+  color: #cf222e;
+}
+
+.wsx-git-tone--renamed {
+  color: #0969da;
+}
+
+.wsx-git-tone--conflict {
+  color: #cf222e;
+}
+
+.wsx-git-tone--dir {
+  color: #9a6700;
 }
 
 

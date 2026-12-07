@@ -2,9 +2,11 @@ import { GitError } from './error.ts'
 import {
   buildBranchTree,
   mapChanges,
+  mapIgnored,
   numstatTotals,
   parseBranchLine,
   parseChanges,
+  parseIgnored,
   parseRefs,
   splitStatus,
 } from './parse.ts'
@@ -82,14 +84,14 @@ export function createGitClient(exec: Exec): GitClient {
     async status(repoUri): Promise<GitStatusDto> {
       // 四条命令互不依赖，一起发：status 与 rev-parse 判定是否仓库，numstat 与 log 只是补充信息
       const [status, top, numstat, log] = await Promise.allSettled([
-        git(repoUri, ['status', '--porcelain=v1', '-z', '--branch'], { noLocks: true }),
+        git(repoUri, ['status', '--porcelain=v1', '-z', '--branch', '--ignored'], { noLocks: true }),
         git(repoUri, ['rev-parse', '--show-toplevel', '--show-prefix'], { noLocks: true }),
         git(repoUri, ['diff', 'HEAD', '--numstat', '--', '.'], { noLocks: true }),
         git(repoUri, ['log', '-1', '--format=%s'], { noLocks: true }),
       ])
       if (status.status === 'rejected' || top.status === 'rejected') {
         const err = status.status === 'rejected' ? status.reason : (top as PromiseRejectedResult).reason
-        if (notRepo(err)) return { isRepo: false, root: null, branch: null, ahead: 0, behind: 0, changes: [], additions: 0, deletions: 0 }
+        if (notRepo(err)) return { isRepo: false, root: null, branch: null, ahead: 0, behind: 0, changes: [], ignored: [], additions: 0, deletions: 0 }
         throw err
       }
       const [toplevel = '', prefix = ''] = top.value.split('\n')
@@ -106,6 +108,7 @@ export function createGitClient(exec: Exec): GitClient {
         behind: line.behind,
         ...(title ? { latestCommitTitle: title } : {}),
         changes: mapChanges(prefix, parseChanges(fields)),
+        ignored: mapIgnored(prefix, parseIgnored(fields)),
         ...totals,
       }
     },

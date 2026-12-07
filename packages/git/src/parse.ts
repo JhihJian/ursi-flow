@@ -49,7 +49,7 @@ function repoSegments(path: string): string[] {
   return segs
 }
 
-/** 解析 porcelain 条目：`XY path`，重命名/拷贝多一条旧路径记录，`?? dir/` 是未跟踪目录。路径相对仓库根。 */
+/** 解析 porcelain 条目：`XY path`，重命名/拷贝多一条旧路径记录，`?? dir/` 是未跟踪目录；`!!` 忽略条目由 parseIgnored 单独提取。 */
 export function parseChanges(fields: string[]): GitChangeDto[] {
   const changes: GitChangeDto[] = []
   for (let i = 0; i < fields.length; i++) {
@@ -59,6 +59,7 @@ export function parseChanges(fields: string[]): GitChangeDto[] {
     const worktree = field[1]!
     const repoPath = field.slice(3)
     if (index === 'R' || index === 'C') i++
+    if (index === '!' && worktree === '!') continue
     const isDir = index === '?' && worktree === '?' && repoPath.endsWith('/')
     changes.push({
       path: repoSegments(isDir ? repoPath.slice(0, -1) : repoPath),
@@ -70,16 +71,47 @@ export function parseChanges(fields: string[]): GitChangeDto[] {
   return changes
 }
 
-/** 把仓库根下的路径换成工作目录下的段（`prefix` 是工作目录相对仓库根的路径，带尾部 `/`）；工作目录之外的变更丢弃。 */
-export function mapChanges(prefix: string, changes: GitChangeDto[]): GitChangeDto[] {
-  const mapped: GitChangeDto[] = []
+/** 提取 `!! path`（被 .gitignore 忽略的文件或目录），剥去目录尾斜杠；路径相对仓库根。 */
+export function parseIgnored(fields: string[]): string[][] {
+  const ignored: string[][] = []
+  for (let i = 0; i < fields.length; i++) {
+    const field = fields[i]!
+    if (field.length < 4 || field[2] !== ' ') continue
+    const index = field[0]!
+    const worktree = field[1]!
+    if (index === 'R' || index === 'C') {
+      i++
+      continue
+    }
+    if (index !== '!' || worktree !== '!') continue
+    const repoPath = field.slice(3)
+    const stripped = repoPath.endsWith('/') ? repoPath.slice(0, -1) : repoPath
+    ignored.push(repoSegments(stripped))
+  }
+  return ignored
+}
+
+function mapRelative<T>(prefix: string, items: T[], getPath: (item: T) => string[], setPath: (item: T, path: string[]) => T): T[] {
   const base = prefix.split('/').filter(Boolean)
-  for (const change of changes) {
-    if (change.path.length <= base.length) continue
-    if (!base.every((seg, i) => change.path[i] === seg)) continue
-    mapped.push({ ...change, path: change.path.slice(base.length) })
+  if (base.length === 0) return items
+  const mapped: T[] = []
+  for (const item of items) {
+    const segs = getPath(item)
+    if (segs.length <= base.length) continue
+    if (!base.every((seg, i) => segs[i] === seg)) continue
+    mapped.push(setPath(item, segs.slice(base.length)))
   }
   return mapped
+}
+
+/** 把仓库根下的路径换成工作目录下的段（`prefix` 是工作目录相对仓库根的路径，带尾部 `/`）；工作目录之外的变更丢弃。 */
+export function mapChanges(prefix: string, changes: GitChangeDto[]): GitChangeDto[] {
+  return mapRelative(prefix, changes, (c) => c.path, (c, path) => ({ ...c, path }))
+}
+
+/** 把仓库根下的忽略路径换成工作目录下的段；工作目录之外的条目丢弃。 */
+export function mapIgnored(prefix: string, ignored: string[][]): string[][] {
+  return mapRelative(prefix, ignored, (p) => p, (_p, path) => path)
 }
 
 /** 每行 `增加\t删除\t路径`，二进制文件是 `-\t-` 不计。 */

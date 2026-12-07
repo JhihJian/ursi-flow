@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { ApiClientError, WorkspaceApi, type GitStatusDto, type WorkspaceInfo } from './api.ts'
-import { useGitStore } from './git-store.ts'
+import { badgeMapOf, ignoredSetOf, isPathIgnored, useGitStore } from './git-store.ts'
 import { registerGitRefresh, useTreeStore } from './tree-store.ts'
 
 function fakeApi(overrides: Partial<WorkspaceApi> = {}): WorkspaceApi {
@@ -16,6 +16,7 @@ function fakeApi(overrides: Partial<WorkspaceApi> = {}): WorkspaceApi {
       ahead: 0,
       behind: 0,
       changes: [],
+      ignored: [],
       additions: 0,
       deletions: 0,
     } satisfies GitStatusDto),
@@ -62,6 +63,7 @@ describe('git-store 与远程目录降级', () => {
         ahead: 0,
         behind: 0,
         changes: [],
+        ignored: [],
         additions: 0,
         deletions: 0,
       },
@@ -99,6 +101,7 @@ describe('git-store 与远程目录降级', () => {
       ahead: 1,
       behind: 0,
       changes: [{ path: ['a.txt'], index: ' ', worktree: 'M', kind: 'file' }],
+      ignored: [],
       additions: 2,
       deletions: 0,
     } satisfies GitStatusDto)
@@ -133,6 +136,7 @@ describe('git-store 与远程目录降级', () => {
       ahead: 2,
       behind: 0,
       changes: [{ path: ['src', 'app.ts'], index: 'M', worktree: ' ', kind: 'file' }],
+      ignored: [],
       additions: 5,
       deletions: 1,
     } satisfies GitStatusDto)
@@ -143,5 +147,25 @@ describe('git-store 与远程目录降级', () => {
     await vi.waitFor(() => expect(useGitStore.getState().snapshot?.branch).toBe('feat/remote'))
     expect(gitStatus).toHaveBeenCalledTimes(1)
     expect(useGitStore.getState().error).toBeNull()
+  })
+
+  test('ignoredSetOf 与 isPathIgnored 支持目录及祖先继承判断，badgeMapOf 携带语义色调', () => {
+    const ignored = ignoredSetOf([['node_modules'], ['apps', 'web', 'dist'], ['.env']])
+    expect(isPathIgnored('', ignored)).toBe(false)
+    expect(isPathIgnored('node_modules', ignored)).toBe(true)
+    expect(isPathIgnored('node_modules/react/index.js', ignored)).toBe(true)
+    expect(isPathIgnored('node_modules_extra', ignored)).toBe(false)
+    expect(isPathIgnored('apps/web/dist/bundle.js', ignored)).toBe(true)
+    expect(isPathIgnored('.env', ignored)).toBe(true)
+
+    const badges = badgeMapOf([
+      { path: ['src', 'a.ts'], index: 'M', worktree: ' ', kind: 'file' },
+      { path: ['src', 'b.ts'], index: '?', worktree: '?', kind: 'file' },
+      { path: ['src', 'c.ts'], index: 'U', worktree: 'U', kind: 'file' },
+    ])
+    expect(badges.get('src/a.ts')).toEqual({ code: 'M', tone: 'modified' })
+    expect(badges.get('src/b.ts')).toEqual({ code: 'U', tone: 'added' })
+    expect(badges.get('src/c.ts')).toEqual({ code: 'U', tone: 'conflict' })
+    expect(badges.get('src')).toEqual({ code: '·', tone: 'dir', count: 3 })
   })
 })

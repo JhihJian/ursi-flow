@@ -6,7 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { createGitClient, GitError, type Exec } from '../src/index.ts'
-import { buildBranchTree, mapChanges, numstatTotals, parseBranchLine, parseChanges, splitStatus } from '../src/parse.ts'
+import { buildBranchTree, mapChanges, mapIgnored, numstatTotals, parseBranchLine, parseChanges, parseIgnored, splitStatus } from '../src/parse.ts'
 
 const run = promisify(execFile)
 
@@ -145,4 +145,25 @@ test('没有上游时 push 快速失败为 git_unavailable', async (t) => {
   await git.stage(`file://${dir}`, [])
   await git.commit(`file://${dir}`, 'c')
   await assert.rejects(git.push(`file://${dir}`), (e: GitError) => e.code === 'git_unavailable')
+})
+
+test('parseIgnored 与 status 分离返回被忽略条目，不计入 changes', async (t) => {
+  const fields = [' M a.txt', '!! dist/', '!! sub/secret.env', 'R  new.txt', 'old.txt']
+  assert.deepEqual(parseChanges(fields).map((c) => c.path), [['a.txt'], ['new.txt']])
+  assert.deepEqual(parseIgnored(fields), [['dist'], ['sub', 'secret.env']])
+  assert.deepEqual(mapIgnored('sub/', parseIgnored(fields)), [['secret.env']])
+
+  const dir = tempRepo()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  fs.writeFileSync(path.join(dir, '.gitignore'), 'dist/\n*.log\n')
+  fs.mkdirSync(path.join(dir, 'dist'))
+  fs.writeFileSync(path.join(dir, 'dist', 'bundle.js'), 'js')
+  fs.writeFileSync(path.join(dir, 'debug.log'), 'log')
+  const git = createGitClient(exec)
+  await git.stage(`file://${dir}`, ['.gitignore'])
+  await git.commit(`file://${dir}`, 'init')
+
+  const st = await git.status(`file://${dir}`)
+  assert.deepEqual(st.changes, [])
+  assert.deepEqual(st.ignored.sort((a, b) => a[0]!.localeCompare(b[0]!)), [['debug.log'], ['dist']])
 })

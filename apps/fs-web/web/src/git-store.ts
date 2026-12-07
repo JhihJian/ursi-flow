@@ -2,6 +2,8 @@ import { create } from 'zustand'
 import { ApiClientError, keySegments } from './api.ts'
 import type { GitChangeDto, GitStatusDto, WorkspaceApi } from './api.ts'
 
+export type GitStatusTone = 'modified' | 'added' | 'deleted' | 'renamed' | 'conflict' | 'dir'
+
 const CONFLICT_CODES = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
 
 /** 树内徽标展示字母：冲突码归并为 U；untracked 目录显示 U。 */
@@ -9,6 +11,17 @@ export function badgeCodeOf(change: GitChangeDto): string {
   if (CONFLICT_CODES.has(`${change.index}${change.worktree}`)) return 'U'
   if (change.index === '?' || change.worktree === '?') return 'U'
   return change.index !== ' ' ? change.index : change.worktree
+}
+
+/** 变更条目的语义色调分类，供文件树行与变更弹层共用。 */
+export function badgeToneOf(change: GitChangeDto): GitStatusTone {
+  if (CONFLICT_CODES.has(`${change.index}${change.worktree}`)) return 'conflict'
+  const code = badgeCodeOf(change)
+  if (code === 'M') return 'modified'
+  if (code === 'D') return 'deleted'
+  if (code === 'R') return 'renamed'
+  if (code === 'A' || code === 'C' || code === 'U') return 'added'
+  return 'modified'
 }
 
 export interface GitSyncState {
@@ -114,6 +127,7 @@ export const useGitStore = create<GitState>((set, get) => ({
 
 export interface GitBadge {
   code: string
+  tone: GitStatusTone
   /** 目录聚合：其下变更文件数。 */
   count?: number
 }
@@ -127,22 +141,46 @@ export function badgeMapOf(changes: GitChangeDto[]): Map<string, GitBadge> {
   for (const change of changes) {
     const parts = change.path
     const selfPath = parts.join('/')
+    const code = badgeCodeOf(change)
+    const tone = badgeToneOf(change)
     if (change.kind === 'dir') {
-      map.set(selfPath, { code: badgeCodeOf(change), count: 1 })
+      map.set(selfPath, { code, tone, count: 1 })
       continue
     }
-    map.set(selfPath, { code: badgeCodeOf(change) })
+    map.set(selfPath, { code, tone })
     for (let i = 1; i < parts.length; i++) {
       const dirPath = parts.slice(0, i).join('/')
       const existing = map.get(dirPath)
       if (existing) {
         if (existing.count !== undefined) existing.count++
       } else {
-        map.set(dirPath, { code: '·', count: 1 })
+        map.set(dirPath, { code: '·', tone: 'dir', count: 1 })
       }
     }
   }
   return map
+}
+
+/** 被 .gitignore 忽略的相对路径集合（正斜杠）。 */
+export function ignoredSetOf(ignored: string[][] | undefined): Set<string> {
+  const set = new Set<string>()
+  if (!ignored) return set
+  for (const parts of ignored) {
+    if (parts.length > 0) set.add(parts.join('/'))
+  }
+  return set
+}
+
+/** 判断相对路径自身或其任意祖先目录是否被 git 忽略。 */
+export function isPathIgnored(relPath: string, ignored: Set<string>): boolean {
+  if (ignored.size === 0 || relPath === '') return false
+  if (ignored.has(relPath)) return true
+  let idx = relPath.indexOf('/')
+  while (idx !== -1) {
+    if (ignored.has(relPath.slice(0, idx))) return true
+    idx = relPath.indexOf('/', idx + 1)
+  }
+  return false
 }
 
 /** 变更条目对应的 FileKey。 */

@@ -15,7 +15,7 @@ import { copyText } from '@ursi/clipboard'
 import { ContextMenu, type MenuItem } from '@ursi/sidebar'
 import { keyName, keySegments, keyToParent, makeKey } from './api.ts'
 import type { CreatingMode } from './dir-actions.tsx'
-import { badgeMapOf, useGitStore } from './git-store.ts'
+import { badgeMapOf, ignoredSetOf, isPathIgnored, useGitStore, type GitBadge as GitBadgeData } from './git-store.ts'
 import { useContextMenuState } from './menu-container.ts'
 import { flattenOpen, useTreeStore, type TreeRowData } from './tree-store.ts'
 
@@ -32,11 +32,11 @@ function rowRelPathOf(workspaceId: string, key: string): string {
   return keySegments(key).path.join('/')
 }
 
-/** 状态徽标：目录显示聚合数，文件显示状态字母。 */
-function GitBadge({ badge }: { badge: { code: string; count?: number } | null }) {
+/** 状态徽标：目录显示聚合数，文件显示状态字母，附带语义色调。 */
+function GitBadge({ badge }: { badge: GitBadgeData | null }) {
   if (!badge) return null
   return (
-    <span className="wsx-git-badge" title={`git: ${badge.code}`} aria-hidden="true">
+    <span className={`wsx-git-badge wsx-git-tone--${badge.tone}`} title={`git: ${badge.code}`} aria-hidden="true">
       {badge.count !== undefined ? badge.count : badge.code}
     </span>
   )
@@ -102,6 +102,10 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
   const badges = useMemo(
     () => (snapshot && workspaceId ? badgeMapOf(snapshot.changes) : null),
     [snapshot, workspaceId],
+  )
+  const ignored = useMemo(
+    () => (snapshot ? ignoredSetOf(snapshot.ignored) : null),
+    [snapshot],
   )
   const parentRef = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
@@ -227,13 +231,30 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index]!
             const selected = selectedDirKey === row.key || editingKey === row.key
-            const badge = badges?.get(rowRelPathOf(workspaceId!, row.key)) ?? null
+            const relPath = rowRelPathOf(workspaceId!, row.key)
+            const badge = badges?.get(relPath) ?? null
+            const isIgnored = ignored ? isPathIgnored(relPath, ignored) : false
+            const rowClasses = [
+              'wsx-tree-row',
+              selected ? 'wsx-tree-row--selected' : '',
+              isIgnored ? 'wsx-tree-row--ignored' : '',
+            ].filter(Boolean).join(' ')
+            const nameClasses = [
+              'wsx-tree-name',
+              row.kind === 'dir' ? '' : 'wsx-tree-name--file',
+              badge && !isIgnored ? `wsx-git-tone--${badge.tone}` : '',
+            ].filter(Boolean).join(' ')
+            const titleText = badge
+              ? `${displayNameOf(row)} · git ${badge.code}`
+              : isIgnored
+                ? `${displayNameOf(row)} · git ignored`
+                : displayNameOf(row)
             return (
               <div
                 key={row.key}
                 data-index={virtualRow.index}
                 ref={virtualizer.measureElement}
-                className={'wsx-tree-row' + (selected ? ' wsx-tree-row--selected' : '')}
+                className={rowClasses}
                 style={{
                   position: 'absolute',
                   top: 0,
@@ -263,7 +284,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
                       if (row.depth > 0) setEditingKey(row.key)
                     }}
                     aria-expanded={row.kind === 'dir' ? row.isOpen : undefined}
-                    title={badge ? `${displayNameOf(row)} · git ${badge.code}` : displayNameOf(row)}
+                    title={titleText}
                   >
                     <span className="wsx-tree-caret">
                       {row.kind === 'dir' ? (
@@ -283,7 +304,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
                     ) : (
                       <FileKindIcon name={keyName(row.key)} />
                     )}
-                    <span className={'wsx-tree-name' + (row.kind === 'dir' ? '' : ' wsx-tree-name--file')}>
+                    <span className={nameClasses}>
                       {displayNameOf(row)}
                     </span>
                     {badges ? <GitBadge badge={badge} /> : null}

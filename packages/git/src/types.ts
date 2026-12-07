@@ -18,6 +18,8 @@ export interface GitStatusDto {
   behind: number
   latestCommitTitle?: string
   changes: GitChangeDto[]
+  /** 被 .gitignore 忽略的相对路径段列表（目录条目已剥去尾斜杠，不计入 changes）。 */
+  ignored: string[][]
   additions: number
   deletions: number
 }
