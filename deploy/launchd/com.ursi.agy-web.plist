@@ -10,7 +10,7 @@
 		<string>src/server.ts</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@ROOT@/apps/agy-web/server</string>
+	<string>@ROOT@/deprecated/agy-web/server</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -26,7 +26,7 @@
 		<key>FS_WEB_PORT</key>
 		<string>@FS_PORT@</string>
 		<key>AGY_WEB_STATIC_DIR</key>
-		<string>@ROOT@/apps/agy-web/web/dist</string>
+		<string>@ROOT@/deprecated/agy-web/web/dist</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

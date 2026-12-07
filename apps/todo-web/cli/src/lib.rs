@@ -32,7 +32,7 @@ use crate::remote::{
 };
 use crate::uri::resolve_project_uri;
 
-const HELP_TEXT: &str = "\
+const HELP_CORE: &str = "\
 todo - SUMM-Todo CLI
 
 USAGE:
@@ -109,14 +109,21 @@ OPTIONS FOR `merge`:
   --dry-run               Preview merge plan and relation redirects without writing
   --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
   --json-out              Print merge plan / outcome as JSON
-
-ENVIRONMENT:
-  URSI_DATA_DIR           Base data directory (default: $HOME/.ursi)
-  TODO_DB_PATH            Local SQLite DB path (default: $URSI_DATA_DIR/todo/todo.db)
-  TODO_API_URL            Remote todo-web server URL (switches CLI to remote mode)
-  TODO_DEVICE             Device name for ssh://<device>/... URIs (required in remote mode)
-  TODO_QUEUE_PATH         Offline queue file path (default: $URSI_DATA_DIR/todo/cli-queue.json)
 ";
+
+const HELP_ENV: &str = "\nENV:
+  URSI_DATA_DIR / TODO_DB_PATH    Local DB (default: ~/.ursi/todo/todo.db)
+  TODO_API_URL + TODO_DEVICE      Remote mode & ssh://<device> name
+  TODO_QUEUE_PATH                 Offline queue path
+";
+
+pub fn format_help(configured: bool) -> String {
+    if configured {
+        HELP_CORE.to_string()
+    } else {
+        format!("{HELP_CORE}{HELP_ENV}")
+    }
+}
 
 #[derive(Debug, Default, Deserialize)]
 struct DoneJsonInput {
@@ -349,7 +356,8 @@ pub async fn run_cli<R: Read, W1: Write, W2: Write>(
             "-h" | "--help" | "help"
         )
     {
-        let _ = write!(stdout, "{HELP_TEXT}");
+        let configured = CliConfig::from_env().is_ok_and(|cfg| cfg.is_configured());
+        let _ = write!(stdout, "{}", format_help(configured));
         return 0;
     }
     if matches!(args[0].as_str(), "-V" | "--version") {
@@ -378,7 +386,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
     if args.is_empty()
         || matches!(args[0].as_str(), "-h" | "--help" | "help")
     {
-        let _ = write!(stdout, "{HELP_TEXT}");
+        let _ = write!(stdout, "{}", format_help(config.is_configured()));
         return 0;
     }
 
@@ -392,7 +400,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 }
             },
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -403,7 +411,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "ls" => match handle_ls(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -414,7 +422,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "tree" => match handle_tree(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -425,7 +433,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "search" => match handle_search(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -436,7 +444,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "show" => match handle_show(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -447,7 +455,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "neighbors" => match handle_neighbors(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -458,7 +466,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "update" => match handle_update(config, &args[1..], &mut stdin, stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -469,7 +477,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "merge" => match handle_merge(config, &args[1..], &mut stdin, stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -480,7 +488,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "submit" => match handle_submit(config, &args[1..], &mut stdin, stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -491,7 +499,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "reindex" => match handle_reindex(config, &args[1..], stdout) {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -502,7 +510,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "rm" => match handle_rm(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {
@@ -513,7 +521,7 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
         "project" => match handle_project(config, &args[1..], &mut stdin, stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
-                let _ = write!(stdout, "{HELP_TEXT}");
+                let _ = write!(stdout, "{}", format_help(config.is_configured()));
                 0
             }
             Err(err) => {

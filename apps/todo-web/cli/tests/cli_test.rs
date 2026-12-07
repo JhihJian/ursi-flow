@@ -1248,3 +1248,52 @@ async fn tree_roots_and_reindex_legacy_ids() {
     assert!(tree.iter().any(|n| n["id"] == "1" && n["children"][0]["id"] == "1a"));
     assert!(tree.iter().any(|n| n["id"] == "2" && n["preId"] == "1"));
 }
+
+#[tokio::test]
+async fn help_hides_env_when_configured() {
+    let dir = TempDir::new().unwrap();
+    let missing_db = dir.path().join("missing.db");
+    let queue_path = dir.path().join("cli-queue.json");
+
+    // 1. Unconfigured (missing local DB) -> includes ENV hints
+    let unconfigured = CliConfig {
+        mode: TargetMode::LocalDb {
+            db_path: missing_db.clone(),
+        },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+    let (code, out, _err) = run_cmd(&["--help"], "", &unconfigured).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("USAGE:"));
+    assert!(out.contains("ENV:"));
+    assert!(out.contains("TODO_API_URL"));
+
+    // 2. Configured (existing local DB) -> omits ENV hints
+    let db_path = dir.path().join("todo.db");
+    setup_db(&db_path);
+    let configured_local = CliConfig {
+        mode: TargetMode::LocalDb { db_path },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+    let (code, out, _err) = run_cmd(&["--help"], "", &configured_local).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("USAGE:"));
+    assert!(!out.contains("ENV:"));
+    assert!(!out.contains("TODO_API_URL"));
+
+    // 3. Configured (remote mode) -> omits ENV hints for subcommand help too
+    let configured_remote = CliConfig {
+        mode: TargetMode::RemoteApi {
+            api_url: "http://127.0.0.1:8090".into(),
+            device: "nm105".into(),
+        },
+        queue_path,
+        home_dir: None,
+    };
+    let (code, out, _err) = run_cmd(&["done", "--help"], "", &configured_remote).await;
+    assert_eq!(code, 0);
+    assert!(out.contains("OPTIONS FOR `done`:"));
+    assert!(!out.contains("ENV:"));
+}

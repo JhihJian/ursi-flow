@@ -84,6 +84,14 @@ impl CliConfig {
             home_dir,
         })
     }
+
+    /// Return whether the CLI has a ready configuration (valid remote target or existing local DB).
+    pub fn is_configured(&self) -> bool {
+        match &self.mode {
+            TargetMode::RemoteApi { .. } => true,
+            TargetMode::LocalDb { db_path } => db_path.exists(),
+        }
+    }
 }
 
 #[cfg(test)]

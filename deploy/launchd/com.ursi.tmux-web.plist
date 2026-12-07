@@ -6,10 +6,10 @@
 	<string>com.ursi.tmux-web</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>@ROOT@/apps/tmux-web/target/release/tmux-web-server</string>
+		<string>@ROOT@/deprecated/tmux-web/target/release/tmux-web-server</string>
 	</array>
 	<key>WorkingDirectory</key>
-	<string>@ROOT@/apps/tmux-web</string>
+	<string>@ROOT@/deprecated/tmux-web</string>
 	<key>EnvironmentVariables</key>
 	<dict>
 		<key>PATH</key>
@@ -23,7 +23,7 @@
 		<key>FS_WEB_PORT</key>
 		<string>@FS_PORT@</string>
 		<key>TMUX_WEB_STATIC_DIR</key>
-		<string>@ROOT@/apps/tmux-web/web/dist</string>
+		<string>@ROOT@/deprecated/tmux-web/web/dist</string>
 	</dict>
 	<key>RunAtLoad</key>
 	<true/>

@@ -11,20 +11,20 @@ node_modules
 
 /apps/ssh-web/web/dist/
 /apps/ssh-web/target/
-/apps/pi-web/web/dist/
-/apps/agy-web/web/dist/
+/deprecated/pi-web/web/dist/
+/deprecated/agy-web/web/dist/
 /apps/kb-web/web/dist/
 /apps/router-web/web/dist/
 /apps/agent-web/web/dist/
 /apps/trigger-web/web/dist/
 /apps/ursi-sandbox/web/dist/
 /apps/mcp-web/web/dist/
-/apps/pi-web/server/native/
+/deprecated/pi-web/server/native/
 /packages/resource-engine/native/
 /apps/review-web/web/dist/
 /apps/ursi-flow/dist/
 /apps/flow-web/web/dist/
 /deploy/deploy.env
-/apps/tmux-web/web/dist/
+/deprecated/tmux-web/web/dist/
 /apps/assistant-web/web/dist/
 /apps/pane-web/web/dist/
