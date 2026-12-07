@@ -58,6 +58,29 @@ type TreeDrag =
 
 const DRAG_THRESHOLD = 6
 const CLICK_SUPPRESS_MS = 300
+const TREE_COLLAPSED_KEY = 'todo-web.tree-collapsed-ids'
+
+function readCollapsedIds(): Set<string> {
+  try {
+    const raw = localStorage.getItem(TREE_COLLAPSED_KEY)
+    if (!raw) return new Set()
+    const parsed = JSON.parse(raw)
+    if (Array.isArray(parsed)) {
+      return new Set(parsed.filter((id): id is string => typeof id === 'string'))
+    }
+  } catch {
+    // 忽略本地存储读取异常，回退为默认全部展开。
+  }
+  return new Set()
+}
+
+function writeCollapsedIds(ids: Set<string>) {
+  try {
+    localStorage.setItem(TREE_COLLAPSED_KEY, JSON.stringify([...ids]))
+  } catch {
+    // 忽略本地存储写入异常。
+  }
+}
 
 function hitTestTaskId(clientX: number, clientY: number, sourceId: string): string | null {
   const el = document.elementFromPoint(clientX, clientY)
@@ -149,6 +172,8 @@ function TreeNodeList({
   depth,
   selectedId,
   drag,
+  collapsedIds,
+  onToggleCollapse,
   onOpenTask,
   onOpenStatusMenu,
   onContextMenu,
@@ -159,6 +184,8 @@ function TreeNodeList({
   depth: number
   selectedId: string | null
   drag: TreeDrag | null
+  collapsedIds: Set<string>
+  onToggleCollapse: (taskId: string) => void
   onOpenTask: (task: Task) => void
   onOpenStatusMenu: (task: Task, event: ReactMouseEvent<HTMLButtonElement>) => void
   onContextMenu: (task: Task, event: ReactMouseEvent<HTMLDivElement>) => void
@@ -195,7 +222,7 @@ function TreeNodeList({
     }
     setSize({ width: container.clientWidth, height: container.clientHeight })
     setPoints(nextPoints)
-  }, [nodes])
+  }, [nodes, collapsedIds])
 
   useLayoutEffect(() => {
     measure()
@@ -306,6 +333,7 @@ function TreeNodeList({
         const { task, children, externalPredecessor } = node
         const selected = selectedId === task.id
         const hasChildren = children.length > 0
+        const isCollapsed = hasChildren && collapsedIds.has(task.id)
         const isDraggingSource = Boolean(drag?.active && drag.sourceId === task.id)
         const isDropParent = Boolean(
           drag?.active && drag.mode === 'parent' && drag.targetId === task.id,
@@ -326,6 +354,7 @@ function TreeNodeList({
               `status-${task.status}`,
               depth > 0 && 'is-subtask',
               hasChildren && 'is-parent',
+              isCollapsed && 'is-collapsed',
               selected && 'is-selected',
               isDraggingSource && 'is-dragging',
               isDropParent && 'is-drop-parent-target',
@@ -362,10 +391,26 @@ function TreeNodeList({
                 </span>
               ) : null}
             </span>
+            {hasChildren ? (
+              <button
+                type="button"
+                className={cx('tree-node-collapse', isCollapsed && 'is-collapsed')}
+                aria-expanded={!isCollapsed}
+                aria-label={isCollapsed ? `展开 ${children.length} 个子任务` : '收起子任务'}
+                title={isCollapsed ? `展开 ${children.length} 个子任务` : '收起子任务'}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onToggleCollapse(task.id)
+                }}
+              >
+                <span aria-hidden="true">{isCollapsed ? '▸' : '▾'}</span>
+                {isCollapsed ? <span>{children.length}</span> : null}
+              </button>
+            ) : null}
           </div>
         )
 
-        if (!hasChildren) {
+        if (!hasChildren || isCollapsed) {
           return (
             <div key={task.id} className="tree-node-branch">
               {showDateDivider && dateKey ? (
@@ -394,6 +439,8 @@ function TreeNodeList({
                   depth={depth + 1}
                   selectedId={selectedId}
                   drag={drag}
+                  collapsedIds={collapsedIds}
+                  onToggleCollapse={onToggleCollapse}
                   onOpenTask={onOpenTask}
                   onOpenStatusMenu={onOpenStatusMenu}
                   onContextMenu={onContextMenu}
@@ -433,10 +480,21 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
   const [statusMenu, setStatusMenu] = useState<{ task: Task; x: number; y: number } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [drag, setDrag] = useState<TreeDrag | null>(null)
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => readCollapsedIds())
   const dragRef = useRef<TreeDrag | null>(null)
   const suppressClickUntilRef = useRef(0)
   const dragMarkerId = useId()
   const menuContainer = useMenuContainer()
+
+  const toggleCollapse = useCallback((taskId: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(taskId)) next.delete(taskId)
+      else next.add(taskId)
+      writeCollapsedIds(next)
+      return next
+    })
+  }, [])
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const lanes = useMemo<TreeLane[]>(
@@ -492,6 +550,13 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
           (source.project_id ?? null) !== (target.project_id ?? null)
             ? setTaskProject(sourceId, target.project_id ?? null, targetId)
             : setTaskParent(sourceId, targetId)
+        setCollapsedIds((prev) => {
+          if (!prev.has(targetId)) return prev
+          const next = new Set(prev)
+          next.delete(targetId)
+          writeCollapsedIds(next)
+          return next
+        })
         void op.catch((err) => setError(errorMessage(err)))
       }
     }
@@ -689,6 +754,8 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
                     depth={0}
                     selectedId={selectedId}
                     drag={drag}
+                    collapsedIds={collapsedIds}
+                    onToggleCollapse={toggleCollapse}
                     onOpenTask={handleOpenTask}
                     onOpenStatusMenu={handleOpenStatusMenu}
                     onContextMenu={handleTaskContextMenu}
