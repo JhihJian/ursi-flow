@@ -36,11 +36,12 @@ references:
 
 - 每个错误携带稳定的 `code()`（如 `E_INVALID_TRANSITION`、`E_RESULT_REQUIRED`、`E_TASK_NOT_FOUND`）与 `exit_code()`，CLI 和 HTTP 服务共用同一套标识。
 
-### ID 生成
+### ID 生成与邻域计算
 
 #### 验收
 
-- `generate_id` 从 UUID v7 取 8 位十六进制，长度固定，并在写入前检查 `tasks` 表是否已存在同 ID。
+- 任务与项目编号采用两段式卢曼编号 `D[A-Z]*[a-z]?`（由 `luhmann-id` 纯函数包提供）：默认新建分配单调根编号 `max(D) + 1`，关联 `parent_id` 时分配 `congener`（`[a-z]`），关联 `pre_id` 时分配 `adjacent`（`D+1` 或 `[A-Z]`），保证永不复用。
+- `task_neighbors` 依据现存任务编号集合以 $O(1)$ 时间复杂度返回指定任务的 `congeners` 与 `adjacents` 邻域。
 
 ## 边界
 

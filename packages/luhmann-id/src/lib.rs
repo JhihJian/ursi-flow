@@ -1,10 +1,32 @@
 use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::CoreError;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IdError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+impl IdError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for IdError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}", self.code, self.message)
+    }
+}
+
+impl std::error::Error for IdError {}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -29,13 +51,10 @@ pub struct Neighbors {
     pub adjacents: Vec<String>,
 }
 
-/// Parses a knowledge card ID strictly matching `^[1-9]\d*[A-Z]*[a-z]?$` in a single byte scan.
+/// Parses a two-segment Luhmann ID strictly matching `^[1-9]\d*[A-Z]*[a-z]?$` in a single byte scan.
 pub fn parse_id(id: &str) -> Option<ParsedId> {
     let bytes = id.as_bytes();
-    if bytes.is_empty() {
-        return None;
-    }
-    if !(b'1'..=b'9').contains(&bytes[0]) {
+    if bytes.is_empty() || !(b'1'..=b'9').contains(&bytes[0]) {
         return None;
     }
 
@@ -73,7 +92,7 @@ pub fn parse_id(id: &str) -> Option<ParsedId> {
     })
 }
 
-/// Deterministic natural ordering of valid card IDs (falls back to lexical for invalid IDs).
+/// Deterministic natural ordering of valid Luhmann IDs (falls back to lexical for invalid IDs).
 pub fn compare_ids(a: &str, b: &str) -> Ordering {
     match (parse_id(a), parse_id(b)) {
         (Some(pa), Some(pb)) => pa
@@ -85,11 +104,11 @@ pub fn compare_ids(a: &str, b: &str) -> Ordering {
     }
 }
 
-/// Allocates a monotonic, never-reused card ID according to the two-segment ID algebra.
+/// Allocates a monotonic, never-reused ID according to the two-segment ID algebra.
 pub fn allocate_id(
     used_ids: &HashSet<String>,
     relation: Option<&ImplicitRelation>,
-) -> Result<String, CoreError> {
+) -> Result<String, IdError> {
     match relation {
         None => {
             let max_root = used_ids
@@ -100,13 +119,12 @@ pub fn allocate_id(
                 .unwrap_or(0);
             let next = max_root
                 .checked_add(1)
-                .ok_or_else(|| CoreError::new("E_ID_OVERFLOW", "卡片根编号溢出"))?;
+                .ok_or_else(|| IdError::new("E_ID_OVERFLOW", "根编号溢出"))?;
             Ok(next.to_string())
         }
         Some(ImplicitRelation::Congener { target }) => {
-            let parsed = parse_id(target).ok_or_else(|| {
-                CoreError::new("E_INVALID_ID", format!("非法目标编号: {target}"))
-            })?;
+            let parsed = parse_id(target)
+                .ok_or_else(|| IdError::new("E_INVALID_ID", format!("非法目标编号: {target}")))?;
             let stem = &parsed.stem;
             let max_cong = used_ids
                 .iter()
@@ -117,7 +135,7 @@ pub fn allocate_id(
             let next_char = match max_cong {
                 None => 'a',
                 Some('z') => {
-                    return Err(CoreError::new(
+                    return Err(IdError::new(
                         "E_CONGENER_EXHAUSTED",
                         format!("主干 {stem} 的同类实例后缀 a-z 已耗尽"),
                     ));
@@ -127,16 +145,15 @@ pub fn allocate_id(
             Ok(format!("{stem}{next_char}"))
         }
         Some(ImplicitRelation::Adjacent { target }) => {
-            let parsed = parse_id(target).ok_or_else(|| {
-                CoreError::new("E_INVALID_ID", format!("非法目标编号: {target}"))
-            })?;
+            let parsed = parse_id(target)
+                .ok_or_else(|| IdError::new("E_INVALID_ID", format!("非法目标编号: {target}")))?;
             let stem = &parsed.stem;
 
             if parsed.adj.is_empty() {
                 let next_num = parsed
                     .root
                     .checked_add(1)
-                    .ok_or_else(|| CoreError::new("E_ID_OVERFLOW", "卡片根编号溢出"))?;
+                    .ok_or_else(|| IdError::new("E_ID_OVERFLOW", "根编号溢出"))?;
                 let root_taken = used_ids
                     .iter()
                     .filter_map(|id| parse_id(id))
@@ -158,7 +175,7 @@ pub fn allocate_id(
             let next_char = match max_adj {
                 None => 'A',
                 Some('Z') => {
-                    return Err(CoreError::new(
+                    return Err(IdError::new(
                         "E_ADJACENT_EXHAUSTED",
                         format!("主干 {stem} 的相邻分支后缀 A-Z 已耗尽"),
                     ));
@@ -240,9 +257,9 @@ impl<T: IdLookup> IdLookup for CountingLookup<T> {
 }
 
 /// Strictly O(1) one-step implicit neighborhood retrieval (max 107 hash lookups).
-pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, CoreError> {
+pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, IdError> {
     let parsed = parse_id(id)
-        .ok_or_else(|| CoreError::new("E_INVALID_ID", format!("非法知识卡编号: {id}")))?;
+        .ok_or_else(|| IdError::new("E_INVALID_ID", format!("非法编号: {id}")))?;
     let stem = &parsed.stem;
 
     let mut congeners = Vec::new();
@@ -330,4 +347,60 @@ pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, C
         congeners,
         adjacents,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_and_allocate_ids() {
+        assert!(parse_id("0").is_none());
+        assert!(parse_id("32aB").is_none());
+        assert!(parse_id("32ab").is_none());
+        let p = parse_id("32Fa").unwrap();
+        assert_eq!(p.root, 32);
+        assert_eq!(p.stem, "32F");
+        assert_eq!(p.adj, "F");
+        assert_eq!(p.cong, Some('a'));
+
+        let mut used = HashSet::new();
+        assert_eq!(allocate_id(&used, None).unwrap(), "1");
+        used.insert("1".into());
+        assert_eq!(
+            allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "1".into() })).unwrap(),
+            "2"
+        );
+        used.insert("2".into());
+        assert_eq!(
+            allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "1".into() })).unwrap(),
+            "1A"
+        );
+        assert_eq!(
+            allocate_id(&used, Some(&ImplicitRelation::Congener { target: "1".into() })).unwrap(),
+            "1a"
+        );
+    }
+
+    #[test]
+    fn neighbors_o1_lookup_bound() {
+        let mut ids = HashSet::new();
+        for i in 1..=1000 {
+            ids.insert(i.to_string());
+        }
+        ids.insert("32F".into());
+        ids.insert("32Fa".into());
+        ids.insert("32G".into());
+        ids.insert("32FA".into());
+
+        let counting = CountingLookup::new(&ids);
+        let res = neighbors(&counting, "32F").unwrap();
+        assert_eq!(res.congeners, vec!["32Fa"]);
+        assert!(res.adjacents.contains(&"31".to_string()));
+        assert!(res.adjacents.contains(&"32".to_string()));
+        assert!(res.adjacents.contains(&"33".to_string()));
+        assert!(res.adjacents.contains(&"32G".to_string()));
+        assert!(res.adjacents.contains(&"32FA".to_string()));
+        assert!(counting.count() <= 107);
+    }
 }

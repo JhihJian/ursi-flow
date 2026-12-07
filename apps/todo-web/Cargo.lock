@@ -637,6 +637,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
+name = "luhmann-id"
+version = "0.1.0"
+dependencies = [
+ "serde",
+]
+
+[[package]]
 name = "matchit"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1231,11 +1238,11 @@ name = "todo-core"
 version = "0.3.1"
 dependencies = [
  "chrono",
+ "luhmann-id",
  "rusqlite",
  "serde",
  "serde_json",
  "thiserror",
- "uuid",
 ]
 
 [[package]]

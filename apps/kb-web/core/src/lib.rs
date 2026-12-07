@@ -1,13 +1,24 @@
 pub mod card;
 pub mod graph;
-pub mod id;
+
+use std::collections::HashSet;
 
 pub use card::{card_file_name, extract_mentions, format_card, parse_card, validate_file_name, Card};
 pub use graph::{CardGraph, CardLinks, GraphError, GraphMutation};
-pub use id::{
-    allocate_id, compare_ids, neighbors, parse_id, CountingLookup, IdLookup, ImplicitRelation,
-    Neighbors, ParsedId,
+pub use luhmann_id::{
+    compare_ids, parse_id, CountingLookup, IdError, IdLookup, ImplicitRelation, Neighbors, ParsedId,
 };
+
+pub fn allocate_id(
+    used_ids: &HashSet<String>,
+    relation: Option<&ImplicitRelation>,
+) -> Result<String, CoreError> {
+    luhmann_id::allocate_id(used_ids, relation).map_err(CoreError::from)
+}
+
+pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, CoreError> {
+    luhmann_id::neighbors(existing_ids, id).map_err(CoreError::from)
+}
 
 use std::fmt;
 
@@ -22,6 +33,15 @@ impl CoreError {
         Self {
             code,
             message: message.into(),
+        }
+    }
+}
+
+impl From<IdError> for CoreError {
+    fn from(err: IdError) -> Self {
+        Self {
+            code: err.code,
+            message: err.message,
         }
     }
 }

@@ -16,14 +16,14 @@ use crate::config::{CliConfig, TargetMode};
 use crate::local::{
     check_local_health, create_done_task_local, create_project_local, delete_tasks_local,
     get_task_local, list_projects_local, list_tasks_local, merge_tasks_local,
-    update_project_local, update_task_local,
+    neighbors_task_local, update_project_local, update_task_local,
 };
 use crate::ops::{parse_clearable, TaskFilter, TaskUpdate};
 use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
 use crate::remote::{
     check_remote_health, create_done_task_remote, create_project_remote, delete_tasks_remote,
     get_task_remote, list_projects_remote, list_tasks_remote, merge_tasks_remote,
-    update_project_remote, update_task_remote, RemoteError,
+    neighbors_task_remote, update_project_remote, update_task_remote, RemoteError,
 };
 use crate::uri::resolve_project_uri;
 
@@ -34,6 +34,7 @@ USAGE:
   todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
   todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]
   todo show <TASK_ID> [--json]
+  todo neighbors <TASK_ID> [--json]
   todo update <TASK_ID> [OPTIONS]
   todo merge --into <TARGET_ID> <SOURCE_ID>... [OPTIONS]
   todo rm <TASK_ID>... [--json-out]
@@ -48,6 +49,7 @@ COMMANDS:
   done         Create a completed task directly
   ls           List tasks with optional project, status, or period filters
   show         Show full details of a single task
+  neighbors    Show O(1) Luhmann ID neighborhood (congeners & adjacents) for a task
   update       Update task fields and parent_id / pre_id relations
   merge        Merge multiple granular tasks into a target intent-level task
   rm           Delete one or more tasks (clears dangling parent_id/pre_id links)
@@ -65,6 +67,8 @@ OPTIONS FOR `done`:
   --result <TEXT>         Task result [required unless --result-file or --json]
   --result-file <FILE>    Read result from file ('-' for stdin)
   --project-name <NAME>   Optional project name (matched before project path URI)
+  --parent <ID>           Optional parent task ID (allocates congener ID e.g. 1a)
+  --pre <ID>              Optional predecessor task ID (allocates adjacent ID e.g. 2 or 1A)
   --json <INPUT>          JSON payload (inline JSON, '@file', or '-' for stdin)
 
 OPTIONS FOR `update`:
@@ -109,6 +113,8 @@ struct DoneJsonInput {
     record: Option<String>,
     log: Option<String>,
     result: Option<String>,
+    parent_id: Option<String>,
+    pre_id: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -121,6 +127,8 @@ struct DoneArgs {
     record_file: Option<String>,
     result: Option<String>,
     result_file: Option<String>,
+    parent_id: Option<String>,
+    pre_id: Option<String>,
     json: Option<String>,
 }
 
@@ -208,6 +216,12 @@ fn parse_done_args<R: Read>(args: &[String], stdin: &mut R) -> Result<DoneInput>
             "--result-file" => {
                 parsed.result_file = Some(take_value(flag, inline, &mut iter)?);
             }
+            "--parent" | "--parent-id" => {
+                parsed.parent_id = Some(take_value(flag, inline, &mut iter)?);
+            }
+            "--pre" | "--pre-id" => {
+                parsed.pre_id = Some(take_value(flag, inline, &mut iter)?);
+            }
             "--json" => {
                 parsed.json = Some(take_value(flag, inline, &mut iter)?);
             }
@@ -277,12 +291,26 @@ fn parse_done_args<R: Read>(args: &[String], stdin: &mut R) -> Result<DoneInput>
         .filter(|s| !s.trim().is_empty())
         .ok_or_else(|| anyhow::anyhow!("--result is required and cannot be empty"))?;
 
+    let parent_id = parsed
+        .parent_id
+        .or(json_input.parent_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let pre_id = parsed
+        .pre_id
+        .or(json_input.pre_id)
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     Ok(DoneInput {
         project_path,
         project_name,
         title,
         record,
         result,
+        parent_id,
+        pre_id,
     })
 }
 
@@ -292,6 +320,8 @@ struct DoneInput {
     title: String,
     record: String,
     result: String,
+    parent_id: Option<String>,
+    pre_id: Option<String>,
 }
 
 pub async fn run_cli<R: Read, W1: Write, W2: Write>(
@@ -369,6 +399,17 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
             }
         },
         "show" => match handle_show(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "neighbors" => match handle_neighbors(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
                 let _ = write!(stdout, "{HELP_TEXT}");
@@ -467,6 +508,8 @@ async fn handle_done<W1: Write, W2: Write>(
                 &input.record,
                 &input.result,
                 config.home_dir.as_deref(),
+                input.parent_id.as_deref(),
+                input.pre_id.as_deref(),
             )?;
             writeln!(
                 stdout,
@@ -483,6 +526,8 @@ async fn handle_done<W1: Write, W2: Write>(
                 &input.record,
                 &input.result,
                 config.home_dir.as_deref(),
+                input.parent_id.as_deref(),
+                input.pre_id.as_deref(),
             )
             .await
             {
@@ -725,6 +770,61 @@ async fn handle_show<W: Write>(config: &CliConfig, args: &[String], stdout: &mut
     if let Some(result) = &task.result {
         writeln!(stdout, "result:\n{result}")?;
     }
+    Ok(())
+}
+
+async fn handle_neighbors<W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdout: &mut W,
+) -> Result<()> {
+    let mut id: Option<String> = None;
+    let mut as_json = false;
+    for arg in args {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        } else if arg == "--json" {
+            as_json = true;
+        } else if arg.starts_with('-') {
+            bail!("Unknown option for neighbors: {arg}");
+        } else if id.is_none() {
+            id = Some(arg.clone());
+        } else {
+            bail!("Unexpected argument for neighbors: {arg}");
+        }
+    }
+    let id =
+        id.ok_or_else(|| anyhow::anyhow!("Task ID is required: todo neighbors <TASK_ID>"))?;
+
+    let nb = match &config.mode {
+        TargetMode::LocalDb { db_path } => neighbors_task_local(db_path, &id)?,
+        TargetMode::RemoteApi { api_url, .. } => neighbors_task_remote(api_url, &id)
+            .await
+            .map_err(anyhow::Error::from)?,
+    };
+
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&nb)?)?;
+        return Ok(());
+    }
+    writeln!(
+        stdout,
+        "congeners: {}",
+        if nb.congeners.is_empty() {
+            "-".to_string()
+        } else {
+            nb.congeners.join(", ")
+        }
+    )?;
+    writeln!(
+        stdout,
+        "adjacents: {}",
+        if nb.adjacents.is_empty() {
+            "-".to_string()
+        } else {
+            nb.adjacents.join(", ")
+        }
+    )?;
     Ok(())
 }
 

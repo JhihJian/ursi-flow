@@ -57,6 +57,12 @@ pub enum TodoError {
     SyncAuthFailed,
 }
 
+impl From<luhmann_id::IdError> for TodoError {
+    fn from(err: luhmann_id::IdError) -> Self {
+        TodoError::InvalidInput(err.to_string())
+    }
+}
+
 impl TodoError {
     pub fn code(&self) -> &'static str {
         match self {

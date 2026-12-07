@@ -42,6 +42,8 @@ todo done \
 - `--record <TEXT>` / `--record-file <FILE>`（别名 `--log` / `--log-file`）：必填，过程记录（`-` 表示从 stdin 读取）。
 - `--result <TEXT>` / `--result-file <FILE>`：必填，工作结果（`-` 表示从 stdin 读取）。
 - `--project-name <NAME>`：可选，项目名称。
+- `--parent <ID>`：可选，父任务 ID（创建时自动按同类特例分配卢曼子编号，如 `1a`）。
+- `--pre <ID>`：可选，前置任务 ID（创建时自动按相邻延伸分配卢曼编号，如 `2` 或 `1A`）。
 - `--json <INPUT>`：可选，直接以 JSON 传入参数（支持内联 JSON、`@文件路径` 或 `-` 从 stdin 读取），适合包含大量换行、引号、反引号或 `-` 开头行等特殊字符的长文本。
 
 #### 项目归属判定规则
@@ -62,6 +64,7 @@ todo done \
 
 - `todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]`：检索任务列表。
 - `todo show <TASK_ID> [--json]`：查看单条任务的完整详情（包含 `log`、`result`、`parent_id`、`pre_id` 等）。
+- `todo neighbors <TASK_ID> [--json]`：基于卢曼编号 `D[A-Z]*[a-z]?` 进行 $O(1)$ 隐含邻域查询（返回 `congeners` 与 `adjacents`）。
 - `todo update <TASK_ID> [OPTIONS]`：更新任务属性与关系，支持 `--title`、`--status`、`--priority`、`--project <ID_OR_NAME|none>`、`--parent <ID|none>`、`--pre <ID|none>`、`--record`/`--record-file`、`--result`/`--result-file`、`--json <INPUT>` 与 `--json-out`（关系字段传入 `none` 表示清空）。
 - `todo merge --into <TARGET_ID> <SOURCE_ID>... [--title <TEXT>] [--record <TEXT>] [--result <TEXT>] [--dry-run] [--json <INPUT>] [--json-out]`：将多个拆分过细的源任务合并到目标任务。未显式覆写时自动按条聚合 `log` 与 `result`；同时将其他任务指向源任务的 `parent_id` 与 `pre_id` 重定向至目标任务，避免断链或悬空引用。建议先使用 `--dry-run` 预览合并计划。
 - `todo rm <TASK_ID>... [--json-out]`：删除一个或多个任务，并自动清理其他任务指向被删任务的 `parent_id`/`pre_id` 引用。

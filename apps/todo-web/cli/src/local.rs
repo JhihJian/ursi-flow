@@ -4,7 +4,10 @@ use rusqlite::{Connection, Row, ToSql};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
-use todo_core::{Creator, Priority, Project, Status, Task, TransitionContext};
+use todo_core::{
+    allocate_project_id, allocate_task_id, parse_id, task_neighbors, Creator, ImplicitRelation,
+    Neighbors, Priority, Project, Status, Task, TransitionContext,
+};
 
 use crate::ops::{
     build_merge_plan, resolve_project_filter, MergeOutcome, TaskFilter, TaskUpdate,
@@ -217,13 +220,10 @@ pub fn create_done_task_local(
     record: &str,
     result: &str,
     home: Option<&str>,
+    parent_id: Option<&str>,
+    pre_id: Option<&str>,
 ) -> Result<DoneOutcome> {
-    if !db_path.exists() {
-        bail!("Local todo database not found: {}", db_path.display());
-    }
-    let conn = Connection::open(db_path)?;
-    conn.busy_timeout(Duration::from_secs(5))?;
-    conn.pragma_update(None, "journal_mode", "WAL")?;
+    let conn = open_local_conn(db_path)?;
 
     let project_cols = Columns::load(&conn, "projects", &PROJECT_FIELDS)?;
     let task_cols = Columns::load(&conn, "tasks", &TASK_FIELDS)?;
@@ -248,9 +248,30 @@ pub fn create_done_task_local(
             .unwrap_or_else(|| resolved_id.clone())
     };
 
+    if let Some(pid) = parent_id {
+        ensure_task_exists(&conn, pid)?;
+    }
+    if let Some(pid) = pre_id {
+        ensure_task_exists(&conn, pid)?;
+    }
+
+    let relation = if let Some(pid) = parent_id {
+        parse_id(pid).map(|_| ImplicitRelation::Congener {
+            target: pid.to_string(),
+        })
+    } else if let Some(pid) = pre_id {
+        parse_id(pid).map(|_| ImplicitRelation::Adjacent {
+            target: pid.to_string(),
+        })
+    } else {
+        None
+    };
+
     let now = Utc::now();
-    let mut task = Task::new(todo_core::generate_id(&conn)?, title);
+    let mut task = Task::new(allocate_task_id(&conn, relation.as_ref())?, title);
     task.project_id = Some(resolved_id.clone());
+    task.parent_id = parent_id.map(str::to_string);
+    task.pre_id = pre_id.map(str::to_string);
     task.status = Status::Done;
     task.started_at = Some(now);
     task.finished_at = Some(now);
@@ -519,7 +540,7 @@ pub fn create_project_local(
     }
     let conn = open_local_conn(db_path)?;
     let project_cols = Columns::load(&conn, "projects", &PROJECT_FIELDS)?;
-    let id = todo_core::generate_id(&conn)?;
+    let id = allocate_project_id(&conn)?;
     let mut project = Project::new(id, trimmed);
     project.path = path;
     project.description = description;
@@ -700,6 +721,11 @@ pub fn merge_tasks_local(
     }
 
     Ok(MergeOutcome { dry_run, plan })
+}
+
+pub fn neighbors_task_local(db_path: &Path, id: &str) -> Result<Neighbors> {
+    let conn = open_local_conn(db_path)?;
+    Ok(task_neighbors(&conn, id)?)
 }
 
 pub fn check_local_health(db_path: &Path) -> Result<(i64, i64)> {

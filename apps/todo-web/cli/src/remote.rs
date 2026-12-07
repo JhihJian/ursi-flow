@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::time::Duration;
-use todo_core::{Priority, Project, Status, Task};
+use todo_core::{Neighbors, Priority, Project, Status, Task};
 
 use crate::ops::{
     build_merge_plan, resolve_project_filter, MergeOutcome, TaskFilter, TaskUpdate,
@@ -37,6 +37,10 @@ struct CreateTaskPayload<'a> {
     project_id: &'a str,
     log: &'a str,
     result: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pre_id: Option<&'a str>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -81,6 +85,8 @@ pub async fn create_done_task_remote(
     record: &str,
     result: &str,
     home: Option<&str>,
+    parent_id: Option<&str>,
+    pre_id: Option<&str>,
 ) -> Result<RemoteOutcome, RemoteError> {
     let client = build_client()?;
     let base = api_url.trim_end_matches('/');
@@ -132,6 +138,8 @@ pub async fn create_done_task_remote(
         project_id: &resolved_id,
         log: record,
         result,
+        parent_id,
+        pre_id,
     };
 
     let create_resp = client
@@ -482,6 +490,13 @@ pub async fn merge_tasks_remote(
     }
 
     Ok(MergeOutcome { dry_run, plan })
+}
+
+pub async fn neighbors_task_remote(api_url: &str, id: &str) -> Result<Neighbors, RemoteError> {
+    let client = build_client()?;
+    let base = api_url.trim_end_matches('/');
+    let url = format!("{base}/api/tasks/{id}/neighbors");
+    send_json(client.get(&url), &format!("GET {url}")).await
 }
 
 pub async fn check_remote_health(api_url: &str) -> Result<(), RemoteError> {

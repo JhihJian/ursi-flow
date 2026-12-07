@@ -394,6 +394,7 @@ fn task_create_update_and_delete() {
             tags: Some(vec!["docs".into()]),
             project_id: Some("proj-a".into()),
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -469,6 +470,7 @@ fn status_changes_follow_core_state_machine() {
             tags: None,
             project_id: Some("proj-a".into()),
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -580,6 +582,7 @@ fn process_record_survives_completion_and_can_be_cleared() {
             tags: None,
             project_id: None,
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -637,6 +640,7 @@ fn append_result_joins_markdown_and_rejects_blank_text() {
             tags: None,
             project_id: None,
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -677,6 +681,7 @@ fn null_clears_optional_fields_and_omitted_fields_keep_values() {
             tags: None,
             project_id: None,
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -818,6 +823,7 @@ fn invalid_input_and_missing_rows_are_reported() {
             tags: None,
             project_id: Some("nope".into()),
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap_err();
@@ -850,6 +856,7 @@ fn create_task_can_start_as_a_subtask() {
             tags: None,
             project_id: Some("proj-a".into()),
             parent_id: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -865,6 +872,7 @@ fn create_task_can_start_as_a_subtask() {
             tags: None,
             project_id: Some("proj-a".into()),
             parent_id: Some(parent.clone()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -884,6 +892,7 @@ fn create_task_can_start_as_a_subtask() {
             tags: None,
             project_id: Some("proj-a".into()),
             parent_id: Some("nope".into()),
+            ..Default::default()
         },
     );
     assert!(matches!(missing, Err(AppError::NotFound(_))));
@@ -903,6 +912,7 @@ fn task_create_saves_record_and_result() {
             parent_id: None,
             log: Some("- 复现步骤\n- 修复".into()),
             result: Some("已完成".into()),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -923,6 +933,7 @@ fn task_create_saves_record_and_result() {
             parent_id: None,
             log: Some("   ".into()),
             result: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -950,6 +961,7 @@ fn child_in_progress_promotes_ancestors() {
             parent_id: None,
             log: None,
             result: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -964,6 +976,7 @@ fn child_in_progress_promotes_ancestors() {
             parent_id: Some(grandparent.clone()),
             log: None,
             result: None,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -978,6 +991,7 @@ fn child_in_progress_promotes_ancestors() {
             parent_id: Some(parent.clone()),
             log: None,
             result: None,
+            ..Default::default()
         },
     )
     .unwrap();

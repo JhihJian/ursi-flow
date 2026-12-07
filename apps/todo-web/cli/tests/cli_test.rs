@@ -382,6 +382,20 @@ async fn start_test_server(db: Arc<Mutex<Connection>>) -> String {
                     }
                 }
             }),
+        )
+        .route(
+            "/api/tasks/{id}/neighbors",
+            get({
+                let db = db.clone();
+                move |Path(id): Path<String>| {
+                    let db = db.clone();
+                    async move {
+                        let conn = db.lock().unwrap();
+                        let nb = todo_core::task_neighbors(&conn, &id).unwrap();
+                        Json(nb)
+                    }
+                }
+            }),
         );
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -903,4 +917,130 @@ async fn remote_mode_query_update_relations_merge_and_delete() {
     let remaining: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
     assert_eq!(remaining.len(), 1);
     assert_eq!(remaining[0]["id"], t3);
+}
+
+#[tokio::test]
+async fn luhmann_id_allocation_and_neighbors_in_local_and_remote_modes() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("todo.db");
+    let queue_path = dir.path().join("cli-queue.json");
+    let conn = setup_db(&db_path);
+    let db = Arc::new(Mutex::new(conn));
+
+    let local_cfg = CliConfig {
+        mode: TargetMode::LocalDb {
+            db_path: db_path.clone(),
+        },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+
+    // Create root task -> "1"
+    let (code, out, err) = run_cmd(
+        &[
+            "done",
+            "--project-path",
+            "/tmp/p",
+            "--title",
+            "Root intent",
+            "--record",
+            "r1",
+            "--result",
+            "ok1",
+        ],
+        "",
+        &local_cfg,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Created done task 1 "));
+
+    // Create child task with --parent 1 -> "1a"
+    let (code, out, err) = run_cmd(
+        &[
+            "done",
+            "--project-path",
+            "/tmp/p",
+            "--parent",
+            "1",
+            "--title",
+            "Sub step",
+            "--record",
+            "r1a",
+            "--result",
+            "ok1a",
+        ],
+        "",
+        &local_cfg,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Created done task 1a "));
+
+    // Create adjacent task with --pre 1 -> "2"
+    let (code, out, err) = run_cmd(
+        &[
+            "done",
+            "--project-path",
+            "/tmp/p",
+            "--pre",
+            "1",
+            "--title",
+            "Next intent",
+            "--record",
+            "r2",
+            "--result",
+            "ok2",
+        ],
+        "",
+        &local_cfg,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Created done task 2 "));
+
+    // Check `todo neighbors 1 --json` in local mode
+    let (code, out, err) = run_cmd(&["neighbors", "1", "--json"], "", &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let nb_local: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(nb_local["congeners"], serde_json::json!(["1a"]));
+    assert_eq!(nb_local["adjacents"], serde_json::json!(["2"]));
+
+    // Verify remote mode `todo done --parent 1` -> "1b" and `todo neighbors 1`
+    let api_url = start_test_server(db).await;
+    let remote_cfg = CliConfig {
+        mode: TargetMode::RemoteApi {
+            api_url,
+            device: "nm105".to_string(),
+        },
+        queue_path,
+        home_dir: None,
+    };
+
+    let (code, out, err) = run_cmd(
+        &[
+            "done",
+            "--project-path",
+            "/tmp/p",
+            "--parent",
+            "1",
+            "--title",
+            "Sub step 2",
+            "--record",
+            "r1b",
+            "--result",
+            "ok1b",
+        ],
+        "",
+        &remote_cfg,
+    )
+    .await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert!(out.contains("Created done task 1b "));
+
+    let (code, out, err) = run_cmd(&["neighbors", "1", "--json"], "", &remote_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let nb_remote: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(nb_remote["congeners"], serde_json::json!(["1a", "1b"]));
+    assert_eq!(nb_remote["adjacents"], serde_json::json!(["2"]));
 }

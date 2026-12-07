@@ -1,31 +1,48 @@
-use rusqlite::{params, Connection};
-use uuid::Uuid;
+use std::collections::HashSet;
+
+use luhmann_id::{allocate_id, neighbors, ImplicitRelation, Neighbors};
+use rusqlite::Connection;
 
 use crate::error::TodoError;
 
-/// Generate an 8-character unique ID derived from UUID v7.
-///
-/// Always returns 8 characters for consistency.
-/// Uses the last 8 characters of the UUID to ensure randomness.
-/// Collision at 8 chars is virtually impossible (1 in 4 billion).
-pub fn generate_id(conn: &Connection) -> Result<String, TodoError> {
-    loop {
-        let uuid = Uuid::now_v7();
-        let hex = uuid.simple().to_string(); // 32-char hex
-        let id = &hex[24..]; // Last 8 characters for better randomness
-
-        // Check for collision (extremely rare)
-        let exists: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id = ?1)",
-            params![id],
-            |row| row.get(0),
-        )?;
-
-        if !exists {
-            return Ok(id.to_string());
-        }
-        // If collision (virtually impossible), loop and try next UUID
+fn load_used_ids(conn: &Connection, table: &str) -> Result<HashSet<String>, TodoError> {
+    let sql = format!("SELECT id FROM {table}");
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+    let mut used = HashSet::new();
+    for row in rows {
+        used.insert(row?);
     }
+    Ok(used)
+}
+
+/// Allocate a task ID using the two-segment Luhmann ID algebra (`D[A-Z]*[a-z]?`).
+pub fn allocate_task_id(
+    conn: &Connection,
+    relation: Option<&ImplicitRelation>,
+) -> Result<String, TodoError> {
+    let used = load_used_ids(conn, "tasks")?;
+    Ok(allocate_id(&used, relation)?)
+}
+
+/// Allocate a monotonic root Luhmann ID for a new project.
+pub fn allocate_project_id(conn: &Connection) -> Result<String, TodoError> {
+    let used = load_used_ids(conn, "projects")?;
+    Ok(allocate_id(&used, None)?)
+}
+
+/// Default root ID allocation for tasks.
+pub fn generate_id(conn: &Connection) -> Result<String, TodoError> {
+    allocate_task_id(conn, None)
+}
+
+/// Retrieve O(1) implicit neighborhood (`congeners` and `adjacents`) for a task ID.
+pub fn task_neighbors(conn: &Connection, id: &str) -> Result<Neighbors, TodoError> {
+    let used = load_used_ids(conn, "tasks")?;
+    if !used.contains(id) {
+        return Err(TodoError::TaskNotFound(id.to_string()));
+    }
+    Ok(neighbors(&used, id)?)
 }
 
 #[cfg(test)]
@@ -40,31 +57,48 @@ mod tests {
     }
 
     #[test]
-    fn generates_8_char_id() {
+    fn allocates_monotonic_and_relational_luhmann_ids() {
         let conn = setup_db();
-        let id = generate_id(&conn).unwrap();
-        assert_eq!(id.len(), 8, "Expected 8-char ID, got '{}'", id);
-        assert!(
-            id.chars().all(|c| c.is_ascii_hexdigit()),
-            "ID '{}' contains non-hex characters",
-            id
-        );
-    }
+        let id1 = generate_id(&conn).unwrap();
+        assert_eq!(id1, "1");
+        conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'root 1')", [&id1])
+            .unwrap();
 
-    #[test]
-    fn ids_are_unique() {
-        let conn = setup_db();
+        let id1a = allocate_task_id(
+            &conn,
+            Some(&ImplicitRelation::Congener {
+                target: id1.clone(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(id1a, "1a");
+        conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'sub 1a')", [&id1a])
+            .unwrap();
 
-        let mut ids = std::collections::HashSet::new();
-        for i in 0..100 {
-            let id = generate_id(&conn).unwrap();
-            assert!(ids.insert(id.clone()), "Duplicate ID generated: {}", id);
-            // Insert into DB to enable collision detection for subsequent IDs
-            conn.execute(
-                "INSERT INTO tasks (id, title) VALUES (?1, 'test')",
-                params![&id],
-            )
-            .unwrap_or_else(|_| panic!("Failed to insert ID {} on iteration {}", id, i));
-        }
+        let id2 = allocate_task_id(
+            &conn,
+            Some(&ImplicitRelation::Adjacent {
+                target: id1.clone(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(id2, "2");
+        conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'next 2')", [&id2])
+            .unwrap();
+
+        let id1_adj = allocate_task_id(
+            &conn,
+            Some(&ImplicitRelation::Adjacent {
+                target: id1.clone(),
+            }),
+        )
+        .unwrap();
+        assert_eq!(id1_adj, "1A");
+        conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'branch 1A')", [&id1_adj])
+            .unwrap();
+
+        let nb = task_neighbors(&conn, "1").unwrap();
+        assert_eq!(nb.congeners, vec!["1a"]);
+        assert_eq!(nb.adjacents, vec!["1A", "2"]);
     }
 }

@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// 任务与项目的实体定义来自 SUMM-Todo 的 `todo-core`，看板不再自定义字段。
-pub use todo_core::{Creator, Priority, Project, Status, Task};
+pub use todo_core::{Creator, ImplicitRelation, Neighbors, Priority, Project, Status, Task};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct CreateTaskRequest {
@@ -12,6 +12,10 @@ pub struct CreateTaskRequest {
     pub project_id: Option<String>,
     /// 直接建成某任务的子任务。
     pub parent_id: Option<String>,
+    /// 直接建成某前置任务的延伸任务。
+    pub pre_id: Option<String>,
+    /// 显式指定卢曼编号关联方式（未传时根据 parent_id / pre_id 自动推导）。
+    pub relation: Option<ImplicitRelation>,
     /// 新建时一并写入的过程记录，空文本视为未填写。
     pub log: Option<String>,
     /// 新建时一并写入的工作结果，空文本视为未填写。

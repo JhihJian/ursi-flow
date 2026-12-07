@@ -33,6 +33,10 @@ async fn main() -> Result<()> {
         .route("/api/tasks/{id}", put(handlers::put_task))
         .route("/api/tasks/{id}", delete(handlers::remove_task))
         .route(
+            "/api/tasks/{id}/neighbors",
+            get(handlers::get_task_neighbors),
+        )
+        .route(
             "/api/tasks/{id}/result/append",
             post(handlers::post_task_result),
         )

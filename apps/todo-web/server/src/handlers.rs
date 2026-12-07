@@ -1,9 +1,9 @@
 use crate::db::{self, Columns};
 use crate::models::{
     AppendResultRequest, AppendResultResponse, CreateProjectRequest, CreateResponse,
-    CreateTaskRequest, DailyStatsResponse, DayCount, Priority, Project, ProjectStats,
-    ProjectsResponse, Stats, StatsResponse, Status, SuccessResponse, Task, TaskCount, TasksResponse,
-    UpdateProjectRequest, UpdateTaskRequest,
+    CreateTaskRequest, DailyStatsResponse, DayCount, ImplicitRelation, Neighbors, Priority, Project,
+    ProjectStats, ProjectsResponse, Stats, StatsResponse, Status, SuccessResponse, Task, TaskCount,
+    TasksResponse, UpdateProjectRequest, UpdateTaskRequest,
 };
 use axum::{
     extract::{Path, Query},
@@ -210,6 +210,12 @@ pub async fn remove_task(Path(id): Path<String>) -> ApiResult<Json<SuccessRespon
     let conn = db::connect()?;
     delete_task(&conn, &id)?;
     Ok(Json(SuccessResponse { success: true }))
+}
+
+pub async fn get_task_neighbors(Path(id): Path<String>) -> ApiResult<Json<Neighbors>> {
+    let conn = db::connect()?;
+    let neighbors = todo_core::task_neighbors(&conn, &id)?;
+    Ok(Json(neighbors))
 }
 
 pub fn fetch_projects(conn: &Connection, active_only: bool) -> ApiResult<Vec<ProjectStats>> {
@@ -438,7 +444,7 @@ pub fn calculate_stats(conn: &Connection, period: &str) -> ApiResult<Stats> {
 pub fn create_project(conn: &Connection, request: &CreateProjectRequest) -> ApiResult<String> {
     let name = required_text(&request.name, "Project name")?.to_string();
     let columns = Columns::load(conn, "projects", &db::PROJECT_FIELDS)?;
-    let mut project = Project::new(todo_core::generate_id(conn)?, name);
+    let mut project = Project::new(todo_core::allocate_project_id(conn)?, name);
     project.description = optional_text(request.description.as_deref()).map(str::to_string);
     project.path = optional_text(request.path.as_deref()).map(str::to_string);
     db::insert_project(conn, &project, &columns)?;
@@ -492,7 +498,24 @@ pub fn create_task(conn: &Connection, request: &CreateTaskRequest) -> ApiResult<
         None => None,
     };
 
-    let mut task = Task::new(todo_core::generate_id(conn)?, title);
+    let derived_relation = if let Some(rel) = &request.relation {
+        Some(rel.clone())
+    } else if let Some(parent_id) = &request.parent_id {
+        todo_core::parse_id(parent_id).map(|_| ImplicitRelation::Congener {
+            target: parent_id.clone(),
+        })
+    } else if let Some(pre_id) = &request.pre_id {
+        todo_core::parse_id(pre_id).map(|_| ImplicitRelation::Adjacent {
+            target: pre_id.clone(),
+        })
+    } else {
+        None
+    };
+
+    let mut task = Task::new(
+        todo_core::allocate_task_id(conn, derived_relation.as_ref())?,
+        title,
+    );
     task.priority = request.priority.clone().unwrap_or(Priority::Medium);
     task.tags = request.tags.clone().unwrap_or_default();
     task.project_id = resolved_project_id;
@@ -519,6 +542,9 @@ pub fn create_task(conn: &Connection, request: &CreateTaskRequest) -> ApiResult<
     }
     if let Some(parent_id) = &request.parent_id {
         task.parent_id = relation_target(conn, &columns, "parent_id", &task.id, Some(parent_id))?;
+    }
+    if let Some(pre_id) = &request.pre_id {
+        task.pre_id = relation_target(conn, &columns, "pre_id", &task.id, Some(pre_id))?;
     }
     db::insert_task(conn, &task, &columns)?;
     promote_ancestors_in_progress(conn, &columns, &task);
