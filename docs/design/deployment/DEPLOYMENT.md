@@ -55,7 +55,7 @@
 
 工作区各模块都以同源前缀 `/api/...` 访问后端，前缀表本来就写在 `apps/shell-web/vite.config.ts` 的开发代理里。生产侧需要的静态托管、SPA 回退、WebSocket 升级与 SSE 直通，Caddy 一页配置即可覆盖；再写一个 Node 网关等于把代理、升级、回退重复实现一遍。
 
-代价是路由表存在两份：开发期在 `vite.config.ts`，生产在 `deploy/Caddyfile.tmpl`。新增模块前缀时两处都要改，这一条写进模块接入检查项。
+代价是路由表存在两份：开发期在 `vite.config.ts`，生产在 `deploy/services.json`（由 `deploy/render.mjs` 渲染为 `Caddyfile`）。新增模块前缀时两处都要改，这一条写进模块接入检查项。
 
 ### 后端收敛到回环，另留 dae 观察台一个入口
 
@@ -89,7 +89,7 @@
 
 macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符、构建步骤与冒烟项都不变，差异只有三处：
 
-- 单元模板换成 `deploy/launchd/com.ursi.*.plist`，装到 `~/Library/LaunchAgents`，用 `launchctl bootstrap user/$(id -u)` 引导、`launchctl bootout user/$(id -u)/<label>` 停止；标签前缀 `com.ursi.`。
+- 单元由 `deploy/render.mjs` 根据 `deploy/services.json` 渲染为 `com.ursi.*.plist`，装到 `~/Library/LaunchAgents`，用 `launchctl bootstrap user/$(id -u)` 引导、`launchctl bootout user/$(id -u)/<label>` 停止；标签前缀 `com.ursi.`。
 - 代理必须带 `LimitLoadToSessionType=Background`。没有图形登录会话时 `gui/` 域不存在，只有 Background 类型的代理能装进 `user/` 域并常驻，否则 `bootstrap` 直接失败。
 - launchd 代理不继承登录 shell 的环境，环境变量要显式写在 plist 里（含 `PATH`）；stdout/stderr 落到 `$URSI_HOME/logs/*.log`，因为 macOS 没有 journald。
 
@@ -99,7 +99,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 
 ### 产物留在发布树内，版本是发布树的 HEAD
 
-不建发布目录、不打包产物：脚本在发布树里原地构建，服务单元指向树内路径。发布树是 detached 检出且只归脚本改动，所以产物的身份就是它的 HEAD，查版本用 `git -C ~/.local/opt/ursi-flow/current rev-parse HEAD`。回滚是把发布树检出到上一版再构建一次，上一版从 `$URSI_HOME/deploy/releases.log` 取倒数第二条，不从 main 历史猜。
+不建发布目录、不打包产物：脚本在发布树里原地构建，服务单元指向树内路径。成功发布后在 `$URSI_HOME/deploy/releases.log` 记录当前 HEAD。部署失败时直接中断并保留现场以便排障，不再自动回滚工作区。
 
 发布期间先停服务再构建，避免旧进程读到半成品静态产物。单机自用场景下，接受每次发布一到两分钟的中断，停服时长等于构建时长。
 
@@ -147,7 +147,7 @@ macOS 没有 systemd，脚本按 `uname -s` 换实现，服务清单、占位符
 
 Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护，Caddy 默认行为满足这个条件。
 
-`deploy/Caddyfile.tmpl` 是模板，占位符由脚本渲染。模板结构：
+`Caddyfile` 由 `deploy/render.mjs` 根据 `deploy/services.json` 动态生成，核心结构：
 
 ```
 {
@@ -158,22 +158,12 @@ Host 头按原值透传。fs-web 用 `Origin` 与 `Host` 比对做跨站防护�
 	handle /api/fs-web/* {
 		reverse_proxy @BACKEND_HOST@:@FS_PORT@
 	}
-	handle /api/tmux-web/* {
-		uri replace /api/tmux-web /api
-		reverse_proxy @BACKEND_HOST@:@SSH_PORT@
-	}
 	handle /api/flow-web/* {
 		uri replace /api/flow-web /api
 		reverse_proxy @BACKEND_HOST@:@FLOW_PORT@
 	}
-	handle_path /api/pi/* {
-		reverse_proxy @BACKEND_HOST@:@PI_WEB_PORT@ {
-			flush_interval -1
-		}
-	}
-	# Agy Web 与 Pi Web 同构：去掉模块前缀后路由是 /api/*，SSE 集合流与 TUI WebSocket 都要直通。
-	handle_path /api/agy/* {
-		reverse_proxy @BACKEND_HOST@:@AGY_WEB_PORT@ {
+	handle_path /api/pane/* {
+		reverse_proxy @BACKEND_HOST@:@PANE_WEB_PORT@ {
 			flush_interval -1
 		}
 	}

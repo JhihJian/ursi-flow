@@ -5,6 +5,7 @@
 #   --no-build   跳过构建，只重渲染配置并重启（改配置时用）
 # Linux 用 systemd 用户单元，macOS 用 launchd 用户代理。
 # 参数：复制 deploy/deploy.env.example 为 ~/.ursi/deploy/deploy.env 后按需修改。
+# 服务清单与路由定义：deploy/services.json。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -17,45 +18,28 @@ if [ "$(uname -s)" = Darwin ]; then
 fi
 
 # 本机覆盖放树外：发布树是 git 检出，树内的 deploy.env 不跟它走。
-if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then . "$HOME/.ursi/deploy/deploy.env"; fi
+if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then
+  set -a
+  . "$HOME/.ursi/deploy/deploy.env"
+  set +a
+fi
 
 NODE="${NODE:-$(command -v node || true)}"
 CADDY="${CADDY:-$(command -v caddy || true)}"
 URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
 ENTRY_ADDR="${ENTRY_ADDR:-:8095}"
 BACKEND_HOST="${BACKEND_HOST:-127.0.0.1}"
-TODO_PORT="${TODO_PORT:-8090}"
-SSH_PORT="${SSH_PORT:-8091}"
-FLOW_PORT="${FLOW_PORT:-8094}"
-PI_WEB_PORT="${PI_WEB_PORT:-8093}"
-AGY_WEB_PORT="${AGY_WEB_PORT:-8096}"
-PANE_WEB_PORT="${PANE_WEB_PORT:-8101}"
-FS_PORT="${FS_PORT:-8199}"
-REVIEW_PORT="${REVIEW_PORT:-8097}"
-KB_PORT="${KB_PORT:-8098}"
-ROUTER_PORT="${ROUTER_PORT:-8099}"
-DRAW_PORT="${DRAW_PORT:-8100}"
 # launchd 单元里的 PATH：后台代理不继承登录 shell 的环境。
 SERVICE_PATH="${SERVICE_PATH:-/opt/homebrew/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin}"
+export ROOT NODE CADDY URSI_HOME ENTRY_ADDR BACKEND_HOST SERVICE_PATH
 
 ENTRY_CONFIG="$URSI_HOME/deploy/Caddyfile"
-# 冒烟通过后记下版本，回滚从这里取上一条。
 HISTORY="$URSI_HOME/deploy/releases.log"
-SERVICES=(
-  entry
-  todo-web
-  tmux-web
-  flow-web
-  pi-web
-  agy-web
-  pane-web
-  fs-web
-  review-web
-  kb-web
-  router-web
-  draw-web
-)
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$PANE_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT" "$DRAW_PORT")
+export ENTRY_CONFIG
+
+RENDER_SCRIPT="$ROOT/deploy/render.mjs"
+SERVICES=()
+BACKEND_PORTS=()
 
 REV=""
 NO_BUILD=0
@@ -68,7 +52,7 @@ while [ $# -gt 0 ]; do
       ;;
     --no-build) NO_BUILD=1; shift ;;
     --force) shift ;;
-    -h|--help) sed -n '2,7p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done
@@ -77,12 +61,10 @@ case "$(uname -s)" in
   Linux)
     SUPERVISOR=systemd
     SERVICE_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
-    TEMPLATE_DIR="$ROOT/deploy/units"
     ;;
   Darwin)
     SUPERVISOR=launchd
     SERVICE_DIR="$HOME/Library/LaunchAgents"
-    TEMPLATE_DIR="$ROOT/deploy/launchd"
     LAUNCHD_DOMAIN="user/$(id -u)"
     ;;
   *)
@@ -95,29 +77,20 @@ log() { printf '\n== %s\n' "$*"; }
 fail() { echo "失败：$*" >&2; exit 1; }
 is_systemd() { [ "$SUPERVISOR" = systemd ]; }
 
-# 服务标识与单元/模板路径：systemd 用 *.service，launchd 用 com.ursi.*.plist。
 service_id() { is_systemd && echo "ursi-$1.service" || echo "com.ursi.$1"; }
 service_file() { is_systemd && service_id "$1" || echo "$(service_id "$1").plist"; }
 service_path() { echo "$SERVICE_DIR/$(service_file "$1")"; }
-service_template() { echo "$TEMPLATE_DIR/$(service_file "$1")"; }
 systemd_units() {
   local name
   for name in "${SERVICES[@]}"; do service_id "$name"; done
 }
 
-TEMPLATE_VARS=(
-  ROOT NODE CADDY ENTRY_CONFIG URSI_HOME SERVICE_PATH ENTRY_ADDR BACKEND_HOST
-  TODO_PORT SSH_PORT FLOW_PORT PI_WEB_PORT AGY_WEB_PORT FS_PORT REVIEW_PORT
-  KB_PORT ROUTER_PORT DRAW_PORT PANE_WEB_PORT
-)
-
-# 单元与 Caddyfile 里的 @VAR@ 占位符渲染。
-render() {
-  local src="$1" dst="$2" args=() k
-  for k in "${TEMPLATE_VARS[@]}"; do
-    args+=(-e "s|@$k@|${!k}|g")
-  done
-  sed "${args[@]}" "$src" >"$dst"
+load_manifest() {
+  local line
+  SERVICES=()
+  BACKEND_PORTS=()
+  while IFS= read -r line; do [ -n "$line" ] && SERVICES+=("$line"); done < <("$NODE" "$RENDER_SCRIPT" meta services)
+  while IFS= read -r line; do [ -n "$line" ] && BACKEND_PORTS+=("$line"); done < <("$NODE" "$RENDER_SCRIPT" meta ports)
 }
 
 # 发布锁：两个 deploy.sh 同时跑会互相清空 node_modules。
@@ -128,7 +101,6 @@ acquire_lock() {
   mkdir -p "$(dirname "$LOCK_DIR")"
   local pid
   while ! mkdir "$LOCK_DIR" 2>/dev/null; do
-    # 老版本 flock 留下的是普通文件，不是目录，直接清掉重试
     if [ ! -d "$LOCK_DIR" ]; then
       rm -f "$LOCK_DIR"
       continue
@@ -166,10 +138,12 @@ preflight() {
     fi
   else
     command -v lsof >/dev/null 2>&1 || fail "PATH 里没有 lsof"
-    # launchd 的 user/ 域必须可引导；没有图形登录会话时只能装在这个域里。
     launchctl print "$LAUNCHD_DOMAIN" >/dev/null 2>&1 ||
       fail "launchd 用户域 $LAUNCHD_DOMAIN 不可用，无法安装代理"
   fi
+
+  "$NODE" "$RENDER_SCRIPT" validate || fail "deploy/services.json 校验失败"
+
   local free_mb
   free_mb=$(df -Pm "$ROOT" | awk 'NR==2{print $4}')
   if [ "${free_mb:-0}" -lt 2048 ]; then
@@ -180,7 +154,6 @@ preflight() {
   echo "ursi_home=$URSI_HOME entry=$ENTRY_ADDR backend=$BACKEND_HOST"
 }
 
-# 仅在显式指定 --rev 时切换提交；缺省直接部署当前目录，仅确保子模块已初始化。
 checkout_rev() {
   if [ -n "$REV" ]; then
     log "检出 $REV"
@@ -268,7 +241,6 @@ run_parallel_builds() {
 
 build() {
   log "构建"
-  # 没装过，或锁文件比已装的新，都要重装。-nt 在目标不存在时为假，所以先判目录。
   if [ ! -d "$ROOT/node_modules" ] ||
     [ "$ROOT/package-lock.json" -nt "$ROOT/node_modules/.package-lock.json" ]; then
     (cd "$ROOT" && npm ci)
@@ -276,39 +248,30 @@ build() {
   export ROOT
   export BROWSERSLIST_IGNORE_OLD_DATA=1
   export -f build_shell_web build_ursi_flow
-  run_parallel_builds \
-    shell-web  "build_shell_web" \
-    pi-web     "npm --prefix \"\$ROOT\" run build:pi-web" \
-    agy-web    "npm --prefix \"\$ROOT\" run build -w @ursi/agy-web" \
-    pane-web   "npm --prefix \"\$ROOT\" run build -w @ursi/pane-web" \
-    kb-web     "npm --prefix \"\$ROOT\" run build -w @ursi/kb-web" \
-    router-web "npm --prefix \"\$ROOT\" run build -w @ursi/router-web" \
-    draw-web   "npm --prefix \"\$ROOT\" run build -w @ursi/draw-web" \
-    ursi-flow  "build_ursi_flow"
-  # fs-web 依赖的原生模块，产物不入库，必须在发布树里构建。
-  npm --prefix "$ROOT/packages/resource-engine" run build:native
-  cargo build --release --manifest-path "$ROOT/apps/todo-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/deprecated/tmux-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/extensions/review-web/Cargo.toml"
-  cargo build --release --manifest-path "$ROOT/apps/kb-web/Cargo.toml"
+
+  local build_args=(
+    shell-web "build_shell_web"
+    ursi-flow "build_ursi_flow"
+  )
+  local svc ws
+  while IFS=$'\t' read -r svc ws; do
+    [ -n "$svc" ] || continue
+    build_args+=("$svc" "npm --prefix \"\$ROOT\" run build -w $ws")
+  done < <("$NODE" "$RENDER_SCRIPT" meta npm-builds)
+  run_parallel_builds "${build_args[@]}"
+
+  local native_dir cargo_manifest
+  while IFS= read -r native_dir; do
+    [ -n "$native_dir" ] || continue
+    npm --prefix "$ROOT/$native_dir" run build:native
+  done < <("$NODE" "$RENDER_SCRIPT" meta native-builds)
+
+  while IFS= read -r cargo_manifest; do
+    [ -n "$cargo_manifest" ] || continue
+    cargo build --release --manifest-path "$ROOT/$cargo_manifest"
+  done < <("$NODE" "$RENDER_SCRIPT" meta cargo-builds)
 }
 
-# 一次性状态迁移：旧的两个状态目录并进 pi-web，已在目标位置的不覆盖。
-migrate_state() {
-  local target="$URSI_HOME/pi-web"
-  mkdir -p "$target/sessions"
-  if [ -f "$URSI_HOME/pi-manager/homes.json" ] && [ ! -f "$target/homes.json" ]; then
-    cp "$URSI_HOME/pi-manager/homes.json" "$target/homes.json"
-    log "迁移 homes.json"
-  fi
-  if [ -f "$URSI_HOME/pi-sessions/prefs.json" ] && [ ! -f "$target/sessions/prefs.json" ]; then
-    cp "$URSI_HOME/pi-sessions/prefs.json" "$target/sessions/prefs.json"
-    log "迁移 sessions/prefs.json"
-  fi
-}
-
-# Agent 调用知识库的入口，都软链到发布树，回滚后也与当前树一致：
-# ~/.local/bin/kb 是命令行，~/.local/bin/kb-mcp 是 MCP server，~/.agents/skills/kb 是教 Agent 怎么用它的 skill。
 install_cli() {
   local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb" mcp_link="${HOME}/.local/bin/kb-mcp"
   mkdir -p "$bin_dir"
@@ -325,24 +288,20 @@ install_cli() {
 }
 
 render_config() {
-  mkdir -p "$SERVICE_DIR" "$(dirname "$ENTRY_CONFIG")"
-  mkdir -p "$URSI_HOME"/{todo,ssh,flow,flow-web,fs-web,kb,kb-web,router-web,draw-web,pi-web/sessions}
-  # 日志目录只服务 launchd：systemd 侧走 journal。
+  local dir
+  while IFS= read -r dir; do
+    [ -n "$dir" ] && mkdir -p "$URSI_HOME/$dir"
+  done < <("$NODE" "$RENDER_SCRIPT" meta data-dirs)
   if [ "$SUPERVISOR" = launchd ]; then mkdir -p "$URSI_HOME/logs"; fi
-  migrate_state
-  render "$ROOT/deploy/Caddyfile.tmpl" "$ENTRY_CONFIG"
+
+  "$NODE" "$RENDER_SCRIPT" render "$SUPERVISOR" "$SERVICE_DIR" "$ENTRY_CONFIG"
   "$CADDY" validate --config "$ENTRY_CONFIG" --adapter caddyfile >/dev/null
   install_cli
-  local name
-  for name in "${SERVICES[@]}"; do
-    render "$(service_template "$name")" "$(service_path "$name")"
-  done
 }
 
 wait_http() {
   local url="$1"
   for _ in $(seq 1 30); do
-    # 冒烟只打回环地址，不吃 ALL_PROXY 之类的代理设置；轮询期间忽略瞬时连接失败日志。
     if curl -fs --noproxy '*' -o /dev/null "$url"; then return 0; fi
     sleep 1
   done
@@ -363,20 +322,11 @@ smoke() {
   local base="http://127.0.0.1:${ENTRY_ADDR##*:}"
   wait_http "$base/"
   local path
-  for path in \
-    /api/health \
-    /api/tmux-web/health \
-    /api/flow-web/flows \
-    /api/pi/api/health \
-    /api/agy/api/health \
-    /api/review/health \
-    /api/kb-web/health \
-    /api/router-web/health \
-    /api/draw-web/health \
-    /api/fs-web/workspaces; do
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
     wait_http "$base$path"
     echo "ok $path"
-  done
+  done < <("$NODE" "$RENDER_SCRIPT" meta healths)
 
   local port addr
   for port in "${BACKEND_PORTS[@]}"; do
@@ -390,15 +340,15 @@ smoke() {
   done
   echo "后端端口均只绑 $BACKEND_HOST"
 
-  # CLI 与服务读同一份 config.json 与 Git HEAD，冒烟时验一次确认两边看到同一个库。
-  local kb_host="$BACKEND_HOST" via_http via_cli
+  local kb_host="$BACKEND_HOST" kb_port fs_port via_http via_cli
   [ "$kb_host" = "0.0.0.0" ] && kb_host="127.0.0.1"
-  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${KB_PORT}/api/health" | sed -nE 's/.*"headSha":("[0-9a-f]*"|null).*/\1/p')
+  kb_port=$("$NODE" "$RENDER_SCRIPT" meta port kb-web)
+  fs_port=$("$NODE" "$RENDER_SCRIPT" meta port fs-web)
+  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${kb_port}/api/health" | sed -nE 's/.*"headSha":("[0-9a-f]*"|null).*/\1/p')
   via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^headSha: //p')
   [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
   echo "ok kb CLI 基线一致"
 
-  # 对已配置的 ssh 工作区做轻量 exec 探活，防止本机与远端 ursi-agent 指纹或协议不匹配。
   "$NODE" -e '
     const base = `http://${process.argv[1]}:${process.argv[2]}/api/fs-web`;
     (async () => {
@@ -425,11 +375,10 @@ smoke() {
         }
       }
     })().catch((e) => { console.error(e.message || e); process.exit(1); });
-  ' "$kb_host" "$FS_PORT" || fail "ssh 工作区探活失败"
+  ' "$kb_host" "$fs_port" || fail "ssh 工作区探活失败"
 }
 
 normalize_sha() {
-  # 两侧缺失时写法不同：HTTP 是字面量 null，CLI 是 none。空值与这两个都归一为 null。
   local v="${1//\"/}"
   case "$v" in '' | none) v=null ;; esac
   echo "$v"
@@ -439,14 +388,6 @@ record_release() {
   mkdir -p "$(dirname "$HISTORY")"
   printf '%s %s\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$(git -C "$ROOT" rev-parse --short HEAD)" >>"$HISTORY"
   tail -n 20 "$HISTORY" >"$HISTORY.tmp" && mv "$HISTORY.tmp" "$HISTORY"
-}
-
-previous_rev() {
-  # 上一条与当前 HEAD 不同的记录。
-  local head
-  head=$(git -C "$ROOT" rev-parse --short HEAD)
-  [ -f "$HISTORY" ] || return 0
-  awk -v h="$head" '$2 != h {last=$2} END{print last}' "$HISTORY"
 }
 
 status() {
@@ -467,35 +408,12 @@ status() {
 acquire_lock
 preflight
 checkout_rev
+load_manifest
 stop_services
-# 停服务之后到冒烟通过之前，任一步失败都回到上一版重新发布，不让服务停在半成品上。
-# 不能直接写 if ! ( set -e; ... )：bash 会对 ! 条件内的整个子 shell 禁用 set -e。
-set +e
-(
-  set -e
-  [ "$NO_BUILD" -eq 1 ] || build
-  render_config
-  start_services
-  smoke
-)
-deploy_rc=$?
-set -e
-if [ "$deploy_rc" -ne 0 ]; then
-  echo "发布失败，开始回滚" >&2
-  prev=$(previous_rev)
-  if [ -n "$prev" ]; then
-    git -C "$ROOT" checkout --detach --quiet "$prev"
-    git -C "$ROOT" submodule update --init --quiet
-    build
-    render_config
-    start_services
-    echo "已回滚到 $prev，请检查服务日志；历史版本见 $HISTORY" >&2
-    status
-    exit 1
-  fi
-  echo "没有上一版记录，服务保持停止，修复后重跑 deploy.sh" >&2
-  exit 1
-fi
+[ "$NO_BUILD" -eq 1 ] || build
+render_config
+start_services
+smoke
 record_release
 
 log "完成"

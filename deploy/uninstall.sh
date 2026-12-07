@@ -4,35 +4,24 @@
 # 用法：deploy/uninstall.sh [--purge-build] [--purge-data --yes]
 #   --purge-build       删除构建产物（node_modules、Rust target、各 web dist）
 #   --purge-data --yes  删除 ursi home 下的运行数据，保留 flow 包与 backups
-#                       ~/.pi/agent 与 CLI 共用，任何参数下都不删除
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [ "$(uname -s)" = Darwin ]; then
+  PATH="/opt/homebrew/opt/node@24/bin:/opt/homebrew/bin:$PATH"
+  export PATH
+fi
 if [ -f "$HOME/.ursi/deploy/deploy.env" ]; then . "$HOME/.ursi/deploy/deploy.env"; fi
 
+NODE="${NODE:-$(command -v node || true)}"
+[ -n "$NODE" ] || { echo "PATH 里没有 node，无法读取 deploy/services.json" >&2; exit 1; }
+RENDER_SCRIPT="$ROOT/deploy/render.mjs"
 URSI_HOME="${URSI_HOME:-$HOME/.ursi}"
-SERVICES=(
-  entry
-  todo-web
-  tmux-web
-  flow-web
-  pi-web
-  agy-web
-  fs-web
-  review-web
-  kb-web
-  router-web
-  draw-web
-)
-DATA_DIRS=(
-  "$URSI_HOME/todo"
-  "$URSI_HOME/flow-web"
-  "$URSI_HOME/fs-web"
-  "$URSI_HOME/kb-web"
-  "$URSI_HOME/router-web"
-  "$URSI_HOME/draw-web"
-  "$URSI_HOME/pi-web"
-)
+
+SERVICES=()
+DATA_DIRS=()
+while IFS= read -r line; do [ -n "$line" ] && SERVICES+=("$line"); done < <("$NODE" "$RENDER_SCRIPT" meta services)
+while IFS= read -r line; do [ -n "$line" ] && DATA_DIRS+=("$URSI_HOME/$line"); done < <("$NODE" "$RENDER_SCRIPT" meta data-dirs)
 
 case "$(uname -s)" in
   Linux)
@@ -57,7 +46,6 @@ service_id() {
   esac
 }
 
-# launchd 只加载 ~/Library/LaunchAgents 下的 *.plist，文件名带扩展名。
 service_file() {
   local id
   id=$(service_id "$1")
@@ -75,7 +63,7 @@ for arg in "$@"; do
     --purge-build) PURGE_BUILD=1 ;;
     --purge-data) PURGE_DATA=1 ;;
     --yes) YES=1 ;;
-    -h|--help) sed -n '2,8p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0"; exit 0 ;;
     *) echo "未知参数：$arg" >&2; exit 2 ;;
   esac
 done
@@ -113,10 +101,10 @@ if [ "$PURGE_BUILD" -eq 1 ]; then
   while IFS= read -r -d '' dir; do rm -rf "$dir"; done < <(
     find "$ROOT" -maxdepth 5 -type d -name node_modules -prune -print0
   )
-  rm -rf "$ROOT/apps/todo-web/target" "$ROOT/deprecated/tmux-web/target" "$ROOT/extensions/review-web/target" "$ROOT/extensions/ursi-flow/dist"
-  rm -rf "$ROOT/apps/shell-web/dist"
-  find "$ROOT/apps" -maxdepth 3 -type d -path '*/web/dist' -prune -print0 |
-    while IFS= read -r -d '' dir; do rm -rf "$dir"; done
+  while IFS= read -r rel; do
+    [ -n "$rel" ] && rm -rf "$ROOT/$rel"
+  done < <("$NODE" "$RENDER_SCRIPT" meta purge-paths)
+  rm -rf "$ROOT/extensions/ursi-flow/dist" "$ROOT/apps/shell-web/dist"
 else
   log "构建产物保留（删除加 --purge-build）"
 fi
@@ -131,7 +119,6 @@ if [ "$PURGE_DATA" -eq 1 ]; then
   echo "已保留："
   if [ -e "$URSI_HOME/flow" ]; then echo "  $URSI_HOME/flow（Flow 包）"; fi
   if [ -e "$URSI_HOME/backups" ]; then echo "  $URSI_HOME/backups（备份）"; fi
-  echo "  $HOME/.pi/agent（与 pi CLI 共用，需自行决定是否清理）"
 else
   log "运行数据保留（删除加 --purge-data --yes）"
   for dir in "${DATA_DIRS[@]}"; do

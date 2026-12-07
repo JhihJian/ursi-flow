@@ -1,0 +1,191 @@
+{
+  "services": [
+    {
+      "name": "fs-web",
+      "portVar": "FS_PORT",
+      "defaultPort": 8199,
+      "dataDir": "fs-web",
+      "build": {
+        "native": "packages/resource-engine"
+      },
+      "route": {
+        "prefix": "/api/fs-web/*",
+        "mode": "direct"
+      },
+      "health": "/api/fs-web/workspaces",
+      "cwd": "",
+      "cmd": ["@NODE@", "apps/fs-web/server/src/server.ts"],
+      "env": {
+        "FS_WEB_HOST": "@BACKEND_HOST@",
+        "FS_WEB_PORT": "@PORT@",
+        "FS_WEB_STATE": "@URSI_HOME@/fs-web/workspaces.json",
+        "FS_WEB_DEVICES_DB": "@URSI_HOME@/fs-web/devices.db"
+      }
+    },
+    {
+      "name": "flow-web",
+      "portVar": "FLOW_PORT",
+      "defaultPort": 8094,
+      "dataDir": ["flow", "flow-web"],
+      "route": {
+        "prefix": "/api/flow-web/*",
+        "mode": "replace",
+        "from": "/api/flow-web"
+      },
+      "health": "/api/flow-web/flows",
+      "cwd": "extensions/flow-web/server",
+      "cmd": ["@NODE@", "src/main.ts"],
+      "env": {
+        "FLOW_WEB_HOST": "@BACKEND_HOST@",
+        "FLOW_WEB_PORT": "@PORT@",
+        "FLOW_WEB_HOME": "@URSI_HOME@/flow",
+        "FLOW_WEB_STATE": "@URSI_HOME@/flow-web"
+      }
+    },
+    {
+      "name": "pane-web",
+      "portVar": "PANE_WEB_PORT",
+      "defaultPort": 8101,
+      "after": ["ursi-fs-web.service"],
+      "build": {
+        "workspace": "@ursi/pane-web",
+        "dist": "apps/pane-web/web/dist"
+      },
+      "route": {
+        "prefix": "/api/pane/*",
+        "mode": "strip",
+        "flush": true
+      },
+      "health": "/api/pane/api/health",
+      "cwd": "apps/pane-web/server",
+      "cmd": ["@NODE@", "src/server.ts"],
+      "env": {
+        "LANG": "en_US.UTF-8",
+        "PANE_WEB_HOST": "@BACKEND_HOST@",
+        "PANE_WEB_PORT": "@PORT@",
+        "FS_WEB_HOST": "@BACKEND_HOST@",
+        "FS_WEB_PORT": "@FS_PORT@",
+        "PANE_WEB_STATIC_DIR": "@ROOT@/apps/pane-web/web/dist"
+      }
+    },
+    {
+      "name": "review-web",
+      "portVar": "REVIEW_PORT",
+      "defaultPort": 8097,
+      "build": {
+        "cargo": "extensions/review-web/Cargo.toml",
+        "target": "extensions/review-web/target"
+      },
+      "route": {
+        "prefix": "/api/review/*",
+        "mode": "replace",
+        "from": "/api/review"
+      },
+      "health": "/api/review/health",
+      "cwd": "extensions/review-web",
+      "cmd": ["@ROOT@/extensions/review-web/target/release/review-web-server"],
+      "env": {
+        "HOST": "@BACKEND_HOST@",
+        "PORT": "@PORT@",
+        "REVIEW_WEB_STATIC_DIR": "@ROOT@/extensions/review-web/web/dist"
+      }
+    },
+    {
+      "name": "kb-web",
+      "portVar": "KB_PORT",
+      "defaultPort": 8098,
+      "dataDir": ["kb", "kb-web"],
+      "build": {
+        "workspace": "@ursi/kb-web",
+        "cargo": "apps/kb-web/Cargo.toml",
+        "target": "apps/kb-web/target",
+        "dist": "apps/kb-web/web/dist"
+      },
+      "route": {
+        "prefix": "/api/kb-web/*",
+        "mode": "replace",
+        "from": "/api/kb-web"
+      },
+      "health": "/api/kb-web/health",
+      "cwd": "apps/kb-web",
+      "cmd": ["@ROOT@/apps/kb-web/target/release/kb-web-server"],
+      "env": {
+        "KB_WEB_HOST": "@BACKEND_HOST@",
+        "KB_WEB_PORT": "@PORT@",
+        "URSI_HOME": "@URSI_HOME@",
+        "KB_WEB_STATIC_DIR": "@ROOT@/apps/kb-web/web/dist"
+      }
+    },
+    {
+      "name": "router-web",
+      "portVar": "ROUTER_PORT",
+      "defaultPort": 8099,
+      "dataDir": "router-web",
+      "build": {
+        "workspace": "@ursi/router-web",
+        "dist": "apps/router-web/web/dist"
+      },
+      "route": {
+        "prefix": "/api/router-web/*",
+        "mode": "replace",
+        "from": "/api/router-web"
+      },
+      "health": "/api/router-web/health",
+      "cwd": "apps/router-web/server",
+      "cmd": ["@NODE@", "src/server.ts"],
+      "env": {
+        "ROUTER_WEB_HOST": "@BACKEND_HOST@",
+        "ROUTER_WEB_PORT": "@PORT@",
+        "URSI_HOME": "@URSI_HOME@",
+        "ROUTER_WEB_STATIC_DIR": "@ROOT@/apps/router-web/web/dist"
+      }
+    },
+    {
+      "name": "draw-web",
+      "portVar": "DRAW_PORT",
+      "defaultPort": 8100,
+      "dataDir": "draw-web",
+      "build": {
+        "workspace": "@ursi/draw-web",
+        "dist": "apps/draw-web/web/dist"
+      },
+      "route": {
+        "prefix": "/api/draw-web/*",
+        "mode": "replace",
+        "from": "/api/draw-web"
+      },
+      "health": "/api/draw-web/health",
+      "cwd": "apps/draw-web/server",
+      "cmd": ["@NODE@", "src/server.ts"],
+      "env": {
+        "DRAW_WEB_HOST": "@BACKEND_HOST@",
+        "DRAW_WEB_PORT": "@PORT@",
+        "URSI_HOME": "@URSI_HOME@",
+        "DRAW_WEB_STATIC_DIR": "@ROOT@/apps/draw-web/web/dist"
+      }
+    },
+    {
+      "name": "todo-web",
+      "portVar": "TODO_PORT",
+      "defaultPort": 8090,
+      "dataDir": "todo",
+      "build": {
+        "cargo": "apps/todo-web/Cargo.toml",
+        "target": "apps/todo-web/target"
+      },
+      "route": {
+        "prefix": "/api/*",
+        "mode": "direct"
+      },
+      "health": "/api/health",
+      "cwd": "apps/todo-web",
+      "cmd": ["@ROOT@/apps/todo-web/target/release/todo-web-server"],
+      "env": {
+        "HOST": "@BACKEND_HOST@",
+        "PORT": "@PORT@",
+        "URSI_DATA_DIR": "@URSI_HOME@",
+        "TODO_WEB_STATIC_DIR": "@ROOT@/apps/todo-web/web/dist"
+      }
+    }
+  ]
+}
