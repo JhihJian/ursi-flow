@@ -1098,6 +1098,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "spa-static"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "tower-http",
+]
+
+[[package]]
 name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1240,6 +1248,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "spa-static",
  "tempfile",
  "todo-core",
  "tokio",
