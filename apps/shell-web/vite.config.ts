@@ -17,6 +17,7 @@ const tmuxApi = process.env.TMUX_WEB_API ?? 'http://127.0.0.1:8091'
 const piWebApi = process.env.PI_WEB_API ?? 'http://127.0.0.1:8093'
 /** Agy Web（Antigravity CLI 活跃会话遥测、无头任务与 TUI 终端桥）。 */
 const agyWebApi = process.env.AGY_WEB_API ?? 'http://127.0.0.1:8096'
+const paneWebApi = process.env.PANE_WEB_API ?? 'http://127.0.0.1:8101'
 /** kb-web 知识库把关台接口；前缀剥掉后回到服务端的 /api。 */
 const kbApi = process.env.KB_WEB_API ?? 'http://127.0.0.1:8098'
 /** router-web 任务路由与把关台接口；前缀剥掉后回到服务端的 /api。 */
@@ -59,6 +60,12 @@ const proxy = {
     changeOrigin: false,
     ws: true,
     rewrite: (path: string) => path.replace(/^\/api\/agy/, ''),
+  },
+  '/api/pane': {
+    target: paneWebApi,
+    changeOrigin: false,
+    ws: true,
+    rewrite: (path: string) => path.replace(/^\/api\/pane/, ''),
   },
   '/api': { target: todoApi, changeOrigin: false },
 }

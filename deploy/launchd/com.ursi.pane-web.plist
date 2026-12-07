@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ursi.pane-web</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>@NODE@</string>
+		<string>src/server.ts</string>
+	</array>
+	<key>WorkingDirectory</key>
+	<string>@ROOT@/apps/pane-web/server</string>
+	<key>EnvironmentVariables</key>
+	<dict>
+		<key>PATH</key>
+		<string>@SERVICE_PATH@</string>
+		<key>LANG</key>
+		<string>en_US.UTF-8</string>
+		<key>PANE_WEB_HOST</key>
+		<string>@BACKEND_HOST@</string>
+		<key>PANE_WEB_PORT</key>
+		<string>@PANE_WEB_PORT@</string>
+		<key>FS_WEB_HOST</key>
+		<string>@BACKEND_HOST@</string>
+		<key>FS_WEB_PORT</key>
+		<string>@FS_PORT@</string>
+		<key>PANE_WEB_STATIC_DIR</key>
+		<string>@ROOT@/apps/pane-web/web/dist</string>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>2</integer>
+	<key>LimitLoadToSessionType</key>
+	<string>Background</string>
+	<key>StandardOutPath</key>
+	<string>@URSI_HOME@/logs/pane-web.log</string>
+	<key>StandardErrorPath</key>
+	<string>@URSI_HOME@/logs/pane-web.log</string>
+</dict>
+</plist>

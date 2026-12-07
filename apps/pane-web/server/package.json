@@ -1,0 +1,22 @@
+{
+  "name": "@ursi/pane-web-server",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "description": "pane-web 服务端：基于 Pane Config 与 @ursi/tmux-session 的跨设备受管终端工作台",
+  "dependencies": {
+    "@ursi/http-server": "*",
+    "@ursi/location": "*",
+    "@ursi/pty-relay": "*",
+    "@ursi/resource-engine": "*",
+    "@ursi/tmux-session": "*"
+  }
+}

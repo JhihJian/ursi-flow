@@ -7,6 +7,7 @@ import { createFsModule } from '@ursi/fs-web/module'
 import { createTmuxModule } from '@ursi/tmux-web/module'
 import { createPiModule } from '@ursi/pi-web/module'
 import { createAgyModule } from '@ursi/agy-web/module'
+import { createPaneModule } from '@ursi/pane-web/module'
 import { createKbModule } from '@ursi/kb-web/module'
 import { createRouterModule } from '@ursi/router-web/module'
 import { createCrossingModule } from '@ursi/crossing-web/module'
@@ -25,6 +26,7 @@ import '@ursi/fs-web/module.css'
 import '@ursi/tmux-web/module.css'
 import '@ursi/pi-web/module.css'
 import '@ursi/agy-web/module.css'
+import '@ursi/pane-web/module.css'
 import '@ursi/kb-web/module.css'
 import '@ursi/router-web/module.css'
 import '@ursi/assistant-web/module.css'
@@ -61,6 +63,7 @@ const SOURCES: Record<string, string> = {
   'tmux-web': '@ursi/tmux-web/module',
   'pi': '@ursi/pi-web/module',
   'agy': '@ursi/agy-web/module',
+  'pane-web': '@ursi/pane-web/module',
   'kb': '@ursi/kb-web/module',
   'router': '@ursi/router-web/module',
   'crossing-web': '@ursi/crossing-web/module',
@@ -520,12 +523,22 @@ const crossingModule = createCrossingModule({
 
 /** 白板模块：集合与画布的数据都在 draw-web 自己的库，组合根只给它接口前缀。 */
 const drawModule = createDrawModule({ apiBaseUrl: '/api/draw-web' })
+const paneModule = createPaneModule({
+  apiBaseUrl: '/api/pane',
+  host: {
+    listDir: files.commands.browse,
+    createDir: files.commands.createDir,
+    devices: files.commands.listDevices,
+    getSelectedLocation: files.commands.getSelectedLocation,
+  },
+})
 
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
   todoModule,
   routerModule,
   kbModule,
+  paneModule,
   tmux,
   piModule,
   agyModule,
@@ -635,9 +648,9 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
  * 其余模块（知识库、Agents）各留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'tmux-web', 'pi', 'agy', 'draw'] },
+  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'pane-web', 'tmux-web', 'pi', 'agy', 'draw'] },
   { id: 'kb', title: '知识库', modules: ['kb'] },
-  { id: 'agents', title: 'Agents', modules: ['pi', 'agy'] },
+  { id: 'agents', title: 'Agents', modules: ['pane-web', 'pi', 'agy'] },
   { id: 'draw', title: '白板', modules: ['draw'] },
 ]
 

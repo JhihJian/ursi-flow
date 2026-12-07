@@ -27,6 +27,11 @@
 			flush_interval -1
 		}
 	}
+	handle_path /api/pane/* {
+		reverse_proxy @BACKEND_HOST@:@PANE_WEB_PORT@ {
+			flush_interval -1
+		}
+	}
 	handle /api/review/* {
 		uri replace /api/review /api
 		reverse_proxy @BACKEND_HOST@:@REVIEW_PORT@

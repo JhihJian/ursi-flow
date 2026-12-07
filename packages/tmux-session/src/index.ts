@@ -25,6 +25,8 @@ export interface TmuxLaunchSpec {
   commandEnv?: Record<string, string>
   /** 已知的 tmux pane ID（如 `%3`），存在时优先直接附着对应会话。 */
   tmuxPane?: string | null
+  /** 显式指定已存在的 tmux 会话名（用于未按前缀命名的会话）。 */
+  tmuxSession?: string | null
 }
 
 export interface TmuxLaunchResult {
@@ -119,7 +121,7 @@ export async function isTmuxAvailable(
 
 /** 构造基于 tmux 的统一终端启动命令（要求目标环境具备 tmux）。 */
 export function buildTmuxLaunch(spec: TmuxLaunchSpec): TmuxLaunchResult {
-  const tmuxSession = tmuxSessionNameOf(spec.prefix, spec.sessionId)
+  const tmuxSession = spec.tmuxSession?.trim() || tmuxSessionNameOf(spec.prefix, spec.sessionId)
   const quotedTmux = shellQuote(tmuxSession)
   const quotedCwd = shellQuote(spec.cwd)
   const quotedSessionId = shellQuote(spec.sessionId)
@@ -167,12 +169,14 @@ export async function killTmuxSession(
   prefix: string,
   sessionId: string,
   locationUri = build('file', '/').uri,
+  tmuxSessionOverride?: string | null,
 ): Promise<boolean> {
+  const targetSession = tmuxSessionOverride?.trim() || tmuxSessionNameOf(prefix, sessionId)
   try {
     const res = await engine.exec(
       locationUri,
       'tmux',
-      ['kill-session', '-t', tmuxSessionNameOf(prefix, sessionId)],
+      ['kill-session', '-t', targetSession],
       5_000,
     )
     return res.exitCode === 0
@@ -190,13 +194,14 @@ function deviceFromUri(uri: string): string | null {
   }
 }
 
-/** 解析 `tmux ls -F ... | grep '^<prefix>-'` 输出。 */
+/** 解析 `tmux ls -F ...` 输出；`prefix` 为 `*` 时返回全部会话。 */
 export function parseTmuxLsOutput(
   stdout: string,
   prefix: string,
   device: string | null = null,
 ): Map<string, TmuxSessionRecord> {
-  const cleanPrefix = `${prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'ursi'}-`
+  const matchAll = prefix === '*' || prefix === ''
+  const cleanPrefix = matchAll ? '' : `${prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'ursi'}-`
   const found = new Map<string, TmuxSessionRecord>()
 
   for (const rawLine of stdout.split('\n')) {
@@ -213,9 +218,13 @@ export function parseTmuxLsOutput(
       metaId = '',
       metaCwd = '',
     ] = line.split('\t')
-    if (!tmuxSession.startsWith(cleanPrefix)) continue
+    if (!tmuxSession) continue
+    if (!matchAll && !tmuxSession.startsWith(cleanPrefix)) continue
 
-    const sessionId = metaId.trim() || tmuxSession.slice(cleanPrefix.length)
+    const fallbackId = cleanPrefix && tmuxSession.startsWith(cleanPrefix)
+      ? tmuxSession.slice(cleanPrefix.length)
+      : tmuxSession
+    const sessionId = metaId.trim() || fallbackId
     if (!sessionId) continue
 
     const panePid = Number(pidRaw)
@@ -240,14 +249,17 @@ export function parseTmuxLsOutput(
   return found
 }
 
-/** 通过 `tmux ls -F ... | grep '^<prefix>-'` 严格扫描目标位置上的受管会话。 */
+/** 通过 `tmux ls -F ...` 严格扫描目标位置上的受管会话（`prefix` 为 `*` 时扫描全部会话）。 */
 export async function scanTmuxSessionsStrict(
   engine: TmuxExecEngine,
   prefix: string,
   homeUri = build('file', '/').uri,
 ): Promise<Map<string, TmuxSessionRecord>> {
-  const cleanPrefix = `${prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'ursi'}-`
-  const cmd = `tmux ls -F ${shellQuote(TMUX_LS_FORMAT)} 2>/dev/null | grep ${shellQuote(`^${cleanPrefix}`)} || true`
+  const matchAll = prefix === '*' || prefix === ''
+  const cleanPrefix = matchAll ? '' : `${prefix.replace(/[^a-zA-Z0-9_-]/g, '') || 'ursi'}-`
+  const cmd = matchAll
+    ? `tmux ls -F ${shellQuote(TMUX_LS_FORMAT)} 2>/dev/null || true`
+    : `tmux ls -F ${shellQuote(TMUX_LS_FORMAT)} 2>/dev/null | grep ${shellQuote(`^${cleanPrefix}`)} || true`
   const res = await engine.exec(homeUri, 'sh', ['-c', cmd], 10_000)
   if (res.exitCode !== 0) {
     throw new Error(res.stderr.trim() || `tmux ls exited with code ${res.exitCode}`)

@@ -27,3 +27,4 @@ node_modules
 /deploy/deploy.env
 /apps/tmux-web/web/dist/
 /apps/assistant-web/web/dist/
+/apps/pane-web/web/dist/

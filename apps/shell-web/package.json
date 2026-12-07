@@ -25,6 +25,7 @@
     "@ursi/entity": "*",
     "@ursi/fs-web": "*",
     "@ursi/kb-web": "*",
+    "@ursi/pane-web": "*",
     "@ursi/pi-web": "*",
     "@ursi/router-web": "*",
     "@ursi/sidebar": "*",

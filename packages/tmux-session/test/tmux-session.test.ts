@@ -77,6 +77,10 @@ test('parseTmuxLsOutput 解析 tmux ls 原生字段与 @status/@title 并过滤�
   const remoteMap = parseTmuxLsOutput('agy-rem1\t/srv/app\tagy\trunning\t远程\t%5\t300\t\t', 'agy', 'devbox')
   assert.equal(remoteMap.get('rem1')?.locationUri, 'ssh://devbox/srv/app')
   assert.equal(remoteMap.get('rem1')?.device, 'devbox')
+
+  const allMap = parseTmuxLsOutput(stdout, '*', null)
+  assert.equal(allMap.size, 3)
+  assert.equal(allMap.get('other-123')?.tmuxSession, 'other-123')
 })
 
 test('scanTmuxSessionsStrict 通过 tmux ls | grep 执行并在底层失败时抛错', async () => {

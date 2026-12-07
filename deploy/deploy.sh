@@ -29,6 +29,7 @@ SSH_PORT="${SSH_PORT:-8091}"
 FLOW_PORT="${FLOW_PORT:-8094}"
 PI_WEB_PORT="${PI_WEB_PORT:-8093}"
 AGY_WEB_PORT="${AGY_WEB_PORT:-8096}"
+PANE_WEB_PORT="${PANE_WEB_PORT:-8101}"
 FS_PORT="${FS_PORT:-8199}"
 REVIEW_PORT="${REVIEW_PORT:-8097}"
 KB_PORT="${KB_PORT:-8098}"
@@ -47,13 +48,14 @@ SERVICES=(
   flow-web
   pi-web
   agy-web
+  pane-web
   fs-web
   review-web
   kb-web
   router-web
   draw-web
 )
-BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT" "$DRAW_PORT")
+BACKEND_PORTS=("$TODO_PORT" "$SSH_PORT" "$FLOW_PORT" "$PI_WEB_PORT" "$AGY_WEB_PORT" "$PANE_WEB_PORT" "$FS_PORT" "$REVIEW_PORT" "$KB_PORT" "$ROUTER_PORT" "$DRAW_PORT")
 
 REV=""
 NO_BUILD=0
@@ -106,7 +108,7 @@ systemd_units() {
 TEMPLATE_VARS=(
   ROOT NODE CADDY ENTRY_CONFIG URSI_HOME SERVICE_PATH ENTRY_ADDR BACKEND_HOST
   TODO_PORT SSH_PORT FLOW_PORT PI_WEB_PORT AGY_WEB_PORT FS_PORT REVIEW_PORT
-  KB_PORT ROUTER_PORT DRAW_PORT
+  KB_PORT ROUTER_PORT DRAW_PORT PANE_WEB_PORT
 )
 
 # 单元与 Caddyfile 里的 @VAR@ 占位符渲染。
@@ -278,6 +280,7 @@ build() {
     shell-web  "build_shell_web" \
     pi-web     "npm --prefix \"\$ROOT\" run build:pi-web" \
     agy-web    "npm --prefix \"\$ROOT\" run build -w @ursi/agy-web" \
+    pane-web   "npm --prefix \"\$ROOT\" run build -w @ursi/pane-web" \
     kb-web     "npm --prefix \"\$ROOT\" run build -w @ursi/kb-web" \
     router-web "npm --prefix \"\$ROOT\" run build -w @ursi/router-web" \
     draw-web   "npm --prefix \"\$ROOT\" run build -w @ursi/draw-web" \

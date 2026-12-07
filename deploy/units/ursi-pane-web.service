@@ -1,0 +1,18 @@
+[Unit]
+Description=ursi-flow pane-web
+After=network.target ursi-fs-web.service
+
+[Service]
+Type=simple
+WorkingDirectory=@ROOT@/apps/pane-web/server
+Environment=PANE_WEB_HOST=@BACKEND_HOST@
+Environment=PANE_WEB_PORT=@PANE_WEB_PORT@
+Environment=FS_WEB_HOST=@BACKEND_HOST@
+Environment=FS_WEB_PORT=@FS_PORT@
+Environment=PANE_WEB_STATIC_DIR=@ROOT@/apps/pane-web/web/dist
+ExecStart=@NODE@ src/server.ts
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

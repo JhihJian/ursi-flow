@@ -21,7 +21,11 @@ export default function App() {
   const { modules, rightModules, views, profiles } = useShellRegistry()
   return (
     // 独立入口分区标在根上：DEMAND 里「独立入口能看到自己的版本号」指的是整个页面。
-    <div className="app-standalone" {...region('standalone')}>
+    <div
+      className="app-standalone"
+      {...region('standalone')}
+      onContextMenu={(event) => event.preventDefault()}
+    >
       <WorkspaceShell
       modules={modules}
       rightModules={rightModules}

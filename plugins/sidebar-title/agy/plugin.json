@@ -1,0 +1,5 @@
+{
+  "name": "sidebar-title",
+  "author": "ursi-flow",
+  "description": "Expose Antigravity session title (@title) and live status (@status) to pane-web via tmux options."
+}
