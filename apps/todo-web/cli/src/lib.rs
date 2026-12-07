@@ -16,14 +16,16 @@ use crate::config::{CliConfig, TargetMode};
 use crate::local::{
     check_local_health, create_done_task_local, create_project_local, delete_tasks_local,
     get_task_local, list_projects_local, list_tasks_local, merge_tasks_local,
-    neighbors_task_local, update_project_local, update_task_local,
+    neighbors_task_local, search_tasks_local, submit_ops_local, update_project_local,
+    update_task_local,
 };
-use crate::ops::{parse_clearable, TaskFilter, TaskUpdate};
+use crate::ops::{parse_clearable, SubmitPayload, TaskFilter, TaskUpdate};
 use crate::queue::{enqueue, load_queue, push_queue, QueuedTask};
 use crate::remote::{
     check_remote_health, create_done_task_remote, create_project_remote, delete_tasks_remote,
     get_task_remote, list_projects_remote, list_tasks_remote, merge_tasks_remote,
-    neighbors_task_remote, update_project_remote, update_task_remote, RemoteError,
+    neighbors_task_remote, search_tasks_remote, submit_ops_remote, update_project_remote,
+    update_task_remote, RemoteError,
 };
 use crate::uri::resolve_project_uri;
 
@@ -33,10 +35,12 @@ todo - SUMM-Todo CLI
 USAGE:
   todo done --project-path <PATH> --title <TEXT> --record <TEXT> --result <TEXT> [--project-name <NAME>]
   todo ls [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--period <today|week|month>] [--json]
+  todo search <QUERY> [--project <ID_OR_NAME>] [--status <pending|in_progress|done>] [--limit <N>] [--json]
   todo show <TASK_ID> [--json]
   todo neighbors <TASK_ID> [--json]
   todo update <TASK_ID> [OPTIONS]
   todo merge --into <TARGET_ID> <SOURCE_ID>... [OPTIONS]
+  todo submit [--dry-run] [--json-out] [INPUT]
   todo rm <TASK_ID>... [--json-out]
   todo project ls [--json]
   todo project create --name <NAME> [--path <PATH>] [--description <TEXT>] [--json-out]
@@ -48,10 +52,12 @@ USAGE:
 COMMANDS:
   done         Create a completed task directly
   ls           List tasks with optional project, status, or period filters
+  search       BM25 search tasks and attach O(1) ursi-id neighbors
   show         Show full details of a single task
   neighbors    Show O(1) ursi-id neighborhood (congeners & adjacents) for a task
   update       Update task fields and parent_id / pre_id relations
   merge        Merge multiple granular tasks into a target intent-level task
+  submit       Execute batch ops JSON (create/update/merge/rm with $tempId & --dry-run)
   rm           Delete one or more tasks (clears dangling parent_id/pre_id links)
   project      Manage projects (ls, create, update)
   queue ls     List locally queued tasks waiting to be pushed
@@ -398,6 +404,17 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
                 1
             }
         },
+        "search" => match handle_search(config, &args[1..], stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
         "show" => match handle_show(config, &args[1..], stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
@@ -432,6 +449,17 @@ pub async fn run_cli_with_config<R: Read, W1: Write, W2: Write>(
             }
         },
         "merge" => match handle_merge(config, &args[1..], &mut stdin, stdout).await {
+            Ok(()) => 0,
+            Err(err) if err.to_string() == "__HELP__" => {
+                let _ = write!(stdout, "{HELP_TEXT}");
+                0
+            }
+            Err(err) => {
+                let _ = writeln!(stderr, "Error: {err}");
+                1
+            }
+        },
+        "submit" => match handle_submit(config, &args[1..], &mut stdin, stdout).await {
             Ok(()) => 0,
             Err(err) if err.to_string() == "__HELP__" => {
                 let _ = write!(stdout, "{HELP_TEXT}");
@@ -723,6 +751,158 @@ async fn handle_ls<W: Write>(config: &CliConfig, args: &[String], stdout: &mut W
             stdout,
             "[{}] ({}, {}) {} | project={} parent={} pre={}",
             task.id, task.status, task.priority, task.title, proj, parent, pre
+        )?;
+    }
+    Ok(())
+}
+
+async fn handle_search<W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdout: &mut W,
+) -> Result<()> {
+    let mut query: Option<String> = None;
+    let mut filter = TaskFilter::default();
+    let mut limit: usize = 5;
+    let mut as_json = false;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--json" {
+            as_json = true;
+            continue;
+        }
+        if !arg.starts_with('-') && query.is_none() {
+            query = Some(arg.clone());
+            continue;
+        }
+        let (flag, inline) = match arg.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (arg.as_str(), None),
+        };
+        match flag {
+            "--project" => filter.project = Some(take_value(flag, inline, &mut iter)?),
+            "--status" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                filter.status = Some(Status::from_str(&raw).map_err(|e| anyhow::anyhow!("{e}"))?);
+            }
+            "--limit" => {
+                let raw = take_value(flag, inline, &mut iter)?;
+                limit = raw.parse::<usize>().context("Invalid --limit value")?;
+            }
+            other => bail!("Unknown option or unexpected argument for search: {other}"),
+        }
+    }
+
+    let query = query
+        .filter(|q| !q.trim().is_empty())
+        .ok_or_else(|| anyhow::anyhow!("Query is required: todo search <QUERY>"))?;
+
+    let hits = match &config.mode {
+        TargetMode::LocalDb { db_path } => search_tasks_local(db_path, &query, &filter, limit)?,
+        TargetMode::RemoteApi { api_url, .. } => {
+            search_tasks_remote(api_url, &query, &filter, limit)
+                .await
+                .map_err(anyhow::Error::from)?
+        }
+    };
+
+    if as_json {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&hits)?)?;
+        return Ok(());
+    }
+    if hits.is_empty() {
+        writeln!(stdout, "No matching tasks found.")?;
+        return Ok(());
+    }
+    for hit in &hits {
+        let proj = hit.project_id.as_deref().unwrap_or("-");
+        let parent = hit.parent_id.as_deref().unwrap_or("-");
+        let pre = hit.pre_id.as_deref().unwrap_or("-");
+        writeln!(
+            stdout,
+            "[{}] (score={:.2}, {}) {} | project={} parent={} pre={}",
+            hit.id, hit.score, hit.status, hit.title, proj, parent, pre
+        )?;
+        if !hit.snippet.is_empty() {
+            writeln!(stdout, "   snippet: {}", hit.snippet)?;
+        }
+        if !hit.neighbors.congeners.is_empty() || !hit.neighbors.adjacents.is_empty() {
+            writeln!(
+                stdout,
+                "   neighbors: congeners=[{}] adjacents=[{}]",
+                hit.neighbors.congeners.join(", "),
+                hit.neighbors.adjacents.join(", ")
+            )?;
+        }
+    }
+    Ok(())
+}
+
+async fn handle_submit<R: Read, W: Write>(
+    config: &CliConfig,
+    args: &[String],
+    stdin: &mut R,
+    stdout: &mut W,
+) -> Result<()> {
+    let mut dry_run = false;
+    let mut json_out = false;
+    let mut input_arg: Option<String> = None;
+
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "-h" || arg == "--help" {
+            bail!("__HELP__");
+        }
+        if arg == "--dry-run" {
+            dry_run = true;
+            continue;
+        }
+        if arg == "--json-out" {
+            json_out = true;
+            continue;
+        }
+        if arg == "--json" {
+            input_arg = Some(take_value("--json", None, &mut iter)?);
+            continue;
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            if input_arg.is_none() {
+                input_arg = Some(arg.clone());
+                continue;
+            }
+            bail!("Unexpected argument for submit: {arg}");
+        }
+        bail!("Unknown option for submit: {arg}");
+    }
+
+    let source = input_arg.unwrap_or_else(|| "-".to_string());
+    let mut stdin_used = false;
+    let payload: SubmitPayload = read_json_payload(&source, stdin, &mut stdin_used)?;
+
+    let outcome = match &config.mode {
+        TargetMode::LocalDb { db_path } => submit_ops_local(db_path, &payload, dry_run)?,
+        TargetMode::RemoteApi { api_url, .. } => submit_ops_remote(api_url, &payload, dry_run)
+            .await
+            .map_err(anyhow::Error::from)?,
+    };
+
+    if json_out {
+        writeln!(stdout, "{}", serde_json::to_string_pretty(&outcome)?)?;
+    } else {
+        let prefix = if outcome.dry_run {
+            "[dry-run] Validated"
+        } else {
+            "Committed"
+        };
+        writeln!(
+            stdout,
+            "{prefix} {} operation(s), assignedIds={}",
+            outcome.operations_applied,
+            serde_json::to_string(&outcome.assigned_ids)?
         )?;
     }
     Ok(())

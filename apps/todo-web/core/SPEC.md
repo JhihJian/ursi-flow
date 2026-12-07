@@ -42,6 +42,7 @@ references:
 
 - 任务与项目编号采用两段式 `ursi-id` 编号 `D[A-Z]*[a-z]?`（由 `ursi-id` 纯函数包提供）：默认新建分配单调根编号 `max(D) + 1`，关联 `parent_id` 时分配 `congener`（`[a-z]`），关联 `pre_id` 时分配 `adjacent`（`D+1` 或 `[A-Z]`），保证永不复用。
 - `task_neighbors` 依据现存任务编号集合以 $O(1)$ 时间复杂度返回指定任务的 `congeners` 与 `adjacents` 邻域。
+- `search_tasks` 基于 `bm25-search` 纯函数包按 `title`、`tags`、`result`、`log` 加权检索候选任务，并为每条命中附带 $O(1)$ `ursi-id` 邻域信息。
 
 ## 边界
 

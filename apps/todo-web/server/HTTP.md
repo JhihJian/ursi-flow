@@ -54,6 +54,7 @@
 | `PUT /api/projects/{id}` | 更新项目 |
 | `DELETE /api/projects/{id}` | 删除项目，任务 `project_id` 置空 |
 | `GET /api/tasks?project=&status=&period=&dates=` | 任务列表，`dates` 为逗号分隔的 `YYYY-MM-DD`，可多选 |
+| `GET /api/tasks/search?q=&project=&status=&limit=` | 基于 `bm25-search` 的多字段加权检索，返回 `{ "hits": [...] }`（含 `ursi-id` 邻域） |
 | `POST /api/tasks` | 新建任务（可携带 `parent_id`、`pre_id`、`relation` 自动派生 `ursi-id`），返回 `{ "id": "..." }` |
 | `PUT /api/tasks/{id}` | 更新任务或切换状态 |
 | `GET /api/tasks/{id}/neighbors` | 基于 `ursi-id` 的 $O(1)$ 隐含邻域查询，返回 `{ "congeners": [...], "adjacents": [...] }` |

@@ -1,11 +1,14 @@
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::str::FromStr;
 use std::time::Duration;
-use todo_core::{Neighbors, Priority, Project, Status, Task};
+use todo_core::{parse_id, ImplicitRelation, Neighbors, Priority, Project, Status, Task, TaskSearchHit};
 
 use crate::ops::{
-    build_merge_plan, resolve_project_filter, MergeOutcome, TaskFilter, TaskUpdate,
+    build_merge_plan, parse_clearable, resolve_opt_temp_id, resolve_project_filter,
+    resolve_temp_id, validate_no_cycles, MergeOutcome, SubmitOp, SubmitOutcome, SubmitPayload,
+    TaskFilter, TaskUpdate,
 };
 use crate::resolver::{resolve_project_id, UNKNOWN_PROJECT_ID, UNKNOWN_PROJECT_NAME};
 
@@ -497,6 +500,448 @@ pub async fn neighbors_task_remote(api_url: &str, id: &str) -> Result<Neighbors,
     let base = api_url.trim_end_matches('/');
     let url = format!("{base}/api/tasks/{id}/neighbors");
     send_json(client.get(&url), &format!("GET {url}")).await
+}
+
+#[derive(Debug, Deserialize)]
+struct SearchTasksResponse {
+    hits: Vec<TaskSearchHit>,
+}
+
+pub async fn search_tasks_remote(
+    api_url: &str,
+    query: &str,
+    filter: &TaskFilter,
+    limit: usize,
+) -> Result<Vec<TaskSearchHit>, RemoteError> {
+    let client = build_client()?;
+    let base = api_url.trim_end_matches('/');
+
+    let mut params: Vec<(&str, String)> = vec![
+        ("q", query.to_string()),
+        ("limit", limit.clamp(1, 50).to_string()),
+    ];
+    if let Some(proj) = &filter.project {
+        let projects = list_projects_remote(api_url).await?;
+        if let Some(resolved) = resolve_project_filter(&projects, proj) {
+            params.push(("project", resolved));
+        }
+    }
+    if let Some(status) = &filter.status {
+        params.push(("status", status.to_string()));
+    }
+
+    let url = format!("{base}/api/tasks/search");
+    let resp: SearchTasksResponse =
+        send_json(client.get(&url).query(&params), &format!("GET {url}")).await?;
+    Ok(resp.hits)
+}
+
+fn simulate_submit_dry_run(
+    projects: &[Project],
+    initial_tasks: &[Task],
+    payload: &SubmitPayload,
+) -> anyhow::Result<SubmitOutcome> {
+    if payload.ops.is_empty() {
+        anyhow::bail!("ops list cannot be empty");
+    }
+    let mut tasks = initial_tasks.to_vec();
+    let mut assigned_ids: HashMap<String, String> = HashMap::new();
+    let mut used_ids: HashSet<String> = tasks.iter().map(|t| t.id.clone()).collect();
+    let mut operations_applied = 0usize;
+
+    for op in &payload.ops {
+        match op {
+            SubmitOp::Create {
+                temp_id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let trimmed = title.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("Task title cannot be empty");
+                }
+                let resolved_parent = match parent_id {
+                    Some(raw) => {
+                        let pid = resolve_temp_id(raw, &assigned_ids)?;
+                        if !tasks.iter().any(|t| t.id == pid) {
+                            anyhow::bail!("Referenced task not found: {pid}");
+                        }
+                        Some(pid)
+                    }
+                    None => None,
+                };
+                let resolved_pre = match pre_id {
+                    Some(raw) => {
+                        let pid = resolve_temp_id(raw, &assigned_ids)?;
+                        if !tasks.iter().any(|t| t.id == pid) {
+                            anyhow::bail!("Referenced task not found: {pid}");
+                        }
+                        Some(pid)
+                    }
+                    None => None,
+                };
+                let relation = if let Some(pid) = &resolved_parent {
+                    parse_id(pid).map(|_| ImplicitRelation::Congener { target: pid.clone() })
+                } else if let Some(pid) = &resolved_pre {
+                    parse_id(pid).map(|_| ImplicitRelation::Adjacent { target: pid.clone() })
+                } else {
+                    None
+                };
+                let new_id = todo_core::allocate_id(&used_ids, relation.as_ref())?;
+                used_ids.insert(new_id.clone());
+
+                let mut task = Task::new(new_id.clone(), trimmed);
+                if let Some(proj) = project {
+                    let pid = resolve_project_filter(projects, proj).unwrap_or_else(|| proj.clone());
+                    if !projects.iter().any(|p| p.id == pid) {
+                        anyhow::bail!("Project not found: {pid}");
+                    }
+                    task.project_id = Some(pid);
+                }
+                if let Some(p) = priority {
+                    task.priority = Priority::from_str(p).map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
+                task.parent_id = resolved_parent;
+                task.pre_id = resolved_pre;
+                task.log = record.clone().or_else(|| log.clone());
+                task.result = result.clone();
+                if let Some(st) = status {
+                    let target_status = Status::from_str(st).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    if target_status == Status::Done
+                        && task.result.as_deref().map_or(true, |s| s.trim().is_empty())
+                    {
+                        anyhow::bail!("result is required when creating a done task");
+                    }
+                    task.status = target_status;
+                }
+                tasks.push(task);
+                if let Some(tid) = temp_id {
+                    if !tid.starts_with('$') {
+                        anyhow::bail!("tempId must start with '$': {tid}");
+                    }
+                    if assigned_ids.insert(tid.clone(), new_id).is_some() {
+                        anyhow::bail!("Duplicate tempId: {tid}");
+                    }
+                }
+            }
+            SubmitOp::Update {
+                id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(id, &assigned_ids)?;
+                let resolved_parent = resolve_opt_temp_id(parent_id, &assigned_ids)?;
+                let resolved_pre = resolve_opt_temp_id(pre_id, &assigned_ids)?;
+                if let Some(Some(pid)) = &resolved_parent {
+                    if pid == &target_id || !tasks.iter().any(|t| &t.id == pid) {
+                        anyhow::bail!("Invalid parent_id target: {pid}");
+                    }
+                }
+                if let Some(Some(pid)) = &resolved_pre {
+                    if pid == &target_id || !tasks.iter().any(|t| &t.id == pid) {
+                        anyhow::bail!("Invalid pre_id target: {pid}");
+                    }
+                }
+                let task = tasks
+                    .iter_mut()
+                    .find(|t| t.id == target_id)
+                    .ok_or_else(|| anyhow::anyhow!("Task not found: {target_id}"))?;
+                if let Some(t) = title {
+                    task.title = t.trim().to_string();
+                }
+                if let Some(s) = status {
+                    let st = Status::from_str(s).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    task.transition(
+                        st,
+                        todo_core::TransitionContext {
+                            result: result.clone().flatten(),
+                            ..Default::default()
+                        },
+                    )?;
+                }
+                if let Some(p) = priority {
+                    task.priority = Priority::from_str(p).map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
+                if let Some(proj_opt) = project {
+                    task.project_id = proj_opt
+                        .as_deref()
+                        .and_then(parse_clearable)
+                        .map(|raw| resolve_project_filter(projects, &raw).unwrap_or(raw));
+                }
+                if let Some(p) = resolved_parent {
+                    task.parent_id = p;
+                }
+                if let Some(p) = resolved_pre {
+                    task.pre_id = p;
+                }
+                if let Some(l) = record.clone().or_else(|| log.clone()) {
+                    task.log = l;
+                }
+                if let Some(r) = result {
+                    task.result = r.clone();
+                }
+            }
+            SubmitOp::Merge {
+                into,
+                sources,
+                title,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(into, &assigned_ids)?;
+                let mut resolved_sources = Vec::with_capacity(sources.len());
+                for s in sources {
+                    resolved_sources.push(resolve_temp_id(s, &assigned_ids)?);
+                }
+                let plan = build_merge_plan(
+                    &target_id,
+                    &resolved_sources,
+                    &tasks,
+                    title.clone(),
+                    record.clone().or_else(|| log.clone()),
+                    result.clone(),
+                )?;
+                if let Some(t) = tasks.iter_mut().find(|t| t.id == plan.target_id) {
+                    t.title = plan.title.clone();
+                    t.log = plan.log.clone();
+                    t.result = plan.result.clone();
+                    if let Some(tp) = &plan.target_pre_id {
+                        t.pre_id = tp.clone();
+                    }
+                }
+                for r in &plan.redirects {
+                    if let Some(t) = tasks.iter_mut().find(|t| t.id == r.task_id) {
+                        if let Some(p) = &r.parent_id {
+                            t.parent_id = p.clone();
+                        }
+                        if let Some(p) = &r.pre_id {
+                            t.pre_id = p.clone();
+                        }
+                    }
+                }
+                let src_set: HashSet<&str> =
+                    plan.source_ids.iter().map(String::as_str).collect();
+                tasks.retain(|t| !src_set.contains(t.id.as_str()));
+            }
+            SubmitOp::Rm { ids } => {
+                let mut resolved = HashSet::new();
+                for raw in ids {
+                    let id = resolve_temp_id(raw, &assigned_ids)?;
+                    if !tasks.iter().any(|t| t.id == id) {
+                        anyhow::bail!("Task not found: {id}");
+                    }
+                    resolved.insert(id);
+                }
+                for t in &mut tasks {
+                    if t.parent_id.as_deref().is_some_and(|p| resolved.contains(p)) {
+                        t.parent_id = None;
+                    }
+                    if t.pre_id.as_deref().is_some_and(|p| resolved.contains(p)) {
+                        t.pre_id = None;
+                    }
+                }
+                tasks.retain(|t| !resolved.contains(&t.id));
+            }
+        }
+        operations_applied += 1;
+    }
+
+    validate_no_cycles(&tasks)?;
+    Ok(SubmitOutcome {
+        dry_run: true,
+        assigned_ids,
+        operations_applied,
+    })
+}
+
+#[derive(Debug, Serialize)]
+struct SubmitCreatePayload {
+    title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    priority: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    project_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pre_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    log: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result: Option<String>,
+}
+
+pub async fn submit_ops_remote(
+    api_url: &str,
+    payload: &SubmitPayload,
+    dry_run: bool,
+) -> Result<SubmitOutcome, RemoteError> {
+    let projects = list_projects_remote(api_url).await?;
+    let all_tasks = list_tasks_remote(api_url, &TaskFilter::default()).await?;
+
+    let preview = simulate_submit_dry_run(&projects, &all_tasks, payload)
+        .map_err(|e| RemoteError::ClientError(e.to_string()))?;
+    if dry_run {
+        return Ok(preview);
+    }
+
+    let client = build_client()?;
+    let base = api_url.trim_end_matches('/');
+    let mut assigned_ids: HashMap<String, String> = HashMap::new();
+    let mut operations_applied = 0usize;
+
+    for op in &payload.ops {
+        match op {
+            SubmitOp::Create {
+                temp_id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let resolved_parent = match parent_id {
+                    Some(raw) => Some(
+                        resolve_temp_id(raw, &assigned_ids)
+                            .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    ),
+                    None => None,
+                };
+                let resolved_pre = match pre_id {
+                    Some(raw) => Some(
+                        resolve_temp_id(raw, &assigned_ids)
+                            .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    ),
+                    None => None,
+                };
+                let resolved_project = project
+                    .as_deref()
+                    .and_then(|raw| resolve_project_filter(&projects, raw));
+                let body = SubmitCreatePayload {
+                    title: title.clone(),
+                    status: status.clone(),
+                    priority: priority.clone(),
+                    project_id: resolved_project,
+                    parent_id: resolved_parent,
+                    pre_id: resolved_pre,
+                    log: record.clone().or_else(|| log.clone()),
+                    result: result.clone(),
+                };
+                let url = format!("{base}/api/tasks");
+                let created: CreateResponse =
+                    send_json(client.post(&url).json(&body), &format!("POST {url}")).await?;
+                if let Some(tid) = temp_id {
+                    assigned_ids.insert(tid.clone(), created.id);
+                }
+            }
+            SubmitOp::Update {
+                id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(id, &assigned_ids)
+                    .map_err(|e| RemoteError::ClientError(e.to_string()))?;
+                let mut upd = TaskUpdate {
+                    title: title.clone(),
+                    parent_id: resolve_opt_temp_id(parent_id, &assigned_ids)
+                        .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    pre_id: resolve_opt_temp_id(pre_id, &assigned_ids)
+                        .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    log: record.clone().or_else(|| log.clone()),
+                    result: result.clone(),
+                    ..Default::default()
+                };
+                if let Some(s) = status {
+                    upd.status = Some(
+                        Status::from_str(s).map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    );
+                }
+                if let Some(p) = priority {
+                    upd.priority = Some(
+                        Priority::from_str(p)
+                            .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    );
+                }
+                if let Some(proj_opt) = project {
+                    upd.project_id = Some(proj_opt.as_deref().and_then(parse_clearable));
+                }
+                update_task_remote(api_url, &target_id, &upd).await?;
+            }
+            SubmitOp::Merge {
+                into,
+                sources,
+                title,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(into, &assigned_ids)
+                    .map_err(|e| RemoteError::ClientError(e.to_string()))?;
+                let mut resolved_sources = Vec::with_capacity(sources.len());
+                for s in sources {
+                    resolved_sources.push(
+                        resolve_temp_id(s, &assigned_ids)
+                            .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    );
+                }
+                merge_tasks_remote(
+                    api_url,
+                    &target_id,
+                    &resolved_sources,
+                    title.clone(),
+                    record.clone().or_else(|| log.clone()),
+                    result.clone(),
+                    false,
+                )
+                .await?;
+            }
+            SubmitOp::Rm { ids } => {
+                let mut resolved = Vec::with_capacity(ids.len());
+                for raw in ids {
+                    resolved.push(
+                        resolve_temp_id(raw, &assigned_ids)
+                            .map_err(|e| RemoteError::ClientError(e.to_string()))?,
+                    );
+                }
+                delete_tasks_remote(api_url, &resolved).await?;
+            }
+        }
+        operations_applied += 1;
+    }
+
+    Ok(SubmitOutcome {
+        dry_run: false,
+        assigned_ids,
+        operations_applied,
+    })
 }
 
 pub async fn check_remote_health(api_url: &str) -> Result<(), RemoteError> {

@@ -1,7 +1,9 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// 任务与项目的实体定义来自 SUMM-Todo 的 `todo-core`，看板不再自定义字段。
-pub use todo_core::{Creator, ImplicitRelation, Neighbors, Priority, Project, Status, Task};
+pub use todo_core::{
+    Creator, ImplicitRelation, Neighbors, Priority, Project, Status, Task, TaskSearchHit,
+};
 
 #[derive(Debug, Default, Deserialize)]
 pub struct CreateTaskRequest {
@@ -104,6 +106,11 @@ pub struct ProjectsResponse {
 #[derive(Debug, Serialize)]
 pub struct TasksResponse {
     pub tasks: Vec<Task>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SearchTasksResponse {
+    pub hits: Vec<TaskSearchHit>,
 }
 
 #[derive(Debug, Serialize)]

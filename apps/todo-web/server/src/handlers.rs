@@ -2,8 +2,9 @@ use crate::db::{self, Columns};
 use crate::models::{
     AppendResultRequest, AppendResultResponse, CreateProjectRequest, CreateResponse,
     CreateTaskRequest, DailyStatsResponse, DayCount, ImplicitRelation, Neighbors, Priority, Project,
-    ProjectStats, ProjectsResponse, Stats, StatsResponse, Status, SuccessResponse, Task, TaskCount,
-    TasksResponse, UpdateProjectRequest, UpdateTaskRequest,
+    ProjectStats, ProjectsResponse, SearchTasksResponse, Stats, StatsResponse, Status,
+    SuccessResponse, Task, TaskCount, TaskSearchHit, TasksResponse, UpdateProjectRequest,
+    UpdateTaskRequest,
 };
 use axum::{
     extract::{Path, Query},
@@ -113,6 +114,14 @@ pub struct TasksQuery {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct SearchTasksQuery {
+    pub q: String,
+    pub project: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct DailyStatsQuery {
     pub project: Option<String>,
     pub days: Option<i64>,
@@ -139,6 +148,20 @@ pub async fn get_tasks(Query(query): Query<TasksQuery>) -> ApiResult<Json<TasksR
         query.dates.as_deref(),
     )?;
     Ok(Json(TasksResponse { tasks }))
+}
+
+pub async fn get_tasks_search(
+    Query(query): Query<SearchTasksQuery>,
+) -> ApiResult<Json<SearchTasksResponse>> {
+    let conn = db::connect()?;
+    let hits = search_tasks_with_conn(
+        &conn,
+        &query.q,
+        query.project.as_deref(),
+        query.status.as_deref(),
+        query.limit.unwrap_or(5),
+    )?;
+    Ok(Json(SearchTasksResponse { hits }))
 }
 
 pub async fn get_daily_stats(
@@ -332,6 +355,20 @@ pub fn fetch_tasks(
         .collect::<Result<Vec<_>, _>>()?;
 
     Ok(tasks)
+}
+
+pub fn search_tasks_with_conn(
+    conn: &Connection,
+    query: &str,
+    project: Option<&str>,
+    status: Option<&str>,
+    limit: usize,
+) -> ApiResult<Vec<TaskSearchHit>> {
+    let limit = limit.clamp(1, 50);
+    let candidates = fetch_tasks(conn, project, status, None, None)?;
+    let all_tasks = fetch_tasks(conn, None, None, None, None)?;
+    let all_ids: std::collections::HashSet<String> = all_tasks.into_iter().map(|t| t.id).collect();
+    Ok(todo_core::search_tasks(&candidates, &all_ids, query, limit))
 }
 
 /// 最近 `days` 天每天创建的任务数，缺失的日期补 0。

@@ -10,7 +10,7 @@ use tempfile::TempDir;
 use todo_cli::config::{CliConfig, TargetMode};
 use todo_cli::queue::load_queue;
 use todo_cli::run_cli_with_config;
-use todo_web_server::handlers::{self, ProjectsQuery, TasksQuery, UNKNOWN_PROJECT_ID};
+use todo_web_server::handlers::{self, ProjectsQuery, SearchTasksQuery, TasksQuery, UNKNOWN_PROJECT_ID};
 use todo_web_server::models::{
     CreateProjectRequest, CreateTaskRequest, UpdateProjectRequest, UpdateTaskRequest,
 };
@@ -329,6 +329,27 @@ async fn start_test_server(db: Arc<Mutex<Connection>>) -> String {
                         let conn = db.lock().unwrap();
                         let id = handlers::create_task(&conn, &req).unwrap();
                         Json(serde_json::json!({ "id": id }))
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/tasks/search",
+            get({
+                let db = db.clone();
+                move |Query(q): Query<SearchTasksQuery>| {
+                    let db = db.clone();
+                    async move {
+                        let conn = db.lock().unwrap();
+                        let hits = handlers::search_tasks_with_conn(
+                            &conn,
+                            &q.q,
+                            q.project.as_deref(),
+                            q.status.as_deref(),
+                            q.limit.unwrap_or(5),
+                        )
+                        .unwrap();
+                        Json(serde_json::json!({ "hits": hits }))
                     }
                 }
             }),
@@ -1043,4 +1064,128 @@ async fn ursi_id_allocation_and_neighbors_in_local_and_remote_modes() {
     let nb_remote: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(nb_remote["congeners"], serde_json::json!(["1a", "1b"]));
     assert_eq!(nb_remote["adjacents"], serde_json::json!(["2"]));
+}
+
+#[tokio::test]
+async fn search_and_submit_in_local_and_remote_modes() {
+    let dir = TempDir::new().unwrap();
+    let db_path = dir.path().join("todo.db");
+    let queue_path = dir.path().join("cli-queue.json");
+    let conn = setup_db(&db_path);
+    let db = Arc::new(Mutex::new(conn));
+
+    let local_cfg = CliConfig {
+        mode: TargetMode::LocalDb {
+            db_path: db_path.clone(),
+        },
+        queue_path: queue_path.clone(),
+        home_dir: None,
+    };
+
+    // 1. Batch submit with --dry-run (should not persist)
+    let ops_json = serde_json::json!({
+        "ops": [
+            {
+                "op": "create",
+                "tempId": "$root",
+                "title": "重构登录认证流程",
+                "status": "done",
+                "record": "梳理 OAuth 回调",
+                "result": "完成登录认证重构"
+            },
+            {
+                "op": "create",
+                "tempId": "$sub1",
+                "title": "修复 Token 刷新边界",
+                "status": "done",
+                "parentId": "$root",
+                "record": "补充过期时间判断",
+                "result": "边界测试通过"
+            },
+            {
+                "op": "create",
+                "tempId": "$sub2",
+                "title": "补充认证单测",
+                "status": "done",
+                "parentId": "$root",
+                "record": "新增 3 个测试",
+                "result": "覆盖率提升"
+            }
+        ]
+    })
+    .to_string();
+
+    let (code, out, err) =
+        run_cmd(&["submit", "--dry-run", "--json-out", "-"], &ops_json, &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let dry: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(dry["dryRun"], true);
+    assert_eq!(dry["assignedIds"]["$root"], "1");
+    assert_eq!(dry["assignedIds"]["$sub1"], "1a");
+    assert_eq!(dry["assignedIds"]["$sub2"], "1b");
+
+    // Verify DB still empty after dry-run
+    let (code, out, err) = run_cmd(&["ls", "--json"], "", &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    assert_eq!(serde_json::from_str::<Vec<serde_json::Value>>(&out).unwrap().len(), 0);
+
+    // 2. Real submit in local mode
+    let (code, out, err) =
+        run_cmd(&["submit", "--json-out", "-"], &ops_json, &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let committed: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(committed["dryRun"], false);
+    assert_eq!(committed["operationsApplied"], 3);
+
+    // 3. Local BM25 search with ursi-id neighbors
+    let (code, out, err) = run_cmd(&["search", "登录认证", "--json"], "", &local_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let hits: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    assert!(!hits.is_empty());
+    assert_eq!(hits[0]["id"], "1");
+    assert_eq!(hits[0]["neighbors"]["congeners"], serde_json::json!(["1a", "1b"]));
+
+    // 4. Remote mode: search & submit merge + cycle detection
+    let api_url = start_test_server(db).await;
+    let remote_cfg = CliConfig {
+        mode: TargetMode::RemoteApi {
+            api_url,
+            device: "nm105".to_string(),
+        },
+        queue_path,
+        home_dir: None,
+    };
+
+    let (code, out, err) = run_cmd(&["search", "Token", "--json"], "", &remote_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let remote_hits: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(remote_hits[0]["id"], "1a");
+
+    // Cycle should be rejected on dry-run
+    let cycle_json = serde_json::json!({
+        "ops": [
+            { "op": "update", "id": "1", "parentId": "1a" }
+        ]
+    })
+    .to_string();
+    let (code, _, err) =
+        run_cmd(&["submit", "--dry-run", "-"], &cycle_json, &remote_cfg).await;
+    assert_ne!(code, 0);
+    assert!(err.contains("Cycle detected"));
+
+    // Remote submit: merge 1a and 1b into 1
+    let merge_json = serde_json::json!({
+        "ops": [
+            { "op": "merge", "into": "1", "sources": ["1a", "1b"], "title": "完成登录认证重构与测试" }
+        ]
+    })
+    .to_string();
+    let (code, _, err) = run_cmd(&["submit", "-"], &merge_json, &remote_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+
+    let (code, out, err) = run_cmd(&["ls", "--json"], "", &remote_cfg).await;
+    assert_eq!(code, 0, "stderr: {err}");
+    let final_tasks: Vec<serde_json::Value> = serde_json::from_str(&out).unwrap();
+    assert_eq!(final_tasks.len(), 1);
+    assert_eq!(final_tasks[0]["title"], "完成登录认证重构与测试");
 }

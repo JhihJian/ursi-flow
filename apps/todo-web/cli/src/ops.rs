@@ -255,6 +255,131 @@ pub fn build_merge_plan(
     })
 }
 
+#[derive(Debug, Deserialize)]
+pub struct SubmitPayload {
+    pub ops: Vec<SubmitOp>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum SubmitOp {
+    Create {
+        #[serde(rename = "tempId")]
+        temp_id: Option<String>,
+        title: String,
+        status: Option<String>,
+        priority: Option<String>,
+        project: Option<String>,
+        #[serde(rename = "parentId")]
+        parent_id: Option<String>,
+        #[serde(rename = "preId")]
+        pre_id: Option<String>,
+        record: Option<String>,
+        log: Option<String>,
+        result: Option<String>,
+    },
+    Update {
+        id: String,
+        title: Option<String>,
+        status: Option<String>,
+        priority: Option<String>,
+        project: Option<Option<String>>,
+        #[serde(default, rename = "parentId", deserialize_with = "deserialize_double_option")]
+        parent_id: Option<Option<String>>,
+        #[serde(default, rename = "preId", deserialize_with = "deserialize_double_option")]
+        pre_id: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_double_option")]
+        record: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_double_option")]
+        log: Option<Option<String>>,
+        #[serde(default, deserialize_with = "deserialize_double_option")]
+        result: Option<Option<String>>,
+    },
+    Merge {
+        into: String,
+        sources: Vec<String>,
+        title: Option<String>,
+        record: Option<String>,
+        log: Option<String>,
+        result: Option<String>,
+    },
+    Rm {
+        ids: Vec<String>,
+    },
+}
+
+fn deserialize_double_option<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubmitOutcome {
+    pub dry_run: bool,
+    pub assigned_ids: HashMap<String, String>,
+    pub operations_applied: usize,
+}
+
+pub fn resolve_temp_id(raw: &str, temp_map: &HashMap<String, String>) -> Result<String> {
+    if raw.starts_with('$') {
+        temp_map
+            .get(raw)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("Unknown tempId reference: {raw}"))
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
+pub fn resolve_opt_temp_id(
+    opt: &Option<Option<String>>,
+    temp_map: &HashMap<String, String>,
+) -> Result<Option<Option<String>>> {
+    match opt {
+        None => Ok(None),
+        Some(None) => Ok(Some(None)),
+        Some(Some(raw)) => match parse_clearable(raw) {
+            None => Ok(Some(None)),
+            Some(v) => Ok(Some(Some(resolve_temp_id(&v, temp_map)?))),
+        },
+    }
+}
+
+/// 校验全库任务的 `parent_id` 与 `pre_id` 不存在环路。
+pub fn validate_no_cycles(tasks: &[Task]) -> Result<()> {
+    let by_id: HashMap<&str, &Task> = tasks.iter().map(|t| (t.id.as_str(), t)).collect();
+    for start in tasks {
+        // Check parent_id chain
+        let mut seen = HashSet::new();
+        let mut cur = start.parent_id.as_deref();
+        seen.insert(start.id.as_str());
+        while let Some(next_id) = cur {
+            if !seen.insert(next_id) {
+                bail!("Cycle detected in parent_id chain involving task '{next_id}'");
+            }
+            cur = by_id.get(next_id).and_then(|t| t.parent_id.as_deref());
+        }
+
+        // Check pre_id chain
+        let mut seen_pre = HashSet::new();
+        let mut cur_pre = start.pre_id.as_deref();
+        seen_pre.insert(start.id.as_str());
+        while let Some(next_id) = cur_pre {
+            if !seen_pre.insert(next_id) {
+                bail!("Cycle detected in pre_id chain involving task '{next_id}'");
+            }
+            cur_pre = by_id.get(next_id).and_then(|t| t.pre_id.as_deref());
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

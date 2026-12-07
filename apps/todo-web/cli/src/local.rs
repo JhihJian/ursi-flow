@@ -1,16 +1,20 @@
 use anyhow::{bail, Result};
 use chrono::{DateTime, Utc};
 use rusqlite::{Connection, Row, ToSql};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::str::FromStr;
 use std::time::Duration;
 use todo_core::{
-    allocate_project_id, allocate_task_id, parse_id, task_neighbors, Creator, ImplicitRelation,
-    Neighbors, Priority, Project, Status, Task, TransitionContext,
+    allocate_project_id, allocate_task_id, parse_id, search_tasks, task_neighbors, Creator,
+    ImplicitRelation, Neighbors, Priority, Project, Status, Task, TaskSearchHit,
+    TransitionContext,
 };
 
 use crate::ops::{
-    build_merge_plan, resolve_project_filter, MergeOutcome, TaskFilter, TaskUpdate,
+    build_merge_plan, parse_clearable, resolve_opt_temp_id, resolve_project_filter,
+    resolve_temp_id, validate_no_cycles, MergeOutcome, SubmitOp, SubmitOutcome, SubmitPayload,
+    TaskFilter, TaskUpdate,
 };
 use crate::resolver::{resolve_project_id, UNKNOWN_PROJECT_ID, UNKNOWN_PROJECT_NAME};
 
@@ -726,6 +730,259 @@ pub fn merge_tasks_local(
 pub fn neighbors_task_local(db_path: &Path, id: &str) -> Result<Neighbors> {
     let conn = open_local_conn(db_path)?;
     Ok(task_neighbors(&conn, id)?)
+}
+
+pub fn search_tasks_local(
+    db_path: &Path,
+    query: &str,
+    filter: &TaskFilter,
+    limit: usize,
+) -> Result<Vec<TaskSearchHit>> {
+    let conn = open_local_conn(db_path)?;
+    let project_cols = Columns::load(&conn, "projects", &PROJECT_FIELDS)?;
+    let task_cols = Columns::load(&conn, "tasks", &TASK_FIELDS)?;
+    let projects = read_all_projects(&conn, &project_cols)?;
+    let resolved_project = filter
+        .project
+        .as_deref()
+        .and_then(|q| resolve_project_filter(&projects, q));
+
+    let all_tasks = read_all_tasks(&conn, &task_cols)?;
+    let all_ids: HashSet<String> = all_tasks.iter().map(|t| t.id.clone()).collect();
+    let candidates: Vec<Task> = all_tasks
+        .into_iter()
+        .filter(|t| {
+            if let Some(pid) = &resolved_project {
+                if t.project_id.as_deref() != Some(pid.as_str()) {
+                    return false;
+                }
+            }
+            if let Some(status) = &filter.status {
+                if &t.status != status {
+                    return false;
+                }
+            }
+            true
+        })
+        .collect();
+
+    Ok(search_tasks(&candidates, &all_ids, query, limit.clamp(1, 50)))
+}
+
+pub fn submit_ops_local(
+    db_path: &Path,
+    payload: &SubmitPayload,
+    dry_run: bool,
+) -> Result<SubmitOutcome> {
+    if payload.ops.is_empty() {
+        bail!("ops list cannot be empty");
+    }
+    let mut conn = open_local_conn(db_path)?;
+    let project_cols = Columns::load(&conn, "projects", &PROJECT_FIELDS)?;
+    let task_cols = Columns::load(&conn, "tasks", &TASK_FIELDS)?;
+    let projects = read_all_projects(&conn, &project_cols)?;
+
+    let tx = conn.transaction()?;
+    let mut assigned_ids: HashMap<String, String> = HashMap::new();
+    let mut operations_applied = 0usize;
+
+    for op in &payload.ops {
+        match op {
+            SubmitOp::Create {
+                temp_id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let trimmed = title.trim();
+                if trimmed.is_empty() {
+                    bail!("Task title cannot be empty");
+                }
+                let resolved_parent = match parent_id {
+                    Some(raw) => {
+                        let pid = resolve_temp_id(raw, &assigned_ids)?;
+                        ensure_task_exists(&tx, &pid)?;
+                        Some(pid)
+                    }
+                    None => None,
+                };
+                let resolved_pre = match pre_id {
+                    Some(raw) => {
+                        let pid = resolve_temp_id(raw, &assigned_ids)?;
+                        ensure_task_exists(&tx, &pid)?;
+                        Some(pid)
+                    }
+                    None => None,
+                };
+                let relation = if let Some(pid) = &resolved_parent {
+                    parse_id(pid).map(|_| ImplicitRelation::Congener { target: pid.clone() })
+                } else if let Some(pid) = &resolved_pre {
+                    parse_id(pid).map(|_| ImplicitRelation::Adjacent { target: pid.clone() })
+                } else {
+                    None
+                };
+
+                let new_id = allocate_task_id(&tx, relation.as_ref())?;
+                let mut task = Task::new(new_id.clone(), trimmed);
+                if let Some(proj) = project {
+                    let pid = resolve_project_filter(&projects, proj).unwrap_or_else(|| proj.clone());
+                    ensure_project_exists(&tx, &pid)?;
+                    task.project_id = Some(pid);
+                }
+                if let Some(p) = priority {
+                    task.priority = Priority::from_str(p).map_err(|e| anyhow::anyhow!("{e}"))?;
+                }
+                task.parent_id = resolved_parent;
+                task.pre_id = resolved_pre;
+                task.log = record.clone().or_else(|| log.clone());
+                task.result = result.clone();
+
+                if let Some(st) = status {
+                    let target_status = Status::from_str(st).map_err(|e| anyhow::anyhow!("{e}"))?;
+                    let now = Utc::now();
+                    match target_status {
+                        Status::Pending => {}
+                        Status::InProgress => {
+                            task.status = Status::InProgress;
+                            task.started_at = Some(now);
+                        }
+                        Status::Done => {
+                            if task.result.as_deref().map_or(true, |s| s.trim().is_empty()) {
+                                bail!("result is required when creating a done task");
+                            }
+                            task.status = Status::Done;
+                            task.started_at = Some(now);
+                            task.finished_at = Some(now);
+                        }
+                    }
+                }
+
+                insert_task(&tx, &task, &task_cols)?;
+                if let Some(tid) = temp_id {
+                    if !tid.starts_with('$') {
+                        bail!("tempId must start with '$': {tid}");
+                    }
+                    if assigned_ids.insert(tid.clone(), new_id).is_some() {
+                        bail!("Duplicate tempId: {tid}");
+                    }
+                }
+            }
+            SubmitOp::Update {
+                id,
+                title,
+                status,
+                priority,
+                project,
+                parent_id,
+                pre_id,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(id, &assigned_ids)?;
+                let mut upd = TaskUpdate {
+                    title: title.clone(),
+                    parent_id: resolve_opt_temp_id(parent_id, &assigned_ids)?,
+                    pre_id: resolve_opt_temp_id(pre_id, &assigned_ids)?,
+                    log: record.clone().or_else(|| log.clone()),
+                    result: result.clone(),
+                    ..Default::default()
+                };
+                if let Some(s) = status {
+                    upd.status = Some(Status::from_str(s).map_err(|e| anyhow::anyhow!("{e}"))?);
+                }
+                if let Some(p) = priority {
+                    upd.priority =
+                        Some(Priority::from_str(p).map_err(|e| anyhow::anyhow!("{e}"))?);
+                }
+                if let Some(proj_opt) = project {
+                    upd.project_id = Some(proj_opt.as_deref().and_then(parse_clearable));
+                }
+                apply_task_update_in_conn(&tx, &task_cols, &projects, &target_id, &upd)?;
+            }
+            SubmitOp::Merge {
+                into,
+                sources,
+                title,
+                record,
+                log,
+                result,
+            } => {
+                let target_id = resolve_temp_id(into, &assigned_ids)?;
+                let mut resolved_sources = Vec::with_capacity(sources.len());
+                for s in sources {
+                    resolved_sources.push(resolve_temp_id(s, &assigned_ids)?);
+                }
+                let all_tasks = read_all_tasks(&tx, &task_cols)?;
+                let plan = build_merge_plan(
+                    &target_id,
+                    &resolved_sources,
+                    &all_tasks,
+                    title.clone(),
+                    record.clone().or_else(|| log.clone()),
+                    result.clone(),
+                )?;
+                let target_update = TaskUpdate {
+                    title: Some(plan.title.clone()),
+                    log: Some(plan.log.clone()),
+                    result: Some(plan.result.clone()),
+                    pre_id: plan.target_pre_id.clone(),
+                    ..Default::default()
+                };
+                apply_task_update_in_conn(&tx, &task_cols, &projects, &plan.target_id, &target_update)?;
+                for redirect in &plan.redirects {
+                    let redirect_update = TaskUpdate {
+                        parent_id: redirect.parent_id.clone(),
+                        pre_id: redirect.pre_id.clone(),
+                        ..Default::default()
+                    };
+                    apply_task_update_in_conn(
+                        &tx,
+                        &task_cols,
+                        &projects,
+                        &redirect.task_id,
+                        &redirect_update,
+                    )?;
+                }
+                for sid in &plan.source_ids {
+                    tx.execute("DELETE FROM tasks WHERE id = ?", [sid])?;
+                }
+            }
+            SubmitOp::Rm { ids } => {
+                for raw in ids {
+                    let id = resolve_temp_id(raw, &assigned_ids)?;
+                    read_task_by_id(&tx, &task_cols, &id)?;
+                    if task_cols.has("parent_id") {
+                        tx.execute("UPDATE tasks SET parent_id = NULL WHERE parent_id = ?", [&id])?;
+                    }
+                    if task_cols.has("pre_id") {
+                        tx.execute("UPDATE tasks SET pre_id = NULL WHERE pre_id = ?", [&id])?;
+                    }
+                    tx.execute("DELETE FROM tasks WHERE id = ?", [&id])?;
+                }
+            }
+        }
+        operations_applied += 1;
+    }
+
+    let final_tasks = read_all_tasks(&tx, &task_cols)?;
+    validate_no_cycles(&final_tasks)?;
+
+    if !dry_run {
+        tx.commit()?;
+    }
+
+    Ok(SubmitOutcome {
+        dry_run,
+        assigned_ids,
+        operations_applied,
+    })
 }
 
 pub fn check_local_health(db_path: &Path) -> Result<(i64, i64)> {
