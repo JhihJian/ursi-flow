@@ -1,10 +1,13 @@
+pub mod backend;
+
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
 
+use backend::KbBackend;
 use kb_engine::{
-    create_kb_engine, load_persisted_location_uri, path_to_file_uri, ursi_home_dir, CommitInput,
-    CommitOp, EngineError, Issue, IssueLevel, KbEngine, KbEngineOptions,
+    load_persisted_location_uri, path_to_file_uri, ursi_home_dir, CommitInput, CommitOp,
+    EngineError, Issue, IssueLevel,
 };
 use serde::Deserialize;
 
@@ -12,6 +15,31 @@ pub const EXIT_OK: i32 = 0;
 pub const EXIT_VALIDATION_ERROR: i32 = 1;
 pub const EXIT_USAGE_OR_NOT_FOUND: i32 = 2;
 pub const EXIT_INTERNAL_OR_LOCK: i32 = 3;
+
+pub fn resolve_backend(repo_flag: Option<&str>) -> Result<KbBackend, EngineError> {
+    if let Some(raw) = repo_flag {
+        return KbBackend::local(normalize_repo_arg(raw)?);
+    }
+    if let Ok(env_uri) = std::env::var("KB_REPO_URI") {
+        let trimmed = env_uri.trim();
+        if !trimmed.is_empty() {
+            return KbBackend::local(normalize_repo_arg(trimmed)?);
+        }
+    }
+    if let Ok(api_url) = std::env::var("KB_API_URL") {
+        let trimmed = api_url.trim();
+        if !trimmed.is_empty() {
+            return KbBackend::remote(trimmed.to_string());
+        }
+    }
+    let location_uri = if let Some(saved) = load_persisted_location_uri() {
+        saved
+    } else {
+        let default_dir = ursi_home_dir().join("kb");
+        path_to_file_uri(&default_dir)?
+    };
+    KbBackend::local(location_uri)
+}
 
 pub fn resolve_location_uri(repo_flag: Option<&str>) -> Result<String, EngineError> {
     if let Some(raw) = repo_flag {
@@ -93,7 +121,7 @@ fn parse_ops_payload(raw_json: &str) -> Result<(Vec<CommitOp>, Option<String>, O
 
 pub fn run_cli<R: Read, W1: Write, W2: Write>(
     args: &[String],
-    mut stdin: R,
+    stdin: R,
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> i32 {
@@ -126,49 +154,61 @@ pub fn run_cli<R: Read, W1: Write, W2: Write>(
         };
     }
 
+    let backend = match resolve_backend(repo_flag.as_deref()) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = writeln!(stderr, "error[{}]: {}", e.code, e.message);
+            return map_engine_error_exit_code(&e);
+        }
+    };
+
+    run_cli_with_backend(&rest, stdin, stdout, stderr, &backend)
+}
+
+pub fn run_cli_with_backend<R: Read, W1: Write, W2: Write>(
+    rest: &[String],
+    mut stdin: R,
+    stdout: &mut W1,
+    stderr: &mut W2,
+    backend: &KbBackend,
+) -> i32 {
     let subcmd = rest[0].as_str();
     let sub_args = &rest[1..];
 
-    let location_uri = match resolve_location_uri(repo_flag.as_deref()) {
-        Ok(u) => u,
-        Err(e) => {
-            let _ = writeln!(stderr, "error[{}]: {}", e.code, e.message);
-            return map_engine_error_exit_code(&e);
-        }
-    };
-
-    let engine: KbEngine = match create_kb_engine(KbEngineOptions::new(location_uri)) {
-        Ok(e) => e,
-        Err(e) => {
-            let _ = writeln!(stderr, "error[{}]: {}", e.code, e.message);
-            return map_engine_error_exit_code(&e);
-        }
-    };
-
     match subcmd {
+        "--health" | "health" => cmd_health(backend, sub_args, stdout, stderr),
         "init" => {
-            if !sub_args.is_empty() {
-                let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: kb init 不接受额外参数");
+            let as_json = sub_args.iter().any(|a| a == "--json");
+            if sub_args.iter().any(|a| a != "--json") {
+                let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: kb init 仅支持 --json");
                 return EXIT_USAGE_OR_NOT_FOUND;
             }
-            match engine.init_repo() {
+            match backend.init_repo() {
                 Ok(st) => {
-                    let _ = writeln!(stdout, "locationUri: {}", st.location_uri);
-                    let _ = writeln!(stdout, "initialized: {}", st.initialized);
-                    let _ = writeln!(
-                        stdout,
-                        "headSha: {}",
-                        st.head_sha.as_deref().unwrap_or("none")
-                    );
+                    if as_json {
+                        let _ = writeln!(
+                            stdout,
+                            "{}",
+                            serde_json::to_string_pretty(&st).unwrap_or_default()
+                        );
+                    } else {
+                        let _ = writeln!(stdout, "locationUri: {}", st.location_uri);
+                        let _ = writeln!(stdout, "initialized: {}", st.initialized);
+                        let _ = writeln!(
+                            stdout,
+                            "headSha: {}",
+                            st.head_sha.as_deref().unwrap_or("none")
+                        );
+                    }
                     EXIT_OK
                 }
                 Err(e) => write_engine_error(stderr, &e),
             }
         }
-        "search" => cmd_search(&engine, sub_args, stdout, stderr),
-        "show" => cmd_show(&engine, sub_args, stdout, stderr),
-        "check" => cmd_check(&engine, sub_args, stdout, stderr),
-        "submit" => cmd_submit(&engine, sub_args, &mut stdin, stdout, stderr),
+        "search" => cmd_search(backend, sub_args, stdout, stderr),
+        "show" => cmd_show(backend, sub_args, stdout, stderr),
+        "check" => cmd_check(backend, sub_args, stdout, stderr),
+        "submit" => cmd_submit(backend, sub_args, &mut stdin, stdout, stderr),
         other => {
             let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: 未知子命令: {other}");
             EXIT_USAGE_OR_NOT_FOUND
@@ -176,17 +216,66 @@ pub fn run_cli<R: Read, W1: Write, W2: Write>(
     }
 }
 
+fn cmd_health<W1: Write, W2: Write>(
+    backend: &KbBackend,
+    args: &[String],
+    stdout: &mut W1,
+    stderr: &mut W2,
+) -> i32 {
+    let as_json = args.iter().any(|a| a == "--json");
+    if args.iter().any(|a| a != "--json") {
+        let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: kb --health 仅支持 --json");
+        return EXIT_USAGE_OR_NOT_FOUND;
+    }
+    match backend.status() {
+        Ok(st) => {
+            if as_json {
+                let payload = serde_json::json!({
+                    "mode": backend.mode_name(),
+                    "target": backend.target_label(),
+                    "locationUri": st.location_uri,
+                    "initialized": st.initialized,
+                    "headSha": st.head_sha,
+                    "status": "ok"
+                });
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string_pretty(&payload).unwrap_or_default()
+                );
+            } else {
+                let _ = writeln!(stdout, "mode: {}", backend.mode_name());
+                let _ = writeln!(stdout, "target: {}", backend.target_label());
+                let _ = writeln!(stdout, "locationUri: {}", st.location_uri);
+                let _ = writeln!(stdout, "initialized: {}", st.initialized);
+                let _ = writeln!(
+                    stdout,
+                    "headSha: {}",
+                    st.head_sha.as_deref().unwrap_or("none")
+                );
+                let _ = writeln!(stdout, "status: ok");
+            }
+            EXIT_OK
+        }
+        Err(e) => write_engine_error(stderr, &e),
+    }
+}
+
 fn cmd_search<W1: Write, W2: Write>(
-    engine: &KbEngine,
+    backend: &KbBackend,
     args: &[String],
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> i32 {
     let mut query_parts: Vec<String> = Vec::new();
     let mut limit: usize = 10;
+    let mut as_json = false;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--limit" {
+        if args[i] == "--json" {
+            as_json = true;
+            i += 1;
+        } else if args[i] == "--limit" {
             if i + 1 >= args.len() {
                 let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: --limit 缺少参数");
                 return EXIT_USAGE_OR_NOT_FOUND;
@@ -221,8 +310,16 @@ fn cmd_search<W1: Write, W2: Write>(
         return EXIT_USAGE_OR_NOT_FOUND;
     }
     let query = query_parts.join(" ");
-    match engine.search(&query, limit) {
+    match backend.search(&query, limit) {
         Ok(res) => {
+            if as_json {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string_pretty(&res).unwrap_or_default()
+                );
+                return EXIT_OK;
+            }
             let _ = writeln!(
                 stdout,
                 "headSha: {}",
@@ -286,17 +383,40 @@ fn cmd_search<W1: Write, W2: Write>(
 }
 
 fn cmd_show<W1: Write, W2: Write>(
-    engine: &KbEngine,
+    backend: &KbBackend,
     args: &[String],
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> i32 {
-    if args.len() != 1 {
-        let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: 用法: kb show <id>");
-        return EXIT_USAGE_OR_NOT_FOUND;
+    let mut id: Option<String> = None;
+    let mut as_json = false;
+    for arg in args {
+        if arg == "--json" {
+            as_json = true;
+        } else if arg.starts_with("--") {
+            let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: 未知参数 {arg}");
+            return EXIT_USAGE_OR_NOT_FOUND;
+        } else if id.is_none() {
+            id = Some(arg.clone());
+        } else {
+            let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: 用法: kb show <id> [--json]");
+            return EXIT_USAGE_OR_NOT_FOUND;
+        }
     }
-    match engine.get_card(&args[0]) {
+    let Some(id) = id else {
+        let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: 用法: kb show <id> [--json]");
+        return EXIT_USAGE_OR_NOT_FOUND;
+    };
+    match backend.get_card(&id) {
         Ok(detail) => {
+            if as_json {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string_pretty(&detail).unwrap_or_default()
+                );
+                return EXIT_OK;
+            }
             let _ = writeln!(
                 stdout,
                 "headSha: {}",
@@ -356,35 +476,44 @@ fn cmd_show<W1: Write, W2: Write>(
 }
 
 fn cmd_check<W1: Write, W2: Write>(
-    engine: &KbEngine,
+    backend: &KbBackend,
     args: &[String],
     stdout: &mut W1,
     stderr: &mut W2,
 ) -> i32 {
-    if !args.is_empty() {
-        let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: kb check 不接受额外参数");
+    let as_json = args.iter().any(|a| a == "--json");
+    if args.iter().any(|a| a != "--json") {
+        let _ = writeln!(stderr, "error[E_INVALID_ARGUMENT]: kb check 仅支持 --json");
         return EXIT_USAGE_OR_NOT_FOUND;
     }
-    match engine.check() {
+    match backend.check() {
         Ok(res) => {
-            let _ = writeln!(
-                stdout,
-                "headSha: {}",
-                res.head_sha.as_deref().unwrap_or("none")
-            );
             let err_count = res
                 .issues
                 .iter()
                 .filter(|i| i.level == IssueLevel::Error)
                 .count();
-            let warn_count = res
-                .issues
-                .iter()
-                .filter(|i| i.level == IssueLevel::Warn)
-                .count();
-            let _ = writeln!(stdout, "errors: {err_count}, warnings: {warn_count}");
-            for issue in &res.issues {
-                write_issue(stdout, issue);
+            if as_json {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string_pretty(&res).unwrap_or_default()
+                );
+            } else {
+                let _ = writeln!(
+                    stdout,
+                    "headSha: {}",
+                    res.head_sha.as_deref().unwrap_or("none")
+                );
+                let warn_count = res
+                    .issues
+                    .iter()
+                    .filter(|i| i.level == IssueLevel::Warn)
+                    .count();
+                let _ = writeln!(stdout, "errors: {err_count}, warnings: {warn_count}");
+                for issue in &res.issues {
+                    write_issue(stdout, issue);
+                }
             }
             if err_count > 0 {
                 EXIT_VALIDATION_ERROR
@@ -397,7 +526,7 @@ fn cmd_check<W1: Write, W2: Write>(
 }
 
 fn cmd_submit<R: Read, W1: Write, W2: Write>(
-    engine: &KbEngine,
+    backend: &KbBackend,
     args: &[String],
     stdin: &mut R,
     stdout: &mut W1,
@@ -408,6 +537,7 @@ fn cmd_submit<R: Read, W1: Write, W2: Write>(
     let mut base_sha: Option<String> = None;
     let mut idempotency_key: Option<String> = None;
     let mut dry_run = false;
+    let mut as_json = false;
     let mut ops_source: Option<String> = None;
 
     let mut i = 0;
@@ -450,6 +580,10 @@ fn cmd_submit<R: Read, W1: Write, W2: Write>(
             }
             "--dry-run" => {
                 dry_run = true;
+                i += 1;
+            }
+            "--json" => {
+                as_json = true;
                 i += 1;
             }
             "--ops-json" => {
@@ -512,12 +646,6 @@ fn cmd_submit<R: Read, W1: Write, W2: Write>(
         }
     };
 
-    if !dry_run && !engine.status().initialized {
-        if let Err(e) = engine.init_repo() {
-            return write_engine_error(stderr, &e);
-        }
-    }
-
     let tx = CommitInput {
         base_sha: base_sha.or(json_base_sha),
         author,
@@ -526,8 +654,16 @@ fn cmd_submit<R: Read, W1: Write, W2: Write>(
         ops,
     };
 
-    match engine.commit(tx, dry_run) {
+    match backend.commit(tx, dry_run) {
         Ok(res) => {
+            if as_json {
+                let _ = writeln!(
+                    stdout,
+                    "{}",
+                    serde_json::to_string_pretty(&res).unwrap_or_default()
+                );
+                return EXIT_OK;
+            }
             let _ = writeln!(stdout, "status: {}", res.status);
             let _ = writeln!(stdout, "dryRun: {}", res.dry_run);
             let _ = writeln!(
@@ -587,13 +723,15 @@ fn write_engine_error<W: Write>(stderr: &mut W, err: &EngineError) -> i32 {
 
 fn print_usage<W: Write>(out: &mut W) {
     let _ = writeln!(out, "用法: kb [--repo <file-uri|abs-path>] <command>");
+    let _ = writeln!(out, "环境变量: KB_REPO_URI (本地目录) | KB_API_URL (远程 API 根路径)");
     let _ = writeln!(out, "命令:");
-    let _ = writeln!(out, "  init");
-    let _ = writeln!(out, "  search <query> [--limit <n>]");
-    let _ = writeln!(out, "  show <id>");
-    let _ = writeln!(out, "  check");
+    let _ = writeln!(out, "  --health [--json]");
+    let _ = writeln!(out, "  init [--json]");
+    let _ = writeln!(out, "  search <query> [--limit <n>] [--json]");
+    let _ = writeln!(out, "  show <id> [--json]");
+    let _ = writeln!(out, "  check [--json]");
     let _ = writeln!(
         out,
-        "  submit --author <a> --rationale <r> [--base-sha <s>] [--idempotency-key <k>] [--dry-run] (--ops-json <file> | -)"
+        "  submit --author <a> --rationale <r> [--base-sha <s>] [--idempotency-key <k>] [--dry-run] [--json] (--ops-json <file> | -)"
     );
 }

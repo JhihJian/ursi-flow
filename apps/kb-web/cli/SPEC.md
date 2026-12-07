@@ -16,10 +16,11 @@ references:
 
 | 子命令 | 映射的 `kb-engine` 方法 | 说明 |
 | --- | --- | --- |
-| `kb search <查询词> [--limit n]` | `engine.search` | 输出命中知识卡全文、`congener`/`adjacent` 隐含邻域及 `refs`/`citedBy` 引文脉络 |
-| `kb show <编号>` | `engine.getCard` | 输出指定卡片全文、隐含邻域、双向引文链、取代状态及已挂载插件切面 |
-| `kb check` | `engine.check` | 输出全库健康与规则检查问题清单 |
-| `kb submit [--dry-run]` | `engine.commit` | 从参数或标准输入读取事务操作试运行或正式提交，按结果映射退出码 |
+| `kb --health [--json]` | `engine.status` | 检查本地或远程配置模式（`KB_REPO_URI` / `KB_API_URL`）与连通性 |
+| `kb search <查询词> [--limit n] [--json]` | `engine.search` | 输出命中知识卡全文、`congener`/`adjacent` 隐含邻域及 `refs`/`citedBy` 引文脉络 |
+| `kb show <编号> [--json]` | `engine.getCard` | 输出指定卡片全文、隐含邻域、双向引文链、取代状态及已挂载插件切面 |
+| `kb check [--json]` | `engine.check` | 输出全库健康与规则检查问题清单 |
+| `kb submit [--dry-run] [--json]` | `engine.commit` | 从参数或标准输入读取事务操作试运行或正式提交，按结果映射退出码 |
 
 ## 关键功能与验收
 

@@ -164,3 +164,112 @@ fn test_cli_full_lifecycle_plain_text_and_exit_codes() {
     let detail = engine.get_card("1").unwrap();
     assert_eq!(detail.card.title, "CLI测试卡");
 }
+
+#[test]
+fn test_health_json_and_remote_mode() {
+    let tmp = TempDir::new().unwrap();
+    let ursi = TempDir::new().unwrap();
+    let repo_uri = path_to_file_uri(tmp.path()).unwrap();
+    let engine = create_kb_engine(KbEngineOptions::new(repo_uri)).unwrap();
+    engine.init_repo().unwrap();
+
+    // Start real kb-server on random port inside a background thread
+    let state = kb_server::AppState::from_engine(engine, false);
+    let app = kb_server::build_router(state, None);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async move {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tx.send(format!("http://{addr}/api")).unwrap();
+            axum::serve(listener, app).await.unwrap();
+        });
+    });
+    let api_url = rx.recv().unwrap();
+
+    // 1. Remote `kb --health --json`
+    let health = Command::new(kb_bin())
+        .env("URSI_HOME", ursi.path())
+        .env("KB_API_URL", &api_url)
+        .args(["--health", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(health.status.code(), Some(0));
+    let health_json: serde_json::Value = serde_json::from_slice(&health.stdout).unwrap();
+    assert_eq!(health_json["mode"], "remote");
+    assert_eq!(health_json["status"], "ok");
+    assert_eq!(health_json["initialized"], true);
+
+    // 2. Remote `kb submit --json`
+    let mut child = Command::new(kb_bin())
+        .env("URSI_HOME", ursi.path())
+        .env("KB_API_URL", &api_url)
+        .args([
+            "submit",
+            "--author",
+            "agent:remote",
+            "--rationale",
+            "remote test",
+            "--json",
+            "-",
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin
+            .write_all(
+                r#"[{"op":"create_card","tempId":"$c","card":{"title":"远程测试卡","cues":["远程"],"refs":[],"body":"通过 KB_API_URL 提交的原子知识卡。"}}]"#.as_bytes(),
+            )
+            .unwrap();
+    }
+    let sub_out = child.wait_with_output().unwrap();
+    assert_eq!(
+        sub_out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&sub_out.stderr)
+    );
+    let sub_json: serde_json::Value = serde_json::from_slice(&sub_out.stdout).unwrap();
+    assert_eq!(sub_json["assignedIds"]["$c"], "1");
+
+    // 3. Remote `kb search --json` & `kb show --json` & `kb check --json`
+    let search = Command::new(kb_bin())
+        .env("URSI_HOME", ursi.path())
+        .env("KB_API_URL", &api_url)
+        .args(["search", "远程", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(search.status.code(), Some(0));
+    let search_json: serde_json::Value = serde_json::from_slice(&search.stdout).unwrap();
+    assert_eq!(search_json["hits"][0]["card"]["id"], "1");
+
+    let show = Command::new(kb_bin())
+        .env("URSI_HOME", ursi.path())
+        .env("KB_API_URL", &api_url)
+        .args(["show", "1", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(show.status.code(), Some(0));
+    let show_json: serde_json::Value = serde_json::from_slice(&show.stdout).unwrap();
+    assert_eq!(show_json["card"]["title"], "远程测试卡");
+
+    let check = Command::new(kb_bin())
+        .env("URSI_HOME", ursi.path())
+        .env("KB_API_URL", &api_url)
+        .args(["check", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(check.status.code(), Some(0));
+    let check_json: serde_json::Value = serde_json::from_slice(&check.stdout).unwrap();
+    assert!(check_json["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["level"] != "error"));
+}
