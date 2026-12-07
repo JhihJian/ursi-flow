@@ -55,11 +55,12 @@ test('buildPaneTerminalLaunch 按 Pane Config 拼装命令与 tmux 启动脚本'
   const shellLaunch = buildPaneTerminalLaunch({
     sessionId: 'sess-sh-001',
     configId: 'shell',
-    cwd: '/tmp',
+    cwd: 'ssh://devbox/repo',
     isNew: true,
   })
   assert.equal(shellLaunch.launch.tmuxSession, 'sh-sess-sh-001')
   assert.match(shellLaunch.launch.command[2], /@ursi_session_id 'sess-sh-001'/)
+  assert.doesNotMatch(shellLaunch.launch.command[2], /new-session .* -- /)
 })
 
 test('applyScopeTmuxRecords 统一投影多前缀会话并推送 upserted/removed 增量事件', () => {

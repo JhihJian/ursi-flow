@@ -131,16 +131,24 @@ export function buildTmuxLaunch(spec: TmuxLaunchSpec): TmuxLaunchResult {
   const envPrefix = envEntries.length > 0
     ? `env ${envEntries.map(([k, v]) => shellQuote(`${k}=${v}`)).join(' ')} `
     : ''
-  const innerCmd = `${envPrefix}${spec.argv.map(shellQuote).join(' ')}`
+  const hasArgv = spec.argv.length > 0
+  const innerCmd = hasArgv
+    ? `${envPrefix}${spec.argv.map(shellQuote).join(' ')}`
+    : envPrefix
+      ? `${envPrefix}sh -lc 'exec "\${SHELL:-/bin/sh}"'`
+      : ''
+  const cmdSuffix = innerCmd ? ` -- ${innerCmd}` : ''
 
   const applyOptions = (target: string) =>
+    '{ ' +
     [
       `tmux -u set-option -t ${target} mouse on`,
       `tmux -u set-option -t ${target} set-clipboard on`,
       `tmux -u set-option -t ${target} allow-passthrough on`,
       `tmux -u set-option -t ${target} @ursi_session_id ${quotedSessionId}`,
       `tmux -u set-option -t ${target} @ursi_cwd ${quotedLocationUri}`,
-    ].join('; ') + ' 2>/dev/null'
+    ].join('; ') +
+    '; } 2>/dev/null'
 
   const paneTarget = spec.tmuxPane?.trim()
   const attachBranch = paneTarget
@@ -148,8 +156,8 @@ export function buildTmuxLaunch(spec: TmuxLaunchSpec): TmuxLaunchResult {
     : ''
 
   const createAndAttach =
-    `tmux -u has-session -t ${quotedTmux} 2>/dev/null || tmux -u new-session -d -s ${quotedTmux} -c ${quotedCwd} -- ${innerCmd}; ` +
-    `${applyOptions(quotedTmux)}; exec tmux -u attach-session -t ${quotedTmux}`
+    `(tmux -u has-session -t ${quotedTmux} 2>/dev/null || tmux -u new-session -d -s ${quotedTmux} -c ${quotedCwd}${cmdSuffix}) && ` +
+    `{ ${applyOptions(quotedTmux)}; exec tmux -u attach-session -t ${quotedTmux}; }`
 
   const script =
     `if ! command -v tmux >/dev/null 2>&1; then echo "tmux is required" >&2; exit 127; fi; ` +

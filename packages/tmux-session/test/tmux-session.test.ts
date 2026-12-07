@@ -49,6 +49,16 @@ test('buildTmuxLaunch 生成要求 tmux 存在、写入元信息并支持环境�
   assert.match(script, /@ursi_session_id 'full-session-id-0001'/)
   assert.match(script, /@ursi_cwd 'ssh:\/\/mac-studio\/data\/work'/)
   assert.match(script, /env 'PI_CODING_AGENT_DIR=\/home\/u\/\.pi\/agent' 'pi' '--session-id' 'full-session-id-0001'/)
+
+  const defaultShellLaunch = buildTmuxLaunch({
+    prefix: 'sh',
+    sessionId: 'sh-default-001',
+    locationUri: 'ssh://maco/home/jhihjian',
+    cwd: '/home/jhihjian',
+    argv: [],
+  })
+  assert.doesNotMatch(defaultShellLaunch.command[2], /new-session .* -- /)
+  assert.match(defaultShellLaunch.command[2], /\) && \{ \{ tmux -u set-option/)
 })
 
 test('parseTmuxLsOutput 解析 tmux ls 原生字段与 @status/@title 并过滤前缀', () => {
