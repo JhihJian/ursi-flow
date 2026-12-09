@@ -3,10 +3,11 @@ export type { RunFlowOptions } from "./run.ts";
 export {
 	ExecutorUnconfirmed,
 	FakeExecutor,
+	PiExecutor,
 	builtinExecutors,
 	findExecutor,
 } from "./executor/index.ts";
-export type { ExecutorAdapter } from "./executor/index.ts";
+export type { ExecutorAdapter, PiExecutorOptions } from "./executor/index.ts";
 export type {
 	CommandInvocation,
 	CommandOutput,

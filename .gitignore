@@ -6,7 +6,7 @@ node_modules
 /apps/fs-web/web/dist/
 /apps/todo-web/server/target/
 /apps/todo-web/web/dist/
-/apps/dae-web/web/dist/
+/extensions/dae-web/web/dist/
 /apps/chat-web/web/dist/
 
 /apps/ssh-web/web/dist/
@@ -15,15 +15,15 @@ node_modules
 /deprecated/agy-web/web/dist/
 /apps/kb-web/web/dist/
 /apps/router-web/web/dist/
-/apps/agent-web/web/dist/
-/apps/trigger-web/web/dist/
-/apps/ursi-sandbox/web/dist/
-/apps/mcp-web/web/dist/
+/extensions/agent-web/web/dist/
+/extensions/trigger-web/web/dist/
+/extensions/ursi-sandbox/web/dist/
+/extensions/mcp-web/web/dist/
 /deprecated/pi-web/server/native/
 /packages/resource-engine/native/
-/apps/review-web/web/dist/
-/apps/ursi-flow/dist/
-/apps/flow-web/web/dist/
+/extensions/review-web/web/dist/
+/extensions/ursi-flow/dist/
+/extensions/flow-web/web/dist/
 /deploy/deploy.env
 /deprecated/tmux-web/web/dist/
 /apps/assistant-web/web/dist/
