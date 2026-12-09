@@ -17,12 +17,16 @@ const KIND_LABEL: Record<GraphNodeKind, string> = {
 export function FlowGraph({
   layout,
   currentRef,
+  visitedRefs,
+  failedRefs,
   selectedRef,
   onSelect,
 }: {
   layout: GraphLayout
   /** 本次运行最后进入的节点，用来标出进度。 */
   currentRef?: string
+  visitedRefs?: ReadonlySet<string>
+  failedRefs?: ReadonlySet<string>
   selectedRef?: string
   onSelect?: (ref: string) => void
 }) {
@@ -109,10 +113,12 @@ export function FlowGraph({
         {layout.nodes.map((node) => {
           const current = node.key === currentRef
           const selected = node.key === selectedRef
+          const visited = !current && (visitedRefs?.has(node.key) ?? false)
+          const failed = !current && (failedRefs?.has(node.key) ?? false)
           return (
             <g
               key={node.key}
-              className={`flow-graph-node kind-${node.kind}${current ? ' is-current' : ''}${selected ? ' is-selected' : ''}`}
+              className={`flow-graph-node kind-${node.kind}${current ? ' is-current' : ''}${visited ? ' is-visited' : ''}${failed ? ' is-failed' : ''}${selected ? ' is-selected' : ''}`}
               tabIndex={0}
               role="button"
               aria-label={`${KIND_LABEL[node.kind]}：${node.label}`}

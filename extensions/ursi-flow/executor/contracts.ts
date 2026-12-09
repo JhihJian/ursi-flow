@@ -26,6 +26,8 @@ export interface Instruct {
 export interface ExecutorReply {
 	outcome: string;
 	variables?: FlowVariables;
+	/** 可选：关联的会话 ID（如 Pi session id），供轨迹追踪使用。 */
+	sessionId?: string;
 }
 
 /** 执行器无法确认本次访问的结果：Run 进入待核实，`resume` 只核实原尝试。 */

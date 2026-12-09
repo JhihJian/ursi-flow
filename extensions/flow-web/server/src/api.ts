@@ -14,13 +14,37 @@ import type { FlowVariables } from 'ursi-flow'
 import { FlowHomeError, pathsOf, readSettings, writeSettings } from './config.ts'
 import { listFlows, readFlow } from './flows.ts'
 import { readBody, sendError, sendJson } from '@ursi/http-server'
+import {
+  assertAllowedExternalPath,
+  assertValidRunId,
+  ExternalPathError,
+  readExternalRun,
+} from './external.ts'
 import { createRunService } from './runs.ts'
+import {
+  buildTrajectoryIndex,
+  readTrajectoryRange,
+  resolvePiTrajectoryFile,
+} from './trajectory.ts'
+
+export interface ApiHandlerOptions {
+  allowedRoots?: readonly string[]
+}
+
+function defaultAllowedRoots(): string[] {
+  const raw = process.env.FLOW_WEB_ALLOWED_ROOTS ?? ''
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
 
 /**
  * 同源 API。路由按前缀与路径段精确匹配，不做模糊匹配，
  * 避免把 /api/runs/<id>/confirm 这类写操作误当成查询。
  */
-export function createApiHandler(stateDir: string) {
+export function createApiHandler(stateDir: string, options: ApiHandlerOptions = {}) {
+  const allowedRoots = options.allowedRoots ? [...options.allowedRoots] : defaultAllowedRoots()
   const runs = createRunService({ runsRoot: pathsOf(stateDir).runsRoot })
   const executorList = () =>
     runs.executors().map((adapter) => ({
@@ -66,6 +90,95 @@ export function createApiHandler(stateDir: string) {
           return true
         }
         throw new HttpError(405, '不支持的方法')
+      }
+
+      if (segments[0] === 'external') {
+        if (method !== 'GET') throw new HttpError(405, '不支持的方法')
+        const url = new URL(req.url ?? '/', 'http://localhost')
+        const rawRuntimeDir = url.searchParams.get('runtimeDir') ?? ''
+        const rawRunId = url.searchParams.get('runId') ?? ''
+        const rawSessionDir = url.searchParams.get('sessionDir') ?? ''
+        const rawLogDir = url.searchParams.get('logDir') ?? ''
+        const rawFlowFile = url.searchParams.get('flowFile') ?? ''
+
+        const runId = assertValidRunId(rawRunId)
+        const runtimeDir = rawRuntimeDir
+          ? await assertAllowedExternalPath(rawRuntimeDir, allowedRoots)
+          : ''
+        const sessionDir = rawSessionDir
+          ? await assertAllowedExternalPath(rawSessionDir, allowedRoots)
+          : undefined
+        const logDir = rawLogDir
+          ? await assertAllowedExternalPath(rawLogDir, allowedRoots)
+          : undefined
+        const flowFile = rawFlowFile
+          ? await assertAllowedExternalPath(rawFlowFile, allowedRoots)
+          : undefined
+
+        if (segments[1] === 'run' && segments.length === 2) {
+          if (!runtimeDir) throw new HttpError(400, '缺少 runtimeDir')
+          const payload = await readExternalRun({
+            runtimeDir,
+            runId,
+            flowFile,
+            sessionDir,
+            logDir,
+          })
+          if (!payload) throw new HttpError(404, `外部运行不存在：${runId}`)
+          sendJson(res, 200, payload)
+          return true
+        }
+
+        if (segments[1] === 'trajectory' && segments.length === 3) {
+          const stepId = url.searchParams.get('stepId') ?? ''
+          const sessionId = url.searchParams.get('sessionId') ?? undefined
+          if (!stepId && !sessionId) {
+            throw new HttpError(400, '缺少 stepId 或 sessionId')
+          }
+          const resolved = await resolvePiTrajectoryFile({
+            runId,
+            stepId,
+            sessionId,
+            sessionDir,
+            logDir,
+          })
+          if (!resolved) {
+            throw new HttpError(404, `未找到步骤对应的会话轨迹：${stepId || sessionId}`)
+          }
+
+          if (segments[2] === 'index') {
+            const index = await buildTrajectoryIndex(
+              resolved.filePath,
+              resolved.sessionId,
+              resolved.source,
+            )
+            sendJson(res, 200, index)
+            return true
+          }
+
+          if (segments[2] === 'range') {
+            const start = Number(url.searchParams.get('start') ?? '0')
+            const end = Number(url.searchParams.get('end') ?? '0')
+            const range = await readTrajectoryRange(resolved.filePath, start, end)
+            if ('outOfRange' in range) {
+              res.writeHead(416, {
+                'Content-Range': `bytes */${range.total}`,
+                'Cache-Control': 'no-store',
+              })
+              res.end()
+              return true
+            }
+            res.writeHead(200, {
+              'Content-Type': 'application/octet-stream',
+              'Content-Length': String(range.data.length),
+              'X-Content-Range': `bytes ${range.start}-${range.end}/${range.total}`,
+              'Cache-Control': 'no-store',
+            })
+            res.end(range.data)
+            return true
+          }
+        }
+        throw new HttpError(404, '接口不存在')
       }
 
       if (segments[0] === 'flows') {
@@ -266,6 +379,10 @@ class HttpError extends Error {
 }
 
 function respondWithError(res: http.ServerResponse, error: unknown): void {
+  if (error instanceof ExternalPathError) {
+    sendError(res, error.status, 'invalid', error.message)
+    return
+  }
   if (error instanceof HttpError) {
     sendError(res, error.status, 'invalid', error.message)
     return

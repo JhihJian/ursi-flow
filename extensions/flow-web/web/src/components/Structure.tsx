@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import type { FlowDetail } from '../api'
 import { layoutFlow } from '../lib/graph'
 import { nodeKindLabel, outcomeLabel } from '../lib/flow'
@@ -11,10 +11,16 @@ import { FlowGraph } from './FlowGraph'
 export function Structure({
   detail,
   currentRef,
+  visitedRefs,
+  failedRefs,
+  renderNodeExtra,
 }: {
   detail: FlowDetail
   /** 运行最后进入的节点，标在图上。 */
   currentRef?: string
+  visitedRefs?: ReadonlySet<string>
+  failedRefs?: ReadonlySet<string>
+  renderNodeExtra?: (nodeRef: string) => ReactNode
 }) {
   const [mode, setMode] = useState<'graph' | 'list'>('graph')
   const [selectedRef, setSelectedRef] = useState<string>()
@@ -53,6 +59,8 @@ export function Structure({
           <FlowGraph
             layout={layout}
             {...(currentRef === undefined ? {} : { currentRef })}
+            {...(visitedRefs === undefined ? {} : { visitedRefs })}
+            {...(failedRefs === undefined ? {} : { failedRefs })}
             {...(selectedRef === undefined ? {} : { selectedRef })}
             onSelect={(ref) =>
               setSelectedRef((current) => (current === ref ? undefined : ref))
@@ -63,6 +71,7 @@ export function Structure({
           </p>
           {selected === undefined ? null : (
             <div className="flow-node is-floating">
+              {renderNodeExtra ? renderNodeExtra(selected.ref) : null}
               <NodeBody node={selected} />
             </div>
           )}

@@ -931,3 +931,258 @@
     overflow: visible;
   }
 }
+
+/* ── Embed 模式与 Pi 会话轨迹 ───────────────────────────────────── */
+
+.flow-standalone.is-embed {
+  display: block;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.flow-embed {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: var(--flow-space-sm) var(--flow-space-md);
+}
+
+.flow-embed-state {
+  padding: var(--flow-space-lg);
+  color: var(--flow-muted);
+  font-size: 13px;
+}
+
+.flow-embed-columns {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(320px, 0.95fr);
+  gap: var(--flow-space-md);
+  margin-top: var(--flow-space-sm);
+}
+
+.flow-embed-right {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  border-left: 1px solid var(--flow-line);
+  padding-left: var(--flow-space-md);
+}
+
+.flow-embed-tabs {
+  display: flex;
+  gap: var(--flow-space-xs);
+}
+
+.flow-embed-traj-wrap {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.flow-node-sessions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--flow-space-xs);
+  margin-bottom: var(--flow-space-sm);
+}
+
+.flow-inline-link {
+  border: none;
+  background: none;
+  padding: 0 4px;
+  font: inherit;
+  font-size: 11px;
+  color: var(--flow-ink);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+.flow-graph-node.is-visited .flow-graph-box {
+  fill: var(--flow-wash);
+  stroke: var(--flow-line-strong);
+}
+
+.flow-graph-node.is-failed .flow-graph-box {
+  stroke: #b91c1c;
+  stroke-width: 1.5;
+}
+
+.flow-traj-step-select {
+  margin: var(--flow-space-xs) 0;
+  font-size: 12px;
+  color: var(--flow-muted);
+}
+
+.flow-traj-step-select select {
+  margin-left: 6px;
+  padding: 3px 6px;
+  font-size: 12px;
+  border: 1px solid var(--flow-line);
+  background: var(--flow-paper);
+  color: var(--flow-ink);
+  max-width: 100%;
+}
+
+.flow-traj {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.flow-traj-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--flow-space-xs);
+  flex-wrap: wrap;
+  padding: var(--flow-space-xs) 0;
+  border-bottom: 1px solid var(--flow-line);
+}
+
+.flow-traj-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-traj-filters {
+  display: flex;
+  gap: 4px;
+}
+
+.flow-traj-more {
+  padding: var(--flow-space-xs) 0;
+  text-align: center;
+}
+
+.flow-traj-scroll {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--flow-space-xs) 0;
+}
+
+.flow-traj-turn {
+  margin-bottom: var(--flow-space-md);
+}
+
+.flow-traj-turn-head {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+  font-family: var(--flow-mono);
+  color: var(--flow-muted);
+  padding: 2px 0 4px;
+  border-bottom: 1px dashed var(--flow-line);
+  margin-bottom: 6px;
+}
+
+.flow-traj-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flow-traj-step {
+  border: 1px solid var(--flow-line);
+  padding: 6px 8px;
+  background: var(--flow-paper);
+  font-size: 12px;
+}
+
+.flow-traj-step.is-user {
+  background: var(--flow-wash);
+}
+
+.flow-traj-step.is-tool.is-error {
+  border-color: #b91c1c;
+}
+
+.flow-traj-role {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--flow-muted);
+  margin-bottom: 4px;
+}
+
+.flow-traj-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.flow-traj-pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: var(--flow-mono);
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--flow-ink);
+}
+
+.flow-traj-pre.is-thinking {
+  color: var(--flow-muted);
+  margin-top: 4px;
+}
+
+.flow-traj-toggle {
+  border: none;
+  background: none;
+  padding: 0;
+  font-family: var(--flow-mono);
+  font-size: 11px;
+  color: var(--flow-muted);
+  cursor: pointer;
+}
+
+.flow-traj-toggle:hover {
+  color: var(--flow-ink);
+}
+
+.flow-traj-calls {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.flow-traj-call {
+  font-family: var(--flow-mono);
+  font-size: 11px;
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+}
+
+.flow-traj-args {
+  color: var(--flow-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@container flow (max-width: 900px) {
+  .flow-embed-columns {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-y: auto;
+  }
+  .flow-embed-right {
+    border-left: none;
+    border-top: 1px solid var(--flow-line);
+    padding-left: 0;
+    padding-top: var(--flow-space-sm);
+    min-height: 360px;
+  }
+}

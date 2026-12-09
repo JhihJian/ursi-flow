@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { createWriteStream, existsSync } from "node:fs";
-import { mkdir } from "node:fs/promises";
+import { mkdir, open, readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { FlowVariables, OutcomeOption } from "../../core/index.ts";
@@ -85,6 +85,10 @@ export class PiExecutor implements FlowExecutor {
 			await mkdir(this.options.logDir, { recursive: true });
 		}
 
+		const existingSessionFiles = this.options.sessionDir
+			? new Set((await readdir(this.options.sessionDir).catch(() => [])).filter((name) => name.endsWith(".jsonl")))
+			: null;
+
 		const { exitCode, signalName, timedOut, stdout, stderr } = await this.spawnProcess(
 			this.options.piCommand ?? "pi",
 			args,
@@ -106,7 +110,12 @@ export class PiExecutor implements FlowExecutor {
 		if (reply === null) {
 			throw new Error("Pi 未通过 submit_flow_outcome 或 <flow-outcome> 提交有效结果");
 		}
-		return reply;
+		const sessionId =
+			extractSessionIdFromPiJsonl(stdout) ??
+			(this.options.sessionDir && existingSessionFiles
+				? await detectNewSessionId(this.options.sessionDir, existingSessionFiles)
+				: undefined);
+		return sessionId ? { ...reply, sessionId } : reply;
 	}
 
 	async command(invocation: CommandInvocation): Promise<CommandOutput> {
@@ -355,6 +364,46 @@ export function extractReplyFromPiJsonl(stdout: string): ExecutorReply | null {
 	}
 
 	return null;
+}
+
+export function extractSessionIdFromPiJsonl(stdout: string): string | undefined {
+	for (const rawLine of stdout.split(/\r?\n/)) {
+		const line = rawLine.trim();
+		if (!line.startsWith("{")) continue;
+		try {
+			const event = JSON.parse(line) as Record<string, unknown>;
+			if (event.type === "session" && typeof event.id === "string" && event.id.trim()) {
+				return event.id.trim();
+			}
+		} catch {
+			// ignore malformed line
+		}
+	}
+	return undefined;
+}
+
+async function detectNewSessionId(sessionDir: string, existingFiles: Set<string>): Promise<string | undefined> {
+	const files = (await readdir(sessionDir).catch(() => [])).filter((name) => name.endsWith(".jsonl") && !existingFiles.has(name));
+	if (files.length === 0) return undefined;
+	for (const file of files) {
+		const fh = await open(join(sessionDir, file), "r").catch(() => null);
+		if (!fh) continue;
+		try {
+			const buf = Buffer.alloc(4096);
+			const { bytesRead } = await fh.read(buf, 0, buf.length, 0);
+			const firstLine = buf.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0]?.trim();
+			if (!firstLine?.startsWith("{")) continue;
+			const parsed = JSON.parse(firstLine) as Record<string, unknown>;
+			if (parsed.type === "session" && typeof parsed.id === "string" && parsed.id.trim()) {
+				return parsed.id.trim();
+			}
+		} catch {
+			// ignore
+		} finally {
+			await fh.close().catch(() => {});
+		}
+	}
+	return undefined;
 }
 
 function normalizeReply(candidate: unknown): ExecutorReply | null {

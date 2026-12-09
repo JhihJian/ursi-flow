@@ -386,6 +386,7 @@ export class FlowEngine implements Engine {
 				serve: visit,
 				outcome: reply.outcome,
 				...(reply.variables === undefined ? {} : { variables: reply.variables }),
+				...(reply.sessionId === undefined ? {} : { sessionId: reply.sessionId }),
 			});
 			await this.record(state, {
 				type: "route.selected",

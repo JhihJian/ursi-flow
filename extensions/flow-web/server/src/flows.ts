@@ -125,7 +125,7 @@ export async function readFlow(home: string, id: string): Promise<FlowDetail> {
   }
 }
 
-function describe(flow: FlowDefinition, base: FlowDetail): FlowDetail {
+export function describe(flow: FlowDefinition, base: FlowDetail): FlowDetail {
   const variables: FlowVariableView[] = Object.entries(flow.variables ?? {}).map(
     ([name, declaration]) => ({
       name,

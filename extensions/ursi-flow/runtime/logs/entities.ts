@@ -87,6 +87,7 @@ export interface AgentReplied {
 	serve: number;
 	outcome: string;
 	variables?: FlowVariables;
+	sessionId?: string;
 }
 
 export interface AgentRejected {
