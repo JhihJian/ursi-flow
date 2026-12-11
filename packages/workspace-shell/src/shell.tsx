@@ -16,7 +16,6 @@ import {
   ModuleHost,
   Slot,
   SlotProvider,
-  hiddenSlotName,
   sidebarSlotName,
   statusSlotName,
   workspaceSlotName,
@@ -247,33 +246,49 @@ function findView(views: WorkspaceView[], selection: Selection | null): Workspac
 
 function MainWorkspaceContent({
   module,
+  keepMountedModules,
   views,
   selection,
 }: {
   module: WorkspaceModule | null
+  keepMountedModules: WorkspaceModule[]
   views: WorkspaceView[]
   selection: Selection | null
 }) {
   const view = findView(views, selection)
-  if (view) {
-    const View = view.Component
-    return (
-      <div className="ws-workspace-view">
-        <View selection={selection!} />
-      </div>
-    )
-  }
-  if (!module) {
-    return (
-      <div className="ws-placeholder">
-        <span className="ws-placeholder-title">Workspace</span>
-        <span className="ws-placeholder-text">展开左侧任一模块的侧边栏以显示它的工作区。</span>
-      </div>
-    )
-  }
-  return (
-    <div className="ws-workspace-column">
+  const View = view?.Component
+  const foreground = View ? (
+    <div className="ws-workspace-view ws-workspace-foreground">
+      <View selection={selection!} />
+    </div>
+  ) : !module ? (
+    <div className="ws-placeholder ws-workspace-foreground">
+      <span className="ws-placeholder-title">Workspace</span>
+      <span className="ws-placeholder-text">展开左侧任一模块的侧边栏以显示它的工作区。</span>
+    </div>
+  ) : module.keepMounted ? null : (
+    <div className="ws-workspace-column ws-workspace-foreground">
       <Slot name={workspaceSlotName(module.id)} className="ws-slot" />
+    </div>
+  )
+
+  if (keepMountedModules.length === 0) return foreground
+
+  return (
+    <div className="ws-workspace-stage">
+      {keepMountedModules.map((km) => {
+        const active = !view && module?.id === km.id
+        return (
+          <div
+            key={km.id}
+            className={active ? 'ws-workspace-keepalive is-active' : 'ws-workspace-keepalive is-hidden'}
+            aria-hidden={!active || undefined}
+          >
+            <Slot name={workspaceSlotName(km.id)} className="ws-slot" />
+          </div>
+        )
+      })}
+      {foreground}
     </div>
   )
 }
@@ -281,10 +296,12 @@ function MainWorkspaceContent({
 /** 工作区：宿主页面优先；有右侧伴随模块激活时支持并排分屏或独显，同时保活主工作区不重挂。 */
 function WorkspaceArea({
   module,
+  keepMountedModules,
   views,
   rightModule,
 }: {
   module: WorkspaceModule | null
+  keepMountedModules: WorkspaceModule[]
   views: WorkspaceView[]
   rightModule?: WorkspaceModule
 }) {
@@ -305,7 +322,14 @@ function WorkspaceArea({
   }, [hideMain, mainPanelRef])
 
   if (!rightModule) {
-    return <MainWorkspaceContent module={module} views={views} selection={selection} />
+    return (
+      <MainWorkspaceContent
+        module={module}
+        keepMountedModules={keepMountedModules}
+        views={views}
+        selection={selection}
+      />
+    )
   }
 
   return (
@@ -319,7 +343,12 @@ function WorkspaceArea({
         className={hideMain ? 'ws-workspace-main ws-workspace-main--hidden' : 'ws-workspace-main'}
       >
         <div className="ws-workspace-main-inner" aria-hidden={hideMain || undefined}>
-          <MainWorkspaceContent module={module} views={views} selection={selection} />
+          <MainWorkspaceContent
+            module={module}
+            keepMountedModules={keepMountedModules}
+            views={views}
+            selection={selection}
+          />
         </div>
       </Panel>
       {showCompanion ? (
@@ -530,7 +559,12 @@ function Surface({
             </>
           )}
           <Panel id="workspace" className="ws-workspace" minSize={companionSplitActive ? 420 : 320}>
-            <WorkspaceArea module={expandedModule} views={views} rightModule={activeRightModule} />
+            <WorkspaceArea
+              module={expandedModule}
+              keepMountedModules={enabled.filter((m) => m.keepMounted)}
+              views={views}
+              rightModule={activeRightModule}
+            />
           </Panel>
           {activeRightModule ? (
             rightCollapsed ? (
@@ -625,11 +659,6 @@ function Surface({
             </>
           )}
         </Group>
-        <div className="ws-hidden-hosts" aria-hidden="true">
-          {allActiveModules.map((module) => (
-            <Slot key={module.id} name={hiddenSlotName(module.id)} />
-          ))}
-        </div>
         {/* ModuleHost 挂在骨架之外，整栏折叠时各模块 Provider、工作区与状态栏保持挂载。 */}
         {enabled.map((module) => {
           const expanded = module.id === expandedId

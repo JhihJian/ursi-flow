@@ -50,13 +50,12 @@ export function Slot({ name, className }: { name: string; className?: string }) 
 
 export const sidebarSlotName = (moduleId: string) => `${moduleId}:sidebar`
 export const workspaceSlotName = (moduleId: string) => `${moduleId}:workspace`
-export const hiddenSlotName = (moduleId: string) => `${moduleId}:hidden`
 export const statusSlotName = (moduleId: string) => `${moduleId}:status`
 
 /**
  * 一个模块的唯一挂载点：声明一次 Provider，侧边栏 / 工作区 / 状态栏三块内容
  * 通过 portal 落到外壳的三个区域，共享同一份 React 上下文。
- * 折叠时工作区默认卸载；声明 keepMounted 的模块改投隐藏槽，保持运行状态。
+ * 折叠时工作区默认卸载；声明 keepMounted 的模块始终留在同一工作区槽位，仅通过 CSS 显隐。
  */
 export function ModuleHost({
   module,
@@ -76,10 +75,9 @@ export function ModuleHost({
   const Provider = module.Provider
 
   const sidebarSlot = slots[sidebarSlotName(module.id)]
-  const workspaceSlot = workspaceVisible
-    ? slots[workspaceSlotName(module.id)]
-    : module.keepMounted
-      ? slots[hiddenSlotName(module.id)]
+  const workspaceSlot =
+    workspaceVisible || module.keepMounted
+      ? slots[workspaceSlotName(module.id)]
       : null
   const statusSlot = statusVisible ? slots[statusSlotName(module.id)] : null
 
