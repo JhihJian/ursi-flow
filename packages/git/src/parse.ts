@@ -1,5 +1,5 @@
 import { GitError } from './error.ts'
-import type { GitBranchNodeDto, GitChangeDto } from './types.ts'
+import type { GitBranchNodeDto, GitChangeDto, GitCommitDto } from './types.ts'
 
 /** 把 `git status --porcelain=v1 -z --branch` 的输出拆成（分支行, 条目记录）。 */
 export function splitStatus(out: string): { branchLine: string | null; fields: string[] } {
@@ -176,4 +176,23 @@ export function parseRefs(out: string): { locals: BranchRef[]; remotes: BranchRe
     }
   }
   return { locals, remotes }
+}
+
+/** 解析 `git log --format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b` 的输出。 */
+export function parseLog(out: string): GitCommitDto[] {
+  const commits: GitCommitDto[] = []
+  for (const record of out.split('\x1e')) {
+    if (!record) continue
+    const [hash = '', shortHash = '', author = '', date = '', subject = '', ...bodyParts] = record.split('\x1f')
+    if (!hash) continue
+    commits.push({
+      hash: hash.trim(),
+      shortHash: shortHash.trim(),
+      author: author.trim(),
+      date: date.trim(),
+      subject: subject.trim(),
+      body: bodyParts.join('\x1f').trim(),
+    })
+  }
+  return commits
 }

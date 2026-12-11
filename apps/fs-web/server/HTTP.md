@@ -36,6 +36,7 @@
 | git-stage | POST | `{ workspaceId, path }` | `{ ok: true }` |
 | git-unstage | POST | `{ workspaceId, path }` | `{ ok: true }` |
 | git-commit | POST | `{ workspaceId, message }` | `{ ok: true }` |
+| git-log | POST | `{ workspaceId, limit? }` | `{ isRepo, commits }`；每项 `{ hash, shortHash, author, date, subject, body }` |
 | exec | POST | `{ workspaceId, path, command, args?, timeoutMs? }` | `{ exitCode, stdout, stderr, timedOut }` |
 | mkdir | POST | `{ workspaceId, path }` | `EntryDto`；已存在返回 409 `exists` |
 | rename | POST | `{ workspaceId, path, newName }` | `EntryDto` |

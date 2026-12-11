@@ -7,10 +7,11 @@ import {
   parseBranchLine,
   parseChanges,
   parseIgnored,
+  parseLog,
   parseRefs,
   splitStatus,
 } from './parse.ts'
-import type { Exec, GitBranchesDto, GitClient, GitDiffDto, GitStatusDto } from './types.ts'
+import type { Exec, GitBranchesDto, GitClient, GitDiffDto, GitLogDto, GitStatusDto } from './types.ts'
 
 export { GitError } from './error.ts'
 export type * from './types.ts'
@@ -166,6 +167,24 @@ export function createGitClient(exec: Exec): GitClient {
       if (!message.trim()) throw new GitError('bad_request', 400, '提交信息不能为空')
       await git(repoUri, ['commit', '-m', message], { timeoutMs: WRITE_TIMEOUT_MS })
       return ok
+    },
+
+    async log(repoUri, limit = 50): Promise<GitLogDto> {
+      const count = Number.isFinite(limit) ? Math.max(1, Math.min(200, Math.floor(limit))) : 50
+      try {
+        const out = await git(
+          repoUri,
+          ['log', '-n', String(count), '--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b'],
+          { noLocks: true },
+        )
+        return { isRepo: true, commits: parseLog(out) }
+      } catch (err) {
+        if (err instanceof GitError && /does not have any commits yet|bad default revision/i.test(err.message)) {
+          return { isRepo: true, commits: [] }
+        }
+        if (notRepo(err)) return { isRepo: false, commits: [] }
+        throw err
+      }
     },
   }
 }

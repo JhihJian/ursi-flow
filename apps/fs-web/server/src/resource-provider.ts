@@ -120,6 +120,7 @@ function wrapGit(git: GitClient, wrap: <T>(fn: () => Promise<T>) => Promise<T>):
     stage: (repoUri, segments) => wrap(() => git.stage(repoUri, segments)),
     unstage: (repoUri, segments) => wrap(() => git.unstage(repoUri, segments)),
     commit: (repoUri, message) => wrap(() => git.commit(repoUri, message)),
+    log: (repoUri, limit) => wrap(() => git.log(repoUri, limit)),
   }
 }
 

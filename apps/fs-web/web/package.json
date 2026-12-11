@@ -28,6 +28,7 @@
     "@ursi/sidebar": "*",
     "lucide-react": "0.468.0",
     "markdown-it": "^15.0.3",
+    "mathjax-full": "^3.2.2",
     "monaco-editor": "^0.58.0",
     "prosemirror-commands": "^1.7.2",
     "prosemirror-history": "^1.5.2",

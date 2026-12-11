@@ -167,3 +167,37 @@ test('parseIgnored 与 status 分离返回被忽略条目，不计入 changes', 
   assert.deepEqual(st.changes, [])
   assert.deepEqual(st.ignored.sort((a, b) => a[0]!.localeCompare(b[0]!)), [['debug.log'], ['dist']])
 })
+
+test('git.log 返回提交历史与完整提交信息，空仓库与非仓库各自归一', async (t) => {
+  const dir = tempRepo()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = createGitClient(exec)
+  const uri = `file://${dir}`
+
+  const empty = await git.log(uri)
+  assert.deepEqual(empty, { isRepo: true, commits: [] })
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), '1')
+  await git.stage(uri, [])
+  await git.commit(uri, 'feat: 第一条提交\n\n详细说明第一行\n详细说明第二行')
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), '2')
+  await git.stage(uri, [])
+  await git.commit(uri, 'fix: 第二条提交')
+
+  const res = await git.log(uri, 10)
+  assert.equal(res.isRepo, true)
+  assert.equal(res.commits.length, 2)
+  assert.equal(res.commits[0]!.subject, 'fix: 第二条提交')
+  assert.equal(res.commits[0]!.body, '')
+  assert.equal(res.commits[1]!.subject, 'feat: 第一条提交')
+  assert.equal(res.commits[1]!.body, '详细说明第一行\n详细说明第二行')
+  assert.ok(res.commits[0]!.hash.length >= 7)
+  assert.ok(res.commits[0]!.shortHash.length >= 7)
+  assert.ok(res.commits[0]!.author.length > 0)
+  assert.ok(res.commits[0]!.date.length > 0)
+
+  const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-nonrepo-'))
+  t.after(() => fs.rmSync(nonRepo, { recursive: true, force: true }))
+  assert.deepEqual(await git.log(`file://${nonRepo}`), { isRepo: false, commits: [] })
+})

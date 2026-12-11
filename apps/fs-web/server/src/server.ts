@@ -696,7 +696,8 @@ export async function createServer(
       case 'git-diff':
       case 'git-stage':
       case 'git-unstage':
-      case 'git-commit': {
+      case 'git-commit':
+      case 'git-log': {
         const git = gitOf(workspace)
         const root = workspace.root
         switch (route) {
@@ -726,6 +727,11 @@ export async function createServer(
               throw new ProviderError('bad_request', 400, 'message 缺失')
             }
             send(res, 200, await git.commit(root, body.message))
+            return
+          }
+          case 'git-log': {
+            const limit = typeof body.limit === 'number' ? body.limit : undefined
+            send(res, 200, await git.log(root, limit))
             return
           }
         }

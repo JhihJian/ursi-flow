@@ -10,13 +10,14 @@ import {
   type PopoverTreeRow,
 } from './git-popover.tsx'
 import { badgeCodeOf } from './git-store.ts'
-import type { GitBranchNodeDto, GitBranchesDto, GitChangeDto } from '../../server/src/types.ts'
+import type { GitBranchNodeDto, GitBranchesDto, GitChangeDto, GitCommitDto } from '../../server/src/types.ts'
 
-/** 弹层数据源：分支树或变更文件树；rows 渲染时按 expanded 实时展开。 */
+/** 弹层数据源：分支树、变更文件树或提交历史；rows 渲染时按 expanded 实时展开。 */
 interface PopoverData {
-  kind: 'branches' | 'changes'
+  kind: 'branches' | 'changes' | 'commits'
   heading: string
   branches?: GitBranchesDto
+  commits?: GitCommitDto[]
 }
 
 /** branches 数据 → 本地/远端拼好的行列表。 */
@@ -96,6 +97,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [commitMsg, setCommitMsg] = useState('')
+  const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
   const [gitBusy, setGitBusy] = useState(false)
   const [gitActionError, setGitActionError] = useState<string | null>(null)
 
@@ -111,6 +113,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   const closePopover = useCallback((): void => {
     setData(null)
     setAnchorEl(null)
+    setSelectedCommitHash(null)
     setGitActionError(null)
   }, [])
 
@@ -208,6 +211,37 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
         footer,
       }
     }
+    if (data.kind === 'commits' && data.commits) {
+      const rows: PopoverTreeRow[] = data.commits.map((commit) => {
+        const selected = selectedCommitHash === commit.hash
+        return {
+          key: commit.hash,
+          name: commit.subject || '(无提交说明)',
+          depth: 0,
+          kind: 'commit',
+          meta: commit.shortHash,
+          current: selected,
+          title: `${commit.shortHash} · ${commit.author} · ${commit.date}\n${commit.subject}`,
+          onClick: () => setSelectedCommitHash((cur) => (cur === commit.hash ? null : commit.hash)),
+          detail: selected ? (
+            <div className="wsx-git-commit-detail">
+              <div className="wsx-git-commit-detail-meta">
+                <span>{commit.shortHash}</span>
+                <span>{commit.author}</span>
+                <span>{commit.date.slice(0, 16).replace('T', ' ')}</span>
+              </div>
+              <div className="wsx-git-commit-detail-subject">{commit.subject}</div>
+              {commit.body ? <pre className="wsx-git-commit-detail-body">{commit.body}</pre> : null}
+            </div>
+          ) : undefined,
+        }
+      })
+      return {
+        anchor: anchorEl,
+        heading: data.heading,
+        rows,
+      }
+    }
     return { anchor: anchorEl, heading: data.heading, rows: [] }
   }, [
     data,
@@ -224,6 +258,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     hasStaged,
     gitBusy,
     gitActionError,
+    selectedCommitHash,
   ])
 
   if (!workspaceId || (!snapshot && !error)) return null
@@ -309,6 +344,29 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     })
   }
 
+  /** 打开提交历史弹层：拉取最近 commit 列表，点击单条展开完整提交信息。 */
+  const openCommits = (anchor: HTMLElement): void => {
+    if (data?.kind === 'commits') {
+      closePopover()
+      return
+    }
+    setSelectedCommitHash(null)
+    setData({ kind: 'commits', heading: '提交历史加载中…' })
+    setAnchorEl(anchor)
+    void api
+      .gitLog(workspaceId, 50)
+      .then((dto) => {
+        setData({
+          kind: 'commits',
+          heading: dto.isRepo ? `提交历史（${dto.commits.length} 条）` : '非 git 仓库',
+          commits: dto.commits,
+        })
+      })
+      .catch(() => {
+        setData({ kind: 'commits', heading: '提交历史获取失败' })
+      })
+  }
+
   return (
     <>
       <div className="wsx-git-summary">
@@ -364,9 +422,16 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
           </span>
         </div>
         {snapshot.latestCommitTitle ? (
-          <div className="wsx-git-commit-title" title={`最新提交：${snapshot.latestCommitTitle}`}>
+          <button
+            type="button"
+            className={
+              'wsx-git-commit-title' + (data?.kind === 'commits' ? ' wsx-git-commit-title--open' : '')
+            }
+            onClick={(event) => openCommits(event.currentTarget)}
+            title={`最新提交：${snapshot.latestCommitTitle}（点击查看提交历史）`}
+          >
             {snapshot.latestCommitTitle}
-          </div>
+          </button>
         ) : null}
       </div>
       <GitPopover state={popover} onClose={closePopover} />

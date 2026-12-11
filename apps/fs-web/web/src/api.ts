@@ -6,7 +6,9 @@ import type {
   EntryDto,
   ExecOutput,
   GitBranchesDto,
+  GitCommitDto,
   GitDiffDto,
+  GitLogDto,
   GitStatusDto,
   WorkspaceCapabilities,
   WorkspaceInfo,
@@ -18,7 +20,9 @@ export type {
   EntryDto,
   ExecOutput,
   GitBranchesDto,
+  GitCommitDto,
   GitDiffDto,
+  GitLogDto,
   GitStatusDto,
   WorkspaceCapabilities,
   WorkspaceInfo,
@@ -223,6 +227,10 @@ export class WorkspaceApi {
 
   gitCommit(workspaceId: string, message: string): Promise<{ ok: true }> {
     return this.post('git-commit', { workspaceId, message })
+  }
+
+  gitLog(workspaceId: string, limit?: number): Promise<GitLogDto> {
+    return this.post('git-log', limit !== undefined ? { workspaceId, limit } : { workspaceId })
   }
 
   exec(

@@ -8,7 +8,8 @@ import { Schema, type DOMOutputSpec, type MarkType, type Node as ProseNode } fro
 import { schema as basicSchema } from 'prosemirror-schema-basic'
 import { addListNodes, liftListItem, sinkListItem, splitListItem } from 'prosemirror-schema-list'
 import { EditorState, Plugin } from 'prosemirror-state'
-import { Decoration, DecorationSet, EditorView } from 'prosemirror-view'
+import { EditorView, type NodeView } from 'prosemirror-view'
+import { renderTexToSvg } from './latex.ts'
 
 /**
  * 所见即所得的 Markdown 编辑器，做法对齐 prosemirror.net/examples/markdown（todo-web 同款）：
@@ -63,9 +64,44 @@ const tableNodesSpec = {
   },
 }
 
+const mathNodesSpec = {
+  math_inline: {
+    group: 'inline',
+    inline: true,
+    atom: true,
+    attrs: { tex: { default: '' } },
+    parseDOM: [
+      {
+        tag: 'span[data-math-inline]',
+        getAttrs: (dom: Element) => ({ tex: dom.getAttribute('data-math-inline') ?? '' }),
+      },
+    ],
+    toDOM(node: ProseNode): DOMOutputSpec {
+      return ['span', { class: 'wsx-md-math-inline', 'data-math-inline': node.attrs.tex as string }]
+    },
+  },
+  math_block: {
+    group: 'block',
+    atom: true,
+    attrs: { tex: { default: '' } },
+    parseDOM: [
+      {
+        tag: 'div[data-math-block]',
+        getAttrs: (dom: Element) => ({ tex: dom.getAttribute('data-math-block') ?? '' }),
+      },
+    ],
+    toDOM(node: ProseNode): DOMOutputSpec {
+      return ['div', { class: 'wsx-md-math-block', 'data-math-block': node.attrs.tex as string }]
+    },
+  },
+}
+
 export const markdownSchema = new Schema({
   nodes: addListNodes(
-    basicSchema.spec.nodes.append(tableNodesSpec).update('doc', { content: 'block+' }),
+    basicSchema.spec.nodes
+      .append(tableNodesSpec)
+      .append(mathNodesSpec)
+      .update('doc', { content: 'block+' }),
     'paragraph block*',
     'block',
   ),
@@ -93,11 +129,92 @@ const tableTokenHandlers: Record<string, unknown> = {
   td: { block: 'table_cell' },
 }
 
-const parser = new MarkdownParser(
+/** markdown-it 轻量 LaTeX 插件：解析行内 `$...$` 与块级 `$$...$$`。 */
+function markdownItLatex(md: ReturnType<typeof markdownit>): void {
+  md.inline.ruler.after('escape', 'math_inline', (state, silent) => {
+    const start = state.pos
+    if (state.src[start] !== '$') return false
+    if (state.src[start + 1] === '$') return false
+
+    const nextChar = state.src[start + 1]
+    if (!nextChar || nextChar === ' ' || nextChar === '\t' || nextChar === '\n') return false
+
+    let pos = start + 1
+    while (pos < state.posMax) {
+      if (state.src[pos] === '\\') {
+        pos += 2
+        continue
+      }
+      if (state.src[pos] === '$') {
+        const prevChar = state.src[pos - 1]
+        if (pos > start + 1 && prevChar !== ' ' && prevChar !== '\t' && prevChar !== '\n') {
+          if (!silent) {
+            const token = state.push('math_inline', 'math', 0)
+            token.content = state.src.slice(start + 1, pos)
+          }
+          state.pos = pos + 1
+          return true
+        }
+      }
+      if (state.src[pos] === '\n') return false
+      pos++
+    }
+    return false
+  })
+
+  md.block.ruler.after('fence', 'math_block', (state, startLine, endLine, silent) => {
+    let pos = state.bMarks[startLine]! + state.tShift[startLine]!
+    let max = state.eMarks[startLine]!
+    if (pos + 2 > max || state.src.slice(pos, pos + 2) !== '$$') return false
+
+    const firstRest = state.src.slice(pos + 2, max).trim()
+    // 单行块公式：$$ ... $$
+    if (firstRest.endsWith('$$') && firstRest.length >= 2) {
+      if (silent) return true
+      const token = state.push('math_block', 'math', 0)
+      token.content = firstRest.slice(0, -2).trim()
+      token.map = [startLine, startLine + 1]
+      state.line = startLine + 1
+      return true
+    }
+
+    let nextLine = startLine + 1
+    let found = false
+    while (nextLine < endLine) {
+      pos = state.bMarks[nextLine]! + state.tShift[nextLine]!
+      max = state.eMarks[nextLine]!
+      if (state.src.slice(pos, max).trim() === '$$') {
+        found = true
+        break
+      }
+      nextLine++
+    }
+    if (!found) return false
+    if (silent) return true
+
+    const lines: string[] = []
+    if (firstRest) lines.push(firstRest)
+    for (let i = startLine + 1; i < nextLine; i++) {
+      lines.push(state.src.slice(state.bMarks[i]!, state.eMarks[i]!))
+    }
+    const token = state.push('math_block', 'math', 0)
+    token.content = lines.join('\n').trim()
+    token.map = [startLine, nextLine + 1]
+    state.line = nextLine + 1
+    return true
+  })
+}
+
+const mdParser = markdownit('commonmark', { html: false, linkify: true }).enable('table')
+markdownItLatex(mdParser)
+
+export const parser = new MarkdownParser(
   markdownSchema,
-  markdownit('commonmark', { html: false, linkify: true }).enable('table'),
+  mdParser,
   {
     ...tableTokenHandlers,
+    math_inline: { node: 'math_inline', getAttrs: (token) => ({ tex: token.content }), noCloseToken: true },
+    math_block: { node: 'math_block', getAttrs: (token) => ({ tex: token.content }), noCloseToken: true },
     blockquote: { block: 'blockquote' },
     paragraph: { block: 'paragraph' },
     list_item: { block: 'list_item' },
@@ -156,6 +273,13 @@ const serializerNodes = {
   table_header(state: MarkdownSerializerState, node: ProseNode) {
     state.renderInline(node)
   },
+  math_inline(state: MarkdownSerializerState, node: ProseNode) {
+    state.write(`$${String(node.attrs.tex ?? '')}$`)
+  },
+  math_block(state: MarkdownSerializerState, node: ProseNode) {
+    state.write(`$$\n${String(node.attrs.tex ?? '')}\n$$`)
+    state.closeBlock(node)
+  },
   bullet_list(state: MarkdownSerializerState, node: ProseNode) {
       state.renderList(node, '  ', () => '- ')
     },
@@ -172,7 +296,7 @@ const serializerNodes = {
 
 const serializerMarks = defaultMarkdownSerializer.marks
 
-const serializer = new MarkdownSerializer(
+export const serializer = new MarkdownSerializer(
   // 管道符是 GFM 表格的结构字符，序列化时必须转义，否则单元格内容会破坏表格结构。
   serializerNodes,
   serializerMarks,
@@ -242,6 +366,15 @@ function buildPlugins(schema: Schema): Plugin[] {
         markInputRule(/(?:^|[^\w*])(\*\*[^*]+\*\*)$/, schema.marks.strong, 2),
         markInputRule(/(?:^|[^\w*])(\*[^*]+\*)$/, schema.marks.em, 1),
         markInputRule(/(?:^|[^\w`])(`[^`]+`)$/, schema.marks.code, 1),
+        new InputRule(/(?:^|\s)\$([^$\n]+)\$$/, (state, match, start, end) => {
+          const tex = match[1]?.trim()
+          if (!tex) return null
+          const prefixLen = match[0].startsWith('$') ? 0 : 1
+          return state.tr.replaceWith(start + prefixLen, end, schema.nodes.math_inline.create({ tex }))
+        }),
+        new InputRule(/^\$\$\s$/, (state, _match, start, end) =>
+          state.tr.replaceWith(start, end, schema.nodes.math_block.create({ tex: '' })),
+        ),
       ],
     }),
     keymap({
@@ -258,6 +391,109 @@ function buildPlugins(schema: Schema): Plugin[] {
   ]
 }
 
+class MathNodeView implements NodeView {
+  dom: HTMLElement
+  private node: ProseNode
+  private view: EditorView
+  private getPos: () => number | undefined
+  private display: boolean
+  private editing = false
+
+  constructor(node: ProseNode, view: EditorView, getPos: () => number | undefined, display: boolean) {
+    this.node = node
+    this.view = view
+    this.getPos = getPos
+    this.display = display
+    this.dom = document.createElement(display ? 'div' : 'span')
+    this.dom.className = display ? 'wsx-md-math-block' : 'wsx-md-math-inline'
+    this.dom.setAttribute(display ? 'data-math-block' : 'data-math-inline', String(node.attrs.tex ?? ''))
+    this.renderDisplay()
+    this.dom.addEventListener('click', (event) => {
+      event.stopPropagation()
+      if (!this.editing) this.enterEdit()
+    })
+  }
+
+  private renderDisplay(): void {
+    this.editing = false
+    this.dom.innerHTML = ''
+    const tex = String(this.node.attrs.tex ?? '')
+    const rendered = renderTexToSvg(tex, this.display)
+    if (rendered.ok) {
+      const box = document.createElement(this.display ? 'div' : 'span')
+      box.className = 'wsx-md-math-svg'
+      box.innerHTML = rendered.svg
+      box.title = tex
+      this.dom.appendChild(box)
+    } else {
+      const fallback = document.createElement('code')
+      fallback.className = 'wsx-md-math-error'
+      fallback.textContent = tex || (this.display ? '$$ ... $$' : '$ ... $')
+      fallback.title = `LaTeX 渲染失败：${rendered.error}`
+      this.dom.appendChild(fallback)
+    }
+  }
+
+  private enterEdit(): void {
+    this.editing = true
+    this.dom.innerHTML = ''
+    const initial = String(this.node.attrs.tex ?? '')
+    const input = document.createElement(this.display ? 'textarea' : 'input')
+    input.className = 'wsx-md-math-input'
+    input.value = initial
+    input.placeholder = this.display ? '输入 LaTeX 块公式（Ctrl/Cmd+Enter 确认）' : '输入 LaTeX 公式（Enter 确认）'
+    if (input instanceof HTMLTextAreaElement) {
+      input.rows = Math.max(2, initial.split('\n').length)
+    }
+
+    const commit = (save: boolean): void => {
+      if (!this.editing) return
+      const nextTex = input.value.trim()
+      this.editing = false
+      const pos = this.getPos()
+      if (save && pos !== undefined && nextTex !== initial) {
+        const tr = this.view.state.tr.setNodeMarkup(pos, undefined, { tex: nextTex })
+        this.view.dispatch(tr)
+      } else {
+        this.renderDisplay()
+      }
+      this.view.focus()
+    }
+
+    input.addEventListener('blur', () => commit(true))
+    input.addEventListener('keydown', (rawEvent) => {
+      const event = rawEvent as KeyboardEvent
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        commit(false)
+      } else if (event.key === 'Enter' && (!this.display || event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        commit(true)
+      }
+    })
+
+    this.dom.appendChild(input)
+    input.focus()
+    input.select()
+  }
+
+  update(node: ProseNode): boolean {
+    if (node.type !== this.node.type) return false
+    this.node = node
+    this.dom.setAttribute(this.display ? 'data-math-block' : 'data-math-inline', String(node.attrs.tex ?? ''))
+    if (!this.editing) this.renderDisplay()
+    return true
+  }
+
+  stopEvent(): boolean {
+    return this.editing
+  }
+
+  ignoreMutation(): boolean {
+    return true
+  }
+}
+
 export function createEditorView(
   host: HTMLElement,
   options: { value: string; onChange: (markdown: string) => void },
@@ -267,6 +503,10 @@ export function createEditorView(
       doc: parser.parse(options.value),
       plugins: buildPlugins(markdownSchema),
     }),
+    nodeViews: {
+      math_inline: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, false),
+      math_block: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, true),
+    },
     dispatchTransaction(transaction) {
       const next = view.state.apply(transaction)
       view.updateState(next)

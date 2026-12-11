@@ -5,14 +5,16 @@
 
 import type { Location } from '@ursi/location'
 import type { ExecResult } from '@ursi/resource-engine'
-import type { GitBranchesDto, GitBranchNodeDto, GitChangeDto, GitDiffDto, GitStatusDto } from '@ursi/git'
+import type { GitBranchesDto, GitBranchNodeDto, GitChangeDto, GitCommitDto, GitDiffDto, GitLogDto, GitStatusDto } from '@ursi/git'
 
 // Git 的 DTO 以 `@ursi/git` 为唯一事实源，命令执行的 DTO 以资源引擎为唯一事实源：前端 `import type` 这里。
 export type {
   GitBranchesDto,
   GitBranchNodeDto,
   GitChangeDto,
+  GitCommitDto,
   GitDiffDto,
+  GitLogDto,
   GitStatusDto,
 }
 /** fs-web 对外契约里命令执行的结果，与引擎的 `ExecResult` 同形。 */

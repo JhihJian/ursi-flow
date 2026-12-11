@@ -64,11 +64,29 @@ function createMockApi(initialWorkspaces: WorkspaceInfo[], initialTree: Record<s
       return updated.find((item) => item.name === newName)!
     }),
     gitStatus: vi.fn(async () => ({
+      isRepo: true,
+      root: '/tmp/proj-a',
       branch: 'main',
       ahead: 0,
       behind: 0,
+      latestCommitTitle: 'feat: 最新提交',
       changes: [],
-      ignored: [],
+      ignored: [['dist']],
+      additions: 0,
+      deletions: 0,
+    })),
+    gitLog: vi.fn(async () => ({
+      isRepo: true,
+      commits: [
+        {
+          hash: 'abcdef1234567890',
+          shortHash: 'abcdef1',
+          author: 'Alice',
+          date: '2026-12-11T10:00:00+08:00',
+          subject: 'feat: 最新提交',
+          body: '补充详细说明第一行\n补充详细说明第二行',
+        },
+      ],
     })),
   }
 
@@ -364,5 +382,41 @@ describe('FileExplorer 界面集成测试', () => {
     expect(observed).toEqual(['file:///tmp/proj-a', 'ssh://nm105/srv/proj-b'])
 
     unsubscribe()
+  })
+
+  it('git 忽略目录带淡显类，点击提交标题可查看 commit 历史与完整提交信息', async () => {
+    const rootA = makeKey('ws-a', [])
+    const distKey = makeKey('ws-a', ['dist'])
+    const api = createMockApi(workspaces, {
+      [rootA]: [
+        { name: 'dist', type: 'dir', size: 0, mtime: 1 },
+        { name: 'README.md', type: 'file', size: 10, mtime: 1 },
+      ],
+      [distKey]: [],
+    })
+
+    const { container } = render(
+      <FileExplorer
+        api={api}
+        onOpenFile={vi.fn()}
+        onFileDeleted={vi.fn()}
+        onWorkspaceRemoved={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(container.querySelector('.wsx-tree')).not.toBeNull())
+    const treeEl = container.querySelector('.wsx-tree') as HTMLElement
+    const distBtn = await within(treeEl).findByRole('button', { name: /dist/ })
+    expect(distBtn.closest('.wsx-tree-row')?.classList.contains('wsx-tree-row--ignored')).toBe(true)
+
+    const commitTitleBtn = await screen.findByRole('button', { name: 'feat: 最新提交' })
+    fireEvent.click(commitTitleBtn)
+
+    expect(await screen.findByText('提交历史（1 条）')).toBeTruthy()
+    const popoverRow = await screen.findByRole('button', { name: /feat: 最新提交.*abcdef1/ })
+    fireEvent.click(popoverRow)
+
+    expect(await screen.findByText('Alice')).toBeTruthy()
+    expect(await screen.findByText(/补充详细说明第一行/)).toBeTruthy()
   })
 })

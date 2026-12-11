@@ -18,8 +18,8 @@ export interface PopoverTreeRow {
   /** 显示名（路径末段）。 */
   name: string
   depth: number
-  kind: 'dir' | 'branch' | 'change-file' | 'change-dir'
-  /** 分支短 hash / 变更徽标字母。 */
+  kind: 'dir' | 'branch' | 'change-file' | 'change-dir' | 'commit'
+  /** 分支短 hash / 变更徽标字母 / commit 短 hash。 */
   meta?: string
   current?: boolean
   /** 目录行的展开态（决定箭头）。 */
@@ -28,6 +28,8 @@ export interface PopoverTreeRow {
   title?: string
   onClick?: () => void
   actions?: PopoverRowAction[]
+  /** 展开后的附加详情（如 commit 完整提交信息）。 */
+  detail?: ReactNode
 }
 
 interface PopoverState {
@@ -281,6 +283,7 @@ export function GitPopover({
                   ))}
                 </span>
               ) : null}
+              {row.detail ? <div className="wsx-git-popover-detail">{row.detail}</div> : null}
             </div>
           ))
         )}

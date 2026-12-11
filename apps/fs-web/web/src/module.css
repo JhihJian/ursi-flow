@@ -74,6 +74,12 @@
 }
 
 .wsx-git-commit-title {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-family: inherit;
   font-size: 11px;
   line-height: 1.4;
   color: var(--wsx-dim, var(--ws-muted, #999999));
@@ -81,6 +87,45 @@
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.wsx-git-commit-title:hover,
+.wsx-git-commit-title--open {
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  text-decoration: underline;
+}
+
+.wsx-git-popover-detail {
+  padding: 6px 8px 8px;
+  border-top: 1px dashed var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  background: var(--wsx-bg-subtle, #fafafa);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.wsx-git-commit-detail-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--wsx-dim, var(--ws-muted, #999999));
+  margin-bottom: 4px;
+}
+
+.wsx-git-commit-detail-subject {
+  font-weight: 600;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  word-break: break-word;
+}
+
+.wsx-git-commit-detail-body {
+  margin: 4px 0 0;
+  font-family: inherit;
+  font-size: 11px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
 }
 
 .wsx-git-bar {
@@ -834,6 +879,78 @@ button.wsx-git-sync-status {
 
 .wsx-md-editor .ProseMirror img {
   max-width: 100%;
+}
+
+.wsx-md-editor .ProseMirror table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75em 0;
+}
+
+.wsx-md-editor .ProseMirror th,
+.wsx-md-editor .ProseMirror td {
+  border: 1px solid var(--wsx-line, var(--ws-line, #d0d7de));
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.wsx-md-editor .ProseMirror th {
+  background: var(--wsx-bg-subtle, #f6f8fa);
+  font-weight: 600;
+}
+
+.wsx-md-math-inline {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  padding: 0 2px;
+  border-radius: 3px;
+  cursor: pointer;
+}
+
+.wsx-md-math-block {
+  display: block;
+  margin: 0.75em 0;
+  padding: 8px 10px;
+  text-align: center;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-x: auto;
+}
+
+.wsx-md-math-inline:hover,
+.wsx-md-math-block:hover {
+  background: var(--wsx-bg-subtle, #f6f8fa);
+}
+
+.wsx-md-math-svg svg {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
+}
+
+.wsx-md-math-error {
+  color: #cf222e;
+  background: rgba(207, 34, 46, 0.08);
+  padding: 1px 4px;
+  border-radius: 3px;
+}
+
+.wsx-md-math-input {
+  font-family: var(--wsx-mono, monospace);
+  font-size: 12px;
+  padding: 2px 6px;
+  border: 1px solid var(--wsx-ink, #1a1a1a);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--wsx-ink, #1a1a1a);
+}
+
+.wsx-md-math-block .wsx-md-math-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
 }
 
 .wsx-md-editor .ProseMirror-selectednode {

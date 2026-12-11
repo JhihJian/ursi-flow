@@ -46,6 +46,20 @@ export interface GitDiffDto {
   patch: string
 }
 
+export interface GitCommitDto {
+  hash: string
+  shortHash: string
+  author: string
+  date: string
+  subject: string
+  body: string
+}
+
+export interface GitLogDto {
+  isRepo: boolean
+  commits: GitCommitDto[]
+}
+
 /** `repoUri` 是工作目录位置，`segments` 是其内的路径段。 */
 export interface GitClient {
   status(repoUri: string): Promise<GitStatusDto>
@@ -56,4 +70,5 @@ export interface GitClient {
   stage(repoUri: string, segments: string[]): Promise<{ ok: true }>
   unstage(repoUri: string, segments: string[]): Promise<{ ok: true }>
   commit(repoUri: string, message: string): Promise<{ ok: true }>
+  log(repoUri: string, limit?: number): Promise<GitLogDto>
 }
