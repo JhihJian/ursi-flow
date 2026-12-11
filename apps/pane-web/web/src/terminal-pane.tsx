@@ -1,7 +1,7 @@
 import { TerminalView, type TerminalBridgeState, type TerminalSize } from '@ursi/terminal'
 import '@ursi/terminal/style.css'
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { deviceLabelOf, pathLabelOf } from './sidebar.tsx'
+import { deviceLabelOf, deviceToneStyle, pathLabelOf } from './sidebar.tsx'
 import { usePaneStore } from './store.tsx'
 
 const STATE_LABEL: Record<TerminalBridgeState, string> = {
@@ -128,7 +128,9 @@ export function PaneWorkspace() {
   return (
     <div className="pane-workspace">
       <div className="pane-workspace-header">
-        <span className="pane-device-badge">{deviceLabelOf(activeTab.cwd)}</span>
+        <span className="pane-device-badge" style={deviceToneStyle(activeTab.cwd)}>
+          {deviceLabelOf(activeTab.cwd)}
+        </span>
         <span className="pane-workspace-title" title={activeTab.cwd}>
           {activeTab.title}
         </span>
