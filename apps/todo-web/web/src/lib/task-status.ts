@@ -8,9 +8,9 @@ export const STATUS_ORDER: TaskStatus[] = ['pending', 'in_progress', 'done']
  * 界面只在此基础上列出下一步，迁移规则仍然由服务端裁决。
  */
 const NEXT_STATUS: Record<TaskStatus, TaskStatus[]> = {
-  pending: ['in_progress'],
+  pending: ['in_progress', 'done'],
   in_progress: ['done', 'pending'],
-  done: ['in_progress'],
+  done: ['in_progress', 'pending'],
 }
 
 export function nextStatuses(status: TaskStatus): TaskStatus[] {

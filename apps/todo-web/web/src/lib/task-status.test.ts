@@ -10,10 +10,10 @@ describe('task status transitions', () => {
     }
   })
 
-  it('与 todo-core 状态机保持一致', () => {
-    expect(nextStatuses('pending')).toEqual(['in_progress'])
+  it('支持任意不同状态之间的直接转换', () => {
+    expect(nextStatuses('pending')).toEqual(['in_progress', 'done'])
     expect(nextStatuses('in_progress')).toEqual(['done', 'pending'])
-    expect(nextStatuses('done')).toEqual(['in_progress'])
+    expect(nextStatuses('done')).toEqual(['in_progress', 'pending'])
   })
 
   it('迁移状态不需要弹窗强制输入字段', () => {

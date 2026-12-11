@@ -213,13 +213,20 @@ impl Task {
         }
 
         match (&self.status, &target) {
-            // pending -> in_progress
-            (Status::Pending, Status::InProgress) => {
-                self.assignee = ctx.assignee;
-                self.started_at = Some(Utc::now());
+            (_, Status::InProgress) => {
+                if self.status == Status::Pending {
+                    self.assignee = ctx.assignee;
+                }
+                if self.status == Status::Done {
+                    self.result = None;
+                    self.artifacts = Vec::new();
+                    self.finished_at = None;
+                }
+                if self.started_at.is_none() {
+                    self.started_at = Some(Utc::now());
+                }
             }
-            // in_progress -> done
-            (Status::InProgress, Status::Done) => {
+            (_, Status::Done) => {
                 if let Some(result) = ctx.result {
                     self.result = Some(result);
                 }
@@ -228,25 +235,18 @@ impl Task {
                 if ctx.log.is_some() {
                     self.log = ctx.log;
                 }
-                self.finished_at = Some(Utc::now());
+                let now = Utc::now();
+                if self.started_at.is_none() {
+                    self.started_at = Some(now);
+                }
+                self.finished_at = Some(now);
             }
-            // done -> in_progress (undo)
-            (Status::Done, Status::InProgress) => {
-                self.result = None;
-                self.artifacts = Vec::new();
-                self.finished_at = None;
-            }
-            // in_progress -> pending (abandon)
-            (Status::InProgress, Status::Pending) => {
+            (_, Status::Pending) => {
                 self.assignee = None;
                 self.started_at = None;
-            }
-            // All other transitions are invalid
-            _ => {
-                return Err(TodoError::InvalidTransition {
-                    from: self.status.to_string(),
-                    to: target.to_string(),
-                });
+                self.finished_at = None;
+                self.result = None;
+                self.artifacts = Vec::new();
             }
         }
 
@@ -402,27 +402,31 @@ mod tests {
     }
 
     #[test]
-    fn terminal_states_reject_transitions() {
-        // Done -> Pending is invalid (must go through InProgress via undo)
+    fn done_can_revert_directly_to_pending_or_in_progress() {
         let mut t1 = Task::new("1", "Test");
-        t1.transition(Status::InProgress, TransitionContext::default())
-            .unwrap();
         let ctx = TransitionContext {
             result: Some("done".into()),
             ..Default::default()
         };
         t1.transition(Status::Done, ctx).unwrap();
+        assert_eq!(t1.status, Status::Done);
+        assert!(t1.started_at.is_some());
+        assert!(t1.finished_at.is_some());
 
-        let err = t1
-            .transition(Status::Pending, TransitionContext::default())
-            .unwrap_err();
-        assert!(matches!(err, TodoError::InvalidTransition { .. }));
+        t1.transition(Status::Pending, TransitionContext::default())
+            .unwrap();
+        assert_eq!(t1.status, Status::Pending);
+        assert!(t1.result.is_none());
+        assert!(t1.started_at.is_none());
+        assert!(t1.finished_at.is_none());
 
-        // Done -> InProgress is allowed (undo)
+        t1.transition(Status::Done, TransitionContext::default())
+            .unwrap();
         t1.transition(Status::InProgress, TransitionContext::default())
             .unwrap();
         assert_eq!(t1.status, Status::InProgress);
         assert!(t1.result.is_none());
+        assert!(t1.finished_at.is_none());
     }
 
     #[test]
@@ -436,14 +440,17 @@ mod tests {
     }
 
     #[test]
-    fn illegal_pending_to_done() {
+    fn pending_can_transition_directly_to_done() {
         let mut task = Task::new("1", "Test");
         let ctx = TransitionContext {
             result: Some("skipped".into()),
             ..Default::default()
         };
-        let err = task.transition(Status::Done, ctx).unwrap_err();
-        assert!(matches!(err, TodoError::InvalidTransition { .. }));
+        task.transition(Status::Done, ctx).unwrap();
+        assert_eq!(task.status, Status::Done);
+        assert_eq!(task.result.as_deref(), Some("skipped"));
+        assert!(task.started_at.is_some());
+        assert!(task.finished_at.is_some());
     }
 
     #[test]

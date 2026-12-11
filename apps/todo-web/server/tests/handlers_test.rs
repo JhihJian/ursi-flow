@@ -456,7 +456,82 @@ fn task_create_update_and_delete() {
 }
 
 #[test]
-fn status_changes_follow_core_state_machine() {
+fn delete_task_clears_foreign_key_references() {
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+        CREATE TABLE projects (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            description TEXT,
+            path TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT
+        );
+        CREATE TABLE tasks (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            creator TEXT NOT NULL DEFAULT 'human',
+            created_at TEXT NOT NULL,
+            priority TEXT NOT NULL DEFAULT 'medium',
+            tags TEXT DEFAULT '[]',
+            parent_id TEXT REFERENCES tasks(id),
+            pre_id TEXT REFERENCES tasks(id),
+            due TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            assignee TEXT,
+            blocked_reason TEXT,
+            result TEXT,
+            artifacts TEXT DEFAULT '[]',
+            log TEXT,
+            started_at TEXT,
+            finished_at TEXT,
+            content TEXT,
+            project_id TEXT REFERENCES projects(id),
+            updated_at TEXT
+        );",
+    )
+    .unwrap();
+
+    let parent_id = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Parent".into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let child_id = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Child".into(),
+            parent_id: Some(parent_id.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let next_id = create_task(
+        &conn,
+        &CreateTaskRequest {
+            title: "Next".into(),
+            pre_id: Some(parent_id.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    delete_task(&conn, &parent_id).unwrap();
+
+    let remaining = fetch_tasks(&conn, None, None, None, None).unwrap();
+    assert_eq!(remaining.len(), 2);
+    let child = remaining.iter().find(|t| t.id == child_id).unwrap();
+    let next = remaining.iter().find(|t| t.id == next_id).unwrap();
+    assert!(child.parent_id.is_none());
+    assert!(next.pre_id.is_none());
+}
+
+#[test]
+fn status_changes_allow_direct_transitions() {
     let conn = setup();
     insert_project(&conn, "proj-a", "Alpha");
     let id = create_task(
@@ -475,8 +550,8 @@ fn status_changes_follow_core_state_machine() {
     )
     .unwrap();
 
-    // pending 不能直接跳到 done。
-    let skipped = update_task(
+    // pending 可以直接跳到 done。
+    update_task(
         &conn,
         &id,
         &UpdateTaskRequest {
@@ -485,37 +560,14 @@ fn status_changes_follow_core_state_machine() {
             ..update(&id)
         },
     )
-    .unwrap_err();
-    assert!(matches!(
-        skipped,
-        AppError::BadRequest {
-            code: "E_INVALID_TRANSITION",
-            ..
-        }
-    ));
-
-    // 进行中可以直接完成，不强制要求结果。
-    update_task(
-        &conn,
-        &id,
-        &UpdateTaskRequest {
-            status: Some(Status::InProgress),
-            ..update(&id)
-        },
-    )
     .unwrap();
-    update_task(
-        &conn,
-        &id,
-        &UpdateTaskRequest {
-            status: Some(Status::Done),
-            ..update(&id)
-        },
-    )
-    .unwrap();
+    let task = fetch_tasks(&conn, None, None, None, None).unwrap().remove(0);
+    assert_eq!(task.status, Status::Done);
+    assert!(task.started_at.is_some());
+    assert!(task.finished_at.is_some());
 
-    // 已完成任务不能直接回到 pending。
-    let rejected = update_task(
+    // 已完成任务可以直接回到 pending。
+    update_task(
         &conn,
         &id,
         &UpdateTaskRequest {
@@ -523,29 +575,34 @@ fn status_changes_follow_core_state_machine() {
             ..update(&id)
         },
     )
-    .unwrap_err();
-    assert!(matches!(rejected, AppError::BadRequest { .. }));
+    .unwrap();
+    let task = fetch_tasks(&conn, None, None, None, None).unwrap().remove(0);
+    assert_eq!(task.status, Status::Pending);
+    assert!(task.started_at.is_none());
+    assert!(task.finished_at.is_none());
+    assert!(task.result.is_none());
 }
 
 #[test]
-fn create_done_task_requires_result_and_sets_timestamps() {
+fn create_done_task_without_result_sets_timestamps() {
     let conn = setup();
-    let err = create_task(
+    let id_no_result = create_task(
         &conn,
         &CreateTaskRequest {
-            title: "Already done".into(),
+            title: "Already done without result".into(),
             status: Some(Status::Done),
             ..Default::default()
         },
     )
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        AppError::BadRequest {
-            code: "E_RESULT_REQUIRED",
-            ..
-        }
-    ));
+    .unwrap();
+    let task_no_result = fetch_tasks(&conn, None, None, None, None)
+        .unwrap()
+        .into_iter()
+        .find(|t| t.id == id_no_result)
+        .unwrap();
+    assert_eq!(task_no_result.status, Status::Done);
+    assert!(task_no_result.started_at.is_some());
+    assert!(task_no_result.finished_at.is_some());
 
     let id = create_task(
         &conn,

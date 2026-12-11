@@ -566,10 +566,6 @@ pub fn create_task(conn: &Connection, request: &CreateTaskRequest) -> ApiResult<
                 task.started_at = Some(chrono::Utc::now());
             }
             Status::Done => {
-                // 只有直接新建已完成任务时，结果必填。
-                if task.result.is_none() {
-                    return Err(TodoError::ResultRequired.into());
-                }
                 let now = chrono::Utc::now();
                 task.status = Status::Done;
                 task.started_at = Some(now);
@@ -691,7 +687,15 @@ pub fn append_task_result(conn: &Connection, id: &str, text: &str) -> ApiResult<
 pub fn delete_task(conn: &Connection, id: &str) -> ApiResult<()> {
     let columns = Columns::load(conn, "tasks", &db::TASK_FIELDS)?;
     read_task_by_id(conn, &columns, id)?;
-    conn.execute("DELETE FROM tasks WHERE id = ?", [id])?;
+    let tx = conn.unchecked_transaction()?;
+    if columns.has("parent_id") {
+        tx.execute("UPDATE tasks SET parent_id = NULL WHERE parent_id = ?", [id])?;
+    }
+    if columns.has("pre_id") {
+        tx.execute("UPDATE tasks SET pre_id = NULL WHERE pre_id = ?", [id])?;
+    }
+    tx.execute("DELETE FROM tasks WHERE id = ?", [id])?;
+    tx.commit()?;
     Ok(())
 }
 

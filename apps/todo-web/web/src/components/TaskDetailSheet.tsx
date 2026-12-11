@@ -53,8 +53,6 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
   const titleRef = useRef<HTMLTextAreaElement>(null)
   const heightRef = useRef(height)
 
-  const missingResult = detail.mode === 'new' && status === 'done' && !result.trim()
-
   const applyHeight = useCallback((next: number) => {
     heightRef.current = next
     setHeight(next)
@@ -141,14 +139,6 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
     if (!trimmed) {
       alert('Task title is required')
       titleRef.current?.focus()
-      return
-    }
-    // 只有直接新建已完成任务时，结果必填。
-    if (missingResult) {
-      alert('Creating a done task requires a result')
-      sheetRef.current
-        ?.querySelector<HTMLElement>('[data-field="result"] .ProseMirror')
-        ?.focus()
       return
     }
     const parsedTags = tags
@@ -248,7 +238,6 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
             <select
               className="detail-inline-select"
               value={status}
-              disabled={detail.mode === 'new'}
               onChange={(event) => setStatus(event.target.value as TaskStatus)}
             >
               {statuses.map((value) => (
@@ -314,9 +303,7 @@ function TaskDetailEditor({ detail }: { detail: DetailState }) {
       </div>
 
       <footer className="detail-footer">
-        <div className="detail-modes">
-          {missingResult ? <span className="detail-hint">Result required to finish</span> : null}
-        </div>
+        <div className="detail-modes" />
         <div className="detail-actions">
           {task && host.routeTask && (!shell || shell.enabled('router')) ? (
             <button

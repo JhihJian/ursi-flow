@@ -69,8 +69,9 @@ describe('buildTaskTree', () => {
         status: 'done',
         created_at: '2026-01-03T10:00:00Z',
       }),
-      makeTask('t3', 'Open earlier', {
+      makeTask('t3', 'Done earlier', {
         project_id: 'p3',
+        status: 'done',
         created_at: '2026-01-01T10:00:00Z',
       }),
     ]
@@ -162,19 +163,51 @@ describe('buildTaskTree', () => {
     expect(lane?.nodes.map((node) => node.task.id)).toEqual(['done-pre', 'open'])
   })
 
-  it('filters tasks by local creation date while keeping parent ancestors', () => {
+  it('filters only done tasks by local creation date while always keeping pending and in_progress tasks', () => {
     const projects = [makeProject('p1', 'Main', '2026-01-01T00:00:00Z')]
     const tasks = [
-      makeTask('old-parent', 'Old parent', { created_at: '2026-01-01T10:00:00Z' }),
-      makeTask('today-child', 'Today child', {
-        created_at: '2026-01-03T10:00:00Z',
-        parent_id: 'old-parent',
+      makeTask('old-done-parent', 'Old done parent', {
+        status: 'done',
+        created_at: '2026-01-01T10:00:00Z',
       }),
-      makeTask('old-unrelated', 'Old unrelated', { created_at: '2026-01-01T10:00:00Z' }),
+      makeTask('today-done-child', 'Today done child', {
+        status: 'done',
+        created_at: '2026-01-03T10:00:00Z',
+        parent_id: 'old-done-parent',
+      }),
+      makeTask('old-done-unrelated', 'Old done unrelated', {
+        status: 'done',
+        created_at: '2026-01-01T10:00:00Z',
+      }),
+      makeTask('old-pending', 'Old pending', {
+        status: 'pending',
+        created_at: '2026-01-01T10:00:00Z',
+      }),
+      makeTask('old-progress', 'Old progress', {
+        status: 'in_progress',
+        created_at: '2026-01-01T10:00:00Z',
+      }),
     ]
 
     const [lane] = buildTaskTree(projects, tasks, { dates: ['2026-01-03'] })
-    expect(lane?.nodes.map((node) => node.task.id)).toEqual(['old-parent'])
-    expect(lane?.nodes[0]?.children.map((node) => node.task.id)).toEqual(['today-child'])
+    expect(lane?.nodes.map((node) => node.task.id)).toEqual([
+      'old-done-parent',
+      'old-pending',
+      'old-progress',
+    ])
+    expect(lane?.nodes[0]?.children.map((node) => node.task.id)).toEqual(['today-done-child'])
+  })
+
+  it('always includes selectedProjectId lane even when it has no visible tasks', () => {
+    const projects = [
+      makeProject('p1', 'Empty Selected', '2026-01-01T00:00:00Z'),
+      makeProject('p2', 'Has Task', '2026-01-02T00:00:00Z'),
+      makeProject('p3', 'Empty Unselected', '2026-01-03T00:00:00Z'),
+    ]
+    const tasks = [makeTask('t1', 'Task 1', { project_id: 'p2' })]
+
+    const lanes = buildTaskTree(projects, tasks, { selectedProjectId: 'p1' })
+    expect(lanes.map((lane) => lane.id)).toEqual(['p1', 'p2'])
+    expect(lanes[0]?.nodes).toEqual([])
   })
 })

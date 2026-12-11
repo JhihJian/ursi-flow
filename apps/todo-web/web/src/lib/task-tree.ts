@@ -1,6 +1,37 @@
 import type { ProjectStats, Task } from '@/api/types'
 import { localDateKey } from './format'
-import { isOpenTask, UNASSIGNED_PROJECT_ID } from './task-graph'
+
+export const UNASSIGNED_PROJECT_ID = '__unassigned__'
+
+export type TaskRelationKind = 'parent' | 'pre'
+
+/** 未结束的任务：待办与进行中都还要在图与树上出现。 */
+export function isOpenTask(task: Task): boolean {
+  return task.status !== 'done'
+}
+
+/**
+ * 新关系会不会在关系链上形成环。
+ * parent 把 `from` 设为 `to` 的父任务，沿 `from` 的父链往上找 `to`；
+ * pre 把 `from` 设为 `to` 的前置，沿 `from` 的前置链往前找 `to`。
+ */
+export function relationCreatesCycle(
+  tasks: Task[],
+  kind: TaskRelationKind,
+  from: string,
+  to: string,
+): boolean {
+  if (from === to) return true
+  const byId = new Map(tasks.map((task) => [task.id, task]))
+  const visited = new Set<string>()
+  let current = kind === 'parent' ? byId.get(from)?.parent_id : byId.get(from)?.pre_id
+  while (current && !visited.has(current)) {
+    if (current === to) return true
+    visited.add(current)
+    current = kind === 'parent' ? byId.get(current)?.parent_id : byId.get(current)?.pre_id
+  }
+  return false
+}
 
 export interface TreeNode {
   task: Task
@@ -24,8 +55,10 @@ export interface TreeLane {
 export interface BuildTaskTreeOptions {
   /** 是否显示已完成与已取消任务，默认 true。 */
   showCompleted?: boolean
-  /** 按本地创建日期过滤；空数组或未提供表示不过滤。 */
+  /** 按本地创建日期过滤；仅作用于 done 任务，空数组或未提供表示不过滤。 */
   dates?: string[]
+  /** 当前选中的项目 ID；即使该项目没有可见任务，也在树状图中保留其泳道以便新增任务。 */
+  selectedProjectId?: string | null
 }
 
 function compareByCreation(a: Task, b: Task): number {
@@ -55,7 +88,7 @@ function filterTreeTasks(
     const matched = new Set<string>()
     const queue: Task[] = []
     for (const task of tasks) {
-      if (allowedDates.has(localDateKey(task.created_at))) {
+      if (task.status !== 'done' || allowedDates.has(localDateKey(task.created_at))) {
         matched.add(task.id)
         queue.push(task)
       }
@@ -255,7 +288,7 @@ export function buildTaskTree(
   const lanes: TreeLane[] = []
   for (const project of sortedProjects) {
     const laneTasks = tasksByLane.get(project.id) ?? []
-    if (laneTasks.length === 0) continue
+    if (laneTasks.length === 0 && project.id !== options.selectedProjectId) continue
     lanes.push({
       id: project.id,
       projectId: project.id,

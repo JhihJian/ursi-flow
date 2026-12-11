@@ -14,7 +14,6 @@ vi.mock('@/api/client', () => ({
 }))
 
 import * as api from '@/api/client'
-import { readPositions } from '@/lib/graph-positions'
 import { useTodoStore } from './todo-store'
 
 const mocked = vi.mocked(api)
@@ -60,8 +59,6 @@ function resetStore() {
     projects: [],
     tasks: [],
     graphTasks: [],
-    graphPositions: {},
-    view: 'list',
     selectedProjectId: null,
     projectsLoading: true,
     projectsError: false,
@@ -70,7 +67,6 @@ function resetStore() {
     detail: null,
     projectEditing: null,
     textPrompt: null,
-    graphUndo: [],
     statusFilter: null,
     dayCounts: [],
     dayFilter: [],
@@ -308,62 +304,21 @@ describe('status filter', () => {
   })
 })
 
-describe('graph positions', () => {
-  it('saves and resets manual positions per project', () => {
-    useTodoStore.setState({ selectedProjectId: 'p1', graphTasks: [task] })
-
-    useTodoStore.getState().setGraphPosition('t1', { x: 120, y: 260 })
-
-    expect(useTodoStore.getState().graphPositions).toEqual({ t1: { x: 120, y: 260 } })
-    expect(readPositions('p1')).toEqual({ t1: { x: 120, y: 260 } })
-
-    useTodoStore.getState().resetGraphPosition('t1')
-    expect(useTodoStore.getState().graphPositions).toEqual({})
-    expect(readPositions('p1')).toEqual({})
-  })
-
-  it('prunes positions of tasks that are no longer in the graph', () => {
-    useTodoStore.setState({
-      selectedProjectId: 'p1',
-      graphTasks: [task],
-      graphPositions: { gone: { x: 1, y: 2 } },
-    })
-
-    useTodoStore.getState().setGraphPosition('t1', { x: 10, y: 20 })
-
-    expect(useTodoStore.getState().graphPositions).toEqual({ t1: { x: 10, y: 20 } })
-  })
-
-  it('clears the whole layout for the project', () => {
-    useTodoStore.setState({
-      selectedProjectId: 'p1',
-      graphTasks: [task],
-      graphPositions: { t1: { x: 10, y: 20 } },
-    })
-
-    useTodoStore.getState().clearGraphPositions()
-
-    expect(useTodoStore.getState().graphPositions).toEqual({})
-    expect(readPositions('p1')).toEqual({})
-  })
-})
-
 describe('task relations', () => {
   const parent = { ...task, id: 'p', title: 'Parent' }
   const child = { ...task, id: 'c', title: 'Child' }
 
-  it('writes a parent relation and refreshes the project', async () => {
+  it('writes a parent relation and refreshes tasks', async () => {
     mocked.updateTask.mockResolvedValue({ success: true })
     useTodoStore.setState({
       selectedProjectId: 'p1',
-      view: 'graph',
       graphTasks: [parent, child],
     })
 
     await useTodoStore.getState().setTaskParent('c', 'p')
 
     expect(mocked.updateTask).toHaveBeenCalledWith('c', { parent_id: 'p' })
-    expect(mocked.listTasks).toHaveBeenCalledWith({ project: 'p1' })
+    expect(mocked.listTasks).toHaveBeenCalledWith({})
   })
 
   it('writes a prerequisite relation', async () => {
@@ -386,8 +341,10 @@ describe('task relations', () => {
   })
 
   it('clears a relation when the target is null', async () => {
+    const both = { ...child, parent_id: 'p', pre_id: 'p' }
     mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ graphTasks: [{ ...child, parent_id: 'p', pre_id: 'p' }] })
+    mocked.listTasks.mockResolvedValue({ tasks: [both] })
+    useTodoStore.setState({ graphTasks: [both] })
 
     await useTodoStore.getState().setTaskParent('c', null)
     await useTodoStore.getState().setTaskPredecessor('c', null)
@@ -451,62 +408,9 @@ describe('save task with record', () => {
   })
 })
 
-describe('graph undo', () => {
-  const parent = { ...task, id: 'p', title: 'Parent' }
-  const child = { ...task, id: 'c', title: 'Child' }
-
-  it('undoes a parent relation change', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ graphTasks: [{ ...child, parent_id: 'p' }] })
-
-    await useTodoStore.getState().setTaskParent('c', null)
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('c', { parent_id: null })
-
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('c', { parent_id: 'p' })
-  })
-
-  it('undoes a prerequisite change', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ graphTasks: [parent, child] })
-
-    await useTodoStore.getState().setTaskPredecessor('c', 'p')
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('c', { pre_id: 'p' })
-
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('c', { pre_id: null })
-  })
-
-  it('undoes a status change and restores previous result when undoing from done', async () => {
-    mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({
-      graphTasks: [{ ...task, status: 'done', result: 'shipped' }],
-    })
-
-    await useTodoStore.getState().setTaskStatus('t1', 'in_progress')
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('t1', { status: 'in_progress' })
-
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('t1', {
-      status: 'done',
-      result: 'shipped',
-    })
-  })
-
-  it('stops undoing when the stack is empty', async () => {
-    // 消费掉之前用例累积的撤销项，直到栈空。
-    for (let round = 0; round < 100; round += 1) {
-      await useTodoStore.getState().undoGraphAction()
-    }
-    const calls = mocked.updateTask.mock.calls.length
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask.mock.calls.length).toBe(calls)
-  })
-})
-
 describe('task view', () => {
-  it('loads all tasks on bootstrap when starting directly in tree view', async () => {
-    useTodoStore.setState({ view: 'tree', graphTasks: [] })
+  it('loads all tasks on bootstrap for tree view', async () => {
+    useTodoStore.setState({ graphTasks: [] })
     mocked.listProjects.mockResolvedValue({ projects: [projectA] })
     mocked.listTasks.mockResolvedValue({ tasks: [task] })
 
@@ -527,68 +431,23 @@ describe('task view', () => {
     expect(useTodoStore.getState().treeDayFilter).toEqual(['2026-12-03'])
   })
 
-  it('loads all tasks across projects without day filters when switching to tree view', async () => {
-    useTodoStore.setState({ selectedProjectId: 'p1', dayFilter: ['2026-11-24'] })
-
-    await useTodoStore.getState().setView('tree')
-
-    expect(useTodoStore.getState().view).toBe('tree')
-    expect(localStorage.getItem('todo-web.view')).toBe('tree')
-    expect(mocked.listTasks).toHaveBeenLastCalledWith({})
-    expect(useTodoStore.getState().graphTasks).toEqual([task])
-    expect(useTodoStore.getState().graphLoading).toBe(false)
-  })
-
-  it('loads the whole project without day filters when switching to the graph', async () => {
-    useTodoStore.setState({ selectedProjectId: 'p1', dayFilter: ['2026-11-24'] })
-
-    await useTodoStore.getState().setView('graph')
-
-    expect(useTodoStore.getState().view).toBe('graph')
-    expect(mocked.listTasks).toHaveBeenLastCalledWith({ project: 'p1' })
-    expect(useTodoStore.getState().graphTasks).toEqual([task])
-    expect(useTodoStore.getState().graphLoading).toBe(false)
-  })
-
-  it('reloads the graph after task changes while it is visible', async () => {
+  it('reloads all tasks after task changes', async () => {
     mocked.updateTask.mockResolvedValue({ success: true })
-    useTodoStore.setState({ selectedProjectId: 'p1', view: 'graph' })
+    useTodoStore.setState({ selectedProjectId: 'p1' })
 
     await useTodoStore.getState().moveTask(task, { status: 'in_progress' })
 
-    expect(mocked.listTasks).toHaveBeenCalledWith({ project: 'p1' })
+    expect(mocked.listTasks).toHaveBeenCalledWith({})
     expect(useTodoStore.getState().graphTasks).toEqual([task])
   })
 
-  it('keeps the graph data in step with the selected project', async () => {
-    useTodoStore.setState({ selectedProjectId: 'p1', view: 'graph' })
-
-    await useTodoStore.getState().selectProject('p2')
-
-    expect(useTodoStore.getState().graphTasks).toEqual([task])
-    expect(mocked.listTasks).toHaveBeenCalledWith({ project: 'p2' })
-  })
-
-  it('fetches all projects when graphScope is switched to all and persists scope', async () => {
-    useTodoStore.setState({ selectedProjectId: 'p1', view: 'graph', graphScope: 'project' })
-
-    await useTodoStore.getState().setGraphScope('all')
-
-    expect(useTodoStore.getState().graphScope).toBe('all')
-    expect(localStorage.getItem('todo-web.graph-scope')).toBe('all')
-    expect(mocked.listTasks).toHaveBeenLastCalledWith({})
-  })
-
-  it('reassigns task project across lanes, clears cross-project parent_id, and supports undo', async () => {
+  it('reassigns task project across lanes and clears cross-project parent_id', async () => {
     const parentTask = { ...task, id: 'p-parent', project_id: 'p1' }
     const childTask = { ...task, id: 'p-child', project_id: 'p1', parent_id: 'p-parent' }
     mocked.updateTask.mockResolvedValue({ success: true })
     useTodoStore.setState({
       selectedProjectId: 'p1',
-      view: 'graph',
-      graphScope: 'all',
       graphTasks: [parentTask, childTask],
-      graphUndo: [],
     })
 
     await useTodoStore.getState().setTaskProject('p-child', 'p2')
@@ -596,12 +455,6 @@ describe('task view', () => {
     expect(mocked.updateTask).toHaveBeenCalledWith('p-child', {
       project_id: 'p2',
       parent_id: null,
-    })
-
-    await useTodoStore.getState().undoGraphAction()
-    expect(mocked.updateTask).toHaveBeenLastCalledWith('p-child', {
-      project_id: 'p1',
-      parent_id: 'p-parent',
     })
   })
 })

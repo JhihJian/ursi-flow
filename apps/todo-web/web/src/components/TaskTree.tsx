@@ -498,8 +498,13 @@ export function TaskTree({ showCompleted }: { showCompleted: boolean }) {
 
   const tasksById = useMemo(() => new Map(tasks.map((task) => [task.id, task])), [tasks])
   const lanes = useMemo<TreeLane[]>(
-    () => buildTaskTree(projects, tasks, { showCompleted, dates: treeDayFilter }),
-    [projects, tasks, showCompleted, treeDayFilter],
+    () =>
+      buildTaskTree(projects, tasks, {
+        showCompleted,
+        dates: treeDayFilter,
+        selectedProjectId,
+      }),
+    [projects, tasks, showCompleted, treeDayFilter, selectedProjectId],
   )
 
   const openAt = (clientX: number, clientY: number, items: MenuItem[], heading?: string) => {
