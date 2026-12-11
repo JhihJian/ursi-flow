@@ -64,8 +64,8 @@ function SinglePaneTerminal({
     <div
       className="pane-terminal-slot"
       style={{
-        visibility: active ? 'visible' : 'hidden',
-        pointerEvents: active ? 'auto' : 'none',
+        visibility: active ? 'inherit' : 'hidden',
+        pointerEvents: active ? undefined : 'none',
         zIndex: active ? 1 : 0,
       }}
     >

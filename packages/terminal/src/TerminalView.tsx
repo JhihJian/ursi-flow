@@ -475,7 +475,7 @@ export function TerminalView({
       style={{
         background: terminalBackground(light),
         ...style,
-        visibility: active ? 'visible' : 'hidden',
+        visibility: active ? 'inherit' : 'hidden',
       }}
       onKeyDownCapture={handleKeyDownCapture}
       onContextMenu={onContextMenu}

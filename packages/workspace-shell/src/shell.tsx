@@ -283,6 +283,7 @@ function MainWorkspaceContent({
             key={km.id}
             className={active ? 'ws-workspace-keepalive is-active' : 'ws-workspace-keepalive is-hidden'}
             aria-hidden={!active || undefined}
+            inert={!active || undefined}
           >
             <Slot name={workspaceSlotName(km.id)} className="ws-slot" />
           </div>

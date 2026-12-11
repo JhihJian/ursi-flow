@@ -212,7 +212,7 @@ describe('<TerminalView />', () => {
     const rootEl = view.container.querySelector('.ursi-terminal') as HTMLElement
     expect(rootEl).not.toBeNull()
     expect(rootEl.getAttribute('data-theme')).toBe('dark')
-    expect(rootEl.style.visibility).toBe('visible')
+    expect(rootEl.style.visibility).toBe('inherit')
     expect(connectA).toHaveBeenCalledTimes(1)
     expect(readyHandle).not.toBeNull()
 
@@ -235,7 +235,7 @@ describe('<TerminalView />', () => {
     view.rerender(
       <TerminalView connect={connectB} active light fontSize={15} />,
     )
-    expect(rootEl.style.visibility).toBe('visible')
+    expect(rootEl.style.visibility).toBe('inherit')
     await flushAsync(40)
     expect(refreshSpy).toHaveBeenCalled()
     expect(focusSpy).toHaveBeenCalled()
