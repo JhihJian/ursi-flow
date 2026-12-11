@@ -52,6 +52,7 @@ export function FileView({ fileKey }: FileViewProps) {
   const workspaces = useTreeStore((state) => state.workspaces)
   const snapshot = useGitStore((state) => state.snapshot)
   const [sourceMode, setSourceMode] = useState(false)
+  const [previewTick, setPreviewTick] = useState(0)
   const [diffMode, setDiffMode] = useState(false)
   const [diffStaged, setDiffStaged] = useState(false)
   const [diffState, setDiffState] = useState<{ patch: string; loading: boolean; error: string | null }>({
@@ -121,7 +122,11 @@ export function FileView({ fileKey }: FileViewProps) {
     return <div className="wsx-view-error">读取失败：{entry.error}</div>
   }
 
-  const isMarkdown = keyName(fileKey).toLowerCase().endsWith('.md')
+  const lowerName = keyName(fileKey).toLowerCase()
+  const isMarkdown = lowerName.endsWith('.md')
+  const isHtml = lowerName.endsWith('.html') || lowerName.endsWith('.htm')
+  const rawPreviewUrl = api.rawUrl(workspaceId, path)
+  const htmlPreviewUrl = `${rawPreviewUrl}?v=${entry.mtime ?? 0}-${previewTick}`
   const saveCurrent = (): void => {
     void save(api, fileKey)
   }
@@ -217,14 +222,42 @@ export function FileView({ fileKey }: FileViewProps) {
               ) : null}
             </>
           ) : null}
-          {isMarkdown && !diffMode ? (
-            <button
-              type="button"
-              title={sourceMode ? '切换到所见即所得' : '切换到 Markdown 源码'}
-              onClick={() => setSourceMode((current) => !current)}
-            >
-              {sourceMode ? '预览' : '源码'}
-            </button>
+          {(isMarkdown || isHtml) && !diffMode ? (
+            <>
+              {isHtml && !sourceMode ? (
+                <>
+                  <button
+                    type="button"
+                    title="重新加载预览页面"
+                    onClick={() => setPreviewTick((cur) => cur + 1)}
+                  >
+                    刷新
+                  </button>
+                  <button
+                    type="button"
+                    title="在新标签页中打开静态页面"
+                    onClick={() => window.open(rawPreviewUrl, '_blank', 'noopener,noreferrer')}
+                  >
+                    新标签页
+                  </button>
+                </>
+              ) : null}
+              <button
+                type="button"
+                title={
+                  sourceMode
+                    ? isHtml
+                      ? '切换到静态 HTML 预览'
+                      : '切换到所见即所得'
+                    : isHtml
+                      ? '切换到 HTML 源码'
+                      : '切换到 Markdown 源码'
+                }
+                onClick={() => setSourceMode((current) => !current)}
+              >
+                {sourceMode ? '预览' : '源码'}
+              </button>
+            </>
           ) : null}
           {workspace ? (
             <>
@@ -275,9 +308,21 @@ export function FileView({ fileKey }: FileViewProps) {
           保存失败：{entry.error}（点击关闭）
         </button>
       ) : null}
+      {isHtml && !sourceMode && !diffMode && entry.dirty ? (
+        <div className="wsx-view-notice">
+          当前预览的是磁盘已保存版本，保存后会自动刷新。
+        </div>
+      ) : null}
       <div className="wsx-view-editor">
         {diffMode ? (
           <DiffPatchView patch={diffState.patch} loading={diffState.loading} error={diffState.error} />
+        ) : isHtml && !sourceMode ? (
+          <iframe
+            className="wsx-html-preview"
+            sandbox="allow-scripts allow-forms allow-popups"
+            src={htmlPreviewUrl}
+            title={keyName(fileKey)}
+          />
         ) : (
           <Suspense fallback={<div className="wsx-view-empty">编辑器加载中…</div>}>
             {isMarkdown && !sourceMode ? (

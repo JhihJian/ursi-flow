@@ -1088,3 +1088,50 @@ test('workspaces-follow 仅驻留内存可替换，且可直接固定为持久�
     await fs.rm(stateRoot, { recursive: true, force: true })
   }
 })
+
+test('raw 路由直出静态资源、支持目录 index.html 与沙箱 Origin: null', wrap(async (ctx) => {
+  await fs.mkdir(path.join(ctx.root, 'site', 'assets'), { recursive: true })
+  await fs.writeFile(path.join(ctx.root, 'site', 'index.html'), '<h1>hi</h1><link rel="stylesheet" href="./assets/app.css">', 'utf8')
+  await fs.writeFile(path.join(ctx.root, 'site', 'assets', 'app.css'), 'body { color: red; }', 'utf8')
+  await fs.writeFile(path.join(ctx.root, 'site', 'assets', 'app.js'), 'console.log(1)', 'utf8')
+
+  const htmlRes = await fetch(`${ctx.baseUrl}/raw/t/site/index.html`)
+  assert.equal(htmlRes.status, 200)
+  assert.equal(htmlRes.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.equal(htmlRes.headers.get('content-disposition'), null)
+  assert.match(await htmlRes.text(), /<h1>hi<\/h1>/)
+
+  const cssRes = await fetch(`${ctx.baseUrl}/raw/t/site/assets/app.css`, { headers: { origin: 'null' } })
+  assert.equal(cssRes.status, 200)
+  assert.equal(cssRes.headers.get('content-type'), 'text/css; charset=utf-8')
+  assert.equal(await cssRes.text(), 'body { color: red; }')
+
+  const jsRes = await fetch(`${ctx.baseUrl}/raw/t/site/assets/app.js`)
+  assert.equal(jsRes.status, 200)
+  assert.equal(jsRes.headers.get('content-type'), 'application/javascript; charset=utf-8')
+
+  // 目录无尾斜杠时 302 补齐尾斜杠；带尾斜杠时自动回退 index.html
+  const dirNoSlash = await fetch(`${ctx.baseUrl}/raw/t/site`, { redirect: 'manual' })
+  assert.equal(dirNoSlash.status, 302)
+  assert.equal(dirNoSlash.headers.get('location'), '/api/fs-web/raw/t/site/')
+
+  const dirWithSlash = await fetch(`${ctx.baseUrl}/raw/t/site/`)
+  assert.equal(dirWithSlash.status, 200)
+  assert.equal(dirWithSlash.headers.get('content-type'), 'text/html; charset=utf-8')
+  assert.match(await dirWithSlash.text(), /<h1>hi<\/h1>/)
+
+  // 跨站 Origin 仍然被拒绝，软链跳出 root 与路径越界同样被拒绝
+  const evil = await fetch(`${ctx.baseUrl}/raw/t/site/index.html`, { headers: { origin: 'https://evil.example.com' } })
+  assert.equal(evil.status, 403)
+  const outsideFile = path.join(os.tmpdir(), `fs-web-outside-${Date.now()}.txt`)
+  await fs.writeFile(outsideFile, 'secret', 'utf8')
+  try {
+    await fs.symlink(outsideFile, path.join(ctx.root, 'site', 'leak.txt'))
+    const leak = await fetch(`${ctx.baseUrl}/raw/t/site/leak.txt`)
+    assert.equal(leak.status, 403)
+  } finally {
+    await fs.rm(outsideFile, { force: true })
+  }
+  const escapeRes = await fetch(`${ctx.baseUrl}/raw/t/%2e%2e/etc/passwd`)
+  assert.equal(escapeRes.status, 404)
+}))

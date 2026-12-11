@@ -519,10 +519,12 @@ export async function createServer(
   /**
    * 跨站防护：浏览器发起的跨站请求必带 Origin。拒绝 Origin 主机既不是回环地址、
    * 也不等于 Host 头主机名的请求（挡住恶意网页盲打本服务）；curl 等无 Origin 的客户端不受影响。
+   * 对只读 raw 静态预览路由，放行沙箱 iframe（Origin: null）发起的同级资源请求。
    */
-  function assertSameOrigin(req: http.IncomingMessage): void {
+  function assertSameOrigin(req: http.IncomingMessage, allowNullOrigin = false): void {
     const origin = req.headers.origin
     if (!origin) return
+    if (allowNullOrigin && origin === 'null') return
     let parsed: URL
     try {
       parsed = new URL(origin)
@@ -542,6 +544,40 @@ export async function createServer(
     throw new ProviderError('forbidden_origin', 403, `拒绝跨站请求：Origin ${origin} 与服务主机不符`)
   }
 
+  const MIME_BY_EXT: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.htm': 'text/html; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.svg': 'image/svg+xml',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.webp': 'image/webp',
+    '.ico': 'image/x-icon',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+    '.otf': 'font/otf',
+    '.txt': 'text/plain; charset=utf-8',
+    '.md': 'text/plain; charset=utf-8',
+    '.xml': 'application/xml; charset=utf-8',
+    '.wasm': 'application/wasm',
+    '.pdf': 'application/pdf',
+    '.mp4': 'video/mp4',
+    '.webm': 'video/webm',
+    '.mp3': 'audio/mpeg',
+    '.wav': 'audio/wav',
+  }
+
+  function mimeOf(filename: string, fallback: string): string {
+    const ext = path.extname(filename).toLowerCase()
+    return MIME_BY_EXT[ext] ?? fallback
+  }
+
   async function handle(
     req: http.IncomingMessage,
     res: http.ServerResponse,
@@ -552,8 +588,44 @@ export async function createServer(
       send(res, 404, { code: 'bad_request', message: '未知接口' } satisfies ApiError)
       return
     }
-    assertSameOrigin(req)
     const route = pathname.slice(prefix.length).replace(/\/+$/, '')
+    const rawRoute = /^raw\/([^/]+)(?:\/(.*))?$/.exec(route)
+    assertSameOrigin(req, req.method === 'GET' && rawRoute !== null)
+
+    if (req.method === 'GET' && rawRoute) {
+      let workspaceId: string
+      let segments: string[]
+      try {
+        workspaceId = decodeURIComponent(rawRoute[1]!)
+        const rest = rawRoute[2] ?? ''
+        segments = rest ? rest.split('/').filter(Boolean).map((s) => decodeURIComponent(s)) : []
+      } catch {
+        throw new ProviderError('bad_request', 400, 'URL 路径编码非法')
+      }
+      const workspace = getWorkspace(workspaceId)
+      const provider = providerOf(workspace)
+      const isDirRequest = segments.length === 0 || (await provider.stat(workspace, segments)).type === 'dir'
+      if (isDirRequest) {
+        if (!pathname.endsWith('/')) {
+          const search = new URL(req.url ?? '/', 'http://localhost').search
+          res.writeHead(302, {
+            location: `${pathname}/${search}`,
+            'cache-control': 'no-store',
+          })
+          res.end()
+          return
+        }
+        segments = [...segments, 'index.html']
+      }
+      const { filename, mime, data } = await provider.download(workspace, segments)
+      res.writeHead(200, {
+        'content-type': mimeOf(filename, mime),
+        'content-length': String(data.length),
+        'cache-control': 'no-store',
+      })
+      res.end(data)
+      return
+    }
 
     if (req.method === 'GET' && route === 'workspaces') {
       send(res, 200, workspaceList())
@@ -593,7 +665,7 @@ export async function createServer(
       send(res, 405, {
         code: 'bad_request',
         message:
-          '本服务除 GET workspaces、GET browse、GET devices、GET devices/{name}/ssh-args、GET ssh-config/hosts 外一律 POST + JSON',
+          '本服务除 GET workspaces、GET browse、GET devices、GET devices/{name}/ssh-args、GET ssh-config/hosts、GET raw/{workspaceId}/* 外一律 POST + JSON',
       } satisfies ApiError)
       return
     }

@@ -150,6 +150,15 @@ export class WorkspaceApi {
     return this.post('read', { workspaceId, path })
   }
 
+  /** 构造静态资源直出 URL，供 HTML 预览 iframe 与新标签页加载相对路径资源。 */
+  rawUrl(workspaceId: string, path: string[]): string {
+    const base = this.baseUrl.replace(/\/+$/, '')
+    const encoded = path.map((seg) => encodeURIComponent(seg)).join('/')
+    return encoded
+      ? `${base}/raw/${encodeURIComponent(workspaceId)}/${encoded}`
+      : `${base}/raw/${encodeURIComponent(workspaceId)}/`
+  }
+
   /** 下载文件或目录（目录由服务端打包为 .tar.gz）；返回文件名与二进制 Blob。 */
   async download(workspaceId: string, path: string[]): Promise<{ filename: string; blob: Blob }> {
     const res = await fetch(`${this.baseUrl}/download`, {

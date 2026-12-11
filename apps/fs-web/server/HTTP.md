@@ -1,6 +1,6 @@
 # fs-web HTTP 契约
 
-基址 `/api/fs-web`。除 `GET workspaces`、`GET browse`、`GET devices`、`GET devices/{name}/ssh-args` 与 `GET ssh-config/hosts` 外一律 `POST + JSON body`；路径一律用 `path` 字段传 segments 数组（相对 workspace root），不走 URL 编码。错误统一 `{ code, message }`，code 取值见 `server/src/types.ts` 的 `ApiError`。
+基址 `/api/fs-web`。除 `GET workspaces`、`GET browse`、`GET devices`、`GET devices/{name}/ssh-args`、`GET ssh-config/hosts` 与 `GET raw/{workspaceId}/*` 外一律 `POST + JSON body`；路径一律用 `path` 字段传 segments 数组（相对 workspace root），不走 URL 编码。错误统一 `{ code, message }`，code 取值见 `server/src/types.ts` 的 `ApiError`。
 
 ## 安全边界
 
@@ -26,6 +26,7 @@
 | list | POST | `{ workspaceId, path }` | `{ entries: EntryDto[] }`（目录优先、按名排序） |
 | read | POST | `{ workspaceId, path }` | `{ content, mtime, size }`（>2MB 或含 NUL 报错） |
 | download | POST | `{ workspaceId, path }` | 二进制附件响应（`Content-Disposition: attachment`）；文件直传原始字节（`application/octet-stream`），目录打包为 `<目录名>.tar.gz`（`application/gzip`）；超 30MB 返回 413 `too_large` |
+| raw/{workspaceId}/* | GET | - | 静态资源直出（不设 `attachment`），按扩展名推断 `Content-Type`，供 `.html`/`.htm` 预览 `iframe` 与相对路径资源（CSS/JS/图片等）直接加载；目录无尾斜杠时 302 补齐 `/` 并回退 `index.html`；放行沙箱 `iframe` 的 `Origin: null` |
 | write | POST | `{ workspaceId, path, content, expectMtime?, overwrite? }` | `{ mtime }`；mtime 不一致返回 409 `conflict`；`overwrite: true` 跳过检查 |
 | stat | POST | `{ workspaceId, path }` | `EntryDto` |
 | git-status | POST | `{ workspaceId }` | `{ isRepo, root, branch, upstream?, changes: [{ path, index, worktree, kind }], additions, deletions }`；见下方注释 |
