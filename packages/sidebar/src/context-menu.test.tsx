@@ -271,3 +271,23 @@ test('父组件重渲染不把焦点拉回第一项：用户 Tab 到别的项后
   rerender(<ContextMenu state={{ x: 10, y: 10, items: [...items] }} onClose={onClose} container={host} />)
   expect(document.activeElement).toBe(buttons[1])
 })
+
+test('菜单关闭时若回调已把焦点移到新元素，不抢回 opener 焦点', () => {
+  const opener = document.createElement('button')
+  document.body.appendChild(opener)
+  opener.focus()
+  const input = document.createElement('input')
+  document.body.appendChild(input)
+
+  const { host, rerender, onClose } = mount({
+    x: 10,
+    y: 10,
+    items: [{ label: '新建文件', onSelect: () => input.focus() }],
+  })
+  const item = host.querySelector<HTMLButtonElement>('[role="menuitem"]')!
+  fireEvent.click(item)
+  rerender(<ContextMenu state={null} onClose={onClose} container={host} />)
+  expect(document.activeElement).toBe(input)
+  opener.remove()
+  input.remove()
+})

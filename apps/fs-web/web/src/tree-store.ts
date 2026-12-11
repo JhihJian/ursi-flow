@@ -72,7 +72,7 @@ interface TreeState {
   selectDir: (key: string | null) => void
   /** 展开并选中指定路径（用于从外部链接跳转定位文件）。 */
   revealPath: (workspaceId: string, segments: string[]) => Promise<void>
-  createDir: (parentKey: string, name: string) => Promise<void>
+  createDir: (parentKey: string, name: string) => Promise<boolean>
   createFile: (parentKey: string, name: string) => Promise<string | null>
   downloadEntry: (key: string) => Promise<void>
   renameEntry: (key: string, newName: string) => Promise<void>
@@ -362,8 +362,10 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         await get().reloadDir(parentKey)
       }
       scheduleGitRefresh(get().api, get().workspaces, workspaceId)
+      return true
     } catch (error) {
       set({ lastError: messageOf(error) })
+      return false
     }
   },
 
@@ -576,34 +578,17 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
 /**
  * 解析当前 fs-web 选中的目录位置 URI：
- * - 若选中行是目录（或根节点），取该目录位置；
- * - 若选中行是文件，取其父目录位置；
- * - 未选中行时回退当前激活 workspace 的根目录；
+ * - 只由目录和设备选中面板的激活 workspace 决定，取该 workspace 根目录；
+ * - 文件树侧面板内的节点选中（selectedDirKey）不影响全局位置上下文；
  * - 无激活 workspace 时返回 null。
  */
 export function resolveSelectedLocationUri(
-  state: Pick<TreeState, 'workspaces' | 'activeWorkspaceId' | 'selectedDirKey' | 'dirs' | 'locationOf'>,
+  state: Pick<TreeState, 'activeWorkspaceId' | 'locationOf'>,
 ): string | null {
-  const { activeWorkspaceId, selectedDirKey, dirs, locationOf } = state
+  const { activeWorkspaceId, locationOf } = state
   if (!activeWorkspaceId) return null
 
-  const rootKey = makeKey(activeWorkspaceId, [])
-  let targetKey = rootKey
-
-  if (selectedDirKey && keySegments(selectedDirKey).workspaceId === activeWorkspaceId) {
-    const segments = keySegments(selectedDirKey).path
-    if (segments.length === 0 || dirs[selectedDirKey]) {
-      targetKey = selectedDirKey
-    } else {
-      const parentKey = keyToParent(selectedDirKey)?.parentKey ?? rootKey
-      const parentEntries = dirs[parentKey]?.entries
-      const entryName = keyName(selectedDirKey)
-      const hit = parentEntries?.find((entry) => entry.name === entryName)
-      targetKey = hit?.type === 'file' ? parentKey : selectedDirKey
-    }
-  }
-
-  return locationOf(targetKey)?.uri ?? null
+  return locationOf(makeKey(activeWorkspaceId, []))?.uri ?? null
 }
 
 export { useGitRefreshOf }

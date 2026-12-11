@@ -49,60 +49,50 @@ describe('resolveSelectedLocationUri', () => {
     return parse(`${base.uri.replace(/\/$/, '')}/${rest.join('/')}`)
   }
 
-  it('无激活 workspace 时返回 null，未选中节点时回退根目录', () => {
+  it('无激活 workspace 时返回 null，有激活 workspace 时始终返回其根目录', () => {
     expect(
       resolveSelectedLocationUri({
-        workspaces,
         activeWorkspaceId: null,
-        selectedDirKey: null,
-        dirs: {},
         locationOf,
       }),
     ).toBeNull()
 
     expect(
       resolveSelectedLocationUri({
-        workspaces,
         activeWorkspaceId: 'ws-local',
-        selectedDirKey: null,
-        dirs: {},
         locationOf,
       }),
     ).toBe('file:///data/dev/proj')
-  })
-
-  it('选中目录取自身位置，选中文件取其父目录位置', () => {
-    const rootKey = makeKey('ws-ssh', [])
-    const dirKey = keyAppend(rootKey, 'src')
-    const fileKey = keyAppend(rootKey, 'README.md')
-    const dirs = {
-      [rootKey]: {
-        status: 'ready' as const,
-        entries: [
-          { name: 'src', type: 'dir' as const, size: 0, mtime: 1 },
-          { name: 'README.md', type: 'file' as const, size: 10, mtime: 1 },
-        ],
-      },
-    }
 
     expect(
       resolveSelectedLocationUri({
-        workspaces,
         activeWorkspaceId: 'ws-ssh',
-        selectedDirKey: dirKey,
-        dirs,
-        locationOf,
-      }),
-    ).toBe('ssh://nm105/srv/app/src')
-
-    expect(
-      resolveSelectedLocationUri({
-        workspaces,
-        activeWorkspaceId: 'ws-ssh',
-        selectedDirKey: fileKey,
-        dirs,
         locationOf,
       }),
     ).toBe('ssh://nm105/srv/app')
+  })
+
+  it('文件树侧面板选中子目录或文件不影响全局位置上下文', () => {
+    const rootKey = makeKey('ws-ssh', [])
+    const dirKey = keyAppend(rootKey, 'src')
+    const fileKey = keyAppend(rootKey, 'README.md')
+    const state = {
+      activeWorkspaceId: 'ws-ssh',
+      selectedDirKey: dirKey,
+      dirs: {
+        [rootKey]: {
+          status: 'ready' as const,
+          entries: [
+            { name: 'src', type: 'dir' as const, size: 0, mtime: 1 },
+            { name: 'README.md', type: 'file' as const, size: 10, mtime: 1 },
+          ],
+        },
+      },
+      locationOf,
+    }
+
+    const fileState = { ...state, selectedDirKey: fileKey }
+    expect(resolveSelectedLocationUri(state)).toBe('ssh://nm105/srv/app')
+    expect(resolveSelectedLocationUri(fileState)).toBe('ssh://nm105/srv/app')
   })
 })

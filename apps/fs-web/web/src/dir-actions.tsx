@@ -47,9 +47,11 @@ export function DirActions({
     try {
       if (creating === 'file') {
         const fileKey = await createFile(targetDirKey, trimmed)
-        if (fileKey) onFileCreated?.(fileKey)
+        if (!fileKey) return
+        onFileCreated?.(fileKey)
       } else {
-        await createDir(targetDirKey, trimmed)
+        const ok = await createDir(targetDirKey, trimmed)
+        if (!ok) return
       }
       close()
     } finally {

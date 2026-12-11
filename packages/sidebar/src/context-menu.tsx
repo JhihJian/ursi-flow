@@ -76,7 +76,11 @@ export function ContextMenu({ state, onClose, container }: ContextMenuProps) {
   useEffect(() => {
     if (open && !prevOpen.current) openerRef.current = document.activeElement as HTMLElement | null
     if (!open && prevOpen.current) {
-      openerRef.current?.focus?.()
+      // 菜单关闭时若回调已把焦点主动移到新元素（例如内联输入框 autoFocus），不要再抢回 opener。
+      const active = document.activeElement
+      if (!active || active === document.body) {
+        openerRef.current?.focus?.()
+      }
       openerRef.current = null
     }
     prevOpen.current = open
