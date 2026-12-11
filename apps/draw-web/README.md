@@ -18,6 +18,10 @@ apps/draw-web/
     src/canvas.tsx          Excalidraw 实例与场景序列化
     src/store.ts            集合/画布清单、选中、保存队列
     src/api.ts              HTTP 客户端
+  cli/             draw 命令行与 Agent Skill（集合/画布 CRUD + Excalidraw JSON 校验）
+    src/cli.mjs             CLI 入口（~/.local/bin/draw）
+    src/scene.mjs           Excalidraw JSON 规范化与校验器
+    skill/draw/SKILL.md     Excalidraw JSON 生成与排版规范
 ```
 
 编辑器单独分块：只有打开画布时才下载 Excalidraw 本体，模块首屏只有列表。
