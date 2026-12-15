@@ -51,7 +51,7 @@ pub struct Neighbors {
     pub adjacents: Vec<String>,
 }
 
-/// Parses a two-segment ursi-id strictly matching `^[1-9]\d*[A-Z]*[a-z]?$` in a single byte scan.
+/// Parses a two-segment ursi-id strictly matching `^[1-9]\d*[A-Z]{0,2}[a-z]?$` in a single byte scan.
 pub fn parse_id(id: &str) -> Option<ParsedId> {
     let bytes = id.as_bytes();
     if bytes.is_empty() || !(b'1'..=b'9').contains(&bytes[0]) {
@@ -71,6 +71,9 @@ pub fn parse_id(id: &str) -> Option<ParsedId> {
         i += 1;
     }
     let adj_end = i;
+    if adj_end - digits_end > 2 {
+        return None;
+    }
 
     let cong = if i < bytes.len() && bytes[i].is_ascii_lowercase() {
         let ch = bytes[i] as char;
@@ -161,6 +164,13 @@ pub fn allocate_id(
                 if !root_taken {
                     return Ok(next_num.to_string());
                 }
+            }
+
+            if parsed.adj.len() >= 2 {
+                return Err(IdError::new(
+                    "E_ADJACENT_DEPTH_EXCEEDED",
+                    format!("主干 {stem} 已达到最大相邻分支深度 2"),
+                ));
             }
 
             let target_child_len = stem.len() + 1;
@@ -256,7 +266,7 @@ impl<T: IdLookup> IdLookup for CountingLookup<T> {
     }
 }
 
-/// Strictly O(1) one-step implicit neighborhood retrieval (max 107 hash lookups).
+/// Strictly O(1) one-step implicit neighborhood retrieval (max 80 hash lookups).
 pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, IdError> {
     let parsed = parse_id(id)
         .ok_or_else(|| IdError::new("E_INVALID_ID", format!("非法编号: {id}")))?;
@@ -289,41 +299,37 @@ pub fn neighbors<S: IdLookup>(existing_ids: &S, id: &str) -> Result<Neighbors, I
         }
     };
 
-    // 2. Adjacents rule (1): root - 1 and root + 1 (at most 2 lookups).
-    if parsed.root > 1 {
-        let prev = (parsed.root - 1).to_string();
-        if prev != id && existing_ids.contains_id(&prev) {
-            push_adj(prev);
+    // 2. Adjacents rule (1): root - 1 and root + 1 only for pure numeric roots (at most 2 lookups).
+    if parsed.adj.is_empty() {
+        if parsed.root > 1 {
+            let prev = (parsed.root - 1).to_string();
+            if prev != id && existing_ids.contains_id(&prev) {
+                push_adj(prev);
+            }
         }
-    }
-    if let Some(next_root) = parsed.root.checked_add(1) {
-        let next = next_root.to_string();
-        if next != id && existing_ids.contains_id(&next) {
-            push_adj(next);
+        if let Some(next_root) = parsed.root.checked_add(1) {
+            let next = next_root.to_string();
+            if next != id && existing_ids.contains_id(&next) {
+                push_adj(next);
+            }
         }
     }
 
-    // 3. Adjacents rule (2): predecessor stem (if adj non-empty), plus stem[A-Z] and stem[a-z].
+    // 3. Adjacents rule (2): predecessor stem (if adj non-empty), plus stem[A-Z] when adj depth < 2.
     if !parsed.adj.is_empty() {
         let pred = &stem[..stem.len() - 1];
         if pred != id && existing_ids.contains_id(pred) {
             push_adj(pred.to_string());
         }
     }
-    for c in 'A'..='Z' {
-        buf.clear();
-        buf.push_str(stem);
-        buf.push(c);
-        if buf != id && existing_ids.contains_id(&buf) {
-            push_adj(buf.clone());
-        }
-    }
-    for c in 'a'..='z' {
-        buf.clear();
-        buf.push_str(stem);
-        buf.push(c);
-        if buf != id && !congener_set.contains(&buf) && existing_ids.contains_id(&buf) {
-            push_adj(buf.clone());
+    if parsed.adj.len() < 2 {
+        for c in 'A'..='Z' {
+            buf.clear();
+            buf.push_str(stem);
+            buf.push(c);
+            if buf != id && existing_ids.contains_id(&buf) {
+                push_adj(buf.clone());
+            }
         }
     }
 
@@ -358,6 +364,7 @@ mod tests {
         assert!(parse_id("0").is_none());
         assert!(parse_id("32aB").is_none());
         assert!(parse_id("32ab").is_none());
+        assert!(parse_id("32FAB").is_none());
         let p = parse_id("32Fa").unwrap();
         assert_eq!(p.root, 32);
         assert_eq!(p.stem, "32F");
@@ -380,6 +387,9 @@ mod tests {
             allocate_id(&used, Some(&ImplicitRelation::Congener { target: "1".into() })).unwrap(),
             "1a"
         );
+        let err = allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "32FA".into() }))
+            .unwrap_err();
+        assert_eq!(err.code, "E_ADJACENT_DEPTH_EXCEEDED");
     }
 
     #[test]
@@ -396,11 +406,11 @@ mod tests {
         let counting = CountingLookup::new(&ids);
         let res = neighbors(&counting, "32F").unwrap();
         assert_eq!(res.congeners, vec!["32Fa"]);
-        assert!(res.adjacents.contains(&"31".to_string()));
+        assert!(!res.adjacents.contains(&"31".to_string()));
         assert!(res.adjacents.contains(&"32".to_string()));
-        assert!(res.adjacents.contains(&"33".to_string()));
+        assert!(!res.adjacents.contains(&"33".to_string()));
         assert!(res.adjacents.contains(&"32G".to_string()));
         assert!(res.adjacents.contains(&"32FA".to_string()));
-        assert!(counting.count() <= 107);
+        assert!(counting.count() <= 80);
     }
 }
