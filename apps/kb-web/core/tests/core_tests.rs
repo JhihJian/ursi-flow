@@ -101,18 +101,17 @@ fn test_parse_id_and_allocate_id() {
     assert_eq!(allocate_id(&used, None).unwrap(), "1");
 
     used.insert("32".into());
-    // 33 free -> adjacent(32) == 33
-    assert_eq!(
-        allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "32".into() })).unwrap(),
-        "33"
-    );
-    used.insert("33".into());
-    // 33 taken -> adjacent(32) == 32A
+    // adjacent(32) always branches to 32A without stealing 33
     assert_eq!(
         allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "32".into() })).unwrap(),
         "32A"
     );
     used.insert("32A".into());
+    assert_eq!(
+        allocate_id(&used, None).unwrap(),
+        "33"
+    );
+    used.insert("33".into());
     assert_eq!(
         allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "32".into() })).unwrap(),
         "32B"
@@ -173,7 +172,7 @@ fn test_neighbors_32_and_32f() {
 
     let n32f = neighbors(&existing, "32F").unwrap();
     assert_eq!(n32f.congeners, vec!["32Fa"]);
-    assert_eq!(n32f.adjacents, vec!["31", "32", "32A", "32FA", "33"]);
+    assert_eq!(n32f.adjacents, vec!["32", "32A", "32FA"]);
 }
 
 #[test]

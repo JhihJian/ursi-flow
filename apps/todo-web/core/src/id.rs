@@ -75,13 +75,7 @@ mod tests {
         conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'sub 1a')", [&id1a])
             .unwrap();
 
-        let id2 = allocate_task_id(
-            &conn,
-            Some(&ImplicitRelation::Adjacent {
-                target: id1.clone(),
-            }),
-        )
-        .unwrap();
+        let id2 = allocate_task_id(&conn, None).unwrap();
         assert_eq!(id2, "2");
         conn.execute("INSERT INTO tasks (id, title) VALUES (?1, 'next 2')", [&id2])
             .unwrap();

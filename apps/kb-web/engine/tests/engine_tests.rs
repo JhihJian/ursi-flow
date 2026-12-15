@@ -307,7 +307,7 @@ fn test_auto_rebase_adjacent_32_becomes_32a_and_stale_conflict() {
                 idempotency_key: None,
                 ops: vec![CommitOp::CreateCard {
                     temp_id: Some("$n".into()),
-                    relation: Some(kb_core::ImplicitRelation::Adjacent { target: "32".into() }),
+                    relation: None,
                     card: draft("抢占33", &[], &[], &long_body("抢占")),
                 }],
             },

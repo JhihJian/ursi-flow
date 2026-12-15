@@ -152,20 +152,6 @@ pub fn allocate_id(
                 .ok_or_else(|| IdError::new("E_INVALID_ID", format!("非法目标编号: {target}")))?;
             let stem = &parsed.stem;
 
-            if parsed.adj.is_empty() {
-                let next_num = parsed
-                    .root
-                    .checked_add(1)
-                    .ok_or_else(|| IdError::new("E_ID_OVERFLOW", "根编号溢出"))?;
-                let root_taken = used_ids
-                    .iter()
-                    .filter_map(|id| parse_id(id))
-                    .any(|p| p.root == next_num);
-                if !root_taken {
-                    return Ok(next_num.to_string());
-                }
-            }
-
             if parsed.adj.len() >= 2 {
                 return Err(IdError::new(
                     "E_ADJACENT_DEPTH_EXCEEDED",
@@ -374,14 +360,16 @@ mod tests {
         let mut used = HashSet::new();
         assert_eq!(allocate_id(&used, None).unwrap(), "1");
         used.insert("1".into());
-        assert_eq!(
-            allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "1".into() })).unwrap(),
-            "2"
-        );
+        assert_eq!(allocate_id(&used, None).unwrap(), "2");
         used.insert("2".into());
         assert_eq!(
             allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "1".into() })).unwrap(),
             "1A"
+        );
+        used.insert("1A".into());
+        assert_eq!(
+            allocate_id(&used, Some(&ImplicitRelation::Adjacent { target: "1A".into() })).unwrap(),
+            "1AA"
         );
         assert_eq!(
             allocate_id(&used, Some(&ImplicitRelation::Congener { target: "1".into() })).unwrap(),

@@ -10,7 +10,7 @@
   - `compare_ids(a, b) -> Ordering`：按根整数、大写延伸、小写实例进行自然排序。
 - **单调分配**：
   - `ImplicitRelation::Congener { target }`：在目标主干 `stem` 后追加首个未占用的 `[a-z]`。
-  - `ImplicitRelation::Adjacent { target }`：纯数字主干优先分配 `D + 1`，否则在 `stem` 后追加首个未占用的 `[A-Z]`。
+  - `ImplicitRelation::Adjacent { target }`：在 `stem` 后追加首个未占用的 `[A-Z]`（最大深度 2）。
   - `allocate_id(used_ids, relation?) -> Result<String, IdError>`：基于已占用集合分配永不复用的新编号。
 - **$O(1)$ 邻域计算**：
   - `IdLookup` / `CountingLookup<T>`：抽象 $O(1)$ 成员查询与测试计数包装器。
