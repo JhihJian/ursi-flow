@@ -7,6 +7,7 @@ import { injectEditorApi, useEditorStore, registerGitSaveListener } from './edit
 import {
   registerEditorApiInjector,
   registerEphemeralWorkspaceCloseListener,
+  registerRefreshOpenFilesListener,
   scheduleGitRefresh,
   useTreeStore,
   registerGitRefresh,
@@ -28,6 +29,7 @@ registerGitSaveListener((workspaceId) => {
 registerEphemeralWorkspaceCloseListener((workspaceId) => {
   useEditorStore.getState().closeWorkspaceFiles(workspaceId)
 })
+registerRefreshOpenFilesListener((api) => useEditorStore.getState().refreshOpenFiles(api))
 
 function RefreshButton() {
   const activeWorkspaceId = useTreeStore((state) => state.activeWorkspaceId)

@@ -324,6 +324,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   refreshAll: async () => {
     for (const dir of get().openDirs) await get().reloadDir(dir.key)
     refreshGitIfLocal(get().api, get().workspaces, get().activeWorkspaceId)
+    await refreshOpenFilesListener?.(get().api)
   },
 
   selectDir: (key) => set({ selectedDirKey: key }),
@@ -619,4 +620,9 @@ function useGitRefreshOf(): GitRefreshLike {
 let ephemeralCloseListener: ((workspaceId: string) => void) | null = null
 export function registerEphemeralWorkspaceCloseListener(fn: (workspaceId: string) => void): void {
   ephemeralCloseListener = fn
+}
+
+let refreshOpenFilesListener: ((api: WorkspaceApi) => Promise<void>) | null = null
+export function registerRefreshOpenFilesListener(fn: (api: WorkspaceApi) => Promise<void>): void {
+  refreshOpenFilesListener = fn
 }

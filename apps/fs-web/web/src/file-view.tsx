@@ -43,6 +43,7 @@ export function FileView({ fileKey }: FileViewProps) {
   const openOrder = useEditorStore((state) => state.openOrder)
   const entry = editors[fileKey]
   const setActiveFile = useEditorStore((state) => state.setActiveFile)
+  const refreshFile = useEditorStore((state) => state.refreshFile)
   const closeFile = useEditorStore((state) => state.closeFile)
   const updateDraft = useEditorStore((state) => state.updateDraft)
   const save = useEditorStore((state) => state.save)
@@ -88,6 +89,21 @@ export function FileView({ fileKey }: FileViewProps) {
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
   }, [api, fileKey, save, entry?.status, diffMode])
+
+  // 窗口重新聚焦或切回标签页时，带节流地检查当前未修改文件是否有外部更新。
+  useEffect(() => {
+    if (entry?.status !== 'ready' || entry.dirty || entry.conflict) return
+    const check = (): void => {
+      if (document.visibilityState === 'hidden') return
+      void refreshFile(api, fileKey, { minIntervalMs: 2000 })
+    }
+    window.addEventListener('focus', check)
+    document.addEventListener('visibilitychange', check)
+    return () => {
+      window.removeEventListener('focus', check)
+      document.removeEventListener('visibilitychange', check)
+    }
+  }, [api, fileKey, refreshFile, entry?.status, entry?.dirty, entry?.conflict])
 
   useEffect(() => {
     if (!diffMode) return
@@ -326,7 +342,11 @@ export function FileView({ fileKey }: FileViewProps) {
         ) : (
           <Suspense fallback={<div className="wsx-view-empty">编辑器加载中…</div>}>
             {isMarkdown && !sourceMode ? (
-              <MarkdownEditor key={fileKey} value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} />
+              <MarkdownEditor
+                key={`${fileKey}:${entry.reloadVersion ?? 0}`}
+                value={entry.draft}
+                onChange={(value) => updateDraft(fileKey, value)}
+              />
             ) : (
               <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={keyName(fileKey)} />
             )}

@@ -40,4 +40,45 @@ describe('editor-store', () => {
     expect(entry.error).toBeUndefined()
     expect(entry.mtime).toBe(200)
   })
+
+  it('refreshes clean open files on refreshOpenFiles while preserving dirty drafts and respecting minIntervalMs', async () => {
+    const cleanKey = makeKey('ws1', ['clean.md'])
+    const dirtyKey = makeKey('ws1', ['dirty.md'])
+    let readCount = 0
+    let diskClean = { content: 'v1', mtime: 100 }
+    let diskDirty = { content: 'd1', mtime: 100 }
+
+    const api = {
+      read: async (_ws: string, path: string[]) => {
+        readCount += 1
+        return path[0] === 'clean.md' ? { ...diskClean } : { ...diskDirty }
+      },
+    } as unknown as WorkspaceApi
+
+    useEditorStore.setState({ editors: {}, openOrder: [], activeFileKey: null })
+    await useEditorStore.getState().openFile(api, cleanKey)
+    await useEditorStore.getState().openFile(api, dirtyKey)
+    useEditorStore.getState().updateDraft(dirtyKey, 'local edit')
+    const initialReloadVersion = useEditorStore.getState().editors[cleanKey]!.reloadVersion ?? 0
+    expect(readCount).toBe(2)
+
+    diskClean = { content: 'v2', mtime: 200 }
+    diskDirty = { content: 'd2', mtime: 200 }
+
+    // 带节流间隔时，刚读取过不会重复请求。
+    await useEditorStore.getState().refreshFile(api, cleanKey, { minIntervalMs: 10_000 })
+    expect(readCount).toBe(2)
+    expect(useEditorStore.getState().editors[cleanKey]!.draft).toBe('v1')
+
+    // 显式刷新（如点击刷新目录）立即重读未修改文件，不覆盖脏草稿。
+    await useEditorStore.getState().refreshOpenFiles(api)
+    expect(readCount).toBe(3)
+    const cleanEntry = useEditorStore.getState().editors[cleanKey]!
+    const dirtyEntry = useEditorStore.getState().editors[dirtyKey]!
+    expect(cleanEntry.draft).toBe('v2')
+    expect(cleanEntry.mtime).toBe(200)
+    expect(cleanEntry.reloadVersion).toBe(initialReloadVersion + 1)
+    expect(dirtyEntry.draft).toBe('local edit')
+    expect(dirtyEntry.dirty).toBe(true)
+  })
 })

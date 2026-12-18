@@ -10,6 +10,8 @@ export interface EditorEntry {
   dirty: boolean
   /** 保存遇 409 后置位；提供覆盖保存 / 放弃两条路。 */
   conflict?: boolean
+  /** 外部重读或放弃修改时递增，驱动非受控编辑器（如 ProseMirror）重挂载。 */
+  reloadVersion?: number
   error?: string
 }
 
@@ -20,6 +22,8 @@ interface EditorState {
   /** 当前激活查看的文件 key（脱离外壳全局 selection，避免与主模块选中冲突）。 */
   activeFileKey: string | null
   openFile: (api: WorkspaceApi, key: string) => Promise<void>
+  refreshFile: (api: WorkspaceApi, key: string, options?: { minIntervalMs?: number }) => Promise<void>
+  refreshOpenFiles: (api: WorkspaceApi) => Promise<void>
   setActiveFile: (key: string | null) => void
   closeFile: (key: string) => void
   /** workspace 被移除时批量关闭它的全部文件视图。 */
@@ -34,12 +38,22 @@ function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+const lastCheckedAt = new Map<string, number>()
+const inflightRefresh = new Map<string, Promise<void>>()
+
 export const useEditorStore = create<EditorState>((set, get) => ({
   editors: {},
   openOrder: [],
   activeFileKey: null,
 
-  setActiveFile: (key) => set({ activeFileKey: key }),
+  setActiveFile: (key) => {
+    set({ activeFileKey: key })
+    if (!key || !injectedApi) return
+    const entry = get().editors[key]
+    if (entry?.status === 'ready' && !entry.dirty && !entry.conflict) {
+      void get().refreshFile(injectedApi, key, { minIntervalMs: 1500 })
+    }
+  },
 
   openFile: async (api, key) => {
     const existing = get().editors[key]
@@ -55,14 +69,26 @@ export const useEditorStore = create<EditorState>((set, get) => ({
               : { status: 'loading', draft: '', mtime: 0, dirty: false },
           },
     }))
-    if (existing?.status === 'ready' && !existing.conflict) return
+    if (existing?.status === 'ready' && !existing.conflict) {
+      if (!existing.dirty) {
+        void get().refreshFile(api, key, { minIntervalMs: 1500 })
+      }
+      return
+    }
     try {
       const { workspaceId, path } = keySegments(key)
       const result = await api.read(workspaceId, path)
+      lastCheckedAt.set(key, Date.now())
       set((current) => ({
         editors: {
           ...current.editors,
-          [key]: { status: 'ready', draft: result.content, mtime: result.mtime, dirty: false },
+          [key]: {
+            status: 'ready',
+            draft: result.content,
+            mtime: result.mtime,
+            dirty: false,
+            reloadVersion: (current.editors[key]?.reloadVersion ?? 0) + 1,
+          },
         },
       }))
     } catch (error) {
@@ -75,7 +101,66 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     }
   },
 
+  refreshFile: async (api, key, options) => {
+    const entry = get().editors[key]
+    if (!entry || entry.status !== 'ready' || entry.dirty || entry.conflict) return
+
+    const minIntervalMs = options?.minIntervalMs ?? 0
+    if (minIntervalMs > 0) {
+      const last = lastCheckedAt.get(key) ?? 0
+      if (Date.now() - last < minIntervalMs) return
+    }
+
+    const existingPromise = inflightRefresh.get(key)
+    if (existingPromise) return existingPromise
+
+    const task = (async () => {
+      try {
+        const { workspaceId, path } = keySegments(key)
+        const result = await api.read(workspaceId, path)
+        lastCheckedAt.set(key, Date.now())
+        set((current) => {
+          const latest = current.editors[key]
+          // 异步返回期间若已关闭、被编辑成脏状态或进入冲突，则放弃覆盖。
+          if (!latest || latest.status !== 'ready' || latest.dirty || latest.conflict) {
+            return current
+          }
+          if (latest.mtime === result.mtime && latest.draft === result.content) {
+            return current
+          }
+          return {
+            editors: {
+              ...current.editors,
+              [key]: {
+                ...latest,
+                draft: result.content,
+                mtime: result.mtime,
+                dirty: false,
+                error: undefined,
+                reloadVersion: (latest.reloadVersion ?? 0) + 1,
+              },
+            },
+          }
+        })
+      } catch {
+        // 静默重检失败不打断当前阅读，更新时间避免失败后高频重试。
+        lastCheckedAt.set(key, Date.now())
+      } finally {
+        inflightRefresh.delete(key)
+      }
+    })()
+
+    inflightRefresh.set(key, task)
+    return task
+  },
+
+  refreshOpenFiles: async (api) => {
+    const keys = get().openOrder
+    await Promise.all(keys.map((key) => get().refreshFile(api, key)))
+  },
+
   closeFile: (key) => {
+    lastCheckedAt.delete(key)
     set((current) => {
       const editors = { ...current.editors }
       delete editors[key]
@@ -90,7 +175,11 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     set((current) => {
       const editors: Record<string, EditorEntry> = {}
       for (const [key, entry] of Object.entries(current.editors)) {
-        if (keySegments(key).workspaceId !== workspaceId) editors[key] = entry
+        if (keySegments(key).workspaceId !== workspaceId) {
+          editors[key] = entry
+        } else {
+          lastCheckedAt.delete(key)
+        }
       }
       const openOrder = current.openOrder.filter((key) => keySegments(key).workspaceId !== workspaceId)
       const activeFileKey =
@@ -118,6 +207,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
         expectMtime: entry.mtime,
         overwrite,
       })
+      lastCheckedAt.set(key, Date.now())
       set((current) => ({
         editors: {
           ...current.editors,
@@ -155,10 +245,17 @@ export const useEditorStore = create<EditorState>((set, get) => ({
     const { workspaceId, path } = keySegments(key)
     try {
       const result = await getApiOf().read(workspaceId, path)
+      lastCheckedAt.set(key, Date.now())
       set((current) => ({
         editors: {
           ...current.editors,
-          [key]: { status: 'ready', draft: result.content, mtime: result.mtime, dirty: false },
+          [key]: {
+            status: 'ready',
+            draft: result.content,
+            mtime: result.mtime,
+            dirty: false,
+            reloadVersion: (current.editors[key]?.reloadVersion ?? 0) + 1,
+          },
         },
       }))
     } catch (error) {
