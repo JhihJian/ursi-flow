@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import { ApiClientError, keySegments } from './api.ts'
+import { ApiClientError, isBinaryImageName, keyName, keySegments } from './api.ts'
 import type { WorkspaceApi } from './api.ts'
 
 export interface EditorEntry {
@@ -57,6 +57,25 @@ export const useEditorStore = create<EditorState>((set, get) => ({
 
   openFile: async (api, key) => {
     const existing = get().editors[key]
+    if (isBinaryImageName(keyName(key))) {
+      set((current) => ({
+        activeFileKey: key,
+        openOrder: current.openOrder.includes(key) ? current.openOrder : [...current.openOrder, key],
+        editors: existing?.status === 'ready'
+          ? current.editors
+          : {
+              ...current.editors,
+              [key]: {
+                status: 'ready',
+                draft: '',
+                mtime: Date.now(),
+                dirty: false,
+                reloadVersion: (current.editors[key]?.reloadVersion ?? 0) + 1,
+              },
+            },
+      }))
+      return
+    }
     set((current) => ({
       activeFileKey: key,
       openOrder: current.openOrder.includes(key) ? current.openOrder : [...current.openOrder, key],
@@ -102,6 +121,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   refreshFile: async (api, key, options) => {
+    if (isBinaryImageName(keyName(key))) return
     const entry = get().editors[key]
     if (!entry || entry.status !== 'ready' || entry.dirty || entry.conflict) return
 
@@ -199,6 +219,7 @@ export const useEditorStore = create<EditorState>((set, get) => ({
   },
 
   save: async (api, key, overwrite = false) => {
+    if (isBinaryImageName(keyName(key))) return
     const entry = get().editors[key]
     if (!entry || entry.status !== 'ready') return
     try {

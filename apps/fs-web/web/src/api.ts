@@ -344,3 +344,14 @@ export function keyName(key: FileKey): string {
   const parts = JSON.parse(key) as string[]
   return parts[parts.length - 1] ?? parts[0]!
 }
+
+const BINARY_IMAGE_EXTS = ['.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.avif']
+
+export function isBinaryImageName(filename: string): boolean {
+  const lower = filename.toLowerCase()
+  return BINARY_IMAGE_EXTS.some((ext) => lower.endsWith(ext))
+}
+
+export function isSvgName(filename: string): boolean {
+  return filename.toLowerCase().endsWith('.svg')
+}

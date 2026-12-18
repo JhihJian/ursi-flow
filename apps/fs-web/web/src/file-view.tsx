@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
 import { useOptionalWorkspace } from '@ursi/workspace-shell'
-import { keyName, keySegments } from './api.ts'
+import { isBinaryImageName, isSvgName, keyName, keySegments } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
 import { useGitStore } from './git-store.ts'
 import { useTreeStore } from './tree-store.ts'
@@ -54,6 +54,7 @@ export function FileView({ fileKey }: FileViewProps) {
   const snapshot = useGitStore((state) => state.snapshot)
   const [sourceMode, setSourceMode] = useState(false)
   const [previewTick, setPreviewTick] = useState(0)
+  const [imageError, setImageError] = useState(false)
   const [diffMode, setDiffMode] = useState(false)
   const [diffStaged, setDiffStaged] = useState(false)
   const [diffState, setDiffState] = useState<{ patch: string; loading: boolean; error: string | null }>({
@@ -65,7 +66,12 @@ export function FileView({ fileKey }: FileViewProps) {
   useEffect(() => {
     setDiffMode(false)
     setDiffState({ patch: '', loading: false, error: null })
+    setImageError(false)
   }, [fileKey])
+
+  useEffect(() => {
+    setImageError(false)
+  }, [previewTick, entry?.mtime])
 
   const { workspaceId, path } = keySegments(fileKey)
   const relPath = path.join('/')
@@ -77,9 +83,17 @@ export function FileView({ fileKey }: FileViewProps) {
     .join(' / ')
   const change = snapshot?.changes.find((c) => c.path.join('/') === relPath)
 
+  const fileName = keyName(fileKey)
+  const lowerName = fileName.toLowerCase()
+  const isBinaryImage = isBinaryImageName(fileName)
+  const isSvg = isSvgName(fileName)
+  const isMarkdown = lowerName.endsWith('.md')
+  const isHtml = lowerName.endsWith('.html') || lowerName.endsWith('.htm')
+  const isPreviewableImage = isBinaryImage || (isSvg && !sourceMode)
+
   // Ctrl/Cmd+S 统一在 FileView 拦截，Monaco 与 Markdown 所见即所得视图都能保存。
   useEffect(() => {
-    if (entry?.status !== 'ready' || diffMode) return
+    if (entry?.status !== 'ready' || diffMode || isBinaryImage) return
     const handler = (event: KeyboardEvent): void => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') {
         event.preventDefault()
@@ -88,7 +102,7 @@ export function FileView({ fileKey }: FileViewProps) {
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [api, fileKey, save, entry?.status, diffMode])
+  }, [api, fileKey, save, entry?.status, diffMode, isBinaryImage])
 
   // 窗口重新聚焦或切回标签页时，带节流地检查当前未修改文件是否有外部更新。
   useEffect(() => {
@@ -128,21 +142,9 @@ export function FileView({ fileKey }: FileViewProps) {
     }
   }, [diffMode, diffStaged, api, workspaceId, relPath, change?.index, change?.worktree])
 
-  if (!entry) {
-    return <div className="wsx-view-empty">文件未加载</div>
-  }
-  if (entry.status === 'loading') {
-    return <div className="wsx-view-empty">加载中…</div>
-  }
-  if (entry.status === 'error') {
-    return <div className="wsx-view-error">读取失败：{entry.error}</div>
-  }
-
-  const lowerName = keyName(fileKey).toLowerCase()
-  const isMarkdown = lowerName.endsWith('.md')
-  const isHtml = lowerName.endsWith('.html') || lowerName.endsWith('.htm')
   const rawPreviewUrl = api.rawUrl(workspaceId, path)
-  const htmlPreviewUrl = `${rawPreviewUrl}?v=${entry.mtime ?? 0}-${previewTick}`
+  const previewUrl = `${rawPreviewUrl}?v=${entry?.mtime ?? 0}-${previewTick}`
+  const isReady = entry?.status === 'ready'
   const saveCurrent = (): void => {
     void save(api, fileKey)
   }
@@ -159,8 +161,8 @@ export function FileView({ fileKey }: FileViewProps) {
     }
   }
   const closeCompanion = (): void => {
-    if (!entry.dirty) closeFile(fileKey)
-    if (entry.dirty || !useEditorStore.getState().activeFileKey) {
+    if (!entry?.dirty) closeFile(fileKey)
+    if (entry?.dirty || !useEditorStore.getState().activeFileKey) {
       workspace?.setCompanionOpen(false)
     }
   }
@@ -208,17 +210,17 @@ export function FileView({ fileKey }: FileViewProps) {
         <span className="wsx-view-path" title={dirLabel}>{dirLabel}</span>
         {openOrder.length <= 1 ? (
           <>
-            <span className="wsx-view-name" title={keyName(fileKey)}>{keyName(fileKey)}</span>
-            {entry.dirty ? <span className="wsx-view-dirty">未保存</span> : null}
+            <span className="wsx-view-name" title={fileName}>{fileName}</span>
+            {entry?.dirty ? <span className="wsx-view-dirty">未保存</span> : null}
           </>
         ) : null}
         <span className="wsx-view-actions">
-          {!entry.conflict ? (
+          {isReady && !entry.conflict && !isBinaryImage ? (
             <button type="button" className="wsx-view-save" onClick={saveCurrent}>
               保存
             </button>
           ) : null}
-          {change ? (
+          {isReady && change ? (
             <>
               <button
                 type="button"
@@ -238,68 +240,68 @@ export function FileView({ fileKey }: FileViewProps) {
               ) : null}
             </>
           ) : null}
-          {(isMarkdown || isHtml) && !diffMode ? (
+          {isReady && ((isHtml && !sourceMode) || isPreviewableImage) && !diffMode ? (
             <>
-              {isHtml && !sourceMode ? (
-                <>
-                  <button
-                    type="button"
-                    title="重新加载预览页面"
-                    onClick={() => setPreviewTick((cur) => cur + 1)}
-                  >
-                    刷新
-                  </button>
-                  <button
-                    type="button"
-                    title="在新标签页中打开静态页面"
-                    onClick={() => window.open(rawPreviewUrl, '_blank', 'noopener,noreferrer')}
-                  >
-                    新标签页
-                  </button>
-                </>
-              ) : null}
               <button
                 type="button"
-                title={
-                  sourceMode
-                    ? isHtml
-                      ? '切换到静态 HTML 预览'
-                      : '切换到所见即所得'
-                    : isHtml
-                      ? '切换到 HTML 源码'
-                      : '切换到 Markdown 源码'
-                }
-                onClick={() => setSourceMode((current) => !current)}
+                title="重新加载预览"
+                onClick={() => setPreviewTick((cur) => cur + 1)}
               >
-                {sourceMode ? '预览' : '源码'}
+                刷新
+              </button>
+              <button
+                type="button"
+                title="在新标签页中打开"
+                onClick={() => window.open(rawPreviewUrl, '_blank', 'noopener,noreferrer')}
+              >
+                新标签页
               </button>
             </>
+          ) : null}
+          {isReady && (isMarkdown || isHtml || isSvg) && !diffMode ? (
+            <button
+              type="button"
+              title={
+                sourceMode
+                  ? isHtml
+                    ? '切换到静态 HTML 预览'
+                    : isSvg
+                      ? '切换到图片预览'
+                      : '切换到所见即所得'
+                  : isHtml
+                    ? '切换到 HTML 源码'
+                    : isSvg
+                      ? '切换到 SVG 源码'
+                      : '切换到 Markdown 源码'
+              }
+              onClick={() => setSourceMode((current) => !current)}
+            >
+              {sourceMode ? '预览' : '源码'}
+            </button>
           ) : null}
           {workspace ? (
-            <>
-              <button
-                type="button"
-                title={workspace.companionMode === 'focus' ? '恢复与主应用并排分屏' : '暂时隐藏主应用，独占工作区'}
-                onClick={() =>
-                  workspace.setCompanionMode(workspace.companionMode === 'focus' ? 'split' : 'focus')
-                }
-              >
-                {workspace.companionMode === 'focus' ? '并排' : '独显'}
-              </button>
-              <button
-                type="button"
-                className="wsx-view-close"
-                title={entry.dirty ? '收起编辑视图（保留未保存草稿）' : '关闭文件'}
-                aria-label="关闭编辑视图"
-                onClick={closeCompanion}
-              >
-                ×
-              </button>
-            </>
+            <button
+              type="button"
+              title={workspace.companionMode === 'focus' ? '恢复与主应用并排分屏' : '暂时隐藏主应用，独占工作区'}
+              onClick={() =>
+                workspace.setCompanionMode(workspace.companionMode === 'focus' ? 'split' : 'focus')
+              }
+            >
+              {workspace.companionMode === 'focus' ? '并排' : '独显'}
+            </button>
           ) : null}
+          <button
+            type="button"
+            className="wsx-view-close"
+            title={entry?.dirty ? '收起编辑视图（保留未保存草稿）' : '关闭文件'}
+            aria-label="关闭编辑视图"
+            onClick={closeCompanion}
+          >
+            ×
+          </button>
         </span>
       </div>
-      {entry.conflict ? (
+      {isReady && entry.conflict ? (
         <div className="wsx-view-conflict">
           <span>文件已在磁盘上被修改，覆盖保存将丢弃磁盘版本。</span>
           <button
@@ -315,7 +317,7 @@ export function FileView({ fileKey }: FileViewProps) {
           </button>
         </div>
       ) : null}
-      {entry.error ? (
+      {isReady && entry.error ? (
         <button
           type="button"
           className="wsx-view-save-error"
@@ -324,20 +326,39 @@ export function FileView({ fileKey }: FileViewProps) {
           保存失败：{entry.error}（点击关闭）
         </button>
       ) : null}
-      {isHtml && !sourceMode && !diffMode && entry.dirty ? (
+      {isReady && (isHtml || isSvg) && !sourceMode && !diffMode && entry.dirty ? (
         <div className="wsx-view-notice">
           当前预览的是磁盘已保存版本，保存后会自动刷新。
         </div>
       ) : null}
       <div className="wsx-view-editor">
-        {diffMode ? (
+        {!entry ? (
+          <div className="wsx-view-empty">文件未加载</div>
+        ) : entry.status === 'loading' ? (
+          <div className="wsx-view-empty">加载中…</div>
+        ) : entry.status === 'error' ? (
+          <div className="wsx-view-error">读取失败：{entry.error}</div>
+        ) : diffMode ? (
           <DiffPatchView patch={diffState.patch} loading={diffState.loading} error={diffState.error} />
+        ) : isPreviewableImage ? (
+          imageError ? (
+            <div className="wsx-view-error">图片加载失败</div>
+          ) : (
+            <div className="wsx-image-preview-wrap">
+              <img
+                className="wsx-image-preview"
+                src={previewUrl}
+                alt={fileName}
+                onError={() => setImageError(true)}
+              />
+            </div>
+          )
         ) : isHtml && !sourceMode ? (
           <iframe
             className="wsx-html-preview"
             sandbox="allow-scripts allow-forms allow-popups"
-            src={htmlPreviewUrl}
-            title={keyName(fileKey)}
+            src={previewUrl}
+            title={fileName}
           />
         ) : (
           <Suspense fallback={<div className="wsx-view-empty">编辑器加载中…</div>}>
@@ -348,7 +369,7 @@ export function FileView({ fileKey }: FileViewProps) {
                 onChange={(value) => updateDraft(fileKey, value)}
               />
             ) : (
-              <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={keyName(fileKey)} />
+              <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={fileName} />
             )}
           </Suspense>
         )}

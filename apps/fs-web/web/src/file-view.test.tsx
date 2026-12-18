@@ -1,0 +1,90 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { WorkspaceApi, makeKey } from './api.ts'
+import { useEditorStore } from './editor-store.ts'
+import { FileView } from './file-view.tsx'
+import { useGitStore } from './git-store.ts'
+import { useTreeStore } from './tree-store.ts'
+
+describe('FileView', () => {
+  const api = new WorkspaceApi('/api/fs-web')
+
+  beforeEach(() => {
+    useTreeStore.setState({
+      api,
+      workspaces: [{ id: 'ws1', label: 'repo', root: 'file:///repo' }],
+    })
+    useGitStore.setState({ snapshot: null })
+    useEditorStore.setState({ editors: {}, openOrder: [], activeFileKey: null })
+  })
+
+  afterEach(() => {
+    cleanup()
+  })
+
+  it('renders close button and tab bar on read error so binary files can be closed', () => {
+    const textKey = makeKey('ws1', ['README.md'])
+    const binKey = makeKey('ws1', ['archive.bin'])
+
+    useEditorStore.setState({
+      activeFileKey: binKey,
+      openOrder: [textKey, binKey],
+      editors: {
+        [textKey]: { status: 'ready', draft: 'hi', mtime: 1, dirty: false },
+        [binKey]: {
+          status: 'error',
+          draft: '',
+          mtime: 0,
+          dirty: false,
+          error: '文件含 NUL 字节，按二进制处理，不进编辑器',
+        },
+      },
+    })
+
+    render(<FileView fileKey={binKey} />)
+
+    expect(screen.getByText('读取失败：文件含 NUL 字节，按二进制处理，不进编辑器')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+
+    const closeBtn = screen.getByRole('button', { name: '关闭编辑视图' })
+    fireEvent.click(closeBtn)
+
+    expect(useEditorStore.getState().editors[binKey]).toBeUndefined()
+    expect(useEditorStore.getState().openOrder).toEqual([textKey])
+    expect(useEditorStore.getState().activeFileKey).toBe(textKey)
+  })
+
+  it('renders image preview for binary image files without save button', async () => {
+    const imgKey = makeKey('ws1', ['assets', 'logo.png'])
+    await useEditorStore.getState().openFile(api, imgKey)
+
+    render(<FileView fileKey={imgKey} />)
+
+    const img = screen.getByRole('img', { name: 'logo.png' }) as HTMLImageElement
+    expect(img.getAttribute('src')).toContain('/api/fs-web/raw/ws1/assets/logo.png?v=')
+    expect(screen.queryByRole('button', { name: '保存' })).toBeNull()
+    expect(screen.getByRole('button', { name: '刷新' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '新标签页' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: '关闭编辑视图' })).toBeTruthy()
+  })
+
+  it('renders svg as image preview by default and allows switching to source mode', () => {
+    const svgKey = makeKey('ws1', ['icon.svg'])
+    useEditorStore.setState({
+      activeFileKey: svgKey,
+      openOrder: [svgKey],
+      editors: {
+        [svgKey]: { status: 'ready', draft: '<svg/>', mtime: 10, dirty: false },
+      },
+    })
+
+    render(<FileView fileKey={svgKey} />)
+
+    expect(screen.getByRole('img', { name: 'icon.svg' })).toBeTruthy()
+    const toggleBtn = screen.getByRole('button', { name: '源码' })
+    fireEvent.click(toggleBtn)
+    expect(screen.queryByRole('img', { name: 'icon.svg' })).toBeNull()
+    expect(screen.getByRole('button', { name: '预览' })).toBeTruthy()
+  })
+})

@@ -81,4 +81,30 @@ describe('editor-store', () => {
     expect(dirtyEntry.draft).toBe('local edit')
     expect(dirtyEntry.dirty).toBe(true)
   })
+
+  it('opens binary image files as ready without calling read, refresh, or write', async () => {
+    const imgKey = makeKey('ws1', ['assets', 'logo.png'])
+    let readCalls = 0
+    let writeCalls = 0
+    const api = {
+      read: async () => {
+        readCalls += 1
+        return { content: '', mtime: 1 }
+      },
+      write: async () => {
+        writeCalls += 1
+        return { mtime: 2 }
+      },
+    } as unknown as WorkspaceApi
+
+    useEditorStore.setState({ editors: {}, openOrder: [], activeFileKey: null })
+    await useEditorStore.getState().openFile(api, imgKey)
+    await useEditorStore.getState().refreshFile(api, imgKey)
+    await useEditorStore.getState().save(api, imgKey)
+
+    expect(readCalls).toBe(0)
+    expect(writeCalls).toBe(0)
+    expect(useEditorStore.getState().activeFileKey).toBe(imgKey)
+    expect(useEditorStore.getState().editors[imgKey]?.status).toBe('ready')
+  })
 })
