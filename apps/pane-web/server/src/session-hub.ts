@@ -10,7 +10,7 @@ import { PaneError } from './config.ts'
 import { defaultPaneConfigRegistry, type PaneConfigRegistry } from './config-registry.ts'
 import { getResourceEngine, isSelfDevice, listRegisteredDevices } from './remote.ts'
 
-export const SCAN_INTERVAL_MS = 2_000
+export const SCAN_INTERVAL_MS = 5_000
 
 export interface PaneSessionEntity {
   id: string

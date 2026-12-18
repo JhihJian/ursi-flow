@@ -132,3 +132,37 @@ test('fake engine：launch 等待期间 close 不调用 openPty', async () => {
     await stopRelayServer(server.server)
   }
 })
+
+test('心跳超时：客户端无 Pong 响应时自动触发 onDetach 并关闭 PTY 句柄', async () => {
+  let closed = false
+  let detached = false
+  const hooks: PtyRelayHooks<Data> = {
+    launch: ({ sessionId }) => ({
+      locationUri: 'file:///tmp',
+      command: ['cat'],
+      meta: { type: 'meta', sessionId },
+      data: { marker: 'hb' },
+    }),
+    onDetach: () => {
+      detached = true
+    },
+  }
+  const engine = fakeEngine(async () => ({
+    write: () => {},
+    resize: () => {},
+    close: () => {
+      closed = true
+    },
+  }))
+  const server = await startRelayServer(engine, hooks, { intervalMs: 200, timeoutMs: 350 })
+  try {
+    const client = await RawWsClient.connect(server.port, '/terminal/hb-timeout')
+    await client.waitForText('meta')
+    // RawWsClient 收到 Ping 不会自动回 Pong，等待超时后服务端应主动销毁连接并触发 onDetach
+    await client.waitForClose()
+    assert.equal(detached, true)
+    assert.equal(closed, true)
+  } finally {
+    await stopRelayServer(server.server)
+  }
+})

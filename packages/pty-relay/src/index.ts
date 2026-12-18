@@ -3,6 +3,7 @@ export {
   matchSessionId,
   type PtyLaunchSpec,
   type PtyRelayContext,
+  type PtyRelayHeartbeatOptions,
   type PtyRelayHooks,
   type PtyRelayOptions,
 } from './relay.ts'

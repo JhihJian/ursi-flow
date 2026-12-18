@@ -18,6 +18,8 @@ import {
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 /** 单帧上限：超过就丢弃整条连接，避免恶意长度把内存撑爆。 */
 const MAX_FRAME_BYTES = 16 * 1024 * 1024
+/** 单连接发送缓冲区上限：弱网下客户端长期无法消费时断开重连，避免内存和延迟无限堆积。 */
+const MAX_WRITABLE_BACKPRESS_BYTES = 4 * 1024 * 1024
 
 export const OPCODE = {
   text: 0x01,
@@ -112,11 +114,17 @@ export function decodeWsFrames(buffer: Buffer): { frames: DecodedWsFrame[]; rema
 export interface WsConnection {
   sendText: (frame: EventFrame | Record<string, unknown>) => void
   sendBinary: (data: Buffer) => void
+  sendPing: (payload?: Buffer) => void
   close: () => void
 }
 
 /** 完成握手后给 socket 套一层收发工具。 */
 export function acceptWebSocket(socket: Duplex, secKey: string): WsConnection {
+  // 禁用 Nagle 算法并开启 TCP KeepAlive，降低交互式终端在弱网下的小包延迟。
+  const tcp = socket as Duplex & { setNoDelay?: (noDelay?: boolean) => void; setKeepAlive?: (enable?: boolean, initialDelay?: number) => void }
+  tcp.setNoDelay?.(true)
+  tcp.setKeepAlive?.(true, 10_000)
+
   const acceptKey = createHash('sha1').update(secKey + WS_GUID).digest('base64')
   socket.write(
     [
@@ -129,6 +137,10 @@ export function acceptWebSocket(socket: Duplex, secKey: string): WsConnection {
   )
   const send = (frame: Buffer): void => {
     if (socket.destroyed || !socket.writable) return
+    if (socket.writableLength > MAX_WRITABLE_BACKPRESS_BYTES) {
+      socket.destroy(new Error('WebSocket write backpressure exceeded'))
+      return
+    }
     try {
       socket.write(frame)
     } catch {
@@ -138,6 +150,7 @@ export function acceptWebSocket(socket: Duplex, secKey: string): WsConnection {
   return {
     sendText: (frame) => send(encodeWsText(JSON.stringify(frame))),
     sendBinary: (data) => send(encodeWsBinary(data)),
+    sendPing: (payload = Buffer.alloc(0)) => send(encodeWsFrame(OPCODE.ping, payload)),
     close: () => {
       if (socket.destroyed) return
       try {

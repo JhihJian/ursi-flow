@@ -23,6 +23,8 @@ import {
 
 /** 单帧输入上限，与通道契约的分片大小一致。 */
 const MAX_INPUT_BYTES = 65_536
+const DEFAULT_PING_INTERVAL_MS = 5_000
+const DEFAULT_PONG_TIMEOUT_MS = 10_000
 
 export interface PtyLaunchSpec<TData = unknown> {
   /** PTY 工作目录的位置 URI（`file://` 或 `ssh://`）。 */
@@ -73,9 +75,18 @@ export interface PtyRelayContext<TData = unknown> {
   data: TData
 }
 
+export interface PtyRelayHeartbeatOptions {
+  /** 服务端发送 WS Ping 的间隔（默认 5000ms）。 */
+  intervalMs?: number
+  /** 未收到客户端 Pong 或任意数据帧的超时阈值（默认 10000ms）。 */
+  timeoutMs?: number
+}
+
 export interface PtyRelayOptions<TData = unknown> {
   engine: () => ResourceEngine
   hooks: PtyRelayHooks<TData>
+  /** 心跳保活配置；传 `false` 关闭，默认每 5s 发 Ping、10s 无响应断开半开连接。 */
+  heartbeat?: PtyRelayHeartbeatOptions | false
 }
 
 /** 从路径里取会话标识：`pathPattern` 里的 `:id` 段。 */
@@ -126,8 +137,18 @@ async function run(
   let context: PtyRelayContext<never> | null = null
   let handle: PtyHandle | null = null
   let incoming = head.length > 0 ? Buffer.from(head) : Buffer.alloc(0)
+  let lastSeenAt = Date.now()
+  let heartbeatTimer: ReturnType<typeof setInterval> | null = null
+
+  const stopHeartbeat = (): void => {
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer)
+      heartbeatTimer = null
+    }
+  }
 
   const closeHandle = (): void => {
+    stopHeartbeat()
     try {
       handle?.close()
     } catch {
@@ -149,15 +170,37 @@ async function run(
     notifyDetach()
   }
 
+  if (options.heartbeat !== false) {
+    const intervalMs = Math.max(200, options.heartbeat?.intervalMs ?? DEFAULT_PING_INTERVAL_MS)
+    const timeoutMs = Math.max(intervalMs, options.heartbeat?.timeoutMs ?? DEFAULT_PONG_TIMEOUT_MS)
+    heartbeatTimer = setInterval(() => {
+      if (detached || serverClosing || socket.destroyed) {
+        stopHeartbeat()
+        return
+      }
+      if (Date.now() - lastSeenAt > timeoutMs) {
+        markDetached()
+        socket.destroy(new Error('WebSocket heartbeat timeout'))
+        return
+      }
+      ws.sendPing()
+    }, intervalMs)
+    heartbeatTimer.unref?.()
+  }
+
   const processIncoming = (chunk: Buffer): void => {
     incoming = incoming.length > 0 ? Buffer.concat([incoming, chunk]) : chunk
     const { frames, remainder } = decodeWsFrames(incoming)
     incoming = remainder
     for (const frame of frames) {
+      lastSeenAt = Date.now()
       if (frame.opcode === OPCODE.close) {
         markDetached()
         ws.close()
         return
+      }
+      if (frame.opcode === OPCODE.pong) {
+        continue
       }
       if (frame.opcode === OPCODE.ping) {
         if (!socket.destroyed && socket.writable) {
@@ -195,6 +238,7 @@ async function run(
   try {
     launchSpec = await options.hooks.launch(launchContext)
   } catch (error) {
+    stopHeartbeat()
     serverClosing = true
     ws.sendText({ type: 'error', message: error instanceof Error ? error.message : String(error) })
     ws.close()
@@ -216,6 +260,7 @@ async function run(
       return
     }
     if (event.kind === 'exit') {
+      stopHeartbeat()
       if (detached) options.hooks.onDetachedExit?.(activeContext, event.exitCode)
       else options.hooks.onExit?.(activeContext, event.exitCode)
       serverClosing = true
@@ -224,6 +269,7 @@ async function run(
       return
     }
     if (event.kind === 'error') {
+      stopHeartbeat()
       options.hooks.onError?.(activeContext, event.error ?? 'PTY 异常')
       serverClosing = true
       ws.sendText({ type: 'error', message: event.error ?? 'PTY 异常' })
@@ -244,6 +290,7 @@ async function run(
       onPtyEvent,
     )
   } catch (error) {
+    stopHeartbeat()
     options.hooks.onError?.(activeContext, error instanceof Error ? error.message : String(error))
     serverClosing = true
     ws.sendText({

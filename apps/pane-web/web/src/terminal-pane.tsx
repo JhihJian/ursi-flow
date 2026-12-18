@@ -83,6 +83,7 @@ function SinglePaneTerminal({
 export function PaneWorkspace() {
   const { panes, activeId, pendingLaunches, closePane } = usePaneStore()
   const [connState, setConnState] = useState<Record<string, { state: TerminalBridgeState; message?: string }>>({})
+  const [reconnectSeq, setReconnectSeq] = useState<Record<string, number>>({})
   const [light, setLight] = useState(true)
 
   const tabs = useMemo<PaneTabItem[]>(() => {
@@ -124,6 +125,11 @@ export function PaneWorkspace() {
   }
 
   const activeConn = connState[activeTab.id]
+  const canReconnect = activeConn?.state === 'ended' || activeConn?.state === 'error'
+  const reconnectActive = () => {
+    setConnState((prev) => ({ ...prev, [activeTab.id]: { state: 'connecting' } }))
+    setReconnectSeq((prev) => ({ ...prev, [activeTab.id]: (prev[activeTab.id] ?? 0) + 1 }))
+  }
 
   return (
     <div className="pane-workspace">
@@ -141,6 +147,11 @@ export function PaneWorkspace() {
           {STATE_LABEL[activeConn?.state ?? 'connecting']}
           {activeConn?.message ? `：${activeConn.message}` : ''}
         </span>
+        {canReconnect && (
+          <button type="button" className="pane-btn" onClick={reconnectActive}>
+            重连
+          </button>
+        )}
         <button type="button" className="pane-btn" onClick={() => setLight((prev) => !prev)}>
           {light ? '亮色' : '暗色'}
         </button>
@@ -151,7 +162,7 @@ export function PaneWorkspace() {
       <div className="pane-terminal-stage">
         {tabs.map((tab) => (
           <SinglePaneTerminal
-            key={tab.id}
+            key={`${tab.id}:${reconnectSeq[tab.id] ?? 0}`}
             tab={tab}
             active={tab.id === activeTab.id}
             light={light}
