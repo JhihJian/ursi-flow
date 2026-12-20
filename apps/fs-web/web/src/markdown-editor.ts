@@ -10,6 +10,7 @@ import { addListNodes, liftListItem, sinkListItem, splitListItem } from 'prosemi
 import { EditorState, Plugin } from 'prosemirror-state'
 import { EditorView, type NodeView } from 'prosemirror-view'
 import { renderTexToSvg } from './latex.ts'
+import { isMermaidParams, renderMermaidToSvg } from './mermaid.ts'
 
 /**
  * 所见即所得的 Markdown 编辑器，做法对齐 prosemirror.net/examples/markdown（todo-web 同款）：
@@ -101,6 +102,21 @@ export const markdownSchema = new Schema({
     basicSchema.spec.nodes
       .append(tableNodesSpec)
       .append(mathNodesSpec)
+      .update('code_block', {
+        ...basicSchema.spec.nodes.get('code_block'),
+        attrs: { params: { default: '' } },
+        parseDOM: [
+          {
+            tag: 'pre',
+            preserveWhitespace: 'full',
+            getAttrs: (dom: Element) => ({ params: dom.getAttribute('data-params') ?? '' }),
+          },
+        ],
+        toDOM(node: ProseNode): DOMOutputSpec {
+          const params = String(node.attrs.params ?? '')
+          return params ? ['pre', { 'data-params': params }, ['code', 0]] : ['pre', ['code', 0]]
+        },
+      })
       .update('doc', { content: 'block+' }),
     'paragraph block*',
     'block',
@@ -494,6 +510,158 @@ class MathNodeView implements NodeView {
   }
 }
 
+class MermaidCodeBlockNodeView implements NodeView {
+  dom: HTMLElement
+  private node: ProseNode
+  private view: EditorView
+  private getPos: () => number | undefined
+  private editing = false
+  private destroyed = false
+  private renderToken = 0
+  private lastRenderedCode: string | null = null
+
+  constructor(node: ProseNode, view: EditorView, getPos: () => number | undefined) {
+    this.node = node
+    this.view = view
+    this.getPos = getPos
+    this.dom = document.createElement('div')
+    this.dom.className = 'wsx-md-mermaid-block'
+    this.dom.setAttribute('data-mermaid-block', '')
+    this.renderDisplay()
+    this.dom.addEventListener('click', (event) => {
+      event.stopPropagation()
+      if (!this.editing) this.enterEdit()
+    })
+  }
+
+  private renderDisplay(): void {
+    this.editing = false
+    const code = this.node.textContent
+    const token = ++this.renderToken
+    this.lastRenderedCode = code
+
+    if (!code.trim()) {
+      this.dom.innerHTML = ''
+      const empty = document.createElement('code')
+      empty.className = 'wsx-md-mermaid-placeholder'
+      empty.textContent = '```mermaid ... ```（点击编辑）'
+      this.dom.appendChild(empty)
+      return
+    }
+
+    if (!this.dom.querySelector('.wsx-md-mermaid-svg')) {
+      this.dom.innerHTML = ''
+      const loading = document.createElement('div')
+      loading.className = 'wsx-md-mermaid-loading'
+      loading.textContent = 'Mermaid 渲染中…'
+      this.dom.appendChild(loading)
+    }
+
+    void renderMermaidToSvg(code).then((rendered) => {
+      if (this.destroyed || this.editing || token !== this.renderToken) return
+      this.dom.innerHTML = ''
+      if (rendered.ok) {
+        const box = document.createElement('div')
+        box.className = 'wsx-md-mermaid-svg'
+        box.innerHTML = rendered.svg
+        box.title = '点击编辑 Mermaid 源码'
+        this.dom.appendChild(box)
+      } else {
+        const err = document.createElement('div')
+        err.className = 'wsx-md-mermaid-error'
+        err.textContent = `Mermaid 渲染失败：${rendered.error}`
+        const pre = document.createElement('pre')
+        const fallback = document.createElement('code')
+        fallback.textContent = code
+        pre.appendChild(fallback)
+        this.dom.appendChild(err)
+        this.dom.appendChild(pre)
+      }
+    })
+  }
+
+  private enterEdit(): void {
+    this.editing = true
+    this.renderToken++
+    this.dom.innerHTML = ''
+    const initial = this.node.textContent
+    const input = document.createElement('textarea')
+    input.className = 'wsx-md-mermaid-input'
+    input.value = initial
+    input.placeholder = '输入 Mermaid 图表源码（如 flowchart LR），Ctrl/Cmd+Enter 确认'
+    input.rows = Math.max(4, initial.split('\n').length + 1)
+
+    const commit = (save: boolean): void => {
+      if (!this.editing) return
+      const nextCode = input.value.replace(/\r\n/g, '\n')
+      this.editing = false
+      const pos = this.getPos()
+      if (save && pos !== undefined && nextCode !== initial) {
+        const from = pos + 1
+        const to = pos + 1 + this.node.content.size
+        const tr = nextCode.length > 0
+          ? this.view.state.tr.replaceWith(from, to, this.view.state.schema.text(nextCode))
+          : this.view.state.tr.delete(from, to)
+        this.view.dispatch(tr)
+      } else {
+        this.renderDisplay()
+      }
+      this.view.focus()
+    }
+
+    input.addEventListener('blur', () => commit(true))
+    input.addEventListener('keydown', (rawEvent) => {
+      const event = rawEvent as KeyboardEvent
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        commit(false)
+      } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey)) {
+        event.preventDefault()
+        commit(true)
+      }
+    })
+
+    this.dom.appendChild(input)
+    input.focus()
+    input.select()
+  }
+
+  update(node: ProseNode): boolean {
+    if (node.type !== this.node.type || !isMermaidParams(node.attrs.params)) return false
+    const codeChanged = node.textContent !== this.lastRenderedCode
+    this.node = node
+    if (!this.editing && codeChanged) this.renderDisplay()
+    return true
+  }
+
+  stopEvent(): boolean {
+    return this.editing
+  }
+
+  ignoreMutation(): boolean {
+    return true
+  }
+
+  destroy(): void {
+    this.destroyed = true
+    this.renderToken++
+  }
+}
+
+function createPlainCodeBlockNodeView(initialNode: ProseNode): NodeView {
+  const pre = document.createElement('pre')
+  const code = document.createElement('code')
+  pre.appendChild(code)
+  return {
+    dom: pre,
+    contentDOM: code,
+    update(node: ProseNode): boolean {
+      if (node.type !== initialNode.type) return false
+      return !isMermaidParams(node.attrs.params)
+    },
+  }
+}
+
 export function createEditorView(
   host: HTMLElement,
   options: { value: string; onChange: (markdown: string) => void },
@@ -506,6 +674,11 @@ export function createEditorView(
     nodeViews: {
       math_inline: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, false),
       math_block: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, true),
+      code_block: (node, editorView, getPos) => (
+        isMermaidParams(node.attrs.params)
+          ? new MermaidCodeBlockNodeView(node, editorView, getPos)
+          : createPlainCodeBlockNodeView(node)
+      ),
     },
     dispatchTransaction(transaction) {
       const next = view.state.apply(transaction)

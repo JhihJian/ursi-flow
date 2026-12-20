@@ -996,6 +996,56 @@ button.wsx-git-sync-status {
   resize: vertical;
 }
 
+.wsx-md-mermaid-block {
+  display: block;
+  margin: 0.75em 0;
+  padding: 8px 10px;
+  text-align: center;
+  border-radius: 4px;
+  cursor: pointer;
+  overflow-x: auto;
+}
+
+.wsx-md-mermaid-block:hover {
+  background: var(--wsx-bg-subtle, #f6f8fa);
+}
+
+.wsx-md-mermaid-svg svg {
+  max-width: 100%;
+  height: auto;
+}
+
+.wsx-md-mermaid-loading,
+.wsx-md-mermaid-placeholder {
+  font-family: var(--wsx-mono, monospace);
+  font-size: 12px;
+  color: var(--wsx-dim, var(--ws-muted, #999999));
+}
+
+.wsx-md-mermaid-error {
+  margin-bottom: 6px;
+  padding: 4px 8px;
+  text-align: left;
+  font-family: var(--wsx-mono, monospace);
+  font-size: 12px;
+  color: #cf222e;
+  background: rgba(207, 34, 46, 0.08);
+  border-radius: 3px;
+}
+
+.wsx-md-mermaid-input {
+  width: 100%;
+  box-sizing: border-box;
+  font-family: var(--wsx-mono, monospace);
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--wsx-ink, #1a1a1a);
+  border-radius: 3px;
+  background: #fff;
+  color: var(--wsx-ink, #1a1a1a);
+  resize: vertical;
+}
+
 .wsx-md-editor .ProseMirror-selectednode {
   outline: 1px solid var(--wsx-black, #000000);
 }
