@@ -17,7 +17,11 @@ function loadMermaid(): Promise<MermaidApi> {
       api.initialize({
         startOnLoad: false,
         securityLevel: 'strict',
-        theme: 'default',
+        theme: 'neutral',
+        themeVariables: {
+          fontFamily: '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif',
+          fontSize: '13px',
+        },
       })
       return api
     })

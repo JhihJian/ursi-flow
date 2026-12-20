@@ -98,7 +98,7 @@ describe('markdown-editor Mermaid 代码块', () => {
     })
 
     expect(host.querySelector('.wsx-md-mermaid-block')).not.toBeNull()
-    expect(host.querySelector('pre > code')?.textContent).toBe('const x = 1')
+    expect(host.querySelector('pre[data-params="ts"] > code')?.textContent).toBe('const x = 1')
     view.destroy()
     host.remove()
   })

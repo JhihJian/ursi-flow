@@ -651,13 +651,20 @@ class MermaidCodeBlockNodeView implements NodeView {
 function createPlainCodeBlockNodeView(initialNode: ProseNode): NodeView {
   const pre = document.createElement('pre')
   const code = document.createElement('code')
+  const syncParams = (node: ProseNode): void => {
+    const params = String(node.attrs.params ?? '').trim()
+    if (params) pre.setAttribute('data-params', params)
+    else pre.removeAttribute('data-params')
+  }
+  syncParams(initialNode)
   pre.appendChild(code)
   return {
     dom: pre,
     contentDOM: code,
     update(node: ProseNode): boolean {
-      if (node.type !== initialNode.type) return false
-      return !isMermaidParams(node.attrs.params)
+      if (node.type !== initialNode.type || isMermaidParams(node.attrs.params)) return false
+      syncParams(node)
+      return true
     },
   }
 }
