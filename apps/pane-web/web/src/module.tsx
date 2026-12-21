@@ -39,7 +39,7 @@ export function createPaneModule(options: PaneWebModuleOptions = {}): WorkspaceM
     version,
     Provider,
     Sidebar: (props) => <ShellPaneSidebar {...props} host={options.host} />,
-    Workspace: PaneWorkspace,
+    Workspace: () => <PaneWorkspace host={options.host} />,
     context: {
       kind: PANE_SESSION_KIND,
       summary: (selection) => selection.label ?? selection.id,

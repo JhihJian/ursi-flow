@@ -1,7 +1,7 @@
-import { TerminalView, type TerminalBridgeState, type TerminalSize } from '@ursi/terminal'
+import { TerminalView, type ParsedPathLink, type TerminalBridgeState, type TerminalSize } from '@ursi/terminal'
 import '@ursi/terminal/style.css'
 import { useCallback, useMemo, useRef, useState, type MouseEvent } from 'react'
-import { deviceLabelOf, deviceToneStyle, pathLabelOf } from './sidebar.tsx'
+import { deviceLabelOf, deviceToneStyle, pathLabelOf, type PaneModuleHost } from './sidebar.tsx'
 import { usePaneStore } from './store.tsx'
 
 const STATE_LABEL: Record<TerminalBridgeState, string> = {
@@ -25,11 +25,13 @@ function SinglePaneTerminal({
   active,
   light,
   onState,
+  openInFiles,
 }: {
   tab: PaneTabItem
   active: boolean
   light: boolean
   onState: (id: string, state: TerminalBridgeState, message?: string) => void
+  openInFiles?: PaneModuleHost['openInFiles']
 }) {
   const { api } = usePaneStore()
   const initialRef = useRef(tab)
@@ -60,6 +62,17 @@ function SinglePaneTerminal({
     event.preventDefault()
   }, [])
 
+  const handleOpenPath = useMemo(() => {
+    if (!openInFiles) return undefined
+    return (link: ParsedPathLink) => {
+      void openInFiles({
+        uri: initialRef.current.cwd,
+        filePath: link.path,
+        source: 'pane-web',
+      })
+    }
+  }, [openInFiles])
+
   return (
     <div
       className="pane-terminal-slot"
@@ -74,13 +87,14 @@ function SinglePaneTerminal({
         light={light}
         connect={connect}
         onState={handleState}
+        onOpenPath={handleOpenPath}
         onContextMenu={handleContextMenu}
       />
     </div>
   )
 }
 
-export function PaneWorkspace() {
+export function PaneWorkspace({ host }: { host?: PaneModuleHost } = {}) {
   const { panes, activeId, pendingLaunches, closePane } = usePaneStore()
   const [connState, setConnState] = useState<Record<string, { state: TerminalBridgeState; message?: string }>>({})
   const [reconnectSeq, setReconnectSeq] = useState<Record<string, number>>({})
@@ -167,6 +181,7 @@ export function PaneWorkspace() {
             active={tab.id === activeTab.id}
             light={light}
             onState={handleState}
+            openInFiles={host?.openInFiles}
           />
         ))}
       </div>

@@ -47,6 +47,7 @@ references:
 
 - `WS /api/panes/:id/terminal` 按 `config` 与 `cwd` 查询参数匹配 `Pane Config` 并经 `@ursi/pty-relay` 与 `@ursi/tmux-session` 打开或附着终端。
 - `DELETE /api/panes/:id` 终止对应受管 `tmux` 会话并立即触发集合移除通知。
+- 当宿主注入 `host.openInFiles` 时，在终端内按住 `Cmd`/`Ctrl` 点击文件路径会以当前会话工作目录 URI 为基准打开对应文件预览。
 
 ## 边界
 

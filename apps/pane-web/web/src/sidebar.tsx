@@ -15,6 +15,7 @@ export interface PaneModuleHost {
   createDir?: CreateDirFn
   devices?: () => Promise<DeviceOption[]>
   getSelectedLocation?: () => string | null
+  openInFiles?: (target: { uri: string; filePath?: string; source?: string; label?: string }) => Promise<void>
 }
 
 export interface PaneSidebarProps extends Partial<ModuleSidebarProps> {

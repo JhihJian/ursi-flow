@@ -414,6 +414,7 @@ const paneModule = createPaneModule({
     createDir: files.commands.createDir,
     devices: files.commands.listDevices,
     getSelectedLocation: files.commands.getSelectedLocation,
+    openInFiles: files.commands.openLocation,
   },
 })
 
@@ -469,6 +470,12 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
     to: 'fs-web',
     capability:
       'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
+  },
+  {
+    from: 'pane-web',
+    to: 'fs-web',
+    capability:
+      'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices；host.getSelectedLocation → fs.commands.getSelectedLocation；host.openInFiles → fs.commands.openLocation',
   },
   {
     from: 'assistant',

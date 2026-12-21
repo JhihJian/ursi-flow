@@ -326,7 +326,7 @@ export function TerminalView({
       onEvent: (event) => onEventRef.current?.(event),
       onCwd: (cwd) => onCwdRef.current?.(cwd),
       onTitleChange: (title) => onTitleChangeRef.current?.(title),
-      onOpenPath: (link) => onOpenPathRef.current?.(link),
+      onOpenPath: onOpenPathRef.current ? (link) => onOpenPathRef.current?.(link) : undefined,
       onCopyResult: handleCopyResult,
       onRendererChange: (kind) => {
         setRendererKind(kind)
