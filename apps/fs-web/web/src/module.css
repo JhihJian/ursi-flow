@@ -974,7 +974,24 @@ button.wsx-git-sync-status {
 
 .wsx-md-editor .ProseMirror img {
   max-width: 100%;
+  height: auto;
   border-radius: 4px;
+}
+
+.wsx-md-image {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.wsx-md-image-error {
+  display: inline-block;
+  padding: 2px 6px;
+  font-family: var(--wsx-mono, monospace);
+  font-size: 12px;
+  color: #cf222e;
+  background: rgba(207, 34, 46, 0.08);
+  border-radius: 3px;
 }
 
 .wsx-md-editor .ProseMirror table {

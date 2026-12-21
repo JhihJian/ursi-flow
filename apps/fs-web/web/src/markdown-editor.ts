@@ -669,16 +669,124 @@ function createPlainCodeBlockNodeView(initialNode: ProseNode): NodeView {
   }
 }
 
+/**
+ * 将 Markdown 图片链接解析为可访问的 URL：
+ * - 外链、协议相对与 data/blob 等 URI 原样返回；
+ * - 相对路径与根相对路径结合当前文档目录解析为 workspace 内的 segments，再交给 resolveImageUrl。
+ */
+export function resolveMarkdownImageSrc(
+  rawSrc: string,
+  baseDir: readonly string[] = [],
+  resolveImageUrl?: (path: string[]) => string,
+): string {
+  const src = rawSrc.trim()
+  if (!src || !resolveImageUrl) return rawSrc
+  if (/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(src) || src.startsWith('//')) return rawSrc
+
+  const suffixIndex = src.search(/[?#]/)
+  const pathPart = suffixIndex >= 0 ? src.slice(0, suffixIndex) : src
+  const suffix = suffixIndex >= 0 ? src.slice(suffixIndex) : ''
+  if (!pathPart) return rawSrc
+
+  const isRootRelative = pathPart.startsWith('/')
+  const segments = isRootRelative ? [] : [...baseDir]
+  for (const rawSeg of pathPart.split('/')) {
+    if (!rawSeg || rawSeg === '.') continue
+    let seg: string
+    try {
+      seg = decodeURIComponent(rawSeg)
+    } catch {
+      seg = rawSeg
+    }
+    if (seg === '..') {
+      if (segments.length === 0) return rawSrc
+      segments.pop()
+      continue
+    }
+    segments.push(seg)
+  }
+
+  if (segments.length === 0) return rawSrc
+  return `${resolveImageUrl(segments)}${suffix}`
+}
+
+class ImageNodeView implements NodeView {
+  dom: HTMLElement
+  private node: ProseNode
+  private baseDir: readonly string[]
+  private resolveImageUrl?: (path: string[]) => string
+  private renderedKey = ''
+
+  constructor(
+    node: ProseNode,
+    baseDir: readonly string[],
+    resolveImageUrl?: (path: string[]) => string,
+  ) {
+    this.node = node
+    this.baseDir = baseDir
+    this.resolveImageUrl = resolveImageUrl
+    this.dom = document.createElement('span')
+    this.dom.className = 'wsx-md-image'
+    this.render()
+  }
+
+  private render(): void {
+    const rawSrc = String(this.node.attrs.src ?? '')
+    const alt = this.node.attrs.alt == null ? '' : String(this.node.attrs.alt)
+    const title = this.node.attrs.title == null ? '' : String(this.node.attrs.title)
+    const resolvedSrc = resolveMarkdownImageSrc(rawSrc, this.baseDir, this.resolveImageUrl)
+    const nextKey = JSON.stringify([resolvedSrc, alt, title])
+    if (nextKey === this.renderedKey) return
+    this.renderedKey = nextKey
+
+    this.dom.innerHTML = ''
+    this.dom.setAttribute('data-md-src', rawSrc)
+
+    const img = document.createElement('img')
+    img.src = resolvedSrc
+    img.alt = alt
+    if (title) img.title = title
+    img.addEventListener('error', () => {
+      if (!this.dom.contains(img)) return
+      this.dom.innerHTML = ''
+      const fallback = document.createElement('span')
+      fallback.className = 'wsx-md-image-error'
+      fallback.textContent = `图片加载失败：${alt || rawSrc}`
+      fallback.title = rawSrc
+      this.dom.appendChild(fallback)
+    })
+    this.dom.appendChild(img)
+  }
+
+  update(node: ProseNode): boolean {
+    if (node.type !== this.node.type) return false
+    this.node = node
+    this.render()
+    return true
+  }
+
+  ignoreMutation(): boolean {
+    return true
+  }
+}
+
 export function createEditorView(
   host: HTMLElement,
-  options: { value: string; onChange: (markdown: string) => void },
+  options: {
+    value: string
+    onChange: (markdown: string) => void
+    baseDir?: readonly string[]
+    resolveImageUrl?: (path: string[]) => string
+  },
 ): EditorView {
+  const baseDir = options.baseDir ?? []
   const view = new EditorView(host, {
     state: EditorState.create({
       doc: parser.parse(options.value),
       plugins: buildPlugins(markdownSchema),
     }),
     nodeViews: {
+      image: (node) => new ImageNodeView(node, baseDir, options.resolveImageUrl),
       math_inline: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, false),
       math_block: (node, editorView, getPos) => new MathNodeView(node, editorView, getPos, true),
       code_block: (node, editorView, getPos) => (

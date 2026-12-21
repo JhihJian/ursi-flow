@@ -2,7 +2,7 @@
 import { describe, expect, it } from 'vitest'
 import { renderTexToSvg } from './latex.ts'
 import { isMermaidParams } from './mermaid.ts'
-import { createEditorView, parser, serializer } from './markdown-editor.ts'
+import { createEditorView, parser, resolveMarkdownImageSrc, serializer } from './markdown-editor.ts'
 
 describe('renderTexToSvg', () => {
   it('将合法 LaTeX 公式离线渲染为 SVG，空输入或语法错误时返回可降级错误', () => {
@@ -99,6 +99,56 @@ describe('markdown-editor Mermaid 代码块', () => {
 
     expect(host.querySelector('.wsx-md-mermaid-block')).not.toBeNull()
     expect(host.querySelector('pre[data-params="ts"] > code')?.textContent).toBe('const x = 1')
+    view.destroy()
+    host.remove()
+  })
+})
+
+describe('markdown-editor 图片与 SVG 链接渲染', () => {
+  const resolveAsset = (segments: string[]) =>
+    `/api/fs-web/raw/ws1/${segments.map((s) => encodeURIComponent(s)).join('/')}`
+
+  it('按文档目录解析相对路径、根相对路径与 URL 编码，保留 query/hash 与外链', () => {
+    expect(resolveMarkdownImageSrc('./arch.svg', ['docs'], resolveAsset))
+      .toBe('/api/fs-web/raw/ws1/docs/arch.svg')
+    expect(resolveMarkdownImageSrc('diagram.svg', ['docs', 'sub'], resolveAsset))
+      .toBe('/api/fs-web/raw/ws1/docs/sub/diagram.svg')
+    expect(resolveMarkdownImageSrc('../assets/架构%20图.svg?v=1#top', ['docs', 'sub'], resolveAsset))
+      .toBe('/api/fs-web/raw/ws1/docs/assets/%E6%9E%B6%E6%9E%84%20%E5%9B%BE.svg?v=1#top')
+    expect(resolveMarkdownImageSrc('/images/root.svg', ['docs'], resolveAsset))
+      .toBe('/api/fs-web/raw/ws1/images/root.svg')
+    expect(resolveMarkdownImageSrc('https://example.com/a.svg', ['docs'], resolveAsset))
+      .toBe('https://example.com/a.svg')
+    expect(resolveMarkdownImageSrc('data:image/svg+xml;utf8,<svg/>', ['docs'], resolveAsset))
+      .toBe('data:image/svg+xml;utf8,<svg/>')
+    expect(resolveMarkdownImageSrc('../../escape.svg', ['docs'], resolveAsset))
+      .toBe('../../escape.svg')
+  })
+
+  it('在编辑器视图中渲染相对 SVG 图片链接并在序列化时保留原始路径', () => {
+    const md = '![系统架构](./arch.svg "架构图")'
+    const doc = parser.parse(md)
+    expect(serializer.serialize(doc)).toBe(md)
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const view = createEditorView(host, {
+      value: md,
+      onChange: () => {},
+      baseDir: ['docs'],
+      resolveImageUrl: resolveAsset,
+    })
+
+    const img = host.querySelector('.wsx-md-image img') as HTMLImageElement | null
+    expect(img).not.toBeNull()
+    expect(img?.getAttribute('src')).toBe('/api/fs-web/raw/ws1/docs/arch.svg')
+    expect(img?.getAttribute('alt')).toBe('系统架构')
+    expect(img?.getAttribute('title')).toBe('架构图')
+
+    img?.dispatchEvent(new Event('error'))
+    const err = host.querySelector('.wsx-md-image-error')
+    expect(err?.textContent).toBe('图片加载失败：系统架构')
+
     view.destroy()
     host.remove()
   })

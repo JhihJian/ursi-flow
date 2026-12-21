@@ -367,6 +367,8 @@ export function FileView({ fileKey }: FileViewProps) {
                 key={`${fileKey}:${entry.reloadVersion ?? 0}`}
                 value={entry.draft}
                 onChange={(value) => updateDraft(fileKey, value)}
+                baseDir={path.slice(0, -1)}
+                resolveImageUrl={(segments) => api.rawUrl(workspaceId, segments)}
               />
             ) : (
               <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={fileName} />
