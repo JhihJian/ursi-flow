@@ -218,7 +218,7 @@ function markdownItLatex(md: ReturnType<typeof markdownit>): void {
     token.map = [startLine, nextLine + 1]
     state.line = nextLine + 1
     return true
-  })
+  }, { alt: ['paragraph', 'reference', 'blockquote', 'list'] })
 }
 
 const mdParser = markdownit('commonmark', { html: false, linkify: true }).enable('table')

@@ -57,6 +57,41 @@ describe('markdown-editor LaTeX 与表格', () => {
     view.destroy()
     host.remove()
   })
+
+  it('列表项和段落后紧跟（无空行）的块级公式也能中断段落并渲染', () => {
+    const md = [
+      '1. **输入字母表收敛**：',
+      '   $$',
+      '   \\Sigma = \\mathrm{Inst}(\\mathit{origin}, \\mathit{dedup\\_id}?) \\mid \\mathrm{ToolRes}(\\mathit{call\\_id}, \\mathit{outcome})',
+      '   $$',
+      '2. **单行块公式**：',
+      '   $$ a + b = c $$',
+      '3. **选择性接收**：',
+      '   $$',
+      '   \\mathrm{next}(s, q) = \\begin{cases} q[0] & s = \\mathrm{Idle} \\end{cases}',
+      '   $$',
+      '   后续说明文本。',
+    ].join('\n')
+
+    const doc = parser.parse(md)
+    const out = serializer.serialize(doc)
+    expect(out).toContain('\\Sigma = \\mathrm{Inst}')
+    expect(out).toContain('a + b = c')
+    expect(out).toContain('\\mathrm{next}(s, q)')
+
+    const host = document.createElement('div')
+    document.body.appendChild(host)
+    const view = createEditorView(host, {
+      value: md,
+      onChange: () => {},
+    })
+
+    const blocks = host.querySelectorAll('.wsx-md-math-block svg')
+    expect(blocks).toHaveLength(3)
+    expect(host.querySelectorAll('.wsx-md-math-error')).toHaveLength(0)
+    view.destroy()
+    host.remove()
+  })
 })
 
 describe('markdown-editor Mermaid 代码块', () => {
