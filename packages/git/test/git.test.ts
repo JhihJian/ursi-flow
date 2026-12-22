@@ -96,7 +96,7 @@ test('暂存、提交、取消暂存的完整往返', async (t) => {
   await git.stage(uri, ['a.txt'])
   st = await git.status(uri)
   assert.equal(st.changes[0]!.index, 'A')
-  assert.match((await git.diff(uri, [], true)).patch, /\+hello/)
+  assert.match((await git.diff(uri, [], 'staged')).patch, /\+hello/)
 
   await git.commit(uri, 'first')
   st = await git.status(uri)
@@ -200,4 +200,44 @@ test('git.log 返回提交历史与完整提交信息，空仓库与非仓库各
   const nonRepo = fs.mkdtempSync(path.join(os.tmpdir(), 'ursi-nonrepo-'))
   t.after(() => fs.rmSync(nonRepo, { recursive: true, force: true }))
   assert.deepEqual(await git.log(`file://${nonRepo}`), { isRepo: false, commits: [] })
+})
+
+test('git.diff last-commit 返回文件最近一次提交的元信息与 patch', async (t) => {
+  const dir = tempRepo()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = createGitClient(exec)
+  const uri = `file://${dir}`
+
+  // 空仓库不报错
+  const empty = await git.diff(uri, ['a.txt'], 'last-commit')
+  assert.deepEqual(empty, { supported: true, status: 'last-commit', patch: '' })
+
+  // 首次提交
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'line1\n')
+  await git.stage(uri, ['a.txt'])
+  await git.commit(uri, 'feat: add a')
+
+  // 第二次提交只改 b.txt，查 a.txt 仍应命中第一次提交
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'other\n')
+  await git.stage(uri, ['b.txt'])
+  await git.commit(uri, 'feat: add b')
+
+  const lastA = await git.diff(uri, ['a.txt'], 'last-commit')
+  assert.equal(lastA.status, 'last-commit')
+  assert.equal(lastA.commit?.subject, 'feat: add a')
+  assert.match(lastA.patch, /\+line1/)
+
+  // 再改 a.txt 并提交
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'line1\nline2\n')
+  await git.stage(uri, ['a.txt'])
+  await git.commit(uri, 'feat: update a')
+
+  const updatedA = await git.diff(uri, ['a.txt'], 'last-commit')
+  assert.equal(updatedA.commit?.subject, 'feat: update a')
+  assert.match(updatedA.patch, /\+line2/)
+
+  // 未跟踪文件无提交记录
+  fs.writeFileSync(path.join(dir, 'new.txt'), 'draft\n')
+  const untracked = await git.diff(uri, ['new.txt'], 'last-commit')
+  assert.deepEqual(untracked, { supported: true, status: 'last-commit', patch: '' })
 })

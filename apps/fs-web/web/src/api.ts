@@ -8,6 +8,7 @@ import type {
   GitBranchesDto,
   GitCommitDto,
   GitDiffDto,
+  GitDiffScope,
   GitLogDto,
   GitStatusDto,
   WorkspaceCapabilities,
@@ -22,6 +23,7 @@ export type {
   GitBranchesDto,
   GitCommitDto,
   GitDiffDto,
+  GitDiffScope,
   GitLogDto,
   GitStatusDto,
   WorkspaceCapabilities,
@@ -222,8 +224,8 @@ export class WorkspaceApi {
     return this.post('git-branches', { workspaceId })
   }
 
-  gitDiff(workspaceId: string, path: string[], staged = false): Promise<GitDiffDto> {
-    return this.post('git-diff', { workspaceId, path, staged })
+  gitDiff(workspaceId: string, path: string[], scope: GitDiffScope = 'unstaged'): Promise<GitDiffDto> {
+    return this.post('git-diff', { workspaceId, path, scope })
   }
 
   gitStage(workspaceId: string, path: string[]): Promise<{ ok: true }> {

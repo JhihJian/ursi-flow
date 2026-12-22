@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { WorkspaceApi, makeKey } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
@@ -86,5 +86,51 @@ describe('FileView', () => {
     fireEvent.click(toggleBtn)
     expect(screen.queryByRole('img', { name: 'icon.svg' })).toBeNull()
     expect(screen.getByRole('button', { name: '预览' })).toBeTruthy()
+  })
+
+  it('shows Diff button for clean files in a git repo and opens last-commit diff', async () => {
+    const fileKey = makeKey('ws1', ['README.md'])
+    const diffSpy = vi.spyOn(api, 'gitDiff').mockResolvedValue({
+      supported: true,
+      status: 'last-commit',
+      patch: '@@ -1 +1,2 @@\n hello\n+world',
+      commit: {
+        hash: '1234567890abcdef',
+        shortHash: '1234567',
+        author: 'alice',
+        date: '2026-12-22T07:00:00+08:00',
+        subject: 'docs: update readme',
+        body: '',
+      },
+    })
+    useGitStore.setState({
+      snapshot: {
+        isRepo: true,
+        root: '/repo',
+        branch: 'main',
+        ahead: 0,
+        behind: 0,
+        changes: [],
+        ignored: [],
+        additions: 0,
+        deletions: 0,
+      },
+    })
+    useEditorStore.setState({
+      activeFileKey: fileKey,
+      openOrder: [fileKey],
+      editors: {
+        [fileKey]: { status: 'ready', draft: 'hello\nworld', mtime: 10, dirty: false },
+      },
+    })
+
+    render(<FileView fileKey={fileKey} />)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Diff' }))
+    expect(diffSpy).toHaveBeenCalledWith('ws1', ['README.md'], 'last-commit')
+    expect(await screen.findByText('1234567')).toBeTruthy()
+    expect(screen.getByText('docs: update readme')).toBeTruthy()
+    expect(screen.getByText('+world')).toBeTruthy()
+    diffSpy.mockRestore()
   })
 })

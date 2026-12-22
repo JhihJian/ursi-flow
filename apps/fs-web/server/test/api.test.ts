@@ -971,18 +971,29 @@ test('git-stage / git-unstage / git-diff / git-commit 与 exec 全流程', wrap(
   await git(ctx.root, ['commit', '-m', 'init'])
   await fs.writeFile(path.join(ctx.root, 'a.txt'), 'v1\nv2\n')
 
-  const diffUnstaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], staged: false })
+  const diffUnstaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], scope: 'unstaged' })
   assert.equal(diffUnstaged.status, 200)
   assert.match((diffUnstaged.json as { patch: string }).patch, /\+v2/)
 
   assert.equal((await post('git-stage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
-  const diffStaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], staged: true })
+  const diffStaged = await post('git-diff', { workspaceId: 't', path: ['a.txt'], scope: 'staged' })
   assert.equal(diffStaged.status, 200)
   assert.match((diffStaged.json as { patch: string }).patch, /\+v2/)
 
   assert.equal((await post('git-unstage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
   assert.equal((await post('git-stage', { workspaceId: 't', path: ['a.txt'] })).status, 200)
   assert.equal((await post('git-commit', { workspaceId: 't', message: 'feat: v2' })).status, 200)
+
+  const diffLastCommit = await post('git-diff', { workspaceId: 't', path: ['a.txt'], scope: 'last-commit' })
+  assert.equal(diffLastCommit.status, 200)
+  const lastJson = diffLastCommit.json as { status: string; patch: string; commit?: { subject: string } }
+  assert.equal(lastJson.status, 'last-commit')
+  assert.equal(lastJson.commit?.subject, 'feat: v2')
+  assert.match(lastJson.patch, /\+v2/)
+
+  const diffBadScope = await post('git-diff', { workspaceId: 't', path: ['a.txt'], scope: 'invalid' })
+  assert.equal(diffBadScope.status, 400)
+  expectError(diffBadScope.json, 'bad_request')
 
   const st = await post('git-status', { workspaceId: 't' })
   assert.equal((st.json as GitStatusJson).changes.length, 0)

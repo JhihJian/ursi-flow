@@ -116,7 +116,7 @@ function wrapGit(git: GitClient, wrap: <T>(fn: () => Promise<T>) => Promise<T>):
     branches: (repoUri) => wrap(() => git.branches(repoUri)),
     push: (repoUri) => wrap(() => git.push(repoUri)),
     pull: (repoUri) => wrap(() => git.pull(repoUri)),
-    diff: (repoUri, segments, staged) => wrap(() => git.diff(repoUri, segments, staged)),
+    diff: (repoUri, segments, scope) => wrap(() => git.diff(repoUri, segments, scope)),
     stage: (repoUri, segments) => wrap(() => git.stage(repoUri, segments)),
     unstage: (repoUri, segments) => wrap(() => git.unstage(repoUri, segments)),
     commit: (repoUri, message) => wrap(() => git.commit(repoUri, message)),

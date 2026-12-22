@@ -23,7 +23,7 @@ import {
   type Device,
   type DevicePatch,
 } from './devices.ts'
-import type { GitClient } from '@ursi/git'
+import type { GitClient, GitDiffScope } from '@ursi/git'
 import type { ApiError, DirListingDto, WorkspaceConfig, WorkspaceInfo } from './types.ts'
 
 /** 内存中的 workspace 记录：配置 + 探活结果 + 规范位置（用于重复检测）。 */
@@ -787,9 +787,15 @@ export async function createServer(
           case 'git-pull':
             send(res, 200, await git.pull(root))
             return
-          case 'git-diff':
-            send(res, 200, await git.diff(root, segments, body.staged === true))
+          case 'git-diff': {
+            const rawScope = body.scope
+            const scope: GitDiffScope = rawScope === undefined ? 'unstaged' : (rawScope as GitDiffScope)
+            if (scope !== 'unstaged' && scope !== 'staged' && scope !== 'last-commit') {
+              throw new ProviderError('bad_request', 400, `非法 diff scope：${String(rawScope)}`)
+            }
+            send(res, 200, await git.diff(root, segments, scope))
             return
+          }
           case 'git-stage':
             send(res, 200, await git.stage(root, segments))
             return

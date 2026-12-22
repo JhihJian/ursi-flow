@@ -7,11 +7,12 @@ import {
   parseBranchLine,
   parseChanges,
   parseIgnored,
+  parseLastCommitDiff,
   parseLog,
   parseRefs,
   splitStatus,
 } from './parse.ts'
-import type { Exec, GitBranchesDto, GitClient, GitDiffDto, GitLogDto, GitStatusDto } from './types.ts'
+import type { Exec, GitBranchesDto, GitClient, GitDiffDto, GitDiffScope, GitLogDto, GitStatusDto } from './types.ts'
 
 export { GitError } from './error.ts'
 export type * from './types.ts'
@@ -146,11 +147,32 @@ export function createGitClient(exec: Exec): GitClient {
       return ok
     },
 
-    async diff(repoUri, segments, staged = false): Promise<GitDiffDto> {
+    async diff(repoUri, segments, scope: GitDiffScope = 'unstaged'): Promise<GitDiffDto> {
       const spec = pathspec(segments, '')
-      const args = ['diff', '--no-color', ...(staged ? ['--cached'] : []), '--', ...(spec ? [spec] : [])]
+      if (scope === 'last-commit') {
+        const args = [
+          'log',
+          '-1',
+          '-p',
+          '--no-color',
+          '--format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b%x1e',
+          '--',
+          ...(spec ? [spec] : []),
+        ]
+        try {
+          const out = await git(repoUri, args, { noLocks: true, literalPaths: true })
+          const { commit, patch } = parseLastCommitDiff(out)
+          return { supported: true, status: 'last-commit', patch, ...(commit ? { commit } : {}) }
+        } catch (err) {
+          if (err instanceof GitError && /does not have any commits yet|bad default revision/i.test(err.message)) {
+            return { supported: true, status: 'last-commit', patch: '' }
+          }
+          throw err
+        }
+      }
+      const args = ['diff', '--no-color', ...(scope === 'staged' ? ['--cached'] : []), '--', ...(spec ? [spec] : [])]
       const patch = await git(repoUri, args, { noLocks: true, literalPaths: true })
-      return { supported: true, status: staged ? 'staged' : 'unstaged', patch }
+      return { supported: true, status: scope, patch }
     },
 
     async stage(repoUri, segments) {

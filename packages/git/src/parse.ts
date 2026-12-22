@@ -196,3 +196,25 @@ export function parseLog(out: string): GitCommitDto[] {
   }
   return commits
 }
+
+/** 解析 `git log -1 -p --format=%x1e%H%x1f%h%x1f%an%x1f%aI%x1f%s%x1f%b%x1e` 的输出。 */
+export function parseLastCommitDiff(out: string): { commit?: GitCommitDto; patch: string } {
+  const start = out.indexOf('\x1e')
+  if (start < 0) return { patch: '' }
+  const end = out.indexOf('\x1e', start + 1)
+  if (end < 0) return { patch: '' }
+  const header = out.slice(start + 1, end)
+  const [hash = '', shortHash = '', author = '', date = '', subject = '', ...bodyParts] = header.split('\x1f')
+  if (!hash.trim()) return { patch: '' }
+  return {
+    commit: {
+      hash: hash.trim(),
+      shortHash: shortHash.trim(),
+      author: author.trim(),
+      date: date.trim(),
+      subject: subject.trim(),
+      body: bodyParts.join('\x1f').trim(),
+    },
+    patch: out.slice(end + 1).replace(/^\r?\n+/, ''),
+  }
+}

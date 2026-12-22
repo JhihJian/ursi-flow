@@ -40,10 +40,14 @@ export interface GitBranchesDto {
   remotes: GitBranchNodeDto[]
 }
 
+export type GitDiffScope = 'unstaged' | 'staged' | 'last-commit'
+
 export interface GitDiffDto {
   supported: boolean
-  status: string
+  status: GitDiffScope
   patch: string
+  /** `last-commit` 模式下该文件最近一次提交的元信息。 */
+  commit?: GitCommitDto
 }
 
 export interface GitCommitDto {
@@ -66,7 +70,7 @@ export interface GitClient {
   branches(repoUri: string): Promise<GitBranchesDto>
   push(repoUri: string): Promise<{ ok: true }>
   pull(repoUri: string): Promise<{ ok: true }>
-  diff(repoUri: string, segments: string[], staged?: boolean): Promise<GitDiffDto>
+  diff(repoUri: string, segments: string[], scope?: GitDiffScope): Promise<GitDiffDto>
   stage(repoUri: string, segments: string[]): Promise<{ ok: true }>
   unstage(repoUri: string, segments: string[]): Promise<{ ok: true }>
   commit(repoUri: string, message: string): Promise<{ ok: true }>

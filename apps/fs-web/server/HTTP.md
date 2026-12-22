@@ -33,7 +33,7 @@
 | git-branches | POST | `{ workspaceId }` | `{ isRepo, branch, locals, remotes }` |
 | git-push | POST | `{ workspaceId }` | `{ ok: true }` |
 | git-pull | POST | `{ workspaceId }` | `{ ok: true }` |
-| git-diff | POST | `{ workspaceId, path, staged? }` | `{ supported, status, patch }` |
+| git-diff | POST | `{ workspaceId, path, scope? }` | `{ supported, status, patch, commit? }`；`scope` 取 `'unstaged'`（默认）、`'staged'`、`'last-commit'`，后者附带最近一次提交元信息 `commit` |
 | git-stage | POST | `{ workspaceId, path }` | `{ ok: true }` |
 | git-unstage | POST | `{ workspaceId, path }` | `{ ok: true }` |
 | git-commit | POST | `{ workspaceId, message }` | `{ ok: true }` |
