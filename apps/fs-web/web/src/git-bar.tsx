@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { makeKey } from './api.ts'
+import { useEditorStore } from './editor-store.ts'
 import { useTreeStore } from './tree-store.ts'
 import { useGitStore } from './git-store.ts'
 import {
@@ -43,7 +45,7 @@ function changeFlagsOf(change: GitChangeDto): { staged: boolean; unstaged: boole
   }
 }
 
-/** 变更条目 → 目录树行，文件行点击打开，并附带暂存/取消暂存动作。 */
+/** 变更条目 → 目录树行，文件行点击打开，并附带暂存/取消暂存/放弃修改动作。 */
 function changeRowsOf(
   workspaceId: string,
   changes: GitChangeDto[],
@@ -52,6 +54,9 @@ function changeRowsOf(
   onOpenFile: ((key: string) => void) | undefined,
   onStage: (path: string[]) => void,
   onUnstage: (path: string[]) => void,
+  confirmDiscardKey: string | null,
+  onRequestDiscard: (key: string) => void,
+  onConfirmDiscard: (path: string[], untracked: boolean) => void,
 ): PopoverTreeRow[] {
   const byPath = new Map(changes.map((c) => [c.path.join('/'), c]))
   const entries = changes.map((change) => {
@@ -65,7 +70,26 @@ function changeRowsOf(
     const actions: PopoverRowAction[] = []
     if (change) {
       const { staged, unstaged } = changeFlagsOf(change)
-      if (unstaged) actions.push({ label: '+', title: '暂存此更改', onClick: () => onStage(change.path) })
+      const untracked = change.index === '?' && change.worktree === '?'
+      if (unstaged) {
+        const confirming = confirmDiscardKey === row.key
+        actions.push({
+          label: confirming ? '确认' : '↩',
+          title: confirming
+            ? untracked
+              ? '再次点击以删除该未跟踪文件'
+              : '再次点击以放弃该文件的本地修改'
+            : untracked
+              ? '放弃（删除未跟踪文件）'
+              : '放弃本地修改',
+          danger: confirming,
+          onClick: () => {
+            if (confirming) onConfirmDiscard(change.path, untracked)
+            else onRequestDiscard(row.key)
+          },
+        })
+        actions.push({ label: '+', title: '暂存此更改', onClick: () => onStage(change.path) })
+      }
       if (staged) actions.push({ label: '−', title: '取消暂存', onClick: () => onUnstage(change.path) })
     }
     return {
@@ -98,6 +122,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
   const [commitMsg, setCommitMsg] = useState('')
   const [selectedCommitHash, setSelectedCommitHash] = useState<string | null>(null)
+  const [confirmDiscardKey, setConfirmDiscardKey] = useState<string | null>(null)
   const [gitBusy, setGitBusy] = useState(false)
   const [gitActionError, setGitActionError] = useState<string | null>(null)
 
@@ -114,6 +139,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     setData(null)
     setAnchorEl(null)
     setSelectedCommitHash(null)
+    setConfirmDiscardKey(null)
     setGitActionError(null)
   }, [])
 
@@ -166,6 +192,19 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
         onOpenFile,
         (path) => void runGitAction(() => useGitStore.getState().stage(api, workspaceId, path)),
         (path) => void runGitAction(() => useGitStore.getState().unstage(api, workspaceId, path)),
+        confirmDiscardKey,
+        (key) => setConfirmDiscardKey(key),
+        (path, untracked) => {
+          setConfirmDiscardKey(null)
+          void runGitAction(async () => {
+            await useGitStore.getState().discard(api, workspaceId, path)
+            if (untracked) {
+              await useTreeStore.getState().refreshAll()
+            } else {
+              await useEditorStore.getState().refreshFile(api, makeKey(workspaceId, path))
+            }
+          })
+        },
       )
       const commitReady = commitMsg.trim().length > 0 && hasStaged && !gitBusy
       const footer = liveChanges.length > 0 ? (
@@ -256,6 +295,7 @@ export function GitBar({ onOpenFile }: { onOpenFile?: (key: string) => void }) {
     api,
     commitMsg,
     hasStaged,
+    confirmDiscardKey,
     gitBusy,
     gitActionError,
     selectedCommitHash,

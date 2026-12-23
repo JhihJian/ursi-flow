@@ -45,6 +45,7 @@ export interface GitState {
   syncUpstream: (api: WorkspaceApi, workspaceId: string, phase: 'push' | 'pull') => Promise<void>
   stage: (api: WorkspaceApi, workspaceId: string, path: string[]) => Promise<void>
   unstage: (api: WorkspaceApi, workspaceId: string, path: string[]) => Promise<void>
+  discard: (api: WorkspaceApi, workspaceId: string, path: string[]) => Promise<void>
   commit: (api: WorkspaceApi, workspaceId: string, message: string) => Promise<void>
   reset: () => void
   clearError: () => void
@@ -103,6 +104,11 @@ export const useGitStore = create<GitState>((set, get) => ({
 
   unstage: async (api, workspaceId, path) => {
     await api.gitUnstage(workspaceId, path)
+    await get().refresh(api, workspaceId)
+  },
+
+  discard: async (api, workspaceId, path) => {
+    await api.gitDiscard(workspaceId, path)
     await get().refresh(api, workspaceId)
   },
 

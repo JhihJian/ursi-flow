@@ -185,6 +185,22 @@ export function createGitClient(exec: Exec): GitClient {
       return ok
     },
 
+    async discard(repoUri, segments) {
+      if (segments.length === 0) throw new GitError('bad_request', 400, '路径不能为空')
+      const spec = pathspec(segments, '')
+      const out = await git(repoUri, ['status', '--porcelain=v1', '-z', '--', spec], { noLocks: true, literalPaths: true })
+      const { fields } = splitStatus(out)
+      const hasUntracked = fields.some((f) => f.startsWith('?? '))
+      const hasTracked = fields.some((f) => !f.startsWith('?? '))
+      if (hasTracked) {
+        await git(repoUri, ['restore', '--worktree', '--', spec], { timeoutMs: WRITE_TIMEOUT_MS, literalPaths: true })
+      }
+      if (hasUntracked) {
+        await git(repoUri, ['clean', '-fd', '--', spec], { timeoutMs: WRITE_TIMEOUT_MS, literalPaths: true })
+      }
+      return ok
+    },
+
     async commit(repoUri, message) {
       if (!message.trim()) throw new GitError('bad_request', 400, '提交信息不能为空')
       await git(repoUri, ['commit', '-m', message], { timeoutMs: WRITE_TIMEOUT_MS })

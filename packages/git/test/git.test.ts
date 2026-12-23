@@ -241,3 +241,35 @@ test('git.diff last-commit 返回文件最近一次提交的元信息与 patch',
   const untracked = await git.diff(uri, ['new.txt'], 'last-commit')
   assert.deepEqual(untracked, { supported: true, status: 'last-commit', patch: '' })
 })
+
+test('git.discard 放弃已跟踪修改、删除与未跟踪文件，并拒绝空路径', async (t) => {
+  const dir = tempRepo()
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = createGitClient(exec)
+  const uri = `file://${dir}`
+
+  await assert.rejects(git.discard(uri, []), (e: GitError) => e.code === 'bad_request')
+  await assert.rejects(git.discard(uri, ['..', 'a.txt']), (e: GitError) => e.code === 'bad_request')
+
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'base\n')
+  fs.writeFileSync(path.join(dir, 'b.txt'), 'keep\n')
+  await git.stage(uri, [])
+  await git.commit(uri, 'init')
+
+  // 已跟踪文件修改 + 暂存后再修改，discard 应恢复到暂存版本
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'staged\n')
+  await git.stage(uri, ['a.txt'])
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'dirty\n')
+  await git.discard(uri, ['a.txt'])
+  assert.equal(fs.readFileSync(path.join(dir, 'a.txt'), 'utf8'), 'staged\n')
+
+  // 已跟踪文件删除，discard 应恢复文件
+  fs.unlinkSync(path.join(dir, 'b.txt'))
+  await git.discard(uri, ['b.txt'])
+  assert.equal(fs.readFileSync(path.join(dir, 'b.txt'), 'utf8'), 'keep\n')
+
+  // 未跟踪文件，discard 应删除文件
+  fs.writeFileSync(path.join(dir, 'u.txt'), 'temp\n')
+  await git.discard(uri, ['u.txt'])
+  assert.equal(fs.existsSync(path.join(dir, 'u.txt')), false)
+})

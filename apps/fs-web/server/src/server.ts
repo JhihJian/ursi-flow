@@ -770,6 +770,7 @@ export async function createServer(
       case 'git-diff':
       case 'git-stage':
       case 'git-unstage':
+      case 'git-discard':
       case 'git-commit':
       case 'git-log': {
         const git = gitOf(workspace)
@@ -801,6 +802,9 @@ export async function createServer(
             return
           case 'git-unstage':
             send(res, 200, await git.unstage(root, segments))
+            return
+          case 'git-discard':
+            send(res, 200, await git.discard(root, segments))
             return
           case 'git-commit': {
             if (typeof body.message !== 'string') {

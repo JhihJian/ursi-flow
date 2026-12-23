@@ -10,6 +10,7 @@ import { useMenuContainer } from './menu-container.ts'
 export interface PopoverRowAction {
   label: string
   title?: string
+  danger?: boolean
   onClick: () => void
 }
 
@@ -271,7 +272,7 @@ export function GitPopover({
                     <button
                       key={action.label}
                       type="button"
-                      className="wsx-git-popover-act"
+                      className={'wsx-git-popover-act' + (action.danger ? ' wsx-git-popover-act--danger' : '')}
                       title={action.title ?? action.label}
                       onClick={(event) => {
                         event.stopPropagation()

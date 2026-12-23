@@ -236,6 +236,10 @@ export class WorkspaceApi {
     return this.post('git-unstage', { workspaceId, path })
   }
 
+  gitDiscard(workspaceId: string, path: string[]): Promise<{ ok: true }> {
+    return this.post('git-discard', { workspaceId, path })
+  }
+
   gitCommit(workspaceId: string, message: string): Promise<{ ok: true }> {
     return this.post('git-commit', { workspaceId, message })
   }

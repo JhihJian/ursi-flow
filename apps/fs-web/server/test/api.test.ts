@@ -1007,6 +1007,19 @@ test('git-stage / git-unstage / git-diff / git-commit 与 exec 全流程', wrap(
   const pingMissing = await post('devices-ping', { name: 'no-such-dev' })
   assert.equal(pingMissing.status, 404)
   expectError(pingMissing.json, 'device_not_found')
+
+  // git-discard 放弃已跟踪修改与未跟踪文件，空路径返回 400
+  const discardEmpty = await post('git-discard', { workspaceId: 't', path: [] })
+  assert.equal(discardEmpty.status, 400)
+  expectError(discardEmpty.json, 'bad_request')
+
+  await fs.writeFile(path.join(ctx.root, 'a.txt'), 'dirty\n')
+  assert.equal((await post('git-discard', { workspaceId: 't', path: ['a.txt'] })).status, 200)
+  assert.equal(await fs.readFile(path.join(ctx.root, 'a.txt'), 'utf8'), 'v1\nv2\n')
+
+  await fs.writeFile(path.join(ctx.root, 'untracked.txt'), 'temp\n')
+  assert.equal((await post('git-discard', { workspaceId: 't', path: ['untracked.txt'] })).status, 200)
+  await assert.rejects(fs.access(path.join(ctx.root, 'untracked.txt')))
 }))
 
 test('download 支持单文件（含二进制）与目录递归打包（.tar.gz）', wrap(async (ctx) => {

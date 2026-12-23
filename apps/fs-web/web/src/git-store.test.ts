@@ -168,4 +168,26 @@ describe('git-store 与远程目录降级', () => {
     expect(badges.get('src/c.ts')).toEqual({ code: 'U', tone: 'conflict' })
     expect(badges.get('src')).toEqual({ code: '·', tone: 'dir', count: 3 })
   })
+
+  test('discard 调用 gitDiscard 并刷新快照', async () => {
+    const gitDiscard = vi.fn().mockResolvedValue({ ok: true as const })
+    const gitStatus = vi.fn().mockResolvedValue({
+      isRepo: true,
+      root: '/tmp/local',
+      branch: 'main',
+      ahead: 0,
+      behind: 0,
+      changes: [],
+      ignored: [],
+      additions: 0,
+      deletions: 0,
+    } satisfies GitStatusDto)
+    const api = fakeApi({ gitDiscard, gitStatus })
+
+    await useGitStore.getState().discard(api, LOCAL_WS.id, ['src', 'a.ts'])
+
+    expect(gitDiscard).toHaveBeenCalledWith(LOCAL_WS.id, ['src', 'a.ts'])
+    expect(gitStatus).toHaveBeenCalledWith(LOCAL_WS.id)
+    expect(useGitStore.getState().snapshot?.changes).toEqual([])
+  })
 })

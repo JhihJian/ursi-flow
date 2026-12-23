@@ -73,6 +73,7 @@ export interface GitClient {
   diff(repoUri: string, segments: string[], scope?: GitDiffScope): Promise<GitDiffDto>
   stage(repoUri: string, segments: string[]): Promise<{ ok: true }>
   unstage(repoUri: string, segments: string[]): Promise<{ ok: true }>
+  discard(repoUri: string, segments: string[]): Promise<{ ok: true }>
   commit(repoUri: string, message: string): Promise<{ ok: true }>
   log(repoUri: string, limit?: number): Promise<GitLogDto>
 }

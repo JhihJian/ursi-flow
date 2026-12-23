@@ -36,6 +36,7 @@
 | git-diff | POST | `{ workspaceId, path, scope? }` | `{ supported, status, patch, commit? }`；`scope` 取 `'unstaged'`（默认）、`'staged'`、`'last-commit'`，后者附带最近一次提交元信息 `commit` |
 | git-stage | POST | `{ workspaceId, path }` | `{ ok: true }` |
 | git-unstage | POST | `{ workspaceId, path }` | `{ ok: true }` |
+| git-discard | POST | `{ workspaceId, path }` | `{ ok: true }`；已跟踪文件恢复工作区修改，未跟踪文件/目录直接删除 |
 | git-commit | POST | `{ workspaceId, message }` | `{ ok: true }` |
 | git-log | POST | `{ workspaceId, limit? }` | `{ isRepo, commits }`；每项 `{ hash, shortHash, author, date, subject, body }` |
 | exec | POST | `{ workspaceId, path, command, args?, timeoutMs? }` | `{ exitCode, stdout, stderr, timedOut }` |

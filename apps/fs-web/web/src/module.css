@@ -1687,6 +1687,16 @@ button.wsx-git-sync-status {
   border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
 }
 
+.wsx-git-popover-act--danger {
+  border-color: #c33;
+  color: #a00;
+}
+
+.wsx-git-popover-act--danger:hover {
+  border-color: #a00;
+  background: #fee;
+}
+
 .wsx-git-popover-footer {
   flex: none;
   border-top: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
