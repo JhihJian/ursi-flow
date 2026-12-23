@@ -253,6 +253,66 @@
   min-height: 0;
 }
 
+.ws-sidebar-head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 4px 0 10px;
+  border-bottom: 1px solid var(--ws-line);
+  background: var(--ws-wash);
+  user-select: none;
+}
+
+.ws-panel-head-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--ws-serif);
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  color: var(--ws-dim);
+}
+
+.ws-right-head-title {
+  padding-left: 10px;
+}
+
+.ws-panel-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ws-muted);
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.ws-panel-collapse:hover {
+  background: var(--ws-hover);
+  color: var(--ws-ink);
+}
+
+.ws-panel-collapse:focus-visible {
+  outline: 1px solid var(--ws-ink);
+  outline-offset: -1px;
+  color: var(--ws-ink);
+}
+
+.ws-panel-collapse--right {
+  width: 30px;
+  height: 100%;
+  border-left: 1px solid var(--ws-line);
+}
+
 .ws-sidebar-stack {
   display: flex;
   flex-direction: column;
@@ -551,7 +611,8 @@
 .ws-right-tabs {
   display: flex;
   flex: none;
-  align-items: stretch;
+  align-items: center;
+  height: 30px;
   border-bottom: 1px solid var(--ws-line);
   background: var(--ws-wash);
 }
@@ -559,7 +620,8 @@
 .ws-right-tab {
   flex: 1;
   min-width: 0;
-  padding: 6px 10px;
+  height: 100%;
+  padding: 0 10px;
   border: 0;
   border-right: 1px solid var(--ws-line);
   background: transparent;
@@ -573,7 +635,7 @@
   transition: background 120ms ease, color 120ms ease;
 }
 
-.ws-right-tab:last-child {
+.ws-right-tab:last-of-type {
   border-right: 0;
 }
 

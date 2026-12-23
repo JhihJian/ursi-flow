@@ -553,6 +553,18 @@ function Surface({
                 onResize={(size) => saveSidebarSize(size.inPixels)}
               >
                 <div className="ws-sidebar-panel">
+                  <div className="ws-sidebar-head">
+                    <span className="ws-panel-head-title">模块</span>
+                    <button
+                      type="button"
+                      className="ws-panel-collapse"
+                      title="向左折叠侧边栏"
+                      aria-label="向左折叠侧边栏"
+                      onClick={() => setSidebarCollapsed(true)}
+                    >
+                      <ChevronIcon direction="left" />
+                    </button>
+                  </div>
                   <SidebarStack modules={enabled} expandedId={expandedId} />
                 </div>
               </Panel>
@@ -599,9 +611,9 @@ function Surface({
                   onResize={(size) => saveRightSize(size.inPixels)}
                 >
                   <div className="ws-right-sidebar">
-                    {rightModules.length > 1 ? (
-                      <div className="ws-right-tabs" role="tablist" aria-label="右侧栏切换">
-                        {rightModules.map((mod) => {
+                    <div className="ws-right-tabs" role={rightModules.length > 1 ? 'tablist' : undefined} aria-label="右侧栏切换">
+                      {rightModules.length > 1 ? (
+                        rightModules.map((mod) => {
                           const active = mod.id === activeRightModule.id
                           return (
                             <button
@@ -615,9 +627,20 @@ function Surface({
                               {mod.title}
                             </button>
                           )
-                        })}
-                      </div>
-                    ) : null}
+                        })
+                      ) : (
+                        <span className="ws-panel-head-title ws-right-head-title">{activeRightModule.title}</span>
+                      )}
+                      <button
+                        type="button"
+                        className="ws-panel-collapse ws-panel-collapse--right"
+                        title={`向右折叠${activeRightModule.title}`}
+                        aria-label={`向右折叠${activeRightModule.title}`}
+                        onClick={() => setRightCollapsed(true)}
+                      >
+                        <ChevronIcon direction="right" />
+                      </button>
+                    </div>
                     <div className="ws-right-tab-body">
                       <Slot name={sidebarSlotName(activeRightModule.id)} className="ws-slot" />
                     </div>
@@ -651,11 +674,27 @@ function Surface({
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={(size) => saveControlSize(size.inPixels)}
               >
-                <ControlPanel
-                  modules={enabled}
-                  shell={shell}
-                  onError={onError}
-                />
+                <div className="ws-right-sidebar">
+                  <div className="ws-right-tabs">
+                    <span className="ws-panel-head-title ws-right-head-title">控制</span>
+                    <button
+                      type="button"
+                      className="ws-panel-collapse ws-panel-collapse--right"
+                      title="向右折叠控制面板"
+                      aria-label="向右折叠控制面板"
+                      onClick={() => setControlCollapsed(true)}
+                    >
+                      <ChevronIcon direction="right" />
+                    </button>
+                  </div>
+                  <div className="ws-right-tab-body">
+                    <ControlPanel
+                      modules={enabled}
+                      shell={shell}
+                      onError={onError}
+                    />
+                  </div>
+                </div>
               </Panel>
             </>
           )}
