@@ -252,9 +252,20 @@ export function FileView({ fileKey }: FileViewProps) {
         ) : null}
         <span className="wsx-view-actions">
           {isReady && !entry.conflict && !isBinaryImage ? (
-            <button type="button" className="wsx-view-save" onClick={saveCurrent}>
-              保存
-            </button>
+            <>
+              <button type="button" className="wsx-view-save" onClick={saveCurrent}>
+                保存
+              </button>
+              {entry.dirty ? (
+                <button
+                  type="button"
+                  title="放弃未保存修改，从磁盘重新加载"
+                  onClick={() => void discard(fileKey)}
+                >
+                  放弃修改
+                </button>
+              ) : null}
+            </>
           ) : null}
           {isReady && snapshot?.isRepo ? (
             <>

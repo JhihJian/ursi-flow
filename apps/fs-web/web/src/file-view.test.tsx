@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { WorkspaceApi, makeKey } from './api.ts'
-import { useEditorStore } from './editor-store.ts'
+import { useEditorStore, injectEditorApi } from './editor-store.ts'
 import { FileView } from './file-view.tsx'
 import { useGitStore } from './git-store.ts'
 import { useTreeStore } from './tree-store.ts'
@@ -132,5 +132,35 @@ describe('FileView', () => {
     expect(screen.getByText('docs: update readme')).toBeTruthy()
     expect(screen.getByText('+world')).toBeTruthy()
     diffSpy.mockRestore()
+  })
+
+  it('shows 放弃修改 button for dirty files and reloads content from disk', async () => {
+    const fileKey = makeKey('ws1', ['notes.txt'])
+    injectEditorApi(api)
+    const readSpy = vi.spyOn(api, 'read').mockResolvedValue({
+      content: 'disk content',
+      mtime: 20,
+      size: 12,
+    })
+    useEditorStore.setState({
+      activeFileKey: fileKey,
+      openOrder: [fileKey],
+      editors: {
+        [fileKey]: { status: 'ready', draft: 'unsaved draft', mtime: 10, dirty: true },
+      },
+    })
+
+    render(<FileView fileKey={fileKey} />)
+
+    fireEvent.click(screen.getByRole('button', { name: '放弃修改' }))
+    expect(readSpy).toHaveBeenCalledWith('ws1', ['notes.txt'])
+    await screen.findByText('notes.txt')
+    const updated = useEditorStore.getState().editors[fileKey]
+    expect(updated?.status).toBe('ready')
+    expect(updated?.draft).toBe('disk content')
+    expect(updated?.mtime).toBe(20)
+    expect(updated?.dirty).toBe(false)
+    expect(screen.queryByRole('button', { name: '放弃修改' })).toBeNull()
+    readSpy.mockRestore()
   })
 })
