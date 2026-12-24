@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState, type DragEvent } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import {
   ChevronRight,
@@ -80,12 +80,17 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
   const renameEntry = useTreeStore((state) => state.renameEntry)
   const removeEntry = useTreeStore((state) => state.removeEntry)
   const downloadEntry = useTreeStore((state) => state.downloadEntry)
+  const uploadFiles = useTreeStore((state) => state.uploadFiles)
   const workspaceId = useTreeStore((state) => state.activeWorkspaceId)
   const workspaces = useTreeStore((state) => state.workspaces)
   const openTerminal = useTreeStore((state) => state.host.openTerminal)
   const locationOf = useTreeStore((state) => state.locationOf)
   const reportError = useTreeStore((state) => state.reportError)
   const [editingKey, setEditingKey] = useState<string | null>(null)
+  const [dragTargetKey, setDragTargetKey] = useState<string | null>(null)
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false)
+  const [uploadingCount, setUploadingCount] = useState(0)
+  const dragDepthRef = useRef(0)
   const { menu, menuContainer, openMenu, closeMenu } = useContextMenuState()
 
   const activeWorkspaceLabel = useMemo(
@@ -127,7 +132,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
     return keyToParent(row.key)?.parentKey ?? (workspaceId ? makeKey(workspaceId, []) : row.key)
   }
 
-  /** 空白处右键时的目标目录：若当前选中行存在则取其所在目录，否则取当前 workspace 根。 */
+  /** 空白处右键/拖拽释放时的目标目录：若当前选中行存在则取其所在目录，否则取当前 workspace 根。 */
   const blankTargetDir = (): string | null => {
     if (!workspaceId) return null
     const rootKey = makeKey(workspaceId, [])
@@ -135,6 +140,65 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
     const hit = rows.find((item) => item.key === selectedDirKey)
     if (hit) return targetDirOfRow(hit)
     return dirs[selectedDirKey] ? selectedDirKey : (keyToParent(selectedDirKey)?.parentKey ?? rootKey)
+  }
+
+  /** 判断拖拽事件是否携带文件。 */
+  const hasDraggedFiles = (event: DragEvent<HTMLElement>): boolean => {
+    const types = event.dataTransfer?.types
+    if (types && Array.from(types).includes('Files')) return true
+    return (event.dataTransfer?.files?.length ?? 0) > 0
+  }
+
+  const resetDragState = (): void => {
+    dragDepthRef.current = 0
+    setIsDraggingFiles(false)
+    setDragTargetKey(null)
+  }
+
+  const dropTargetLabel = (key: string | null): string => {
+    if (!key || !workspaceId) return activeWorkspaceLabel ?? '当前目录'
+    if (key === makeKey(workspaceId, [])) return activeWorkspaceLabel ?? '根目录'
+    return keyName(key)
+  }
+
+  const handleTreeDragEnter = (event: DragEvent<HTMLDivElement>): void => {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    dragDepthRef.current += 1
+    setIsDraggingFiles(true)
+    if (!dragTargetKey) setDragTargetKey(blankTargetDir())
+  }
+
+  const handleTreeDragOver = (event: DragEvent<HTMLDivElement>): void => {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+    if (!isDraggingFiles) setIsDraggingFiles(true)
+    if (!dragTargetKey) setDragTargetKey(blankTargetDir())
+  }
+
+  const handleTreeDragLeave = (event: DragEvent<HTMLDivElement>): void => {
+    if (!isDraggingFiles && dragDepthRef.current === 0) return
+    event.preventDefault()
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1)
+    if (dragDepthRef.current === 0) {
+      setIsDraggingFiles(false)
+      setDragTargetKey(null)
+    }
+  }
+
+  const handleDropToDir = (event: DragEvent<HTMLElement>, explicitTargetKey?: string): void => {
+    if (!hasDraggedFiles(event)) return
+    event.preventDefault()
+    event.stopPropagation()
+    const targetDir = explicitTargetKey ?? dragTargetKey ?? blankTargetDir()
+    const files = Array.from(event.dataTransfer?.files ?? [])
+    resetDragState()
+    if (!targetDir || files.length === 0) return
+    setUploadingCount((count) => count + files.length)
+    void uploadFiles(targetDir, files).finally(() => {
+      setUploadingCount((count) => Math.max(0, count - files.length))
+    })
   }
 
   const copyToClipboard = (text: string): void => {
@@ -219,18 +283,31 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
     <>
       <div
         ref={parentRef}
-        className="wsx-tree"
+        className={isDraggingFiles ? 'wsx-tree wsx-tree--drag-over' : 'wsx-tree'}
         style={{ overflow: 'auto', flex: 1, minHeight: 0 }}
+        onDragEnter={handleTreeDragEnter}
+        onDragOver={handleTreeDragOver}
+        onDragLeave={handleTreeDragLeave}
+        onDrop={(event) => handleDropToDir(event)}
         onContextMenu={(event) => {
           event.preventDefault()
           event.stopPropagation()
           blankMenu(event.clientX, event.clientY)
         }}
       >
+        {isDraggingFiles || uploadingCount > 0 ? (
+          <div className="wsx-tree-drop-hint" role="status">
+            {isDraggingFiles
+              ? `释放以上传到「${dropTargetLabel(dragTargetKey)}」`
+              : `正在上传 ${uploadingCount} 个文件…`}
+          </div>
+        ) : null}
         <div style={{ height: virtualizer.getTotalSize(), position: 'relative' }}>
           {virtualizer.getVirtualItems().map((virtualRow) => {
             const row = rows[virtualRow.index]!
             const selected = selectedDirKey === row.key || editingKey === row.key
+            const rowTargetDir = targetDirOfRow(row)
+            const isDropTarget = isDraggingFiles && row.kind === 'dir' && dragTargetKey === row.key
             const relPath = rowRelPathOf(workspaceId!, row.key)
             const badge = badges?.get(relPath) ?? null
             const isIgnored = ignored ? isPathIgnored(relPath, ignored) : false
@@ -238,6 +315,7 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
               'wsx-tree-row',
               selected ? 'wsx-tree-row--selected' : '',
               isIgnored ? 'wsx-tree-row--ignored' : '',
+              isDropTarget ? 'wsx-tree-row--drop-target' : '',
             ].filter(Boolean).join(' ')
             const nameClasses = [
               'wsx-tree-name',
@@ -263,6 +341,15 @@ export function FileTree({ onOpenFile, onFileDeleted, onStartCreate }: TreeProps
                   transform: `translateY(${virtualRow.start}px)`,
                   paddingLeft: row.depth * ROW_INDENT,
                 }}
+                onDragOver={(event) => {
+                  if (!hasDraggedFiles(event)) return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy'
+                  if (!isDraggingFiles) setIsDraggingFiles(true)
+                  if (dragTargetKey !== rowTargetDir) setDragTargetKey(rowTargetDir)
+                }}
+                onDrop={(event) => handleDropToDir(event, rowTargetDir)}
                 onContextMenu={(event) => {
                   event.preventDefault()
                   event.stopPropagation()

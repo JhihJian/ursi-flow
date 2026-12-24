@@ -74,6 +74,7 @@ interface TreeState {
   revealPath: (workspaceId: string, segments: string[]) => Promise<void>
   createDir: (parentKey: string, name: string) => Promise<boolean>
   createFile: (parentKey: string, name: string) => Promise<string | null>
+  uploadFiles: (targetDirKey: string, files: File[]) => Promise<{ uploaded: number; failed: string[] }>
   downloadEntry: (key: string) => Promise<void>
   renameEntry: (key: string, newName: string) => Promise<void>
   removeEntry: (key: string) => Promise<void>
@@ -388,6 +389,33 @@ export const useTreeStore = create<TreeState>((set, get) => ({
       set({ lastError: messageOf(error) })
       return null
     }
+  },
+
+  uploadFiles: async (targetDirKey, files) => {
+    if (files.length === 0) return { uploaded: 0, failed: [] }
+    const { workspaceId, path } = keySegments(targetDirKey)
+    let uploaded = 0
+    const failed: string[] = []
+    for (const file of files) {
+      try {
+        await get().api.upload(workspaceId, [...path, file.name], file, { overwrite: false })
+        uploaded += 1
+      } catch (error) {
+        failed.push(`${file.name}：${messageOf(error)}`)
+      }
+    }
+    if (uploaded > 0) {
+      if (!get().openDirs.some((dir) => dir.key === targetDirKey)) {
+        await get().toggleDir(targetDirKey)
+      } else {
+        await get().reloadDir(targetDirKey)
+      }
+      scheduleGitRefresh(get().api, get().workspaces, workspaceId)
+    }
+    if (failed.length > 0) {
+      set({ lastError: `上传失败：\n${failed.join('\n')}` })
+    }
+    return { uploaded, failed }
   },
 
   downloadEntry: async (key) => {

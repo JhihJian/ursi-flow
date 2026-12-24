@@ -28,6 +28,7 @@
 | download | POST | `{ workspaceId, path }` | 二进制附件响应（`Content-Disposition: attachment`）；文件直传原始字节（`application/octet-stream`），目录打包为 `<目录名>.tar.gz`（`application/gzip`）；超 30MB 返回 413 `too_large` |
 | raw/{workspaceId}/* | GET | - | 静态资源直出（不设 `attachment`），按扩展名推断 `Content-Type`，供 `.html`/`.htm` 预览 `iframe` 与相对路径资源（CSS/JS/图片等）直接加载；目录无尾斜杠时 302 补齐 `/` 并回退 `index.html`；放行沙箱 `iframe` 的 `Origin: null` |
 | write | POST | `{ workspaceId, path, content, expectMtime?, overwrite? }` | `{ mtime }`；mtime 不一致返回 409 `conflict`；`overwrite: true` 跳过检查 |
+| upload | POST | 原始二进制请求体（`application/octet-stream`，上限 30MB）；query 参数 `workspaceId`、`path`（JSON 编码 segments 数组）、可选 `overwrite=true` | `{ mtime }`；默认不覆盖，重名返回 409 `conflict`；走资源引擎原子写，本机与 SSH 远程一致 |
 | stat | POST | `{ workspaceId, path }` | `EntryDto` |
 | git-status | POST | `{ workspaceId }` | `{ isRepo, root, branch, upstream?, changes: [{ path, index, worktree, kind }], additions, deletions }`；见下方注释 |
 | git-branches | POST | `{ workspaceId }` | `{ isRepo, branch, locals, remotes }` |
@@ -84,4 +85,4 @@
 - ssh workspace 经 `@ursi/resource-engine` 的 SSH `--stdio` 多路复用通道驱动远端 `ursi-agent`，同样具备 `git-*` 与 `exec` 能力。Git 能力由引擎内建，file 与 ssh provider 一致；远程 Git 写操作（push / pull / stage / unstage / commit）由引擎返回 503 `git_unavailable`，ssh 自身失败为 503 `ssh_unavailable`。
 - `exec` 的 `path` 指进程的工作目录：服务端把它与 workspace root 拼成位置 URI 交给引擎，引擎只要求它是已存在的目录，不做「根内」越界校验（进程的 cwd 是一个位置，不是某根下的文件）。
 - `GET browse` 与 `POST create-dir` 是唯二不经 workspace 清单的接口：browse 只读列子目录（返回名与 parent，不读文件内容）；create-dir 只在已存在目录下建一层子目录（名称单段校验，不递归建多级）。两者权限与 workspaces-add 同级；其余写接口仍全部约束在 workspace root 内。
-- 请求体上限 5MB；write 先写同目录临时文件再 rename 原子替换。
+- 请求体上限 5MB（`upload` 二进制上传接口上限 30MB，与 `download` 对称）；write 与 upload 均先写同目录临时文件再 rename 原子替换。

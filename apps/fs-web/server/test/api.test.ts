@@ -1159,3 +1159,56 @@ test('raw 路由直出静态资源、支持目录 index.html 与沙箱 Origin: n
   const escapeRes = await fetch(`${ctx.baseUrl}/raw/t/%2e%2e/etc/passwd`)
   assert.equal(escapeRes.status, 404)
 }))
+
+test('POST /upload 支持二进制直传、重名 conflict、overwrite 覆盖与越界拒绝', wrap(async (ctx) => {
+  await fs.mkdir(path.join(ctx.root, 'uploads'))
+  const binary = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0xff, 0x0a])
+  const params = new URLSearchParams({
+    workspaceId: 't',
+    path: JSON.stringify(['uploads', 'sample.bin']),
+  })
+
+  // 1. 首次上传二进制内容（含 NUL 字节）
+  const first = await fetch(`${ctx.baseUrl}/upload?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: binary,
+  })
+  assert.equal(first.status, 200)
+  const firstJson = (await first.json()) as { mtime: number }
+  assert.equal(typeof firstJson.mtime, 'number')
+  const saved = await fs.readFile(path.join(ctx.root, 'uploads', 'sample.bin'))
+  assert.deepEqual(saved, binary)
+
+  // 2. 默认不覆盖，重名返回 409 conflict
+  const dup = await fetch(`${ctx.baseUrl}/upload?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: Buffer.from('new'),
+  })
+  assert.equal(dup.status, 409)
+  expectError(await dup.json(), 'conflict')
+
+  // 3. overwrite=true 允许覆盖
+  params.set('overwrite', 'true')
+  const overwritten = await fetch(`${ctx.baseUrl}/upload?${params.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: Buffer.from('overwritten'),
+  })
+  assert.equal(overwritten.status, 200)
+  assert.equal(await fs.readFile(path.join(ctx.root, 'uploads', 'sample.bin'), 'utf8'), 'overwritten')
+
+  // 4. 越界路径被拒绝
+  const escapeParams = new URLSearchParams({
+    workspaceId: 't',
+    path: JSON.stringify(['..', 'evil.txt']),
+  })
+  const escaped = await fetch(`${ctx.baseUrl}/upload?${escapeParams.toString()}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/octet-stream' },
+    body: Buffer.from('nope'),
+  })
+  assert.equal(escaped.status, 400)
+  expectError(await escaped.json(), 'bad_request')
+}))

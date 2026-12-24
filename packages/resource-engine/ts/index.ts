@@ -288,9 +288,10 @@ export class ResourceEngine {
     return this.call(() => this.native.download(input, segments))
   }
 
-  async write(rootUri: string, segments: string[], content: string, options: WriteOptions = {}): Promise<WriteResult> {
+  async write(rootUri: string, segments: string[], content: string | Buffer, options: WriteOptions = {}): Promise<WriteResult> {
     const { input } = await this.resolveTargetInfo(rootUri)
-    return this.call(async () => JSON.parse(await this.native.write(input, segments, Buffer.from(content, 'utf8'), options)) as WriteResult)
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content
+    return this.call(async () => JSON.parse(await this.native.write(input, segments, buf, options)) as WriteResult)
   }
 
   stat(rootUri: string, segments: string[]): Promise<EntryDto> {

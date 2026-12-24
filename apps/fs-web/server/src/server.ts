@@ -469,23 +469,28 @@ export async function createServer(
   }
 
   const MAX_BODY_BYTES = 5 * 1024 * 1024 // 保存请求体上限：2MB 文本 + JSON 余量
+  const MAX_UPLOAD_BYTES = 30 * 1024 * 1024 // 上传请求体上限：与 download 30MB 对称，也在引擎 32MiB 帧上限内
 
-  function readBody(req: http.IncomingMessage): Promise<string> {
+  function readBinaryBody(req: http.IncomingMessage, maxBytes: number): Promise<Buffer> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = []
       let total = 0
       req.on('data', (chunk: Buffer) => {
         total += chunk.length
-        if (total > MAX_BODY_BYTES) {
-          reject(new ProviderError('too_large', 413, `请求体超过 ${MAX_BODY_BYTES} 字节`))
+        if (total > maxBytes) {
+          reject(new ProviderError('too_large', 413, `请求体超过 ${maxBytes} 字节`))
           req.destroy()
           return
         }
         chunks.push(chunk)
       })
-      req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')))
+      req.on('end', () => resolve(Buffer.concat(chunks)))
       req.on('error', reject)
     })
+  }
+
+  async function readBody(req: http.IncomingMessage): Promise<string> {
+    return (await readBinaryBody(req, MAX_BODY_BYTES)).toString('utf8')
   }
 
   async function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
@@ -641,6 +646,29 @@ export async function createServer(
 
     if (req.method === 'POST' && route === 'create-dir') {
       send(res, 200, await createDirAt(await readJsonBody(req)))
+      return
+    }
+
+    // 二进制文件上传：元数据走 query（workspaceId、JSON 编码的 path、可选 overwrite），
+    // 请求体为原始字节流（上限 30MB），走引擎原子写，本机与 SSH 远程一致。
+    if (req.method === 'POST' && route === 'upload') {
+      const query = new URL(req.url ?? '/', 'http://localhost').searchParams
+      const workspace = getWorkspace(query.get('workspaceId'))
+      const rawPath = query.get('path')
+      if (!rawPath) throw new ProviderError('bad_request', 400, 'path 缺失')
+      let parsedPath: unknown
+      try {
+        parsedPath = JSON.parse(rawPath)
+      } catch {
+        throw new ProviderError('bad_request', 400, 'path 不是合法 JSON 数组')
+      }
+      if (!Array.isArray(parsedPath) || parsedPath.some((seg) => typeof seg !== 'string')) {
+        throw new ProviderError('bad_request', 400, 'path 必须是字符串数组')
+      }
+      const overwrite = query.get('overwrite') === 'true'
+      const data = await readBinaryBody(req, MAX_UPLOAD_BYTES)
+      const result = await providerOf(workspace).write(workspace, parsedPath as string[], data, { overwrite })
+      send(res, 200, result)
       return
     }
 

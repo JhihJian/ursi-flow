@@ -27,7 +27,7 @@ export interface WorkspaceProvider {
   write(
     workspace: WorkspaceConfig,
     segments: string[],
-    content: string,
+    content: string | Buffer,
     options: { expectMtime?: number; overwrite?: boolean },
   ): Promise<{ mtime: number }>
   stat(workspace: WorkspaceConfig, segments: string[]): Promise<EntryDto>

@@ -193,6 +193,26 @@ export class WorkspaceApi {
     return this.post('write', { workspaceId, path, content, ...options })
   }
 
+  /** 上传原始二进制文件到指定路径；元数据放 query，请求体直传字节流（上限 30MB）。 */
+  async upload(
+    workspaceId: string,
+    path: string[],
+    content: Blob | ArrayBuffer | Uint8Array,
+    options: { overwrite?: boolean } = {},
+  ): Promise<WriteResult> {
+    const params = new URLSearchParams({
+      workspaceId,
+      path: JSON.stringify(path),
+    })
+    if (options.overwrite) params.set('overwrite', 'true')
+    const res = await fetch(`${this.baseUrl}/upload?${params.toString()}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: content as BodyInit,
+    })
+    return this.toResult<WriteResult>(res)
+  }
+
   mkdir(workspaceId: string, path: string[]): Promise<EntryDto> {
     return this.post('mkdir', { workspaceId, path })
   }

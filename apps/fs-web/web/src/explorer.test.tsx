@@ -46,6 +46,17 @@ function createMockApi(initialWorkspaces: WorkspaceInfo[], initialTree: Record<s
       tree.set(parentKey, [...list, { name, type: 'file', size: 0, mtime: 100 }])
       return { mtime: 100 }
     }),
+    upload: vi.fn(async (workspaceId: string, path: string[], content: Blob | ArrayBuffer | Uint8Array) => {
+      const parentKey = makeKey(workspaceId, path.slice(0, -1))
+      const name = path[path.length - 1]!
+      const list = tree.get(parentKey) ?? []
+      if (list.some((item) => item.name === name)) {
+        throw new ApiClientError('conflict', 409, `文件已存在：${name}`)
+      }
+      const size = content instanceof Blob ? content.size : content.byteLength
+      tree.set(parentKey, [...list, { name, type: 'file', size, mtime: 200 }])
+      return { mtime: 200 }
+    }),
     mkdir: vi.fn(async (workspaceId: string, path: string[]) => {
       const parentKey = makeKey(workspaceId, path.slice(0, -1))
       const name = path[path.length - 1]!
@@ -92,6 +103,7 @@ function createMockApi(initialWorkspaces: WorkspaceInfo[], initialTree: Record<s
 
   return api as unknown as WorkspaceApi & {
     write: ReturnType<typeof vi.fn>
+    upload: ReturnType<typeof vi.fn>
     mkdir: ReturnType<typeof vi.fn>
     rename: ReturnType<typeof vi.fn>
   }
@@ -418,5 +430,59 @@ describe('FileExplorer 界面集成测试', () => {
 
     expect(await screen.findByText('Alice')).toBeTruthy()
     expect(await screen.findByText(/补充详细说明第一行/)).toBeTruthy()
+  })
+
+  it('拖拽文件到目录行、文件行和空白区分别上传到对应目录，并能展示同名冲突错误', async () => {
+    const rootA = makeKey('ws-a', [])
+    const srcKey = makeKey('ws-a', ['src'])
+    const api = createMockApi(workspaces, {
+      [rootA]: [
+        { name: 'src', type: 'dir', size: 0, mtime: 1 },
+        { name: 'README.md', type: 'file', size: 10, mtime: 1 },
+      ],
+      [srcKey]: [],
+    })
+
+    const { container } = render(
+      <FileExplorer
+        api={api}
+        onOpenFile={vi.fn()}
+        onFileDeleted={vi.fn()}
+        onWorkspaceRemoved={vi.fn()}
+      />,
+    )
+
+    await waitFor(() => expect(container.querySelector('.wsx-tree')).not.toBeNull())
+    const treeEl = container.querySelector('.wsx-tree') as HTMLElement
+    const srcBtn = await within(treeEl).findByRole('button', { name: /src/ })
+    const srcRow = srcBtn.closest('.wsx-tree-row') as HTMLElement
+
+    // 1. 拖到子目录行 -> 提示高亮并上传到 src/
+    const file1 = new File(['hello'], 'a.txt', { type: 'text/plain' })
+    fireEvent.dragEnter(treeEl, { dataTransfer: { types: ['Files'], files: [file1] } })
+    fireEvent.dragOver(srcRow, { dataTransfer: { types: ['Files'], files: [file1] } })
+    expect(await screen.findByText('释放以上传到「src」')).toBeTruthy()
+    expect(srcRow.classList.contains('wsx-tree-row--drop-target')).toBe(true)
+
+    fireEvent.drop(srcRow, { dataTransfer: { types: ['Files'], files: [file1] } })
+    await waitFor(() => {
+      expect(api.upload).toHaveBeenCalledWith('ws-a', ['src', 'a.txt'], file1, { overwrite: false })
+      expect(screen.getByRole('button', { name: /a\.txt/ })).toBeTruthy()
+    })
+
+    // 2. 拖到文件行 -> 上传到其父目录（根目录）
+    const readmeBtn = await within(treeEl).findByRole('button', { name: /README\.md/ })
+    const readmeRow = readmeBtn.closest('.wsx-tree-row') as HTMLElement
+    const file2 = new File(['world'], 'b.txt', { type: 'text/plain' })
+    fireEvent.drop(readmeRow, { dataTransfer: { types: ['Files'], files: [file2] } })
+    await waitFor(() => {
+      expect(api.upload).toHaveBeenCalledWith('ws-a', ['b.txt'], file2, { overwrite: false })
+      expect(screen.getByRole('button', { name: /b\.txt/ })).toBeTruthy()
+    })
+
+    // 3. 同名文件冲突 -> 错误条展示失败原因
+    const dupFile = new File(['dup'], 'README.md', { type: 'text/plain' })
+    fireEvent.drop(treeEl, { dataTransfer: { types: ['Files'], files: [dupFile] } })
+    expect(await screen.findByText(/上传失败：.*README\.md：文件已存在：README\.md/s)).toBeTruthy()
   })
 })

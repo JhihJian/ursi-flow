@@ -394,10 +394,42 @@ button.wsx-git-sync-status {
    行高 24px、每层 16px 缩进、12px 图标、圆角 hover；选中态用底色而不是左侧色条。 */
 
 .wsx-tree {
+  position: relative;
   flex: 1;
   min-height: 0;
   /* 侧栏统一 12px：字号挂在容器上，行内按钮继承，不再逐层重复声明。 */
   font-size: 12px;
+}
+
+/* 拖拽上传文件悬停状态：容器虚线框 + 顶部轻量提示条。 */
+.wsx-tree--drag-over {
+  outline: 1px dashed var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  outline-offset: -2px;
+  background: color-mix(in srgb, var(--wsx-ink, var(--ws-ink, #1a1a1a)) 3%, transparent);
+}
+
+.wsx-tree-drop-hint {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  margin: 2px 4px 4px;
+  padding: 3px 8px;
+  border: 1px solid var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  border-radius: 3px;
+  background: #fff;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+}
+
+.wsx-tree-row--drop-target {
+  background: color-mix(in srgb, var(--wsx-ink, var(--ws-ink, #1a1a1a)) 10%, transparent);
+  box-shadow: inset 0 0 0 1px var(--wsx-ink, var(--ws-ink, #1a1a1a));
 }
 
 .wsx-tree-row {
