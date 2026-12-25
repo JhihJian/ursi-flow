@@ -66,6 +66,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | --- | --- |
 | 位置契约 | [URI 形态、基座边界与分步落地](docs/design/location/URI-CONTRACT.md) |
 | 终端 | [通道帧格式](packages/terminal-channel/SPEC.md) · [浏览器终端层](packages/terminal/SPEC.md) · [实现方案与测试映射](docs/design/terminal/IMPLEMENTATION.md) · [PTY 中继](packages/pty-relay/SPEC.md) |
+| 移动端适配 | [双形态外壳、PTY Resize 仲裁与终端输入栏设计](docs/design/workspace-shell/MOBILE-ADAPTATION.md) |
 | 活跃会话 | [阶段、用量与集合流契约](packages/session-contract/SPEC.md) |
 | 实体卡片契约与交汇台 | [公共实体与动作契约](packages/entity/SPEC.md) · [crossing-web 规格](apps/crossing-web/SPEC.md) |
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [全局任务关系图](docs/design/todo-web/GLOBAL-GRAPH.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |

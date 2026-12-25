@@ -54,6 +54,12 @@ export interface TerminalBridgeOptions {
   connect: (size: TerminalSize) => WebSocket
   light: boolean
   fontSize?: number
+  /** 是否允许向服务端转发 resize 帧。移动端 mirror 模式可置为 false 防止压毁桌面端 tmux。 */
+  resizeEnabled?: boolean
+  /** 选中即复制。移动端默认关闭，避免滑动或长按误触发。 */
+  autoCopySelection?: boolean
+  /** 强制指定是否启用 WebGL；缺省时在触控移动设备上自动降级为 DOM 渲染器。 */
+  preferWebgl?: boolean
   onSettled?: (size: TerminalSize) => void
   onState?: (state: TerminalBridgeState, message?: string) => void
   onEvent?: (event: TerminalBridgeEvent) => void
@@ -69,6 +75,8 @@ export interface TerminalBridge {
   searchAddon: SearchAddon
   setTheme: (light: boolean) => void
   setFontSize: (fontSize: number) => void
+  setResizeEnabled: (enabled: boolean) => void
+  syncSizeNow: () => void
   focus: () => void
   sendInput: (data: string) => void
   getSelection: () => string
@@ -76,6 +84,11 @@ export interface TerminalBridge {
   getRenderer: () => 'webgl' | 'dom'
   refresh: () => void
   dispose: () => void
+}
+
+export function isTouchEnvironment(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia('(pointer: coarse)').matches
 }
 
 export function isCopyShortcut(event: {
@@ -249,8 +262,13 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
     return false
   })
 
+  const touchEnv = isTouchEnvironment()
+  const autoCopySelection = options.autoCopySelection ?? !touchEnv
+  const allowWebgl = options.preferWebgl ?? !touchEnv
+  let resizeEnabled = options.resizeEnabled ?? true
+
   const selectionDisposable = terminal.onSelectionChange(() => {
-    if (disposed) return
+    if (disposed || !autoCopySelection) return
     const text = terminal.getSelection()
     if (text) copy(text)
   })
@@ -331,14 +349,14 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
       clearTimeout(resizeTimer)
       resizeTimer = null
     }
-    if (disposed || !socket || socket.readyState !== WebSocket.OPEN) return
+    if (!resizeEnabled || disposed || !socket || socket.readyState !== WebSocket.OPEN) return
     if (size.cols === forwardedSize.cols && size.rows === forwardedSize.rows) return
     forwardedSize = size
     socket.send(JSON.stringify(resizeFrame(size)))
   }
 
   const scheduleResizeForward = (size: TerminalSize): void => {
-    if (disposed) return
+    if (!resizeEnabled || disposed) return
     if (resizeTimer !== null) {
       clearTimeout(resizeTimer)
       resizeTimer = null
@@ -376,7 +394,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
     }
   })
 
-  if (!webglDisabled && canUseWebgl()) {
+  if (allowWebgl && !webglDisabled && canUseWebgl()) {
     let addon: WebglAddon | null = null
     try {
       addon = new WebglAddon()
@@ -550,6 +568,24 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
       const size = fitNow()
       safeRefresh()
       if (size) forwardResizeNow(size)
+    },
+    setResizeEnabled(enabled: boolean) {
+      resizeEnabled = enabled
+      if (enabled && !disposed && !connectFailed) {
+        const size = fitNow()
+        if (size) {
+          forwardedSize = { cols: 0, rows: 0 }
+          forwardResizeNow(size)
+        }
+      }
+    },
+    syncSizeNow() {
+      if (disposed || connectFailed) return
+      const size = fitNow()
+      if (size) {
+        forwardedSize = { cols: 0, rows: 0 }
+        forwardResizeNow(size)
+      }
     },
     focus() {
       if (disposed || connectFailed) return

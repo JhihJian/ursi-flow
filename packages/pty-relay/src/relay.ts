@@ -111,6 +111,65 @@ export function createPtyRelay<TData = unknown>(
   }
 }
 
+export type PtyResizeMode = 'auto' | 'mirror' | 'claim'
+
+interface SessionResizeState {
+  owner: symbol | null
+  connections: Set<symbol>
+}
+
+const sessionResizeStates = new Map<string, SessionResizeState>()
+
+function readResizeMode(searchParams: URLSearchParams): PtyResizeMode {
+  const raw = searchParams.get('resizeMode')?.trim().toLowerCase()
+  if (raw === 'mirror' || raw === 'claim') return raw
+  return 'auto'
+}
+
+function registerResizeConnection(
+  sessionId: string,
+  connId: symbol,
+  mode: PtyResizeMode,
+): SessionResizeState {
+  let state = sessionResizeStates.get(sessionId)
+  if (!state) {
+    state = { owner: null, connections: new Set() }
+    sessionResizeStates.set(sessionId, state)
+  }
+  state.connections.add(connId)
+  if (mode === 'claim' || (mode === 'auto' && state.owner === null)) {
+    state.owner = connId
+  }
+  return state
+}
+
+function canResizeConnection(sessionId: string, connId: symbol, mode: PtyResizeMode): boolean {
+  if (mode === 'mirror') return false
+  const state = sessionResizeStates.get(sessionId)
+  if (!state) return true
+  if (mode === 'claim') {
+    state.owner = connId
+    return true
+  }
+  if (state.owner === null || state.owner === connId) {
+    state.owner = connId
+    return true
+  }
+  return false
+}
+
+function unregisterResizeConnection(sessionId: string, connId: symbol): void {
+  const state = sessionResizeStates.get(sessionId)
+  if (!state) return
+  state.connections.delete(connId)
+  if (state.owner === connId) {
+    state.owner = null
+  }
+  if (state.connections.size === 0) {
+    sessionResizeStates.delete(sessionId)
+  }
+}
+
 async function run(
   req: http.IncomingMessage,
   socket: Duplex,
@@ -127,6 +186,9 @@ async function run(
   }
 
   const size = readSize(url.searchParams)
+  const resizeMode = readResizeMode(url.searchParams)
+  const connId = Symbol('pty-relay-conn')
+  registerResizeConnection(sessionId, connId, resizeMode)
   const ws = acceptWebSocket(socket, secKey)
 
   const launchContext: PtyRelayContext<undefined> = { sessionId, size, url, ws, data: undefined }
@@ -149,6 +211,7 @@ async function run(
 
   const closeHandle = (): void => {
     stopHeartbeat()
+    unregisterResizeConnection(sessionId, connId)
     try {
       handle?.close()
     } catch {
@@ -219,6 +282,7 @@ async function run(
         if (control.data.length <= MAX_INPUT_BYTES) handle?.write(control.data)
         continue
       }
+      if (!canResizeConnection(sessionId, connId, resizeMode)) continue
       handle?.resize(
         Math.max(2, Math.min(500, control.cols)),
         Math.max(2, Math.min(500, control.rows)),
@@ -239,6 +303,7 @@ async function run(
     launchSpec = await options.hooks.launch(launchContext)
   } catch (error) {
     stopHeartbeat()
+    unregisterResizeConnection(sessionId, connId)
     serverClosing = true
     ws.sendText({ type: 'error', message: error instanceof Error ? error.message : String(error) })
     ws.close()
@@ -278,19 +343,21 @@ async function run(
   }
 
   try {
+    const canInitialResize = canResizeConnection(sessionId, connId, resizeMode)
     handle = await options.engine().openPty(
       launchSpec.locationUri,
       {
         command: launchSpec.command[0],
         args: launchSpec.command.slice(1),
-        cols: size.cols,
-        rows: size.rows,
+        cols: canInitialResize ? size.cols : 120,
+        rows: canInitialResize ? size.rows : 36,
         env: launchSpec.env,
       },
       onPtyEvent,
     )
   } catch (error) {
     stopHeartbeat()
+    unregisterResizeConnection(sessionId, connId)
     options.hooks.onError?.(activeContext, error instanceof Error ? error.message : String(error))
     serverClosing = true
     ws.sendText({

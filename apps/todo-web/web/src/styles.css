@@ -2124,3 +2124,24 @@
   opacity: 0.28;
   cursor: not-allowed;
 }
+
+/* 移动端与触控优化：扩大热区，防止输入聚焦自动缩放 */
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  input,
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  .btn,
+  .icon-btn,
+  .task-item,
+  .tree-node-row {
+    min-height: 40px;
+  }
+
+  .tree-node-collapse {
+    min-height: 28px;
+    padding: 0 8px;
+  }
+}

@@ -12,6 +12,8 @@ import type {
 } from './contracts'
 import { ShellProvider, useWorkspace, WorkspaceProvider } from './context'
 import { ChevronIcon, PanelToggleIcon } from './icons'
+import { useLayoutMode } from './layout'
+import { MobileSurface } from './mobile-surface'
 import {
   ModuleHost,
   Slot,
@@ -824,8 +826,31 @@ function Shell({
     `${storageKey}:right:collapsed`,
     true,
   )
+  const layoutMode = useLayoutMode()
   const rightPanelOpen = activeRightModule ? !rightCollapsed : !controlCollapsed
   const rightPanelTitle = activeRightModule ? activeRightModule.title : '控制面板'
+
+  if (layoutMode === 'compact') {
+    return (
+      <SlotProvider>
+        <MobileSurface
+          key={`mobile:${activeProfile.id}:${storageKey}`}
+          modules={modules}
+          rightModules={rightModules}
+          activeRightModule={activeRightModule}
+          setActiveRightId={setActiveRightId}
+          views={views}
+          profile={activeProfile}
+          title={title}
+          settings={settings}
+          onSettings={onSettings}
+          profiles={activeProfiles}
+          activeProfileId={activeProfile.id}
+          onProfileChange={(nextId) => setProfileId(nextId)}
+        />
+      </SlotProvider>
+    )
+  }
 
   return (
     <div className="ws-shell">

@@ -102,6 +102,7 @@ export {
 export interface TerminalViewHandle {
   focus: () => void
   sendInput: (data: string) => void
+  syncSizeNow: () => void
   getSelection: () => string
   hasSelection: () => boolean
   copySelection: () => void
@@ -115,6 +116,9 @@ export interface TerminalViewProps {
   active?: boolean
   light?: boolean
   fontSize?: number
+  resizeEnabled?: boolean
+  autoCopySelection?: boolean
+  preferWebgl?: boolean
   showRenderer?: boolean
   header?: ReactNode
   children?: ReactNode
@@ -187,6 +191,9 @@ export function TerminalView({
   active = true,
   light = false,
   fontSize = 13,
+  resizeEnabled = true,
+  autoCopySelection,
+  preferWebgl,
   showRenderer = false,
   header,
   children,
@@ -215,6 +222,12 @@ export function TerminalView({
   lightRef.current = light
   const fontSizeRef = useRef(fontSize)
   fontSizeRef.current = fontSize
+  const resizeEnabledRef = useRef(resizeEnabled)
+  resizeEnabledRef.current = resizeEnabled
+  const autoCopySelectionRef = useRef(autoCopySelection)
+  autoCopySelectionRef.current = autoCopySelection
+  const preferWebglRef = useRef(preferWebgl)
+  preferWebglRef.current = preferWebgl
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
   const onStateRef = useRef(onState)
@@ -290,6 +303,7 @@ export function TerminalView({
     () => ({
       focus: () => bridgeRef.current?.focus(),
       sendInput: (data: string) => bridgeRef.current?.sendInput(data),
+      syncSizeNow: () => bridgeRef.current?.syncSizeNow(),
       getSelection: () => bridgeRef.current?.getSelection() ?? '',
       hasSelection: () => bridgeRef.current?.hasSelection() ?? false,
       copySelection,
@@ -317,6 +331,9 @@ export function TerminalView({
       host,
       light: lightRef.current,
       fontSize: fontSizeRef.current,
+      resizeEnabled: resizeEnabledRef.current,
+      autoCopySelection: autoCopySelectionRef.current,
+      preferWebgl: preferWebglRef.current,
       connect: (size) => connectRef.current(size),
       onState: (next, message) => {
         setBridgeState(next)
@@ -360,6 +377,10 @@ export function TerminalView({
   useEffect(() => {
     bridgeRef.current?.setFontSize(fontSize)
   }, [fontSize])
+
+  useEffect(() => {
+    bridgeRef.current?.setResizeEnabled(resizeEnabled)
+  }, [resizeEnabled])
 
   useEffect(() => {
     if (!active) return

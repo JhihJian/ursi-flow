@@ -63,12 +63,21 @@ export function createPaneApi(baseUrl = '') {
     eventsUrl: () => `${prefix}/api/panes/events`,
     terminalWsUrl: (
       id: string,
-      params: { configId: string; cwd: string; cols?: number; rows?: number; isNew?: boolean; options?: Record<string, string> },
+      params: {
+        configId: string
+        cwd: string
+        cols?: number
+        rows?: number
+        isNew?: boolean
+        resizeMode?: 'auto' | 'mirror' | 'claim'
+        options?: Record<string, string>
+      },
     ) => {
       const qs = new URLSearchParams({ config: params.configId, cwd: params.cwd })
       if (params.cols) qs.set('cols', String(params.cols))
       if (params.rows) qs.set('rows', String(params.rows))
       if (params.isNew) qs.set('new', '1')
+      if (params.resizeMode) qs.set('resizeMode', params.resizeMode)
       for (const [k, v] of Object.entries(params.options ?? {})) {
         if (v.trim()) qs.set(k, v.trim())
       }

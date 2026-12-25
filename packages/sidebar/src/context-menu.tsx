@@ -56,14 +56,32 @@ function menuHeightOf(state: MenuState): number {
   return height
 }
 
+const COMPACT_QUERY = '(max-width: 767px), (pointer: coarse) and (max-width: 1023px)'
+
+function isCompactViewport(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false
+  return window.matchMedia(COMPACT_QUERY).matches
+}
+
 /**
  * 右键菜单，渲染在模块容器内（absolute），不进 document.body，
  * 保证菜单不越过模块边界，也不吃宿主全局样式。
+ * 在移动端 / 窄屏触控模式下自动降级为 Bottom Sheet（底部抽屉菜单）。
  * 点空白、Esc、滚动或窗口变化时关闭。
  */
 export function ContextMenu({ state, onClose, container }: ContextMenuProps) {
   const ref = useRef<HTMLDivElement>(null)
   const [position, setPosition] = useState<{ left: number; top: number } | null>(null)
+  const [compact, setCompact] = useState<boolean>(() => isCompactViewport())
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return
+    const mql = window.matchMedia(COMPACT_QUERY)
+    const sync = () => setCompact(mql.matches)
+    sync()
+    mql.addEventListener('change', sync)
+    return () => mql.removeEventListener('change', sync)
+  }, [])
   // onClose 常是调用方的内联箭头函数，用 ref 持最新值，监听只在菜单开合时挂一次。
   const onCloseRef = useRef(onClose)
   onCloseRef.current = onClose
@@ -143,13 +161,8 @@ export function ContextMenu({ state, onClose, container }: ContextMenuProps) {
 
   if (!state || !container || !position) return null
 
-  return createPortal(
-    <div
-      ref={ref}
-      className="sb-menu"
-      role="menu"
-      style={{ left: position.left, top: position.top, width: MENU_WIDTH }}
-    >
+  const menuItems = (
+    <>
       {state.heading ? <div className="sb-menu-heading">{state.heading}</div> : null}
       {state.items.map((item, index) =>
         item.type === 'separator' ? (
@@ -184,6 +197,37 @@ export function ContextMenu({ state, onClose, container }: ContextMenuProps) {
           </button>
         ),
       )}
+    </>
+  )
+
+  if (compact) {
+    return createPortal(
+      <div
+        className="sb-sheet-backdrop"
+        onClick={(event) => {
+          if (event.target === event.currentTarget) close()
+        }}
+      >
+        <div ref={ref} className="sb-sheet" role="menu">
+          <div className="sb-sheet-handle" aria-hidden="true" />
+          {menuItems}
+          <button type="button" className="sb-sheet-cancel" onClick={close}>
+            取消
+          </button>
+        </div>
+      </div>,
+      document.body,
+    )
+  }
+
+  return createPortal(
+    <div
+      ref={ref}
+      className="sb-menu"
+      role="menu"
+      style={{ left: position.left, top: position.top, width: MENU_WIDTH }}
+    >
+      {menuItems}
     </div>,
     container,
   )

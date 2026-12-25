@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useState } from 'react'
-import { useOptionalWorkspace } from '@ursi/workspace-shell'
+import { useLayoutMode, useOptionalWorkspace } from '@ursi/workspace-shell'
 import { isBinaryImageName, isSvgName, keyName, keySegments, type GitCommitDto, type GitDiffScope } from './api.ts'
 import { useEditorStore } from './editor-store.ts'
 import { useGitStore } from './git-store.ts'
@@ -67,8 +67,10 @@ function DiffPatchView({ scope, patch, commit, loading, error }: DiffPatchViewPr
   )
 }
 
-/** 外壳工作区区域：打开的文件渲染 Monaco；loading/error/conflict 分支。 */
+/** 外壳工作区区域：打开的文件在桌面端渲染 Monaco，在移动端改用轻量 textarea 跳过 Monaco；loading/error/conflict 分支。 */
 export function FileView({ fileKey }: FileViewProps) {
+  const layoutMode = useLayoutMode()
+  const compact = layoutMode === 'compact'
   const workspace = useOptionalWorkspace()
   const editors = useEditorStore((state) => state.editors)
   const openOrder = useEditorStore((state) => state.openOrder)
@@ -454,6 +456,16 @@ export function FileView({ fileKey }: FileViewProps) {
                 onChange={(value) => updateDraft(fileKey, value)}
                 baseDir={path.slice(0, -1)}
                 resolveImageUrl={(segments) => api.rawUrl(workspaceId, segments)}
+              />
+            ) : compact ? (
+              <textarea
+                className="wsx-mobile-editor"
+                value={entry.draft}
+                spellCheck={false}
+                autoCapitalize="none"
+                autoCorrect="off"
+                aria-label={`编辑 ${fileName}`}
+                onChange={(event) => updateDraft(fileKey, event.target.value)}
               />
             ) : (
               <FileEditor value={entry.draft} onChange={(value) => updateDraft(fileKey, value)} pathLabel={fileName} />
