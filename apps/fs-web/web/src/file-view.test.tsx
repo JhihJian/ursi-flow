@@ -13,7 +13,7 @@ describe('FileView', () => {
   beforeEach(() => {
     useTreeStore.setState({
       api,
-      workspaces: [{ id: 'ws1', label: 'repo', root: 'file:///repo' }],
+      workspaces: [{ id: 'ws1', label: 'repo', provider: 'file', root: 'file:///repo', ready: true }],
     })
     useGitStore.setState({ snapshot: null })
     useEditorStore.setState({ editors: {}, openOrder: [], activeFileKey: null })
