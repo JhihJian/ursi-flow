@@ -139,6 +139,7 @@ describe('FileExplorer 界面集成测试', () => {
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', { configurable: true, get: () => 480 })
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 260 })
 
+    window.localStorage.clear()
     useGitStore.getState().reset()
     useTreeStore.setState({
       workspaces: [],

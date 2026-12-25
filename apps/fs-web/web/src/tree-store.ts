@@ -189,6 +189,24 @@ function normalizedUriOf(root: string): string {
 let followSeq = 0
 /** 已确认不存在的位置：终端停在被删或搬走的目录里时，别每帧都去问一次服务端。 */
 const missingTargets = new Set<string>()
+const ACTIVE_WORKSPACE_STORAGE_KEY = 'fs-web.activeWorkspaceId'
+
+function readLastWorkspaceId(): string | null {
+  try {
+    return window.localStorage.getItem(ACTIVE_WORKSPACE_STORAGE_KEY)
+  } catch {
+    return null
+  }
+}
+
+function saveLastWorkspaceId(id: string | null): void {
+  try {
+    if (id === null) window.localStorage.removeItem(ACTIVE_WORKSPACE_STORAGE_KEY)
+    else window.localStorage.setItem(ACTIVE_WORKSPACE_STORAGE_KEY, id)
+  } catch {
+    // 忽略受限环境存储失败。
+  }
+}
 
 export const useTreeStore = create<TreeState>((set, get) => ({
   api: new WorkspaceApi('/api/fs-web'),
@@ -217,8 +235,12 @@ export const useTreeStore = create<TreeState>((set, get) => ({
         get().selectWorkspace(null)
       }
       if (get().activeWorkspaceId === null) {
-        const first = workspaces.find((workspace) => workspace.ready)?.id ?? null
-        if (first) get().selectWorkspace(first)
+        const lastId = readLastWorkspaceId()
+        const remembered = lastId !== null && workspaces.some((workspace) => workspace.id === lastId && workspace.ready)
+          ? lastId
+          : null
+        const target = remembered ?? workspaces.find((workspace) => workspace.ready)?.id ?? null
+        if (target) get().selectWorkspace(target)
       }
     } catch (error) {
       set({ workspaceError: messageOf(error) })
@@ -228,6 +250,7 @@ export const useTreeStore = create<TreeState>((set, get) => ({
   selectWorkspace: (id) => {
     if (get().activeWorkspaceId === id) return
     useGitRefreshOf().reset()
+    saveLastWorkspaceId(id)
     if (id === null) {
       set({ activeWorkspaceId: null, dirs: {}, openDirs: [], selectedDirKey: null })
       return

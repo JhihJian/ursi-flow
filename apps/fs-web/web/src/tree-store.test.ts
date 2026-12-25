@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { parse } from '@ursi/location'
-import { keyAppend, keySegments, makeKey } from './api.ts'
-import { flattenOpen, resolveSelectedLocationUri } from './tree-store.ts'
+import { keyAppend, keySegments, makeKey, type WorkspaceApi } from './api.ts'
+import { flattenOpen, registerGitRefresh, resolveSelectedLocationUri, useTreeStore } from './tree-store.ts'
 
 describe('flattenOpen', () => {
   it('keeps the root row visible when the root directory is collapsed', () => {
@@ -94,5 +94,46 @@ describe('resolveSelectedLocationUri', () => {
     const fileState = { ...state, selectedDirKey: fileKey }
     expect(resolveSelectedLocationUri(state)).toBe('ssh://nm105/srv/app')
     expect(resolveSelectedLocationUri(fileState)).toBe('ssh://nm105/srv/app')
+  })
+})
+
+describe('activeWorkspaceId persistence', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('优先恢复 localStorage 中记录且 ready 的目录，失效时回退首个 ready 目录', async () => {
+    const store = new Map<string, string>()
+    vi.stubGlobal('window', {
+      localStorage: {
+        getItem: (key: string) => store.get(key) ?? null,
+        setItem: (key: string, val: string) => { store.set(key, val) },
+        removeItem: (key: string) => { store.delete(key) },
+      },
+    })
+
+    const wsList = [
+      { id: 'ws-a', label: 'A', root: 'file:///a', provider: 'file' as const, ready: true },
+      { id: 'ws-b', label: 'B', root: 'file:///b', provider: 'file' as const, ready: true },
+    ]
+    const mockApi = {
+      workspaces: vi.fn().mockResolvedValue(wsList),
+      list: vi.fn().mockResolvedValue([]),
+      gitStatus: vi.fn().mockResolvedValue({ isRepo: false, branch: '', changes: [] }),
+    } as unknown as WorkspaceApi
+
+    registerGitRefresh({ reset: vi.fn(), refresh: vi.fn().mockResolvedValue(undefined) })
+    useTreeStore.setState({ api: mockApi, workspaces: [], activeWorkspaceId: null })
+    useTreeStore.getState().selectWorkspace('ws-b')
+    expect(store.get('fs-web.activeWorkspaceId')).toBe('ws-b')
+
+    useTreeStore.setState({ workspaces: [], activeWorkspaceId: null })
+    await useTreeStore.getState().loadWorkspaces()
+    expect(useTreeStore.getState().activeWorkspaceId).toBe('ws-b')
+
+    store.set('fs-web.activeWorkspaceId', 'ws-missing')
+    useTreeStore.setState({ workspaces: [], activeWorkspaceId: null })
+    await useTreeStore.getState().loadWorkspaces()
+    expect(useTreeStore.getState().activeWorkspaceId).toBe('ws-a')
   })
 })
