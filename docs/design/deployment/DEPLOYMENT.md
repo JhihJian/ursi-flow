@@ -1,5 +1,10 @@
 # 单机部署方案
 
+> [!NOTE]
+> **v0.5.0 现状说明**：当前 `deploy/services.json` 已收敛为 5 个托管服务：`fs-web`（8199）、`flow-web`（8094）、`pane-web`（8101）、`review-web`（8097）、`todo-web`（8090）。`kb-web`、`router-web`、`draw-web`、`tmux-web`、`pi-web`、`agy-web` 已迁入 `deprecated/` 并从默认部署清单与 `kb`/`kb-mcp`/`draw` 工具软链安装逻辑中移除。本文下方历史章节中的十一个服务/旧前缀示例以 `deploy/services.json` 与 `apps/shell-web/vite.config.ts` 为准。
+>
+> **Node 24 基线现状**：根 `package.json` 声明 `engines.node >=24 <25`。本机 `~/.local/bin/node` 已指向 `/opt/homebrew/opt/node@24/bin/node`（`v24.22.3`），但部分非交互 shell 的 `PATH` 仍以 `/opt/homebrew/opt/node@22/bin:/opt/homebrew/bin:...` 开头，会优先命中 `v22.23.5`。建议在开发环境将 `~/.local/bin` 或 `/opt/homebrew/opt/node@24/bin` 置于 `PATH` 之前，部署脚本也会显式把 `/opt/homebrew/opt/node@24/bin` 放在最前。
+
 ## 目标与边界
 
 把仓库里需要长期在线的 Web 应用部署到一台 Linux 或 macOS 主机上：Linux 用 systemd 用户服务，macOS 用 launchd 用户代理，都在登录后常驻并自恢复。浏览器只认一个工作台入口，另留 dae 观察台一个独立入口。

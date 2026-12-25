@@ -998,7 +998,7 @@ async fn ursi_id_allocation_and_neighbors_in_local_and_remote_modes() {
     assert_eq!(code, 0, "stderr: {err}");
     assert!(out.contains("Created done task 1a "));
 
-    // Create adjacent task with --pre 1 -> "2"
+    // Create adjacent task with --pre 1 -> "1A"
     let (code, out, err) = run_cmd(
         &[
             "done",
@@ -1018,14 +1018,14 @@ async fn ursi_id_allocation_and_neighbors_in_local_and_remote_modes() {
     )
     .await;
     assert_eq!(code, 0, "stderr: {err}");
-    assert!(out.contains("Created done task 2 "));
+    assert!(out.contains("Created done task 1A "));
 
     // Check `todo neighbors 1 --json` in local mode
     let (code, out, err) = run_cmd(&["neighbors", "1", "--json"], "", &local_cfg).await;
     assert_eq!(code, 0, "stderr: {err}");
     let nb_local: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(nb_local["congeners"], serde_json::json!(["1a"]));
-    assert_eq!(nb_local["adjacents"], serde_json::json!(["2"]));
+    assert_eq!(nb_local["adjacents"], serde_json::json!(["1A"]));
 
     // Verify remote mode `todo done --parent 1` -> "1b" and `todo neighbors 1`
     let api_url = start_test_server(db).await;
@@ -1063,7 +1063,7 @@ async fn ursi_id_allocation_and_neighbors_in_local_and_remote_modes() {
     assert_eq!(code, 0, "stderr: {err}");
     let nb_remote: serde_json::Value = serde_json::from_str(&out).unwrap();
     assert_eq!(nb_remote["congeners"], serde_json::json!(["1a", "1b"]));
-    assert_eq!(nb_remote["adjacents"], serde_json::json!(["2"]));
+    assert_eq!(nb_remote["adjacents"], serde_json::json!(["1A"]));
 }
 
 #[tokio::test]

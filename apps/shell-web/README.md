@@ -1,6 +1,6 @@
 # 工作区入口
 
-把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。当前接入 todo、router、kb、tmux、pi、agy、draw、fs 与 crossing 九个模块（fs 与 crossing 停靠在右侧常驻辅助栏；pi 内含配置、对话与会话浏览三块）。
+把多个模块组合进一个固定工作区的独立入口。组合关系全部在 `package.json` 与 `src/registry.tsx` 里显式声明：模块以 npm workspace 包或仓库内源码接入，宿主依赖它们并调用各自导出的模块工厂。自 `v0.5.0` 起，默认仅接入 `todo`、`pane-web` 与 `fs-web` 三个模块（`fs-web` 停靠在右侧常驻辅助栏；原 `router`、`kb`、`draw`、`assistant`、`crossing` 及 `tmux`、`pi`、`agy` 已迁入 `deprecated/`，不再默认加载）。
 
 ## 页面结构
 
@@ -31,10 +31,8 @@ profile 只声明启用哪些模块与顺序，不再描述区域布局：
 
 | profile | 模块 |
 | --- | --- |
-| 工作（`work`） | todo、router、kb、tmux-web、pi、agy、draw |
-| 知识库（`kb`） | kb |
-| Agents（`agents`） | pi、agy |
-| 白板（`draw`） | draw |
+| 工作（`work`） | todo、pane-web |
+| Agents（`agents`） | pane-web |
 
 上表是 `registry.tsx` 里的默认值：工作 profile 装日常主模块，`fs-web` 停靠在右侧常驻辅助栏（跨全部 profile 默认折叠、按需展开）。标题栏的 **Profiles** 页可编辑：新建、改名、删除 profile，并用「＋ 未启用模块 / 移除 / ↑ ↓」决定每个 profile 启用哪些左侧模块与堆叠顺序。改动即时生效并写入 `ursi.workspace.v4:profiles`（v4 是将 `fs-web` 迁至右侧栏后的新键，旧键 `ursi.workspace.v3` 里的配置作废），标题栏切换器同步更新；「恢复默认」丢弃自定义配置回到上表。
 
@@ -49,13 +47,12 @@ npm install
 npm run dev:shell-web        # http://localhost:5191
 ```
 
-`vite.config.ts` 把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖），把 `/api/draw-web` 代理到 draw-web（目录 `apps/draw-web`，`DRAW_WEB_HOST` / `DRAW_WEB_PORT`，默认 `http://127.0.0.1:8100`；白板的集合画布接口与 excalidraw 字体同在这个前缀下），把 `/api/fs-web` 代理到 fs-web（默认 `http://127.0.0.1:8199`，可用 `FS_WEB_HOST` / `FS_WEB_PORT` 覆盖）、`/api/kb-web` 代理到 kb-web（`KB_WEB_API`，默认 `http://127.0.0.1:8098`）、`/api/router-web` 代理到 router-web（`ROUTER_WEB_API`，默认 `http://127.0.0.1:8099`）、`/api/tmux-web` 代理到 tmux-web（目录 `apps/tmux-web`，`TMUX_WEB_API`）、`/api/pi` 代理到 pi-web 服务并切掉模块前缀（`PI_WEB_API`，默认 `http://127.0.0.1:8093`）、`/api/agy` 代理到 agy-web 服务并切掉模块前缀（`AGY_WEB_API`，默认 `http://127.0.0.1:8096`）。先启动对应后端（白板：`npm run start -w @ursi/draw-web-server`，默认 8100）：
+`vite.config.ts` 把 `/api/fs-web` 代理到 fs-web（默认 `http://127.0.0.1:8199`，可用 `FS_WEB_HOST` / `FS_WEB_PORT` 覆盖），把 `/api/pane` 代理到 pane-web 服务并切掉模块前缀、开启 WebSocket 代理（`PANE_WEB_API`，默认 `http://127.0.0.1:8101`），把 `/api` 代理到 todo-web 服务（默认 `http://127.0.0.1:8090`，可用 `TODO_WEB_API` 覆盖）。先启动对应后端：
 
 ```sh
-cd apps/todo-web/server && cargo run        # 或已有实例
-cd apps/fs-web/server && ...                # 8199
-cd apps/tmux-web/server && ...               # 8091（tmux-web）
-cd apps/pi-web/server && npm start  # 8093（配置、对话、会话浏览）
+cd apps/todo-web && cargo run --bin todo-web-server  # 或已有实例（8090）
+node apps/fs-web/server/src/server.ts                # 8199
+npm run start -w @ursi/pane-web-server               # 8101
 ```
 
 ## 模块怎么加
@@ -94,7 +91,7 @@ cd apps/pi-web/server && npm start  # 8093（配置、对话、会话浏览）
   title="ursi workspace"
   settings={<SettingsButtons />}
   status="todo · 8090"
-  storageKey="ursi.workspace.v3"
+  storageKey="ursi.workspace.v4"
 />
 ```
 

@@ -5,22 +5,32 @@ import { isMermaidParams } from './mermaid.ts'
 import { createEditorView, parser, resolveMarkdownImageSrc, serializer } from './markdown-editor.ts'
 
 describe('renderTexToSvg', () => {
-  it('将合法 LaTeX 公式离线渲染为 SVG，空输入或语法错误时返回可降级错误', () => {
-    const inline = renderTexToSvg('E = mc^2', false)
+  it('将合法 LaTeX 公式离线渲染为 SVG，空输入或语法错误时返回可降级错误', async () => {
+    const inline = await renderTexToSvg('E = mc^2', false)
     expect(inline.ok).toBe(true)
     if (inline.ok) expect(inline.svg).toContain('<svg')
 
-    const block = renderTexToSvg('\\frac{a}{b}', true)
+    const block = await renderTexToSvg('\\frac{a}{b}', true)
     expect(block.ok).toBe(true)
     if (block.ok) expect(block.svg).toContain('<svg')
 
-    const empty = renderTexToSvg('   ', false)
+    const empty = await renderTexToSvg('   ', false)
     expect(empty.ok).toBe(false)
 
-    const invalid = renderTexToSvg('\\frac{1', false)
+    const invalid = await renderTexToSvg('\\frac{1', false)
     expect(invalid.ok).toBe(false)
   })
 })
+
+async function waitForSvg(check: () => boolean, timeoutMs = 5000): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+  while (!check()) {
+    if (Date.now() > deadline) {
+      throw new Error('等待异步 LaTeX SVG 渲染超时')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
 
 describe('markdown-editor LaTeX 与表格', () => {
   it('支持行内公式、块级公式与 GFM 表格的解析与序列化往返', () => {
@@ -44,7 +54,7 @@ describe('markdown-editor LaTeX 与表格', () => {
     expect(out).toContain('| alpha | 1   |')
   })
 
-  it('在编辑器视图中将 LaTeX 公式渲染为 SVG 节点', () => {
+  it('在编辑器视图中将 LaTeX 公式渲染为 SVG 节点', async () => {
     const host = document.createElement('div')
     document.body.appendChild(host)
     const view = createEditorView(host, {
@@ -52,13 +62,18 @@ describe('markdown-editor LaTeX 与表格', () => {
       onChange: () => {},
     })
 
+    await waitForSvg(
+      () =>
+        host.querySelector('.wsx-md-math-inline svg') !== null &&
+        host.querySelector('.wsx-md-math-block svg') !== null,
+    )
     expect(host.querySelector('.wsx-md-math-inline svg')).not.toBeNull()
     expect(host.querySelector('.wsx-md-math-block svg')).not.toBeNull()
     view.destroy()
     host.remove()
   })
 
-  it('列表项和段落后紧跟（无空行）的块级公式也能中断段落并渲染', () => {
+  it('列表项和段落后紧跟（无空行）的块级公式也能中断段落并渲染', async () => {
     const md = [
       '1. **输入字母表收敛**：',
       '   $$',
@@ -86,6 +101,7 @@ describe('markdown-editor LaTeX 与表格', () => {
       onChange: () => {},
     })
 
+    await waitForSvg(() => host.querySelectorAll('.wsx-md-math-block svg').length === 3)
     const blocks = host.querySelectorAll('.wsx-md-math-block svg')
     expect(blocks).toHaveLength(3)
     expect(host.querySelectorAll('.wsx-md-math-error')).toHaveLength(0)

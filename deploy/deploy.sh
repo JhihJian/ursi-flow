@@ -272,21 +272,6 @@ build() {
   done < <("$NODE" "$RENDER_SCRIPT" meta cargo-builds)
 }
 
-install_cli() {
-  local bin_dir="${HOME}/.local/bin" link="${HOME}/.local/bin/kb" mcp_link="${HOME}/.local/bin/kb-mcp"
-  mkdir -p "$bin_dir"
-  ln -sfn "$ROOT/apps/kb-web/target/release/kb" "$link"
-  ln -sfn "$ROOT/apps/kb-web/target/release/kb-mcp" "$mcp_link"
-  log "CLI"
-  echo "$link -> $ROOT/apps/kb-web/target/release/kb"
-  echo "$mcp_link -> $ROOT/apps/kb-web/target/release/kb-mcp"
-
-  local skill_dir="${HOME}/.agents/skills"
-  mkdir -p "$skill_dir"
-  ln -sfn "$ROOT/apps/kb-web/cli/skill/kb" "$skill_dir/kb"
-  echo "$skill_dir/kb -> $ROOT/apps/kb-web/cli/skill/kb"
-}
-
 render_config() {
   local dir
   while IFS= read -r dir; do
@@ -296,7 +281,6 @@ render_config() {
 
   "$NODE" "$RENDER_SCRIPT" render "$SUPERVISOR" "$SERVICE_DIR" "$ENTRY_CONFIG"
   "$CADDY" validate --config "$ENTRY_CONFIG" --adapter caddyfile >/dev/null
-  install_cli
 }
 
 wait_http() {
@@ -340,14 +324,9 @@ smoke() {
   done
   echo "后端端口均只绑 $BACKEND_HOST"
 
-  local kb_host="$BACKEND_HOST" kb_port fs_port via_http via_cli
-  [ "$kb_host" = "0.0.0.0" ] && kb_host="127.0.0.1"
-  kb_port=$("$NODE" "$RENDER_SCRIPT" meta port kb-web)
+  local fs_host="$BACKEND_HOST" fs_port
+  [ "$fs_host" = "0.0.0.0" ] && fs_host="127.0.0.1"
   fs_port=$("$NODE" "$RENDER_SCRIPT" meta port fs-web)
-  via_http=$(curl -fsS --noproxy '*' "http://${kb_host}:${kb_port}/api/health" | sed -nE 's/.*"headSha":("[0-9a-f]*"|null).*/\1/p')
-  via_cli=$("$HOME/.local/bin/kb" search __smoke__ | sed -n 's/^headSha: //p')
-  [ "$(normalize_sha "$via_http")" = "$(normalize_sha "$via_cli")" ] || fail "CLI 与服务看到的基线不一致：http=$via_http cli=$via_cli"
-  echo "ok kb CLI 基线一致"
 
   "$NODE" -e '
     const base = `http://${process.argv[1]}:${process.argv[2]}/api/fs-web`;
@@ -375,13 +354,7 @@ smoke() {
         }
       }
     })().catch((e) => { console.error(e.message || e); process.exit(1); });
-  ' "$kb_host" "$fs_port" || fail "ssh 工作区探活失败"
-}
-
-normalize_sha() {
-  local v="${1//\"/}"
-  case "$v" in '' | none) v=null ;; esac
-  echo "$v"
+  ' "$fs_host" "$fs_port" || fail "ssh 工作区探活失败"
 }
 
 record_release() {

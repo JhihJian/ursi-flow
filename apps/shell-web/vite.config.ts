@@ -12,31 +12,10 @@ const todoApi = process.env.TODO_WEB_API ?? 'http://127.0.0.1:8090'
 /** fs-web 的同源 API。 */
 const fsApi = `http://${process.env.FS_WEB_HOST ?? '127.0.0.1'}:${process.env.FS_WEB_PORT ?? '8199'}`
 const paneWebApi = process.env.PANE_WEB_API ?? 'http://127.0.0.1:8101'
-/** kb-web 知识库把关台接口；前缀剥掉后回到服务端的 /api。 */
-const kbApi = process.env.KB_WEB_API ?? 'http://127.0.0.1:8098'
-/** router-web 任务路由与把关台接口；前缀剥掉后回到服务端的 /api。 */
-const routerApi = process.env.ROUTER_WEB_API ?? 'http://127.0.0.1:8099'
-/** draw-web 白板：集合与画布接口，加上 excalidraw 的字体素材。 */
-const drawApi = `http://${process.env.DRAW_WEB_HOST ?? '127.0.0.1'}:${process.env.DRAW_WEB_PORT ?? '8100'}`
 
 const proxy = {
   // 顺序敏感：Vite 按插入顺序首个前缀命中生效，各模块前缀必须排在通用 /api 之前。
   '/api/fs-web': { target: fsApi, changeOrigin: false },
-  '/api/kb-web': {
-    target: kbApi,
-    changeOrigin: false,
-    rewrite: (path: string) => path.replace(/^\/api\/kb-web/, '/api'),
-  },
-  '/api/router-web': {
-    target: routerApi,
-    changeOrigin: false,
-    rewrite: (path: string) => path.replace(/^\/api\/router-web/, '/api'),
-  },
-  '/api/draw-web': {
-    target: drawApi,
-    changeOrigin: false,
-    rewrite: (path: string) => path.replace(/^\/api\/draw-web/, '/api'),
-  },
   '/api/pane': {
     target: paneWebApi,
     changeOrigin: false,

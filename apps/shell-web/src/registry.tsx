@@ -2,27 +2,11 @@ import type { WorkspaceModule, WorkspaceProfile, WorkspaceView } from '@ursi/wor
 import { ProfilesEditor, createProfilesStore, useProfiles, useWorkspace } from '@ursi/workspace-shell'
 import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
-import { createDrawModule } from '@ursi/draw-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
 import { createPaneModule } from '@ursi/pane-web/module'
-import { createKbModule } from '@ursi/kb-web/module'
-import { createRouterModule } from '@ursi/router-web/module'
-import { createCrossingModule } from '@ursi/crossing-web/module'
-import { createAssistantModule } from '@ursi/assistant-web/module'
-import {
-  buildEntityUri,
-  invokeObjectAction,
-  tryParseEntityUri,
-  type EntityUri,
-} from '@ursi/entity'
 import '@ursi/sidebar/style.css'
-import '@ursi/draw-web/module.css'
-import '@ursi/crossing-web/module.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/pane-web/module.css'
-import '@ursi/kb-web/module.css'
-import '@ursi/router-web/module.css'
-import '@ursi/assistant-web/module.css'
 
 /**
  * 组合根：整个应用唯一允许出现宿主胶水代码的地方。
@@ -54,11 +38,6 @@ const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
   'pane-web': '@ursi/pane-web/module',
-  'kb': '@ursi/kb-web/module',
-  'router': '@ursi/router-web/module',
-  'crossing-web': '@ursi/crossing-web/module',
-  'assistant': '@ursi/assistant-web/module',
-  'draw': '@ursi/draw-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -209,29 +188,6 @@ const files = createFsModule({
   apiBaseUrl: '/api/fs-web',
 })
 
-const kbModule = createKbModule({
-  apiBaseUrl: '/api/kb-web',
-  storageKey: 'ursi.kb',
-  host: {
-    listDir: files.commands.browse,
-    createDir: files.commands.createDir,
-    openInFiles: files.commands.openLocation,
-  },
-})
-
-let routeTaskFromTodo:
-  | ((target: {
-      taskId: string
-      title: string
-      log?: string
-      tags?: string[]
-      priority?: 'high' | 'medium' | 'low'
-      projectId?: string | null
-      projectName?: string | null
-      locationUri?: string | null
-    }) => Promise<{ ticketId: string }>)
-  | undefined
-
 const todoModule = createTodoModule({
   openRootInFiles: files.commands.openRoot,
   host: {
@@ -241,172 +197,9 @@ const todoModule = createTodoModule({
     deviceCommandOf: (device) => files.commands.deviceCommandOf(device),
     syncFilesLocation: files.commands.syncLocation,
     openInFiles: files.commands.openLocation,
-    routeTask: (target) => {
-      if (!routeTaskFromTodo) throw new Error('Router 模块尚未初始化')
-      return routeTaskFromTodo(target)
-    },
   },
 })
 
-const routerModule = createRouterModule({
-  apiBaseUrl: '/api/router-web',
-  storageKey: 'ursi.router',
-  host: {
-    contextProvider: async (query, caller) => {
-      const res = await kbModule.commands.search({ query, limit: 6 })
-      if (caller) {
-        const now = new Date().toISOString()
-        for (const h of res.hits) {
-          const targetUri = buildEntityUri({
-            app: 'kb',
-            entityType: 'item',
-            kind: 'card',
-            localId: h.card.id,
-          })
-          await routerModule.commands.saveRelation({
-            from: caller,
-            to: targetUri,
-            verb: 'query',
-            createdAt: now,
-          })
-        }
-      }
-      return res.hits.map((h) => ({
-        id: h.card.id,
-        title: h.card.title,
-        content: h.card.body,
-        source: `${h.card.id}-${h.card.title}.md`,
-      }))
-    },
-    onTicketClosed: async (ticket) => {
-      const ticketUri = buildEntityUri({
-        app: 'router',
-        entityType: 'object',
-        kind: 'ticket',
-        localId: ticket.id,
-      })
-      const resolved = await todoModule.entityProvider.resolve([ticketUri]).catch(() => null)
-      const rel = resolved?.relations.find(
-        (r) => r.to === ticketUri && r.verb === 'submit' && r.from.startsWith('entity://todo/object/task/'),
-      )
-      const parsedTask = rel ? tryParseEntityUri(rel.from) : null
-      if (!parsedTask || parsedTask.app !== 'todo') return
-      await todoModule.commands.updateTaskOutcome({
-        taskId: parsedTask.localId,
-        status: ticket.resolution === 'delivered' ? 'done' : 'pending',
-        logAppend: `[Router ${ticket.id}] ${ticket.resolutionReason ?? ''}`,
-        resultAppend: ticket.resolution === 'delivered' ? ticket.output : undefined,
-      })
-    },
-  },
-})
-
-routeTaskFromTodo = async (target) => {
-  const briefParts = [
-    target.log?.trim(),
-    target.projectName ? `项目: ${target.projectName}` : '',
-    target.locationUri ? `位置: ${target.locationUri}` : '',
-  ].filter(Boolean)
-  const caller = buildEntityUri({
-    app: 'todo',
-    entityType: 'object',
-    kind: 'task',
-    localId: target.taskId,
-  })
-  const receipt = await invokeObjectAction({
-    action: routerModule.commands.entitySubmit,
-    input: {
-      caller,
-      title: target.title,
-      brief: briefParts.join('\n') || target.title,
-      tags: target.tags,
-      source: 'todo',
-    },
-    verb: 'submit',
-    saveRelation: todoModule.commands.saveRelation,
-  })
-  return { ticketId: receipt.data?.ticketId ?? '' }
-}
-
-const crossingModule = createCrossingModule({
-  storageKey: 'ursi.crossing',
-  providers: {
-    todo: todoModule.entityProvider,
-    router: routerModule.entityProvider,
-    kb: {
-      meta: async () => ({
-        app: 'kb',
-        title: '知识库',
-        primaryObjectKind: 'card',
-        objectKinds: [],
-        itemKinds: [{ kind: 'card', label: '知识卡' }],
-      }),
-      listObjects: async () => [],
-      resolve: async (uris) => {
-        const cards = []
-        const missing: EntityUri[] = []
-        for (const uri of uris) {
-          const parsed = tryParseEntityUri(uri)
-          if (!parsed || parsed.app !== 'kb' || parsed.kind !== 'card') {
-            missing.push(uri)
-            continue
-          }
-          try {
-            const detail = await kbModule.commands.getCard(parsed.localId)
-            cards.push({
-              uri,
-              app: 'kb',
-              entityType: 'item' as const,
-              kind: 'card',
-              title: `${detail.card.id} · ${detail.card.title}`,
-              createdAt: detail.card.created,
-              updatedAt: detail.card.created,
-              badges: detail.card.supersededBy ? [{ label: `已取代 → ${detail.card.supersededBy}` }] : [],
-              fields:
-                detail.card.cues.length > 0
-                  ? [{ key: 'cues', label: '线索', value: detail.card.cues.join(', ') }]
-                  : [],
-              excerpt: { format: 'markdown' as const, content: detail.card.body.slice(0, 200) },
-            })
-          } catch {
-            missing.push(uri)
-          }
-        }
-        return { cards, relations: [], missing }
-      },
-    },
-  },
-  resolveSelectionUri: (sel): EntityUri | null => {
-    if (!sel) return null
-    if (sel.kind === 'todo.task') {
-      return buildEntityUri({ app: 'todo', entityType: 'object', kind: 'task', localId: sel.id })
-    }
-    if (sel.kind === 'router.ticket') {
-      return buildEntityUri({ app: 'router', entityType: 'object', kind: 'ticket', localId: sel.id })
-    }
-    return null
-  },
-  onNavigateEntity: async (uri, shell) => {
-    const parsed = tryParseEntityUri(uri)
-    if (!parsed) return
-    if (parsed.app === 'todo' && parsed.kind === 'task') {
-      if (shell?.enabled('todo')) shell.reveal('todo')
-      await todoModule.commands.openTaskById({ taskId: parsed.localId })
-    } else if (parsed.app === 'router' && parsed.kind === 'ticket') {
-      if (shell?.enabled('router')) shell.reveal('router')
-      routerModule.commands.openTicket({ ticketId: parsed.localId })
-    } else if (parsed.app === 'kb') {
-      if (shell?.enabled('kb')) shell.reveal('kb')
-    }
-  },
-  onOpenLocation: async (locationUri, shell) => {
-    await files.commands.openLocation({ uri: locationUri, source: '交汇台' })
-    if (shell?.enabled('fs-web')) shell.reveal('fs-web')
-  },
-})
-
-/** 白板模块：集合与画布的数据都在 draw-web 自己的库，组合根只给它接口前缀。 */
-const drawModule = createDrawModule({ apiBaseUrl: '/api/draw-web' })
 const paneModule = createPaneModule({
   apiBaseUrl: '/api/pane',
   host: {
@@ -421,41 +214,12 @@ const paneModule = createPaneModule({
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
   todoModule,
-  routerModule,
-  kbModule,
   paneModule,
-  drawModule,
 ]
 
-/** 浏览器端工作台助理：始终停靠在右侧常驻边栏，自动加载激活模块的技能与授权只读能力。 */
-const assistantModule = createAssistantModule({
-  capabilities: [
-    {
-      moduleId: 'kb',
-      selectionKindPrefix: 'kb.',
-      skills: [
-        {
-          id: 'kb-atom-card',
-          title: '知识库卡片盒工作流',
-          content:
-            '创建卡片前先检索已有卡片确定归属（独立新根卡 / adjacent / congener），再预填标题、检索线索与自包含正文；写操作交由用户核对后提交。',
-        },
-      ],
-      dispatchers: {
-        'kb.search': async (args) =>
-          kbModule.commands.search({
-            query: String(args.query ?? ''),
-            limit: typeof args.limit === 'number' ? args.limit : undefined,
-          }),
-        'kb.getCard': async (args) => kbModule.commands.getCard(String(args.id ?? '')),
-      },
-    },
-  ],
-})
-
-/** fs-web、crossing-web 与 assistant 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
+/** fs-web 作为工作台基础能力停靠在右侧常驻边栏，使用不同 App 与 profile 时都可按需切换展开。 */
 const RIGHT_MODULE: WorkspaceModule = files
-const RIGHT_MODULES: WorkspaceModule[] = [files, crossingModule, assistantModule]
+const RIGHT_MODULES: WorkspaceModule[] = [files]
 
 /** 跨模块依赖的说明，Registry 页直接展示，避免边藏在代码里。 */
 const WIRES: Array<{ from: string; to: string; capability: string }> = [
@@ -466,50 +230,20 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
       'openRootInFiles → fs.commands.openRoot；host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices；host.syncFilesLocation → fs.commands.syncLocation；host.openInFiles → fs.commands.openLocation',
   },
   {
-    from: 'kb',
-    to: 'fs-web',
-    capability:
-      'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.openInFiles → fs.commands.openLocation',
-  },
-  {
     from: 'pane-web',
     to: 'fs-web',
     capability:
       'host.listDir → fs.commands.browse；host.createDir → fs.commands.createDir；host.devices → fs.commands.listDevices；host.getSelectedLocation → fs.commands.getSelectedLocation；host.openInFiles → fs.commands.openLocation',
   },
-  {
-    from: 'assistant',
-    to: 'kb',
-    capability:
-      'capabilities.dispatchers → kb.commands.search / kb.commands.getCard（按模块上下文自动加载技能与只读检索能力）',
-  },
-  {
-    from: 'todo',
-    to: 'router',
-    capability: 'host.routeTask → router.commands.submit（将待办任务提交到 Router 把关）',
-  },
-  {
-    from: 'router',
-    to: 'kb',
-    capability: 'host.contextProvider → kb.commands.search（可选参考上下文检索）',
-  },
-  {
-    from: 'router',
-    to: 'todo',
-    capability: 'host.onTicketClosed → todo.commands.updateTaskOutcome（组合根订阅终态回写）',
-  },
 ]
 
 /**
  * 页面 profile：只声明左侧启用模块与顺序；fs-web 停靠在右侧常驻边栏，不占左侧手风琴。
- * 工作 profile 是日常入口，装 todo、router、kb、tmux-web、pi、agy；
- * 其余模块（知识库、Agents）各留独立 profile。
+ * 工作 profile 是日常入口，装 todo 与 pane-web；Agents 留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'router', 'kb', 'pane-web', 'draw'] },
-  { id: 'kb', title: '知识库', modules: ['kb'] },
+  { id: 'work', title: '工作', modules: ['todo', 'pane-web'] },
   { id: 'agents', title: 'Agents', modules: ['pane-web'] },
-  { id: 'draw', title: '白板', modules: ['draw'] },
 ]
 
 /** profile 配置存在这里；编辑页与外壳读同一份快照，改配置不会重建编辑组件本身。 */

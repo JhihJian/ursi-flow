@@ -414,6 +414,8 @@ class MathNodeView implements NodeView {
   private getPos: () => number | undefined
   private display: boolean
   private editing = false
+  private destroyed = false
+  private renderToken = 0
 
   constructor(node: ProseNode, view: EditorView, getPos: () => number | undefined, display: boolean) {
     this.node = node
@@ -432,26 +434,48 @@ class MathNodeView implements NodeView {
 
   private renderDisplay(): void {
     this.editing = false
-    this.dom.innerHTML = ''
+    const token = ++this.renderToken
     const tex = String(this.node.attrs.tex ?? '')
-    const rendered = renderTexToSvg(tex, this.display)
-    if (rendered.ok) {
-      const box = document.createElement(this.display ? 'div' : 'span')
-      box.className = 'wsx-md-math-svg'
-      box.innerHTML = rendered.svg
-      box.title = tex
-      this.dom.appendChild(box)
-    } else {
+    if (!tex.trim()) {
+      this.dom.innerHTML = ''
       const fallback = document.createElement('code')
       fallback.className = 'wsx-md-math-error'
-      fallback.textContent = tex || (this.display ? '$$ ... $$' : '$ ... $')
-      fallback.title = `LaTeX 渲染失败：${rendered.error}`
+      fallback.textContent = this.display ? '$$ ... $$' : '$ ... $'
+      fallback.title = 'LaTeX 渲染失败：空公式'
       this.dom.appendChild(fallback)
+      return
     }
+
+    if (!this.dom.querySelector('.wsx-md-math-svg')) {
+      this.dom.innerHTML = ''
+      const loading = document.createElement('code')
+      loading.className = 'wsx-md-math-loading'
+      loading.textContent = tex
+      this.dom.appendChild(loading)
+    }
+
+    void renderTexToSvg(tex, this.display).then((rendered) => {
+      if (this.destroyed || this.editing || token !== this.renderToken) return
+      this.dom.innerHTML = ''
+      if (rendered.ok) {
+        const box = document.createElement(this.display ? 'div' : 'span')
+        box.className = 'wsx-md-math-svg'
+        box.innerHTML = rendered.svg
+        box.title = tex
+        this.dom.appendChild(box)
+      } else {
+        const fallback = document.createElement('code')
+        fallback.className = 'wsx-md-math-error'
+        fallback.textContent = tex || (this.display ? '$$ ... $$' : '$ ... $')
+        fallback.title = `LaTeX 渲染失败：${rendered.error}`
+        this.dom.appendChild(fallback)
+      }
+    })
   }
 
   private enterEdit(): void {
     this.editing = true
+    this.renderToken++
     this.dom.innerHTML = ''
     const initial = String(this.node.attrs.tex ?? '')
     const input = document.createElement(this.display ? 'textarea' : 'input')
@@ -499,6 +523,11 @@ class MathNodeView implements NodeView {
     this.dom.setAttribute(this.display ? 'data-math-block' : 'data-math-inline', String(node.attrs.tex ?? ''))
     if (!this.editing) this.renderDisplay()
     return true
+  }
+
+  destroy(): void {
+    this.destroyed = true
+    this.renderToken++
   }
 
   stopEvent(): boolean {

@@ -58,7 +58,8 @@ else
 fi
 
 log "跨应用过程产物保留 ${ITEMS_RETENTION_DAYS} 天：\$URSI_HOME/*/items"
-for items_dir in "$URSI_HOME"/kb-web/items "$URSI_HOME"/agy/items "$URSI_HOME"/pi/items "$XDG_STATE_HOME/pi-web/items" "$HOME/.local/state/pi-web/items"; do
+# 注：kb-web 已随 v0.5.0 退役归档，不再纳入活跃清理（已有用户数据不自动删除）。
+for items_dir in "$URSI_HOME"/agy/items "$URSI_HOME"/pi/items "$XDG_STATE_HOME/pi-web/items" "$HOME/.local/state/pi-web/items"; do
   if [ -d "$items_dir" ]; then
     stale_items=$(find "$items_dir" -maxdepth 1 -type f -name '*.json' -mtime +"$ITEMS_RETENTION_DAYS" | sort)
     if [ -n "$stale_items" ]; then

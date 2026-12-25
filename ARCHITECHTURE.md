@@ -1,5 +1,8 @@
 # ursi-flow 架构与设计索引
 
+> [!NOTE]
+> 自 `v0.5.0` 起，`apps/` 收敛为 4 个核心应用：`fs-web`、`pane-web`、`shell-web`、`todo-web`。`router-web`、`kb-web`、`draw-web`、`assistant-web`、`crossing-web` 与历史 `tmux-web`、`pi-web`、`agy-web` 均已迁入 `deprecated/`，不再默认加载、构建或部署。`packages/sqlite-query` 当前无活跃代码引用（仅历史归档文档提及），保留在工作区清单待后续清理。
+
 Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket 或模型配置。MCP 服务管理模块（`mcp-web`）提供外部资源和工具，沙箱平台独立提供容器环境和服务端点。
 
 ## 模块职责
