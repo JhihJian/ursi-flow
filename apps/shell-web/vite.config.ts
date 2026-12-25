@@ -25,8 +25,19 @@ const proxy = {
   '/api': { target: todoApi, changeOrigin: false },
 }
 
+const dropMonacoHeavyWorkers = {
+  name: 'drop-monaco-heavy-workers',
+  enforce: 'pre' as const,
+  load(id: string) {
+    if (/monaco-editor\/esm\/vs\/languages\/features\/(css|typescript)\/register\.js$/.test(id)) {
+      return 'export {}'
+    }
+    return null
+  },
+}
+
 export default defineConfig({
-  plugins: [react()],
+  plugins: [dropMonacoHeavyWorkers, react()],
   resolve: {
     // `@/` 是 todo-web 源码内部的别名，宿主编译时保持一致解析。
     alias: [
