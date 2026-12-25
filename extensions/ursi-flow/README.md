@@ -5,7 +5,7 @@
 | 目录 | 职责 |
 | --- | --- |
 | `core/` | 无状态推进 SDK：`ready` 生成待办，`submit` 提交结果并选边。纯函数，无 IO。 |
-| `executor/` | 执行器契约 `prompt(agentName, instruct)` 与 `command(invocation)`，以及适配层。首个适配器是 `FakeExecutor`。 |
+| `executor/` | 执行器契约 `prompt(agentName, instruct)` 与 `command(invocation)`，以及适配层。内置 `FakeExecutor` 与 `PiExecutor`。 |
 | `runtime/` | 推进引擎、过程日志实体与文件存储。读 `FLOW.md`，逐步调用执行器，按回执选边，写到磁盘。 |
 | `run.ts` / `cli.ts` | 装配：把上面三者接成一次运行，并提供 `ursi-flow` 命令行。 |
 
@@ -61,7 +61,7 @@ const executor: FlowExecutor = {
 
 执行器是可选清单：`builtinExecutors` 列出每个适配器的 `id`、标题、说明与 `create()`，宿主按 id 建实例。契约要求每个执行器带稳定 `id`，引擎会把它写进运行头，恢复时核对一致。
 
-子路径导出：`ursi-flow`（运行入口与常用类型）、`ursi-flow/core`、`ursi-flow/core/runtime`、`ursi-flow/executor`、`ursi-flow/executor/fake`、`ursi-flow/runtime`。
+子路径导出：`ursi-flow`（运行入口与常用类型）、`ursi-flow/core`、`ursi-flow/core/runtime`、`ursi-flow/executor`、`ursi-flow/executor/fake`、`ursi-flow/executor/pi`、`ursi-flow/runtime`。
 
 ## 执行器边界
 

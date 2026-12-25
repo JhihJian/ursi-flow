@@ -32,6 +32,10 @@
       "types": "./dist/executor/adapters/fake.d.ts",
       "default": "./dist/executor/adapters/fake.js"
     },
+    "./executor/pi": {
+      "types": "./dist/executor/adapters/pi.d.ts",
+      "default": "./dist/executor/adapters/pi.js"
+    },
     "./runtime": {
       "types": "./dist/runtime/index.d.ts",
       "default": "./dist/runtime/index.js"

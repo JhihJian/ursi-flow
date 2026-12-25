@@ -1,5 +1,6 @@
 import type { FlowExecutor } from "../contracts.ts";
 import { FakeExecutor } from "./fake.ts";
+import { PiExecutor } from "./pi.ts";
 
 /**
  * 一个可选的执行器适配器。宿主从这里取列表给用户选，
@@ -19,6 +20,12 @@ export const builtinExecutors: ExecutorAdapter[] = [
 		title: "Fake 执行器",
 		description: "不接触模型与子进程：Agent 节点取第一条结果边，命令节点返回退出码 0。",
 		create: () => new FakeExecutor(),
+	},
+	{
+		id: "pi",
+		title: "Pi 执行器",
+		description: "通过 pi --mode json -p 执行单步 Agent 提示词，并支持本地命令节点。",
+		create: () => new PiExecutor(),
 	},
 ];
 
