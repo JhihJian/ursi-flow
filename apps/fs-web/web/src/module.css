@@ -1972,3 +1972,45 @@ button.wsx-git-sync-status {
     white-space: nowrap;
   }
 }
+
+/* 移动端单栏上下堆叠：避免目录列表与文件树在 390px 上左右硬挤 */
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  .wsx-explorer {
+    flex-direction: column;
+    gap: 0;
+  }
+
+  .wsx-explorer--dock-right .wsx-tree-pane,
+  .wsx-tree-pane {
+    order: 2;
+    flex: 1 1 0;
+    min-height: 0;
+    padding: 6px 8px;
+  }
+
+  .wsx-explorer--dock-right .wsx-wslist,
+  .wsx-wslist {
+    order: 1;
+    width: 100%;
+    max-height: 36%;
+    overflow-y: auto;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+    padding: 6px 8px 8px;
+  }
+
+  .wsx-wslist-item,
+  .wsx-wslist .sb-row {
+    height: auto;
+    min-height: 44px;
+    align-items: center;
+  }
+
+  .wsx-wslist .sb-main {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 2px;
+  }
+}

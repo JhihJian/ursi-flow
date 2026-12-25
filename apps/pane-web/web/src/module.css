@@ -373,3 +373,25 @@
   opacity: 0.45;
   cursor: not-allowed;
 }
+
+/* 移动端按钮防截断、状态防折行、输入防 iOS 自动缩放 */
+@media (max-width: 767px), (pointer: coarse) and (max-width: 1023px) {
+  .pane-btn {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .pane-cwd-input {
+    font-size: 16px;
+  }
+
+  .pane-workspace-status {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .pane-workspace.is-compact .pane-workspace-title {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+}

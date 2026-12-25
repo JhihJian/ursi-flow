@@ -1375,3 +1375,19 @@
   margin: 0;
   color: var(--ws-muted);
 }
+
+/* 移动端单列下隐藏无意义的模块折叠按钮，避免点击后整页空白 */
+.ws-mobile-shell .ws-section-toggle {
+  display: none;
+}
+
+.ws-mobile-shell .ws-section-head {
+  padding-left: 12px;
+  padding-right: 10px;
+}
+
+.ws-mobile-shell .ws-section-actions > button {
+  min-width: 32px;
+  min-height: 32px;
+  font-size: 13px;
+}
