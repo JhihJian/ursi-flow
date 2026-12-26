@@ -48,6 +48,8 @@
   min-height: 0;
   overflow: hidden;
   box-sizing: border-box;
+  touch-action: none;
+  overscroll-behavior: contain;
 }
 
 .ursi-terminal .xterm {
