@@ -2,8 +2,8 @@ export { WorkspaceShell } from './shell'
 export { SidebarFrame } from './frame'
 export { ProfilesEditor, createProfilesStore, useProfiles } from './profiles'
 export { WorkspaceProvider, ShellProvider, useWorkspace, useOptionalWorkspace, useOptionalShell } from './context'
-export { useLayoutMode, isCompactViewport, useVisualViewport } from './layout'
-export type { LayoutMode, VisualViewportState } from './layout'
+export { useLayoutMode, isCompactViewport } from './layout'
+export type { LayoutMode } from './layout'
 export type { CompanionMode } from './context'
 export type {
   ModuleContext,

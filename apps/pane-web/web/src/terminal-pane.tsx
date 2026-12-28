@@ -6,7 +6,7 @@ import {
   type TerminalViewHandle,
 } from '@ursi/terminal'
 import '@ursi/terminal/style.css'
-import { useLayoutMode, useVisualViewport } from '@ursi/workspace-shell'
+import { useLayoutMode } from '@ursi/workspace-shell'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { deviceLabelOf, deviceToneStyle, pathLabelOf, type PaneModuleHost } from './sidebar.tsx'
 import { usePaneStore } from './store.tsx'
@@ -118,6 +118,12 @@ function MobileTerminalDock({
         <button type="button" className="pane-key-btn" disabled={disabled} onClick={() => onSend('\x1b[C')}>
           →
         </button>
+        <button type="button" className="pane-key-btn" disabled={disabled} onClick={() => onSend('\x1b[5~')}>
+          PgUp
+        </button>
+        <button type="button" className="pane-key-btn" disabled={disabled} onClick={() => onSend('\x1b[6~')}>
+          PgDn
+        </button>
         <button type="button" className="pane-key-btn" disabled={disabled} onClick={() => onSend('\r')}>
           ↵
         </button>
@@ -164,7 +170,6 @@ function SinglePaneTerminal({
   active,
   light,
   compact,
-  resizeMode,
   onHandle,
   onState,
   openInFiles,
@@ -173,18 +178,16 @@ function SinglePaneTerminal({
   active: boolean
   light: boolean
   compact: boolean
-  resizeMode: 'auto' | 'mirror' | 'claim'
   onHandle: (id: string, handle: TerminalViewHandle | null) => void
   onState: (id: string, state: TerminalBridgeState, message?: string) => void
   openInFiles?: PaneModuleHost['openInFiles']
 }) {
   const { api } = usePaneStore()
-  const initialRef = useRef({ tab, resizeMode })
+  const initialRef = useRef({ tab })
 
   const connect = useCallback(
     (size: TerminalSize) => {
       const init = initialRef.current.tab
-      const mode = initialRef.current.resizeMode
       return new WebSocket(
         api.terminalWsUrl(init.id, {
           configId: init.configId,
@@ -192,7 +195,6 @@ function SinglePaneTerminal({
           cols: size.cols,
           rows: size.rows,
           isNew: init.isNew,
-          resizeMode: mode,
           options: init.options,
         }),
       )
@@ -238,7 +240,6 @@ function SinglePaneTerminal({
         active={active}
         light={light}
         fontSize={compact ? 12 : 13}
-        resizeEnabled={resizeMode !== 'mirror'}
         autoCopySelection={!compact}
         preferWebgl={compact ? false : undefined}
         connect={connect}
@@ -254,11 +255,9 @@ function SinglePaneTerminal({
 export function PaneWorkspace({ host }: { host?: PaneModuleHost } = {}) {
   const layoutMode = useLayoutMode()
   const compact = layoutMode === 'compact'
-  const { keyboardOpen } = useVisualViewport(compact)
   const { panes, activeId, pendingLaunches, closePane } = usePaneStore()
   const [connState, setConnState] = useState<Record<string, { state: TerminalBridgeState; message?: string }>>({})
   const [reconnectSeq, setReconnectSeq] = useState<Record<string, number>>({})
-  const [fitMobileMap, setFitMobileMap] = useState<Record<string, boolean>>({})
   const [light, setLight] = useState(true)
   const handlesRef = useRef<Record<string, TerminalViewHandle | null>>({})
 
@@ -330,80 +329,53 @@ export function PaneWorkspace({ host }: { host?: PaneModuleHost } = {}) {
     )
   }
 
-  const activeFitMobile = Boolean(fitMobileMap[activeTab.id])
-  const toggleMobileResize = () => {
-    const next = !activeFitMobile
-    setFitMobileMap((prev) => ({ ...prev, [activeTab.id]: next }))
-    reconnectById(activeTab.id)
-  }
-
   const sendActiveInput = (data: string) => {
     handlesRef.current[activeTab.id]?.sendInput(data)
   }
 
   return (
     <div className={compact ? 'pane-workspace is-compact' : 'pane-workspace'}>
-      {/* 移动端软键盘唤起时隐藏顶部状态条，把每一像素留给终端内容。 */}
-      {!(compact && keyboardOpen) ? (
-        <div className="pane-workspace-header">
-          <span className="pane-device-badge" style={deviceToneStyle(activeTab.cwd)}>
-            {deviceLabelOf(activeTab.cwd)}
+      <div className="pane-workspace-header">
+        <span className="pane-device-badge" style={deviceToneStyle(activeTab.cwd)}>
+          {deviceLabelOf(activeTab.cwd)}
+        </span>
+        <span className="pane-workspace-title" title={activeTab.cwd}>
+          {activeTab.title}
+        </span>
+        {!compact ? (
+          <span className="pane-group-path" title={activeTab.cwd}>
+            {pathLabelOf(activeTab.cwd)}
           </span>
-          <span className="pane-workspace-title" title={activeTab.cwd}>
-            {activeTab.title}
-          </span>
-          {!compact ? (
-            <span className="pane-group-path" title={activeTab.cwd}>
-              {pathLabelOf(activeTab.cwd)}
-            </span>
-          ) : null}
-          <span className="pane-workspace-status">
-            {STATE_LABEL[activeConn?.state ?? 'connecting']}
-            {!compact && activeConn?.message ? `：${activeConn.message}` : ''}
-          </span>
-          {compact ? (
-            <button
-              type="button"
-              className={activeFitMobile ? 'pane-btn is-active' : 'pane-btn'}
-              onClick={toggleMobileResize}
-              title={activeFitMobile ? '恢复只读跟随桌面尺寸' : '将 tmux 会话尺寸适配到当前手机屏幕'}
-            >
-              {activeFitMobile ? '适应中' : '适应本屏'}
-            </button>
-          ) : null}
-          {canReconnect && (
-            <button type="button" className="pane-btn" onClick={() => reconnectById(activeTab.id)}>
-              重连
-            </button>
-          )}
-          <button type="button" className="pane-btn" onClick={() => setLight((prev) => !prev)}>
-            {light ? '亮色' : '暗色'}
+        ) : null}
+        <span className="pane-workspace-status">
+          {STATE_LABEL[activeConn?.state ?? 'connecting']}
+          {!compact && activeConn?.message ? `：${activeConn.message}` : ''}
+        </span>
+        {canReconnect && (
+          <button type="button" className="pane-btn" onClick={() => reconnectById(activeTab.id)}>
+            重连
           </button>
-          <button type="button" className="pane-btn" onClick={() => void closePane(activeTab.id)}>
-            {compact ? '关闭' : '关闭会话'}
-          </button>
-        </div>
-      ) : null}
+        )}
+        <button type="button" className="pane-btn" onClick={() => setLight((prev) => !prev)}>
+          {light ? '亮色' : '暗色'}
+        </button>
+        <button type="button" className="pane-btn" onClick={() => void closePane(activeTab.id)}>
+          {compact ? '关闭' : '关闭会话'}
+        </button>
+      </div>
       <div className="pane-terminal-stage">
-        {tabs.map((tab) => {
-          const fitMobile = Boolean(fitMobileMap[tab.id])
-          const resizeMode: 'auto' | 'mirror' | 'claim' = compact
-            ? (fitMobile ? 'claim' : 'mirror')
-            : 'auto'
-          return (
-            <SinglePaneTerminal
-              key={`${tab.id}:${reconnectSeq[tab.id] ?? 0}:${resizeMode}`}
-              tab={tab}
-              active={tab.id === activeTab.id}
-              light={light}
-              compact={compact}
-              resizeMode={resizeMode}
-              onHandle={handleReady}
-              onState={handleState}
-              openInFiles={host?.openInFiles}
-            />
-          )
-        })}
+        {tabs.map((tab) => (
+          <SinglePaneTerminal
+            key={`${tab.id}:${reconnectSeq[tab.id] ?? 0}`}
+            tab={tab}
+            active={tab.id === activeTab.id}
+            light={light}
+            compact={compact}
+            onHandle={handleReady}
+            onState={handleState}
+            openInFiles={host?.openInFiles}
+          />
+        ))}
       </div>
       {compact ? (
         <MobileTerminalDock

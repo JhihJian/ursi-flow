@@ -69,7 +69,6 @@ export function createPaneApi(baseUrl = '') {
         cols?: number
         rows?: number
         isNew?: boolean
-        resizeMode?: 'auto' | 'mirror' | 'claim'
         options?: Record<string, string>
       },
     ) => {
@@ -77,7 +76,6 @@ export function createPaneApi(baseUrl = '') {
       if (params.cols) qs.set('cols', String(params.cols))
       if (params.rows) qs.set('rows', String(params.rows))
       if (params.isNew) qs.set('new', '1')
-      if (params.resizeMode) qs.set('resizeMode', params.resizeMode)
       for (const [k, v] of Object.entries(params.options ?? {})) {
         if (v.trim()) qs.set(k, v.trim())
       }

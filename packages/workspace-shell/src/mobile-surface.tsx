@@ -9,7 +9,6 @@ import type {
 } from './contracts'
 import { ShellProvider, useWorkspace } from './context'
 import { ChevronIcon } from './icons'
-import { useVisualViewport } from './layout'
 import {
   ModuleHost,
   Slot,
@@ -164,7 +163,6 @@ export function MobileSurface({
     setPane('list')
   }, [view, select, isRightActive, companionOpen, setCompanionOpen])
 
-  const { style: viewportStyle, keyboardOpen } = useVisualViewport(true)
   const showingDetail = Boolean(view || pane === 'detail')
   const headerTitle = view
     ? (view.summary?.(selection!) ?? title)
@@ -178,55 +176,45 @@ export function MobileSurface({
   return (
     <ShellProvider shell={shell}>
       <div
-        className={[
-          'ws-mobile-shell',
-          showingDetail ? 'is-detail' : 'is-list',
-          keyboardOpen ? 'is-keyboard-open' : '',
-        ]
-          .filter(Boolean)
-          .join(' ')}
-        style={viewportStyle}
+        className={['ws-mobile-shell', showingDetail ? 'is-detail' : 'is-list'].join(' ')}
       >
-        {/* 软键盘唤起时自动收起顶部导航栏，把最大纵向空间让给具体工作区（终端/输入框）。 */}
-        {!keyboardOpen ? (
-          <header className="ws-mobile-header">
-            {showingDetail ? (
+        <header className="ws-mobile-header">
+          {showingDetail ? (
+            <button
+              type="button"
+              className="ws-mobile-back"
+              onClick={handleBack}
+              aria-label="返回列表"
+            >
+              <ChevronIcon direction="left" />
+              <span>返回</span>
+            </button>
+          ) : (
+            <span className="ws-mobile-title ws-mobile-title--left">{headerTitle}</span>
+          )}
+          {showingDetail ? <span className="ws-mobile-title ws-mobile-title--compact">{headerTitle}</span> : null}
+          <div className="ws-mobile-header-actions">
+            {!showingDetail && activeModule ? (
               <button
                 type="button"
-                className="ws-mobile-back"
-                onClick={handleBack}
-                aria-label="返回列表"
+                className="ws-mobile-icon-btn"
+                onClick={() => setPane('detail')}
+                aria-label={`进入${activeModule.title}工作区`}
               >
-                <ChevronIcon direction="left" />
-                <span>返回</span>
+                打开
               </button>
-            ) : (
-              <span className="ws-mobile-title ws-mobile-title--left">{headerTitle}</span>
-            )}
-            {showingDetail ? <span className="ws-mobile-title ws-mobile-title--compact">{headerTitle}</span> : null}
-            <div className="ws-mobile-header-actions">
-              {!showingDetail && activeModule ? (
-                <button
-                  type="button"
-                  className="ws-mobile-icon-btn"
-                  onClick={() => setPane('detail')}
-                  aria-label={`进入${activeModule.title}工作区`}
-                >
-                  打开
-                </button>
-              ) : null}
-              <button
-                type="button"
-                className={moreOpen ? 'ws-mobile-icon-btn is-active' : 'ws-mobile-icon-btn'}
-                onClick={() => setMoreOpen((prev) => !prev)}
-                aria-label="更多选项"
-                aria-expanded={moreOpen}
-              >
-                ⋯
-              </button>
-            </div>
-          </header>
-        ) : null}
+            ) : null}
+            <button
+              type="button"
+              className={moreOpen ? 'ws-mobile-icon-btn is-active' : 'ws-mobile-icon-btn'}
+              onClick={() => setMoreOpen((prev) => !prev)}
+              aria-label="更多选项"
+              aria-expanded={moreOpen}
+            >
+              ⋯
+            </button>
+          </div>
+        </header>
 
         <main className="ws-mobile-stage">
           {/* 列表层（各模块 sidebar slot），切到详情时隐藏但保持挂载。 */}
@@ -333,24 +321,22 @@ export function MobileSurface({
           </div>
         ) : null}
 
-        {!keyboardOpen ? (
-          <nav className="ws-mobile-tabbar" aria-label="模块导航">
-            {navModules.map((module) => {
-              const active = !view && activeModule?.id === module.id
-              return (
-                <button
-                  key={module.id}
-                  type="button"
-                  className={active ? 'ws-mobile-tab is-active' : 'ws-mobile-tab'}
-                  aria-current={active ? 'page' : undefined}
-                  onClick={() => handleTabClick(module)}
-                >
-                  <span className="ws-mobile-tab-title">{module.title}</span>
-                </button>
-              )
-            })}
-          </nav>
-        ) : null}
+        <nav className="ws-mobile-tabbar" aria-label="模块导航">
+          {navModules.map((module) => {
+            const active = !view && activeModule?.id === module.id
+            return (
+              <button
+                key={module.id}
+                type="button"
+                className={active ? 'ws-mobile-tab is-active' : 'ws-mobile-tab'}
+                aria-current={active ? 'page' : undefined}
+                onClick={() => handleTabClick(module)}
+              >
+                <span className="ws-mobile-tab-title">{module.title}</span>
+              </button>
+            )
+          })}
+        </nav>
 
         {/* 所有模块 Provider 始终挂载在骨架之外。 */}
         {navModules.map((module) => {
