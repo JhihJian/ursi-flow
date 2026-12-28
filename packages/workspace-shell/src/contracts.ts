@@ -59,6 +59,8 @@ export interface WorkspaceModule {
   defaultExpanded?: boolean
   /** 侧边栏折叠时保留 Workspace 挂载（iframe、终端等需要保持运行状态的模块）。 */
   keepMounted?: boolean
+  /** 移动端进入该模块详情页时隐藏外壳底部导航栏（给终端或底部操作栏留出空间）。 */
+  hideMobileTabbar?: boolean
   actions?: WorkspaceAction[]
 }
 

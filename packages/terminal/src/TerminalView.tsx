@@ -117,6 +117,7 @@ export interface TerminalViewProps {
   light?: boolean
   fontSize?: number
   resizeEnabled?: boolean
+  readOnlyInput?: boolean
   autoCopySelection?: boolean
   preferWebgl?: boolean
   showRenderer?: boolean
@@ -192,6 +193,7 @@ export function TerminalView({
   light = false,
   fontSize = 13,
   resizeEnabled = true,
+  readOnlyInput = false,
   autoCopySelection,
   preferWebgl,
   showRenderer = false,
@@ -222,6 +224,10 @@ export function TerminalView({
   lightRef.current = light
   const fontSizeRef = useRef(fontSize)
   fontSizeRef.current = fontSize
+  const activeRef = useRef(active)
+  activeRef.current = active
+  const readOnlyInputRef = useRef(readOnlyInput)
+  readOnlyInputRef.current = readOnlyInput
   const resizeEnabledRef = useRef(resizeEnabled)
   resizeEnabledRef.current = resizeEnabled
   const autoCopySelectionRef = useRef(autoCopySelection)
@@ -332,6 +338,8 @@ export function TerminalView({
       light: lightRef.current,
       fontSize: fontSizeRef.current,
       resizeEnabled: resizeEnabledRef.current,
+      active: activeRef.current,
+      readOnlyInput: readOnlyInputRef.current,
       autoCopySelection: autoCopySelectionRef.current,
       preferWebgl: preferWebglRef.current,
       connect: (size) => connectRef.current(size),
@@ -383,10 +391,16 @@ export function TerminalView({
   }, [resizeEnabled])
 
   useEffect(() => {
-    if (!active) return
+    const bridge = bridgeRef.current
+    if (!bridge) return
+    if (!active) {
+      bridge.setActive(false)
+      return
+    }
     const frame = requestAnimationFrame(() => {
-      bridgeRef.current?.refresh()
-      bridgeRef.current?.focus()
+      bridge.setActive(true)
+      bridge.refresh()
+      bridge.focus()
     })
     return () => cancelAnimationFrame(frame)
   }, [active])

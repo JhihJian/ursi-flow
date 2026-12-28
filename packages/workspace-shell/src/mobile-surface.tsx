@@ -164,6 +164,7 @@ export function MobileSurface({
   }, [view, select, isRightActive, companionOpen, setCompanionOpen])
 
   const showingDetail = Boolean(view || pane === 'detail')
+  const hideTabbar = Boolean(showingDetail && !view && activeModule?.hideMobileTabbar)
   const headerTitle = view
     ? (view.summary?.(selection!) ?? title)
     : activeModule?.title ?? title
@@ -178,21 +179,27 @@ export function MobileSurface({
       <div
         className={['ws-mobile-shell', showingDetail ? 'is-detail' : 'is-list'].join(' ')}
       >
-        <header className="ws-mobile-header">
+        <header
+          className={
+            showingDetail
+              ? 'ws-mobile-header'
+              : 'ws-mobile-header ws-mobile-header--compact'
+          }
+        >
           {showingDetail ? (
-            <button
-              type="button"
-              className="ws-mobile-back"
-              onClick={handleBack}
-              aria-label="返回列表"
-            >
-              <ChevronIcon direction="left" />
-              <span>返回</span>
-            </button>
-          ) : (
-            <span className="ws-mobile-title ws-mobile-title--left">{headerTitle}</span>
-          )}
-          {showingDetail ? <span className="ws-mobile-title ws-mobile-title--compact">{headerTitle}</span> : null}
+            <>
+              <button
+                type="button"
+                className="ws-mobile-back"
+                onClick={handleBack}
+                aria-label="返回列表"
+              >
+                <ChevronIcon direction="left" />
+                <span>返回</span>
+              </button>
+              <span className="ws-mobile-title ws-mobile-title--compact">{headerTitle}</span>
+            </>
+          ) : null}
           <div className="ws-mobile-header-actions">
             {!showingDetail && activeModule ? (
               <button
@@ -321,22 +328,24 @@ export function MobileSurface({
           </div>
         ) : null}
 
-        <nav className="ws-mobile-tabbar" aria-label="模块导航">
-          {navModules.map((module) => {
-            const active = !view && activeModule?.id === module.id
-            return (
-              <button
-                key={module.id}
-                type="button"
-                className={active ? 'ws-mobile-tab is-active' : 'ws-mobile-tab'}
-                aria-current={active ? 'page' : undefined}
-                onClick={() => handleTabClick(module)}
-              >
-                <span className="ws-mobile-tab-title">{module.title}</span>
-              </button>
-            )
-          })}
-        </nav>
+        {!hideTabbar ? (
+          <nav className="ws-mobile-tabbar" aria-label="模块导航">
+            {navModules.map((module) => {
+              const active = !view && activeModule?.id === module.id
+              return (
+                <button
+                  key={module.id}
+                  type="button"
+                  className={active ? 'ws-mobile-tab is-active' : 'ws-mobile-tab'}
+                  aria-current={active ? 'page' : undefined}
+                  onClick={() => handleTabClick(module)}
+                >
+                  <span className="ws-mobile-tab-title">{module.title}</span>
+                </button>
+              )
+            })}
+          </nav>
+        ) : null}
 
         {/* 所有模块 Provider 始终挂载在骨架之外。 */}
         {navModules.map((module) => {

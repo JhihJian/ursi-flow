@@ -45,6 +45,7 @@ export function createPaneModule(options: PaneWebModuleOptions = {}): WorkspaceM
       summary: (selection) => selection.label ?? selection.id,
     },
     keepMounted: true,
+    hideMobileTabbar: true,
     collapsedSidebarSize: 32,
     minSidebarSize: 240,
   }

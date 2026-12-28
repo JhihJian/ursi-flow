@@ -825,6 +825,11 @@
   user-select: none;
 }
 
+.ws-mobile-header--compact {
+  justify-content: flex-end;
+  min-height: calc(30px + env(safe-area-inset-top, 0px));
+}
+
 .ws-mobile-title--left {
   text-align: left;
   padding-left: 4px;

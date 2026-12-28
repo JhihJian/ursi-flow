@@ -240,6 +240,7 @@ function SinglePaneTerminal({
         active={active}
         light={light}
         fontSize={compact ? 12 : 13}
+        readOnlyInput={compact}
         autoCopySelection={!compact}
         preferWebgl={compact ? false : undefined}
         connect={connect}

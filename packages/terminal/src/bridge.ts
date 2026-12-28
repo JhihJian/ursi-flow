@@ -56,6 +56,10 @@ export interface TerminalBridgeOptions {
   fontSize?: number
   /** 是否允许向服务端转发 resize 帧。移动端 mirror 模式可置为 false 防止压毁桌面端 tmux。 */
   resizeEnabled?: boolean
+  /** 面板当前是否可见。隐藏态不触发 resize 转发，避免重排导致 TUI 底部菜单重复渲染。 */
+  active?: boolean
+  /** 只读输入模式（移动端使用）：禁止点击画布聚焦或向终端发送鼠标点击转义，防止误触改变光标位置。 */
+  readOnlyInput?: boolean
   /** 选中即复制。移动端默认关闭，避免滑动或长按误触发。 */
   autoCopySelection?: boolean
   /** 强制指定是否启用 WebGL；缺省时在触控移动设备上自动降级为 DOM 渲染器。 */
@@ -76,6 +80,7 @@ export interface TerminalBridge {
   setTheme: (light: boolean) => void
   setFontSize: (fontSize: number) => void
   setResizeEnabled: (enabled: boolean) => void
+  setActive: (active: boolean) => void
   syncSizeNow: () => void
   focus: () => void
   sendInput: (data: string) => void
@@ -265,7 +270,30 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
   const touchEnv = isTouchEnvironment()
   const autoCopySelection = options.autoCopySelection ?? !touchEnv
   const allowWebgl = options.preferWebgl ?? !touchEnv
+  const readOnlyInput = Boolean(options.readOnlyInput)
   let resizeEnabled = options.resizeEnabled ?? true
+  let isActive = options.active ?? true
+
+  if (readOnlyInput) {
+    const textarea = terminal.textarea
+    if (textarea) {
+      textarea.readOnly = true
+      textarea.tabIndex = -1
+      textarea.setAttribute('inputmode', 'none')
+    }
+    const blockPointer = (event: Event) => {
+      event.preventDefault()
+      event.stopPropagation()
+    }
+    for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click'] as const) {
+      host.addEventListener(type, blockPointer, { capture: true })
+    }
+    cleanupFns.push(() => {
+      for (const type of ['pointerdown', 'mousedown', 'mouseup', 'click'] as const) {
+        host.removeEventListener(type, blockPointer, { capture: true })
+      }
+    })
+  }
 
   const selectionDisposable = terminal.onSelectionChange(() => {
     if (disposed || !autoCopySelection) return
@@ -459,10 +487,10 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
 
   if (typeof ResizeObserver !== 'undefined') {
     const resizeObserver = new ResizeObserver(() => {
-      if (disposed || resizeRafId !== null) return
+      if (disposed || !isActive || resizeRafId !== null) return
       resizeRafId = scheduleRaf(() => {
         resizeRafId = null
-        if (disposed) return
+        if (disposed || !isActive) return
         const size = fitNow()
         if (!size) return
         if (!disposed) options.onSettled?.(size)
@@ -501,6 +529,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
     activeSocket.onopen = () => {
       if (disposed) return
       setState('live')
+      if (!isActive) return
       const size = fitNow()
       if (size) forwardResizeNow(size)
     }
@@ -579,6 +608,24 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
         }
       }
     },
+    setActive(next: boolean) {
+      if (disposed || connectFailed) return
+      isActive = next
+      if (!next) {
+        if (resizeRafId !== null) {
+          cancelRaf(resizeRafId)
+          resizeRafId = null
+        }
+        if (resizeTimer !== null) {
+          clearTimeout(resizeTimer)
+          resizeTimer = null
+        }
+        pendingResizeSize = null
+        return
+      }
+      const size = fitNow()
+      if (size) forwardResizeNow(size)
+    },
     syncSizeNow() {
       if (disposed || connectFailed) return
       const size = fitNow()
@@ -588,7 +635,7 @@ export function openTerminalBridge(options: TerminalBridgeOptions): TerminalBrid
       }
     },
     focus() {
-      if (disposed || connectFailed) return
+      if (disposed || connectFailed || readOnlyInput) return
       terminal.focus()
     },
     sendInput,
