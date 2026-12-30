@@ -91,6 +91,30 @@
       }
     },
     {
+      "name": "worklog-web",
+      "portVar": "WORKLOG_WEB_PORT",
+      "defaultPort": 8102,
+      "dataDir": "worklog",
+      "build": {
+        "workspace": "@ursi/worklog-web",
+        "dist": "apps/worklog-web/web/dist"
+      },
+      "route": {
+        "prefix": "/api/worklog/*",
+        "mode": "replace",
+        "from": "/api/worklog"
+      },
+      "health": "/api/worklog/api/health",
+      "cwd": "apps/worklog-web/server",
+      "cmd": ["@NODE@", "src/server.ts"],
+      "env": {
+        "WORKLOG_WEB_HOST": "@BACKEND_HOST@",
+        "WORKLOG_WEB_PORT": "@PORT@",
+        "WORKLOG_DIR": "@URSI_HOME@/worklog",
+        "WORKLOG_WEB_STATIC_DIR": "@ROOT@/apps/worklog-web/web/dist"
+      }
+    },
+    {
       "name": "todo-web",
       "portVar": "TODO_PORT",
       "defaultPort": 8090,

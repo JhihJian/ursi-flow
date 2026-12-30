@@ -1,0 +1,46 @@
+html,
+body,
+#root {
+  margin: 0;
+  padding: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.wl-standalone {
+  height: 100%;
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+}
+
+.wl-standalone-aside {
+  border-right: 1px solid #e2e2de;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: #fafaf8;
+}
+
+.wl-standalone-brand {
+  padding: 12px 12px 6px;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.wl-standalone-main {
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 760px) {
+  .wl-standalone {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: 220px minmax(0, 1fr);
+  }
+  .wl-standalone-aside {
+    border-right: none;
+    border-bottom: 1px solid #e2e2de;
+  }
+}

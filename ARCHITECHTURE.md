@@ -24,6 +24,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [浏览器终端层](packages/terminal/SPEC.md) | 共享 UI 包 `@ursi/terminal`（6 文件精简内核，只使用公开 API）：提供声明式 `<TerminalView />` 与底层 `openTerminalBridge`，内置自包含样式（`data-theme` 亮暗主题与 `visibility` 多标签保活）、WebGL 自动降级 DOM、自适应列行、同帧与 DEC 2026 写入合并、选中即复制与 `Ctrl/Cmd+C`、OSC 52 与 OSC 7、轻量 URL/路径识别以及内嵌 `Ctrl/Cmd+F` 搜索栏。只管终端不管哪个 CLI：WS 地址与启动参数由业务宿主经 `connect` 传入。`tmux-web`、`pi-web`、`agy-web` 均已直接接入 `<TerminalView />`。 |
 | [fs-web 文件管理器](apps/fs-web/SPEC.md) | 工作区的文件资源管理器：持有设备注册表与目录清单，并通过 `@ursi/resource-engine` 抽象接口统一提供本机与 SSH 远程目录浏览、文件编辑、Git 状态管理与命令执行。 |
 | [SUMM-Todo 看板](apps/todo-web/SPEC.md) | 独立的待办 Web 看板，读写 SUMM-Todo 本机 SQLite 库，展示项目、任务和周期统计。 |
+| [worklog-web 工作日报](apps/worklog-web/SPEC.md) | 目录化的工作记录与日报看板：每个主题一个目录，以 `OUTLINE.md`（元信息 + 完结总结置顶 + 意图目标 + 时间线 + 相关文件索引）递归索引其他 Markdown 文档，附极简 CLI 与校验器。 |
 | [tmux 终端](apps/tmux-web/SPEC.md) | 独立的浏览器远端终端，服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，WebSocket 桥接终端与远端 PTY，浏览器侧终端层来自 [浏览器终端层](packages/terminal/SPEC.md)，帧格式来自 [终端通道契约](packages/terminal-channel/SPEC.md)。不持有连接表，经 fs-web 的 HTTP 路由消费设备清单与 ssh 参数，可按 [工作区接入设计](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) 作为一栏接入 shell-web。 |
 | [review-web](apps/review-web/SPEC.md) | 按日回看 pi 会话记录的独立 Rust 应用，兼作工作区外壳的一个只读模块。只读：会话文件是事实，索引只在进程内存里。先在首尾窗口里取每个文件的首末消息时间筛出当天有活动的会话，再只对命中文件做一次 mmap 精读，toolResult 行不解码，提取耗时不随文件大小增长。输出 cwd、首末时间、prompt 原文、回复正文、skills 清单与读取列表、平均上下文长度、延迟与总 token。 |
 | [dae 路由观察台](apps/dae-web/SPEC.md) | 本机 dae 的观察与配置界面。零依赖 Node 服务托管 React 页面，把 `/api` 转发到 dae native API 并注入 Bearer token（dae 只监听 loopback、拒绝外部 Origin、启用 api.secret），展示运行态、连接、流历史、规则、DNS 与日志，回放连接的路由判决，并按配置源编排校验与写入。 |
@@ -70,6 +71,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | 活跃会话 | [阶段、用量与集合流契约](packages/session-contract/SPEC.md) |
 | 实体卡片契约与交汇台 | [公共实体与动作契约](packages/entity/SPEC.md) · [crossing-web 规格](apps/crossing-web/SPEC.md) |
 | SUMM-Todo 看板 | [布局、拖拽与数据流](docs/design/todo-web/DASHBOARD.md) · [全局任务关系图](docs/design/todo-web/GLOBAL-GRAPH.md) · [工作区外壳与模块组合](docs/design/todo-web/WORKSPACE-SHELL.md) · [任务路由：经 Router Agent 丰富后派发执行](docs/design/todo-web/ROUTER.md) |
+| worklog-web 工作日报 | [设计方案与实现映射](docs/design/worklog-web/DESIGN.md) |
 | fs-web 文件管理器 | [分阶段范围与关键决策](apps/fs-web/README.md) · [HTTP 契约](apps/fs-web/server/HTTP.md) |
 | draw-web 白板 | [HTTP 契约](apps/draw-web/server/HTTP.md) · [模块说明](apps/draw-web/README.md) · [LaTeX 数学公式设计](docs/design/draw-web/FORMULA.md) |
 | Pi Web | [接口与状态机契约](apps/pi-web/HTTP.md) · [配置视图布局骨架](docs/design/pi-web/CONFIG-LAYOUT.md) · [单一侧栏](docs/design/pi-web/SINGLE-SIDEBAR.md) · [轨迹、对话与续接](docs/design/pi-web/SESSION-VIEWS.md) · [会话 parent 关系](docs/design/pi-web/SESSION-TREE.md) |

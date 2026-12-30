@@ -12,10 +12,16 @@ const todoApi = process.env.TODO_WEB_API ?? 'http://127.0.0.1:8090'
 /** fs-web 的同源 API。 */
 const fsApi = `http://${process.env.FS_WEB_HOST ?? '127.0.0.1'}:${process.env.FS_WEB_PORT ?? '8199'}`
 const paneWebApi = process.env.PANE_WEB_API ?? 'http://127.0.0.1:8101'
+const worklogWebApi = process.env.WORKLOG_WEB_API ?? 'http://127.0.0.1:8102'
 
 const proxy = {
   // 顺序敏感：Vite 按插入顺序首个前缀命中生效，各模块前缀必须排在通用 /api 之前。
   '/api/fs-web': { target: fsApi, changeOrigin: false },
+  '/api/worklog': {
+    target: worklogWebApi,
+    changeOrigin: false,
+    rewrite: (path: string) => path.replace(/^\/api\/worklog/, ''),
+  },
   '/api/pane': {
     target: paneWebApi,
     changeOrigin: false,

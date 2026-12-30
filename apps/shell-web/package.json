@@ -22,6 +22,7 @@
     "@ursi/pane-web": "*",
     "@ursi/sidebar": "*",
     "@ursi/todo-web": "*",
+    "@ursi/worklog-web": "*",
     "@ursi/workspace-shell": "*",
     "monaco-editor": "^0.58.0",
     "react": "^19.3.1",

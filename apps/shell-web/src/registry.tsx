@@ -4,9 +4,11 @@ import { region } from '@demand/react'
 import { createTodoModule } from '@ursi/todo-web/module'
 import { createFsModule } from '@ursi/fs-web/module'
 import { createPaneModule } from '@ursi/pane-web/module'
+import { createWorklogModule } from '@ursi/worklog-web/module'
 import '@ursi/sidebar/style.css'
 import '@ursi/fs-web/module.css'
 import '@ursi/pane-web/module.css'
+import '@ursi/worklog-web/module.css'
 
 /**
  * 组合根：整个应用唯一允许出现宿主胶水代码的地方。
@@ -38,6 +40,7 @@ const SOURCES: Record<string, string> = {
   'todo': '@ursi/todo-web/module',
   'fs-web': '@ursi/fs-web/module',
   'pane-web': '@ursi/pane-web/module',
+  'worklog-web': '@ursi/worklog-web/module',
 }
 
 function BackToWorkspaceButton() {
@@ -211,8 +214,13 @@ const paneModule = createPaneModule({
   },
 })
 
+const worklogModule = createWorklogModule({
+  apiBaseUrl: '/api/worklog',
+})
+
 /** 工厂在模块级只调一次，保持组件引用稳定，避免宿主重渲染时重挂模块内部状态。 */
 const MODULES: WorkspaceModule[] = [
+  worklogModule,
   todoModule,
   paneModule,
 ]
@@ -242,7 +250,7 @@ const WIRES: Array<{ from: string; to: string; capability: string }> = [
  * 工作 profile 是日常入口，装 todo 与 pane-web；Agents 留独立 profile。
  */
 const DEFAULT_PROFILES: WorkspaceProfile[] = [
-  { id: 'work', title: '工作', modules: ['todo', 'pane-web'] },
+  { id: 'work', title: '工作', modules: ['worklog-web', 'todo', 'pane-web'] },
   { id: 'agents', title: 'Agents', modules: ['pane-web'] },
 ]
 
