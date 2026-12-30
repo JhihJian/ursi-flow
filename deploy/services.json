@@ -101,8 +101,7 @@
       },
       "route": {
         "prefix": "/api/worklog/*",
-        "mode": "replace",
-        "from": "/api/worklog"
+        "mode": "strip"
       },
       "health": "/api/worklog/api/health",
       "cwd": "apps/worklog-web/server",
