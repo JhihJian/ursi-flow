@@ -1,7 +1,7 @@
 # ursi-flow 架构与设计索引
 
 > [!NOTE]
-> 自 `v0.5.0` 起，`apps/` 收敛为 4 个核心应用：`fs-web`、`pane-web`、`shell-web`、`todo-web`。`router-web`、`kb-web`、`draw-web`、`assistant-web`、`crossing-web` 与历史 `tmux-web`、`pi-web`、`agy-web` 均已迁入 `deprecated/`，不再默认加载、构建或部署。`packages/sqlite-query` 当前无活跃代码引用（仅历史归档文档提及），保留在工作区清单待后续清理。
+> 自 `v0.5.0` 起，`apps/` 收敛为 4 个核心应用：`fs-web`、`pane-web`、`shell-web`、`todo-web`（后新增 `worklog-web`）。`router-web`、`kb-web`、`draw-web`、`assistant-web`、`crossing-web` 与历史 `tmux-web`、`pi-web`、`agy-web` 均已迁入 `deprecated/`，不再默认加载、构建或部署；`extensions/dae-web` 已从本仓移除。`packages/sqlite-query` 当前无活跃代码引用（仅历史归档文档提及），保留在工作区清单待后续清理。
 
 Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket 或模型配置。MCP 服务管理模块（`mcp-web`）提供外部资源和工具，沙箱平台独立提供容器环境和服务端点。
 
@@ -18,7 +18,7 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [目录选择组件](packages/directory-picker/SPEC.md) | 共享 UI 包 `DirCompleter`：双栏选目录器，左栏设备列表带检索，右栏路径输入即时联想。输入与结果都是位置 URI，进入目录后以服务端规范化过的位置为基底；切分与过滤来自 `@ursi/location/listing`。数据由调用方注入 `listDir`、可选的 `createDir` 与 `devices`，包不发请求；注入 `createDir` 时可顺手新建文件夹，不注入则没有入口。没有登记设备时退化为单栏。fs-web、todo-web、flow-web、pi-web 都用它，数据源一律是 fs-web 的 `browse`。 |
 | [侧栏共用组件](packages/sidebar/SPEC.md) | 共享 UI 包：列表行 `SidebarRow`（主标签 + 说明，一种布局，只开 click / contextmenu / ref 三个口子，业务状态由调用方拼进 className）、分组 `SidebarGroup`（父行 + 子级树，管折叠、缩进、参考线，open 受控）与右键菜单 `ContextMenu`（收编七份拷贝，四份违反样式契约的 `position: fixed`；portal 进调用方指定的不滚动容器，坐标相对容器）。不做树组件。todo、ssh、fs、pi、flow 的侧边栏与 todo 工作区已接入，仓库里不再有本地 `ContextMenu` 实现。 |
 | [终端通道契约](packages/terminal-channel/SPEC.md) | 纯函数包 `@ursi/terminal-channel`：浏览器终端层与 PTY 宿主之间的帧格式（二进制帧是原始输出，文本帧是 `input` / `resize` / `meta` / `error` / `closed` 控制消息）、尺寸夹取与输入分片。没有 WebSocket、没有 xterm、没有 Node 与 DOM，前端与 Node 服务端引同一份，Rust 侧按同一份 schema 手写解析。 |
-| [Node HTTP 小工具](packages/http-server/SPEC.md) | Node 包 `@ursi/http-server`：JSON 响应与错误形状、带上限的请求体读取、带单页回退与越界守卫的静态产物托管。`sendJson` 原本五份拷贝、静态处理器四份，承载的却是跨模块的接口形状。pi-web、agy-web、router-web、dae-web、flow-web 的服务端共用。 |
+| [Node HTTP 小工具](packages/http-server/SPEC.md) | Node 包 `@ursi/http-server`：JSON 响应与错误形状、带上限的请求体读取、带单页回退与越界守卫的静态产物托管。`sendJson` 原本五份拷贝、静态处理器四份，承载的却是跨模块的接口形状。pi-web、agy-web、router-web、flow-web 的服务端共用。 |
 | [会话契约](packages/session-contract/SPEC.md) | 纯函数包 `@ursi/session-contract`：活跃会话的阶段与 Token 用量类型（原本五份副本）、集合流帧合并规则（原本四份拷贝）、Token 与阶段文案的写法。pi-web、agy-web、agent-web 共用。 |
 | [PTY 中继](packages/pty-relay/SPEC.md) | Node 包 `@ursi/pty-relay`：RFC 6455 握手与帧编解码、升级请求校验、控制帧路由与 PTY 生命周期，把一条 PTY 接到一条 WebSocket 上。启动命令、会话身份与退出清理由调用方经 `launch` 与 `hooks` 决定。pi-web 与 agy-web 的服务端共用，不再各写一份。 |
 | [浏览器终端层](packages/terminal/SPEC.md) | 共享 UI 包 `@ursi/terminal`（6 文件精简内核，只使用公开 API）：提供声明式 `<TerminalView />` 与底层 `openTerminalBridge`，内置自包含样式（`data-theme` 亮暗主题与 `visibility` 多标签保活）、WebGL 自动降级 DOM、自适应列行、同帧与 DEC 2026 写入合并、选中即复制与 `Ctrl/Cmd+C`、OSC 52 与 OSC 7、轻量 URL/路径识别以及内嵌 `Ctrl/Cmd+F` 搜索栏。只管终端不管哪个 CLI：WS 地址与启动参数由业务宿主经 `connect` 传入。`tmux-web`、`pi-web`、`agy-web` 均已直接接入 `<TerminalView />`。 |
@@ -27,7 +27,6 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | [worklog-web 工作日报](apps/worklog-web/SPEC.md) | 目录化的工作记录与日报看板：每个主题一个目录，以 `OUTLINE.md`（元信息 + 完结总结置顶 + 意图目标 + 时间线 + 相关文件索引）递归索引其他 Markdown 文档，附极简 CLI 与校验器。 |
 | [tmux 终端](apps/tmux-web/SPEC.md) | 独立的浏览器远端终端，服务端启动系统 OpenSSH 子进程（`ssh -tt`）建立会话，WebSocket 桥接终端与远端 PTY，浏览器侧终端层来自 [浏览器终端层](packages/terminal/SPEC.md)，帧格式来自 [终端通道契约](packages/terminal-channel/SPEC.md)。不持有连接表，经 fs-web 的 HTTP 路由消费设备清单与 ssh 参数，可按 [工作区接入设计](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) 作为一栏接入 shell-web。 |
 | [review-web](apps/review-web/SPEC.md) | 按日回看 pi 会话记录的独立 Rust 应用，兼作工作区外壳的一个只读模块。只读：会话文件是事实，索引只在进程内存里。先在首尾窗口里取每个文件的首末消息时间筛出当天有活动的会话，再只对命中文件做一次 mmap 精读，toolResult 行不解码，提取耗时不随文件大小增长。输出 cwd、首末时间、prompt 原文、回复正文、skills 清单与读取列表、平均上下文长度、延迟与总 token。 |
-| [dae 路由观察台](apps/dae-web/SPEC.md) | 本机 dae 的观察与配置界面。零依赖 Node 服务托管 React 页面，把 `/api` 转发到 dae native API 并注入 Bearer token（dae 只监听 loopback、拒绝外部 Origin、启用 api.secret），展示运行态、连接、流历史、规则、DNS 与日志，回放连接的路由判决，并按配置源编排校验与写入。 |
 | [Flow 工作台](apps/flow-web/SPEC.md) | 浏览器里的 Flow 工作台。Node 服务用 `apps/ursi-flow` 推进流程、把运行写入自己的状态目录，并托管 React 页面；页面可独立打开，也作为 `flow` 模块接入工作区外壳。 |
 | [Pi Web](apps/pi-web/SPEC.md) | 浏览器里的 pi 工作台：配置、对话、会话浏览共用一个进程与一套领域模型。TUI 的 PTY 一律经 `@ursi/resource-engine.openPty` 打开，浏览器侧终端层用 [浏览器终端层](packages/terminal/SPEC.md)，本机 `file://` 与远程 `ssh://` 目录同一条路径，工作目录跟随 fs-web 选中位置。一份 pi home 决定整套能力（模型、凭据、skills、agents、MCP、工具策略），会话只有一个身份 `sessionId`，磁盘历史、内存加载、流式对话、一次性任务与子进程心跳都是同一个实体会话的不同投影。零依赖 Node 服务同时提供文件级配置读写、常驻对话运行时（SSE 与扩展 UI 桥接）、任意根目录的会话扫描与轨迹，并以 `pi` 模块接入工作区外壳，一个侧栏（home、会话列表）配两种页面（会话、配置），建立、发起、继续会话只有会话页一个入口，路由键只用 sessionId。 |
 | [Agy Web](apps/agy-web/SPEC.md) | Antigravity CLI (`agy`) 的浏览器端专职工作台（`@ursi/agy-web`）：直接复用原生 `agy` CLI TUI 处理多轮对话、斜杠命令与工具权限审批，通过 `tmux` 持久化绑定 `conversationId`；PTY 一律经 `@ursi/resource-engine` 打开，浏览器侧终端层用 [浏览器终端层](packages/terminal/SPEC.md)，本机与远程 `ssh://` 目录同一条路径。服务端以 `presence/*.lock` 的持有进程为活跃会话唯一事实（本机 `/proc` 或 `lsof`，远程经 `ursi-agent` 同构扫描），心跳插件只补阶段与 Token 遥测；向 `agent-web` 提供与 `pi-web` 同构的活跃会话集合流，并通过 `POST /api/session-tasks` 与 `commands.prompt()` 提供无头（`agy --print`）一次性 Agent 任务接口，以及把 `agy` 当鉴权通道执行 `agy -p /usage` 的账号额度查询（`GET /api/usage`）。 |
@@ -52,7 +51,6 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 - **回看一天的会话。** review-web 由自己的 Rust 服务托管页面并提供同源只读 API，读本机 pi 会话目录，不持有任何存储。按日筛选用区间重叠而不是文件名日期，因为文件名时间是 UTC 创建时刻而会话可以跨日。它既能独立打开，也以 `@ursi/review-web/module` 接入[工作区外壳](packages/workspace-shell/SPEC.md)：页面自托管，接口由组合根注入 `/api/review` 转发到同一个服务，会话选中发到外壳的全局选中。见[页面设计](docs/design/review-web/PAGE-LAYOUT.md)。
 - **扫会话目录。** pi-web 侧栏的会话清单与 review-web 的按日筛选扫的是同一个目录，由 `apps/review-web/catalog` 这一个 Rust crate 提供：review-web 的服务直接调，pi-web 经 Node 原生模块调。pi-web 不依赖 review-web 这个服务，只多一个 `.node` 文件。清单只产磁盘事实，「正在进行中」靠 pi 运行时与心跳，留在 pi-web。设计见 [会话清单扫描](docs/design/review-web/SESSION-CATALOG.md)。
 - **管文件。** [fs-web 文件管理器](apps/fs-web/SPEC.md) 由零依赖 Node 服务托管页面并提供同源 API，持有设备注册表，目录清单存本机状态文件。本机目录直接读写；远程目录只认位置 URI 里的设备名，查自己的设备表取连接参数后以 `ssh` 在远端执行，自己不保存任何凭据。它以 `@ursi/fs-web/module` 接入工作区外壳，组合根把 tmux-web 的「在此打开终端」注入给它，并把它的 `listDevices` 注入给 todo-web。
-- **看清出站路由。** dae 路由观察台由零依赖 Node 服务托管页面，按 dae native API 读取本机代理状态，不持有自己的数据；连接与流记录留在 dae 进程内存，重启即丢。配置采用 dae 的 managed layout，写入由 dae 自己完成，本服务只注入 token、编排校验与等待热加载。
 - **推进一次 Flow。** [Flow Runtime](apps/ursi-flow/runtime/SPEC.md) 的引擎读 FLOW.md，把每一步渲染好的提示词交给执行器，校验回执后交给 Flow Core 选边，并把过程写成日志实体与可恢复快照。
 - **在浏览器里跑 Flow。** [Flow 工作台](apps/flow-web/SPEC.md) 的服务端读用户 flow home 里的 `FLOW.md`，用 `apps/ursi-flow` 的引擎开跑并保存运行。flow home 是位置 URI，只接受本机，因为引擎在工作台所在机器上执行，执行器契约没有设备维度；页面负责选包、填变量、回答人工确认与看过程日志。运行事实归工作台状态目录，Flow 包本身只读。它同时是工作区外壳里的 `flow` 模块，通过组合根注入的文件模块命令打开 Flow 目录。
 - **执行一个 Flow 包。** [ursi-flow](apps/ursi-flow/SPEC.md) 把 Core、执行器与 Runtime 装配成一次运行：`runFlow` 负责装配与确认问答，命令行负责加载包、传变量与打印结果。执行器只实现 `prompt` 与 `command` 两个方法，换成真实 Agent 时其他模块不动。
@@ -80,7 +78,6 @@ Flow Core 与 Flow Runtime 是只做推进的库，不带守护进程、Socket �
 | kb-web 卡片盒知识库 | [卡片盒设计：Agent 主笔，机器把关，人审计](docs/design/kb-web/CARD-BOX.md) · [总规格](apps/kb-web/SPEC.md)（[core](apps/kb-web/core/SPEC.md) · [engine](apps/kb-web/engine/SPEC.md) · [cli](apps/kb-web/cli/SPEC.md) · [mcp](apps/kb-web/mcp/SPEC.md) · [hook](apps/kb-web/hook/SPEC.md) · [server](apps/kb-web/server/SPEC.md) · [web](apps/kb-web/web/SPEC.md)） · [实现方案与测试映射](docs/design/kb-web/IMPLEMENTATION.md) · [自动记忆回路（Hook + 异步提炼）](docs/design/kb-web/HOOK-MEMORY.md) · [结构森林设计](docs/design/kb-web/FOREST.md) |
 | tmux 终端 | [接入工作区外壳](docs/design/tmux-web/WORKSPACE-INTEGRATION.md) |
 | review-web | [HTTP 契约](apps/review-web/server/HTTP.md) · [Pi 与 Agy 会话格式对比](docs/design/review-web/SESSION-FORMATS.md) · [多 Agent 通用会话模型与 Agy 适配设计](docs/design/review-web/AGY-ADAPTER.md) · [按日提取：三级读取、按需解码与实测](docs/design/review-web/DAY-EXTRACT.md) · [会话清单扫描：一份 Rust 实现给 review-web 与 pi-web 共用](docs/design/review-web/SESSION-CATALOG.md) · [轨迹查看：尾端优先的流式分页](docs/design/review-web/TRAJECTORY-STREAM.md) · [页面：三栏、单选日期、首条 prompt 与外壳接入](docs/design/review-web/PAGE-LAYOUT.md) |
-| dae 路由观察台 | [同源代理、页面结构与刷新策略](docs/design/dae-web/OVERVIEW.md) |
 | Pi Web 架构 | [领域模型、状态机与实体契约](docs/design/pi-web/OVERVIEW.md) |
 | Flow Core | [Flow Core SDK 设计](docs/design/flow-runtime/FLOW-CORE.md) |
 | ursi-flow 交付包 | [引擎、日志实体与日志存储](docs/design/flow-runtime/RUNTIME.md) |

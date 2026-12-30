@@ -6,7 +6,6 @@ node_modules
 /apps/fs-web/web/dist/
 /apps/todo-web/server/target/
 /apps/todo-web/web/dist/
-/extensions/dae-web/web/dist/
 /apps/chat-web/web/dist/
 
 /apps/ssh-web/web/dist/

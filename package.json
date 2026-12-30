@@ -15,8 +15,6 @@
     "apps/worklog-web/server",
     "apps/worklog-web/web",
     "extensions/agent-web/web",
-    "extensions/dae-web/server",
-    "extensions/dae-web/web",
     "extensions/flow-web/server",
     "extensions/flow-web/web",
     "extensions/review-web/web",
@@ -60,7 +58,7 @@
     "test:todo-web": "npm run test -w @ursi/todo-web",
     "test:worklog-web": "npm run test -w @ursi/worklog-web-server",
     "test:ursi-flow": "cd extensions/ursi-flow && npm test",
-    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/terminal-channel && npm run typecheck -w @ursi/terminal && npm run typecheck -w @ursi/pty-relay && npm run typecheck -w @ursi/session-contract && npm run typecheck -w @ursi/http-server && npm run typecheck -w @ursi/entity && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/git && npm run typecheck -w @ursi/resource-engine && npm run typecheck -w @ursi/sqlite-query && npm run typecheck -w @ursi/tmux-session && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/dae-web && npm run typecheck -w @ursi/dae-web-server && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/flow-web-server && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pane-web && npm run typecheck -w @ursi/pane-web-server && npm run typecheck -w @ursi/worklog-web && npm run typecheck -w @ursi/worklog-web-server && npm run typecheck -w @ursi/trigger-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi/review-web && npm run typecheck -w @ursi/sandbox-web && npm run typecheck -w @ursi/agent-web",
+    "typecheck": "npm run typecheck -w @ursi/workspace-shell && npm run typecheck -w @ursi/location && npm run typecheck -w @ursi/terminal-channel && npm run typecheck -w @ursi/terminal && npm run typecheck -w @ursi/pty-relay && npm run typecheck -w @ursi/session-contract && npm run typecheck -w @ursi/http-server && npm run typecheck -w @ursi/entity && npm run typecheck -w @ursi/directory-picker && npm run typecheck -w @ursi/sidebar && npm run typecheck -w @ursi/clipboard && npm run typecheck -w @ursi/git && npm run typecheck -w @ursi/resource-engine && npm run typecheck -w @ursi/sqlite-query && npm run typecheck -w @ursi/tmux-session && npm run typecheck -w @ursi/shell-web && npm run typecheck -w @ursi/flow-web && npm run typecheck -w @ursi/flow-web-server && npm run typecheck -w @ursi/fs-web && npm run typecheck -w @ursi/pane-web && npm run typecheck -w @ursi/pane-web-server && npm run typecheck -w @ursi/worklog-web && npm run typecheck -w @ursi/worklog-web-server && npm run typecheck -w @ursi/trigger-web && npm run typecheck -w @ursi/todo-web && npm run typecheck -w @ursi/review-web && npm run typecheck -w @ursi/sandbox-web && npm run typecheck -w @ursi/agent-web",
     "test:http-server": "npm run test -w @ursi/http-server"
   }
 }
