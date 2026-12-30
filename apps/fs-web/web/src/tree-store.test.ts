@@ -49,10 +49,11 @@ describe('resolveSelectedLocationUri', () => {
     return parse(`${base.uri.replace(/\/$/, '')}/${rest.join('/')}`)
   }
 
-  it('无激活 workspace 时返回 null，有激活 workspace 时始终返回其根目录', () => {
+  it('无激活 workspace 或面板折叠时返回 null，展开且有激活 workspace 时返回其根目录', () => {
     expect(
       resolveSelectedLocationUri({
         activeWorkspaceId: null,
+        panelVisible: true,
         locationOf,
       }),
     ).toBeNull()
@@ -60,6 +61,15 @@ describe('resolveSelectedLocationUri', () => {
     expect(
       resolveSelectedLocationUri({
         activeWorkspaceId: 'ws-local',
+        panelVisible: false,
+        locationOf,
+      }),
+    ).toBeNull()
+
+    expect(
+      resolveSelectedLocationUri({
+        activeWorkspaceId: 'ws-local',
+        panelVisible: true,
         locationOf,
       }),
     ).toBe('file:///data/dev/proj')
@@ -67,6 +77,7 @@ describe('resolveSelectedLocationUri', () => {
     expect(
       resolveSelectedLocationUri({
         activeWorkspaceId: 'ws-ssh',
+        panelVisible: true,
         locationOf,
       }),
     ).toBe('ssh://nm105/srv/app')
@@ -78,6 +89,7 @@ describe('resolveSelectedLocationUri', () => {
     const fileKey = keyAppend(rootKey, 'README.md')
     const state = {
       activeWorkspaceId: 'ws-ssh',
+      panelVisible: true,
       selectedDirKey: dirKey,
       dirs: {
         [rootKey]: {

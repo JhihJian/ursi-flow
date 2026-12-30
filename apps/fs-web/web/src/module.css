@@ -1321,6 +1321,21 @@ button.wsx-git-sync-status {
   overflow: hidden;
 }
 
+.wsx-wslist-node--nested {
+  position: relative;
+}
+
+.wsx-wslist-node--nested::before {
+  content: '';
+  position: absolute;
+  left: 6px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--wsx-line, var(--ws-line, #e5e5e5));
+  pointer-events: none;
+}
+
 .wsx-wslist-icon {
   color: var(--ws-muted, var(--ws-muted, #999999));
 }
@@ -1912,8 +1927,72 @@ button.wsx-git-sync-status {
 .wsx-tree-toolbar {
   display: flex;
   justify-content: flex-end;
+  gap: 2px;
   flex: none;
   padding: 0 6px 6px 0;
+}
+
+.wsx-open-file-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.wsx-open-file-label {
+  font-size: 12px;
+  color: var(--wsx-dim, var(--ws-dim, #666666));
+  line-height: 1.4;
+}
+
+.wsx-open-file-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 4px;
+  font-family: var(--wsx-mono, var(--ws-mono, monospace));
+  font-size: 12px;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  background: var(--ws-surface, #ffffff);
+}
+
+.wsx-open-file-input:focus {
+  outline: none;
+  border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+}
+
+.wsx-open-file-error {
+  font-size: 12px;
+  color: #a00;
+  white-space: pre-wrap;
+}
+
+.wsx-open-file-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.wsx-open-file-btn {
+  padding: 4px 12px;
+  border: 1px solid var(--wsx-line, var(--ws-line, #e5e5e5));
+  border-radius: 4px;
+  background: none;
+  color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wsx-open-file-btn--primary {
+  border-color: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  background: var(--wsx-ink, var(--ws-ink, #1a1a1a));
+  color: #fff;
+}
+
+.wsx-open-file-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .wsx-refresh-btn {

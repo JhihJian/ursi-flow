@@ -1,5 +1,7 @@
-import { useEffect, useState } from 'react'
-import { RefreshCw } from 'lucide-react'
+import { useEffect, useState, type FormEvent } from 'react'
+import { FilePlus2, RefreshCw } from 'lucide-react'
+import { basename, parentOf, parse } from '@ursi/location'
+import { Dialog } from '@ursi/sidebar'
 import { keyToParent, makeKey } from './api.ts'
 import { MenuContainerProvider } from './menu-container.ts'
 import type { WorkspaceApi } from './api.ts'
@@ -55,7 +57,114 @@ function RefreshButton() {
   )
 }
 
-function FollowBar() {
+function OpenFileDialog({
+  onClose,
+  onOpenFile,
+}: {
+  onClose: () => void
+  onOpenFile: (key: string) => void
+}) {
+  const [value, setValue] = useState('')
+  const [pending, setPending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  const handleSubmit = (event: FormEvent): void => {
+    event.preventDefault()
+    if (pending) return
+    const trimmed = value.trim()
+    if (!trimmed) {
+      setError('请输入文件路径')
+      return
+    }
+    let fileLoc
+    try {
+      fileLoc = parse(trimmed)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '路径格式无效')
+      return
+    }
+    const parent = parentOf(fileLoc)
+    if (!parent) {
+      setError('请输入具体文件路径，不能是根目录')
+      return
+    }
+    const fileName = basename(fileLoc)
+    setPending(true)
+    setError(null)
+    const store = useTreeStore.getState()
+    const target = { uri: parent.uri, source: '临时', label: fileName }
+    void store
+      .followTargetNow(target)
+      .then(async (workspace) => {
+        if (!workspace) {
+          setError(useTreeStore.getState().followError ?? '无法打开文件所在目录')
+          return
+        }
+        useTreeStore.setState({ followTarget: target, followError: null })
+        const fileKey = makeKey(workspace.id, [fileName])
+        void store.revealPath(workspace.id, [fileName])
+        await useEditorStore.getState().openFile(store.api, fileKey)
+        onOpenFile(fileKey)
+        onClose()
+      })
+      .finally(() => setPending(false))
+  }
+
+  return (
+    <Dialog open title="临时打开文件" onClose={onClose} width={520}>
+      <form className="wsx-open-file-form" onSubmit={handleSubmit}>
+        <label className="wsx-open-file-label" htmlFor="wsx-open-file-input">
+          输入绝对路径（支持 ~ 与 ssh://设备/路径），将以临时目录方式查看，不加入目录列表。
+        </label>
+        <input
+          id="wsx-open-file-input"
+          className="wsx-open-file-input"
+          type="text"
+          autoFocus
+          placeholder="/path/to/file.md 或 ssh://device/path/to/file.md"
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value)
+            if (error) setError(null)
+          }}
+        />
+        {error ? <div className="wsx-open-file-error">{error}</div> : null}
+        <div className="wsx-open-file-actions">
+          <button type="button" className="wsx-open-file-btn" onClick={onClose} disabled={pending}>
+            取消
+          </button>
+          <button
+            type="submit"
+            className="wsx-open-file-btn wsx-open-file-btn--primary"
+            disabled={pending}
+          >
+            {pending ? '打开中…' : '打开'}
+          </button>
+        </div>
+      </form>
+    </Dialog>
+  )
+}
+
+function OpenFileButton({ onOpenFile }: { onOpenFile: (key: string) => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button
+        type="button"
+        className="wsx-refresh-btn"
+        title="临时打开文件"
+        aria-label="临时打开文件"
+        onClick={() => setOpen(true)}
+      >
+        <FilePlus2 size={12} aria-hidden="true" />
+      </button>
+      {open ? <OpenFileDialog onClose={() => setOpen(false)} onOpenFile={onOpenFile} /> : null}
+    </>
+  )
+}
+
+function FollowBar({ onOpenFile }: { onOpenFile: (key: string) => void }) {
   const dock = useTreeStore((state) => state.dock)
   const followEnabled = useTreeStore((state) => state.followEnabled)
   const setFollowEnabled = useTreeStore((state) => state.setFollowEnabled)
@@ -70,11 +179,12 @@ function FollowBar() {
   const isEphemeral = Boolean(activeWorkspace?.ephemeral)
   const showBar = dock === 'right' || followTarget !== null || isEphemeral || !followEnabled || followError !== null
   if (!showBar) {
-    return activeWorkspaceId ? (
+    return (
       <div className="wsx-tree-toolbar">
+        <OpenFileButton onOpenFile={onOpenFile} />
         <RefreshButton />
       </div>
-    ) : null
+    )
   }
 
   const sourceLabel = followTarget?.source
@@ -119,6 +229,7 @@ function FollowBar() {
           固定
         </button>
       ) : null}
+      <OpenFileButton onOpenFile={onOpenFile} />
       <RefreshButton />
     </div>
   )
@@ -215,7 +326,7 @@ export function FileExplorer({
           onCollapse={handleCollapseList}
         />
         <div className="wsx-tree-pane">
-          <FollowBar />
+          <FollowBar onOpenFile={onOpenFile} />
           {workspaceError ? <div className="wsx-panel-error">{workspaceError}</div> : null}
           {lastError ? (
             <button type="button" className="wsx-panel-error" onClick={clearError}>

@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { region } from '@demand/react'
 import { ChevronsLeft, ChevronsRight, Folder, Laptop, Plus } from 'lucide-react'
+import { equals, isWithin, parse, sameDevice, type Location } from '@ursi/location'
 import { ContextMenu, Dialog, SidebarRow, type MenuItem } from '@ursi/sidebar'
 import type { WorkspaceInfo } from './api.ts'
 import { useTreeStore } from './tree-store.ts'
@@ -160,11 +161,12 @@ function AddDirectoryDialog({ onClose }: { onClose: () => void }) {
 interface WorkspaceItemProps {
   workspace: WorkspaceInfo
   active: boolean
+  depth?: number
   openMenu: OpenMenu
   onRemove: (workspaceId: string, wasActive: boolean) => void
 }
 
-function WorkspaceItem({ workspace, active, openMenu, onRemove }: WorkspaceItemProps) {
+function WorkspaceItem({ workspace, active, depth = 0, openMenu, onRemove }: WorkspaceItemProps) {
   const selectWorkspace = useTreeStore((state) => state.selectWorkspace)
   const renameWorkspace = useTreeStore((state) => state.renameWorkspace)
   const removeWorkspace = useTreeStore((state) => state.removeWorkspace)
@@ -209,7 +211,11 @@ function WorkspaceItem({ workspace, active, openMenu, onRemove }: WorkspaceItemP
   if (editing) {
     const isLabel = editing === 'label'
     return (
-      <li className="wsx-wslist-item wsx-wslist-item--editing" data-wsx-ws-id={workspace.id}>
+      <li
+        className={'wsx-wslist-item wsx-wslist-item--editing' + (depth > 0 ? ' wsx-wslist-node--nested' : '')}
+        style={depth > 0 ? { paddingLeft: `${depth * 12}px` } : undefined}
+        data-wsx-ws-id={workspace.id}
+      >
         <InlineInput
           initial={isLabel ? workspace.label : workspace.description ?? ''}
           placeholder={isLabel ? '显示名称' : '一句话说明（可留空清除）'}
@@ -229,7 +235,11 @@ function WorkspaceItem({ workspace, active, openMenu, onRemove }: WorkspaceItemP
   }
 
   return (
-    <li data-wsx-ws-id={workspace.id}>
+    <li
+      className={depth > 0 ? 'wsx-wslist-node--nested' : undefined}
+      style={depth > 0 ? { paddingLeft: `${depth * 12}px` } : undefined}
+      data-wsx-ws-id={workspace.id}
+    >
       <SidebarRow
         className={'wsx-wslist-item' + (workspace.ready ? '' : ' wsx-wslist-item--broken')}
         active={active}
@@ -261,17 +271,82 @@ function WorkspaceItem({ workspace, active, openMenu, onRemove }: WorkspaceItemP
   )
 }
 
+export interface WorkspaceHierarchyEntry {
+  workspace: WorkspaceInfo
+  depth: number
+}
+
+/**
+ * 在同一设备组内推导目录的直接父子层次关系：
+ * 每个目录挂在「严格包含它且路径最长」的祖先目录下，保持同级原有顺序。
+ */
+export function flattenWorkspaceHierarchy(items: WorkspaceInfo[]): WorkspaceHierarchyEntry[] {
+  const parsed = items.map((workspace) => {
+    try {
+      return { workspace, loc: parse(workspace.root) }
+    } catch {
+      return { workspace, loc: null as Location | null }
+    }
+  })
+
+  const parentOfIndex = new Array<number>(parsed.length).fill(-1)
+  for (let i = 0; i < parsed.length; i += 1) {
+    const child = parsed[i]!.loc
+    if (!child) continue
+    let bestParent = -1
+    let bestLength = -1
+    for (let j = 0; j < parsed.length; j += 1) {
+      if (i === j) continue
+      const candidate = parsed[j]!.loc
+      if (!candidate) continue
+      if (!sameDevice(candidate, child) || !isWithin(candidate, child) || equals(candidate, child)) continue
+      if (candidate.path.length > bestLength) {
+        bestLength = candidate.path.length
+        bestParent = j
+      }
+    }
+    parentOfIndex[i] = bestParent
+  }
+
+  const childrenByParent = new Map<number, number[]>()
+  const roots: number[] = []
+  for (let i = 0; i < parsed.length; i += 1) {
+    const parent = parentOfIndex[i]!
+    if (parent === -1) {
+      roots.push(i)
+    } else {
+      const list = childrenByParent.get(parent) ?? []
+      list.push(i)
+      childrenByParent.set(parent, list)
+    }
+  }
+
+  const result: WorkspaceHierarchyEntry[] = []
+  const visit = (index: number, depth: number): void => {
+    result.push({ workspace: parsed[index]!.workspace, depth })
+    const children = childrenByParent.get(index)
+    if (!children) return
+    for (const childIndex of children) {
+      visit(childIndex, depth + 1)
+    }
+  }
+  for (const rootIndex of roots) {
+    visit(rootIndex, 0)
+  }
+  return result
+}
+
 interface WorkspaceGroup {
   /** 分组键：本机为 `''`，远程为设备名。 */
   key: string
   /** 组标题：本机「本机」，远程就是设备名。 */
   title: string
-  items: WorkspaceInfo[]
+  items: WorkspaceHierarchyEntry[]
 }
 
 /** 按设备分组：本机在最前，其余按设备名码位序（设备名限定 ASCII，code unit 序即码位序）。 */
 function groupWorkspaces(workspaces: WorkspaceInfo[]): WorkspaceGroup[] {
-  const groups = new Map<string, WorkspaceGroup>()
+  const groups = new Map<string, { key: string; title: string; items: WorkspaceInfo[] }>()
   for (const workspace of workspaces) {
     const device = deviceOfRoot(workspace.root)
     const key = device ?? ''
@@ -279,12 +354,18 @@ function groupWorkspaces(workspaces: WorkspaceInfo[]): WorkspaceGroup[] {
     group.items.push(workspace)
     groups.set(key, group)
   }
-  return [...groups.values()].sort((left, right) => {
-    if (left.key === right.key) return 0
-    if (left.key === '') return -1
-    if (right.key === '') return 1
-    return left.key < right.key ? -1 : 1
-  })
+  return [...groups.values()]
+    .sort((left, right) => {
+      if (left.key === right.key) return 0
+      if (left.key === '') return -1
+      if (right.key === '') return 1
+      return left.key < right.key ? -1 : 1
+    })
+    .map((group) => ({
+      key: group.key,
+      title: group.title,
+      items: flattenWorkspaceHierarchy(group.items),
+    }))
 }
 
 interface WorkspaceListProps {
@@ -378,11 +459,12 @@ export function WorkspaceList({ onRemove, dock = 'left', collapsed, onExpand, on
         {groups.map((group) => (
           <Fragment key={group.key}>
             <li className="wsx-wslist-title wsx-wslist-group-title">{group.title}</li>
-            {group.items.map((workspace) => (
+            {group.items.map(({ workspace, depth }) => (
               <WorkspaceItem
                 key={workspace.id}
                 workspace={workspace}
                 active={workspace.id === activeWorkspaceId}
+                depth={depth}
                 openMenu={openMenu}
                 onRemove={onRemove}
               />

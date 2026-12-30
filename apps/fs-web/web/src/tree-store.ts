@@ -630,15 +630,16 @@ export const useTreeStore = create<TreeState>((set, get) => ({
 
 /**
  * 解析当前 fs-web 选中的目录位置 URI：
+ * - 侧边栏折叠（panelVisible 为 false）时选中目录状态不生效，返回 null；
  * - 只由目录和设备选中面板的激活 workspace 决定，取该 workspace 根目录；
  * - 文件树侧面板内的节点选中（selectedDirKey）不影响全局位置上下文；
  * - 无激活 workspace 时返回 null。
  */
 export function resolveSelectedLocationUri(
-  state: Pick<TreeState, 'activeWorkspaceId' | 'locationOf'>,
+  state: Pick<TreeState, 'activeWorkspaceId' | 'panelVisible' | 'locationOf'>,
 ): string | null {
-  const { activeWorkspaceId, locationOf } = state
-  if (!activeWorkspaceId) return null
+  const { activeWorkspaceId, panelVisible, locationOf } = state
+  if (!panelVisible || !activeWorkspaceId) return null
 
   return locationOf(makeKey(activeWorkspaceId, []))?.uri ?? null
 }

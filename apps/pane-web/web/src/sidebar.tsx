@@ -136,14 +136,24 @@ export function PaneSidebar({
     return Object.values(pendingLaunches).filter((p) => !liveIds.has(p.id))
   }, [panes, pendingLaunches])
 
+  const activePaneCwd = useMemo(() => {
+    if (!activeId) return undefined
+    const live = panes.find((p) => p.id === activeId)
+    if (live?.locationUri) return live.locationUri
+    const pending = pendingLaunches[activeId]
+    return pending?.cwd || undefined
+  }, [activeId, panes, pendingLaunches])
+
+  const resolveLaunchCwd = () =>
+    newCwd.trim() || host?.getSelectedLocation?.() || activePaneCwd || undefined
+
   const handleSelect = (id: string, label: string) => {
     selectPane(id)
     onActivate?.(id, label)
   }
 
   const handleCreate = (configId: string, label: string) => {
-    const targetCwd = newCwd.trim() || host?.getSelectedLocation?.() || undefined
-    const id = openPane({ configId, cwd: targetCwd })
+    const id = openPane({ configId, cwd: resolveLaunchCwd() })
     onActivate?.(id, label)
   }
 
@@ -280,7 +290,7 @@ export function PaneSidebar({
             listDir={host.listDir}
             createDir={host.createDir}
             devices={devices}
-            initial={newCwd.trim() || host.getSelectedLocation?.() || '/'}
+            initial={resolveLaunchCwd() || '/'}
             submitLabel="使用此目录"
             onPick={(uri) => {
               setNewCwd(uri)
