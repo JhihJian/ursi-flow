@@ -1,0 +1,5 @@
+{
+  "name": "worklog",
+  "author": "ursi-flow",
+  "description": "目录化工作日报（worklog-web）的 agy 集成：SessionStart 注入进行中工作清单，写入 ~/.ursi/worklog/ 时自动校验 OUTLINE.md 与递归索引。"
+}

@@ -53,3 +53,15 @@ npm run build:worklog-web
 ```
 
 已接入 `shell-web`（默认 `work` profile，代理前缀 `/api/worklog`）与 `deploy/services.json`。
+
+## agy 集成与软链接安装
+
+`apps/worklog-web/agy/` 集中维护 `agy` 的 Skill、Hook 与 plugin 配置，通过软链接安装到本机：
+
+```bash
+ln -sfn /Users/jhihjian/data/github/ursi-flow/apps/worklog-web/agy ~/.gemini/config/plugins/worklog
+ln -sfn /Users/jhihjian/data/github/ursi-flow/apps/worklog-web/agy/skills/worklog ~/.agents/skills/worklog
+```
+
+- `SessionStart`：自动注入当前项目相关的 `active` 工作清单。
+- `PostToolUse`（`write_file|edit_file`）：仅在修改 `~/.ursi/worklog/` 下文件时触发 `cli.ts check`，即时提示断链、越界、缺章节或孤立文件。
